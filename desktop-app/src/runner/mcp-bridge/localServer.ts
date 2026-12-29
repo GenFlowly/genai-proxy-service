@@ -1,6 +1,6 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import type { ApiReply } from '../api';
+import type { ApiReply, ReportedTool } from '../api';
 import type { LocalServer } from '../mcpServers';
 import type { SecretStore } from '../secrets';
 import type { ApprovedServer, LocalServerGate } from './localApproval';
@@ -35,6 +35,11 @@ export async function connectLocal(approved: ApprovedServer, env: Record<string,
   return client;
 }
 
+/** A tool as its server lists it, for the item layer: an agent that calls it needs its arguments. */
+export function reportedTool({ name, description, inputSchema }: ReportedTool): ReportedTool {
+  return { name, ...(description && { description }), ...(inputSchema && { inputSchema }) };
+}
+
 export type TestOutcome = { tools: string[]; reported: boolean } | { error: string };
 
 /** What Settings' Test says when the person didn't allow the server's command on this Mac. */
@@ -52,7 +57,7 @@ export async function testLocalServer(
     secrets: SecretStore;
     env: NodeJS.ProcessEnv;
     gate: Pick<LocalServerGate, 'allow'>;
-    report(serverId: string, tools: { name: string; description?: string }[]): Promise<ApiReply>;
+    report(serverId: string, tools: ReportedTool[]): Promise<ApiReply>;
   },
 ): Promise<TestOutcome> {
   const env = serverEnv(options.env);
@@ -72,7 +77,7 @@ export async function testLocalServer(
   }
   try {
     const { tools } = await client.listTools();
-    const reply = await options.report(server.id, tools.map((t) => ({ name: t.name, ...(t.description && { description: t.description }) })))
+    const reply = await options.report(server.id, tools.map(reportedTool))
       .catch((): ApiReply => ({ status: 0, body: null }));
     return { tools: tools.map((t) => t.name), reported: reply.status === 200 };
   } catch (error) {

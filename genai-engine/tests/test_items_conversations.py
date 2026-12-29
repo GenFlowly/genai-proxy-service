@@ -9,6 +9,7 @@ Run with `python -m unittest tests.test_items_conversations`.
 """
 import json
 import unittest
+from unittest.mock import patch
 
 from items import common, conversations, messages, projects
 from items.common import Refused
@@ -256,6 +257,20 @@ class OwnerActionsTest(_Store):
         self.assertEqual(self.store.query(ME, "CodingPreferences"), [])
         stones = {(s["table"], s["itemId"]) for s in self.store.query(ME, common.TOMBSTONES)}
         self.assertEqual(stones, {("Conversation", "c1"), ("CodingPreferences", "chat#c1")})
+
+    def test_a_message_stored_while_its_conversation_is_deleted_goes_too(self):
+        self.conversation()
+        self.messages([user("u1", "q", 1)])
+        remove = self.store.delete_item
+
+        def reply_lands(account, table, key):
+            if table == conversations.TABLE:
+                self.messages([reply("a1", "r", 2)])
+            remove(account, table, key)
+
+        with patch.object(self.store, "delete_item", reply_lands):
+            conversations.delete(self.store, ME, "c1")
+        self.assertEqual(self.store.conversation_messages(ME, "c1"), [])
 
     def test_title_is_the_stored_one_else_the_prompts(self):
         self.conversation(title="Kept")

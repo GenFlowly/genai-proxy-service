@@ -10,9 +10,13 @@ import { ServerMessage, ServerMessageError, serverMessageOf, serverMessageText, 
 import { isHostRefusal } from '../stores/hostRefusalStore';
 import { clearPaygoRefusal, recordPaygoRefusal } from '../stores/paygoStore';
 
-/** Vendor failure relayed mid-stream by the proxy ({"t":"err"} chunk, or a {"t":"done","status":"error"} terminal frame). */
+/**
+ * Vendor failure relayed mid-stream by the proxy ({"t":"err"} chunk, or a {"t":"done","status":"error"} terminal frame).
+ * `code` is the frame's server message code, when it carried one; `seq` is the last event of the run that came before
+ * it, and is missing when none of the run did.
+ */
 export class StreamGenerationError extends Error {
-    constructor(message?: string) {
+    constructor(message?: string, readonly code?: string | null, readonly seq?: number) {
         super(message);
         // A name that survives minification: crash reports drop its text (observability/sentry.ts).
         this.name = "StreamGenerationError";
@@ -28,6 +32,9 @@ export class StreamGenerationError extends Error {
  * mobile tab where the server-side generation keeps running to completion.
  */
 export class StreamTruncatedError extends Error {}
+
+/** The code of a reply that streamed whole and could not be stored: its text exists on this screen only. */
+export const REPLY_NOT_SAVED = "TURN_REPLY_NOT_SAVED";
 
 /** Stop reason of a reply the user stopped; the response card shows a "you stopped" note. */
 export const STOP_REASON_CANCELLED = "cancelled";
@@ -55,6 +62,15 @@ export interface AwaitingInput {
     node?: string;
     prompt?: string;
     [k: string]: unknown;
+}
+
+/**
+ * The statuses a turn may be sent again after, for fetchWithRetry: all of its own, but for the first message of a chat no
+ * SERVER_BUSY (503). The server opens the chat and saves the message before it finds that it has no room for the reply,
+ * so each repeat would open another chat.
+ */
+export function statusesToRepeatTurn(request: { conversationId?: string | null; testRun?: boolean }): number[] | undefined {
+    return request.conversationId || request.testRun ? undefined : [429]
 }
 
 /** Handlers for the NDJSON chat wire protocol, shared by the live and reattach streams. */
@@ -87,10 +103,10 @@ export interface StreamCallbacks {
     onSeq?: (seq: number) => void;
 }
 
-/** The stream's error frame as the error the response card shows; a PAYGO refusal is also remembered. */
-function streamError(message: ServerMessage): StreamGenerationError {
-    recordPaygoRefusal(message);
-    return new StreamGenerationError(serverMessageText(message, "Generation failed"));
+/** The stream's error frame as the error the response card shows; a PAYGO refusal of the turn made with [token] is also remembered. */
+function streamError(message: ServerMessage, token: string | undefined, seq?: unknown): StreamGenerationError {
+    recordPaygoRefusal(message, token);
+    return new StreamGenerationError(serverMessageText(message, "Generation failed"), message.code, typeof seq === "number" ? seq : undefined);
 }
 
 /**
@@ -106,9 +122,10 @@ async function isSessionFailure(response: Response): Promise<boolean> {
 /**
  * Reads an NDJSON chat stream body ({"t":"c"|"cr"|"sr"|"ac"|"ws"|"ga"|"ai"|"err"|"done"})
  * and dispatches each frame to [cb]. Shared by the live generate-text-stream and
- * the durable-run reattach stream so the frame vocabulary lives in one place.
+ * the durable-run reattach stream so the frame vocabulary lives in one place. [token] is the one the stream was
+ * asked for with.
  */
-export async function readNdjsonStream(response: Response, cb: StreamCallbacks): Promise<void> {
+export async function readNdjsonStream(response: Response, cb: StreamCallbacks, token?: string): Promise<void> {
     const reader = response.body?.getReader();
     if (!reader) {
         throw new Error("Response body is not readable");
@@ -166,7 +183,7 @@ export async function readNdjsonStream(response: Response, cb: StreamCallbacks):
                 // Vendor failure mid-stream (quota exceeded, key rejected, ...)
                 // — the proxy relays the concise reason; surface it so the
                 // response card shows what actually happened.
-                throw streamError({ error: typeof msg.v === "string" ? msg.v : undefined, code: msg.c, params: msg.p, detail: msg.d });
+                throw streamError({ error: typeof msg.v === "string" ? msg.v : undefined, code: msg.c, params: msg.p, detail: msg.d }, token, msg.s);
             }
             else if (msg.t === "done") {
                 // Terminal frame: the server's definitive word on how the
@@ -174,7 +191,7 @@ export async function readNdjsonStream(response: Response, cb: StreamCallbacks):
                 doneFrameReceived = true;
                 if (msg.status === "cancelled") cb.onStopReason?.(STOP_REASON_CANCELLED);
                 if (msg.status === "error") {
-                    throw streamError({ error: typeof msg.m === "string" ? msg.m : undefined, code: msg.c, params: msg.p, detail: msg.d });
+                    throw streamError({ error: typeof msg.m === "string" ? msg.m : undefined, code: msg.c, params: msg.p, detail: msg.d }, token, msg.s);
                 }
             }
             // other types (heartbeat, etc.) are silently ignored
@@ -249,6 +266,7 @@ export async function generateTextStream(
             signal,
             // The reply card shows a refusal of the turn; no notice beside it.
             notice: false,
+            retryOn: statusesToRepeatTurn(request),
         });
 
         if (await isSessionFailure(response)) {
@@ -271,7 +289,7 @@ export async function generateTextStream(
                     reason = serverMessageText(parsed);
                     code = parsed?.code;
                     params = parsed?.params ?? undefined;
-                    paygoRefusal = recordPaygoRefusal(parsed);
+                    paygoRefusal = recordPaygoRefusal(parsed, token);
                 } catch {
                     reason = body;
                 }
@@ -281,7 +299,7 @@ export async function generateTextStream(
             reason = (reason || '').trim();
             const coded = typeof code === 'string' ? code : undefined;
             // Written for the person who sent it, so it needs no status code.
-            const asWritten = code === 'CONTENT_BLOCKED' || code === 'MESSAGE_CONTENT_BLOCKED' || paygoRefusal || isHostRefusal({ code: coded });
+            const asWritten = code === 'CONTENT_BLOCKED' || code === 'MESSAGE_CONTENT_BLOCKED' || code === 'GENERATION_MESSAGE_TOO_LONG' || paygoRefusal || isHostRefusal({ code: coded });
             if (asWritten && reason) throw new ServerMessageError(reason, response.status, coded, params);
             throw new ServerMessageError(
                 reason
@@ -325,6 +343,6 @@ export async function generateTextStream(
             onGeneratedAttachments,
             onAwaitingInput,
             ...resume,
-        });
+        }, token);
     });
 }

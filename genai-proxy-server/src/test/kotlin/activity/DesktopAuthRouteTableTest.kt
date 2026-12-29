@@ -65,7 +65,7 @@ class DesktopAuthRouteTableTest {
                 mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
                 mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
                 mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
-                mockk(relaxed = true), mockk(relaxed = true), guard, mockk(relaxed = true),
+                mockk(relaxed = true), guard, mockk(relaxed = true),
                 desktopReleases = mockk(relaxed = true), buildSync = mockk(relaxed = true),
                 devices = mockk(relaxed = true), deviceKeys = mockk(relaxed = true),
                 vectorSync = mockk(relaxed = true), accountEmbeddingModel = mockk(relaxed = true),

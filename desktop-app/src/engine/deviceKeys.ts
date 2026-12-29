@@ -62,7 +62,7 @@ export interface WrappedKeysOutcome {
 }
 
 export interface WrappedKeysPort {
-  /** @throws when this Mac has no device key to open anything with. */
+  /** @throws when this Mac has no device key to open anything with, while a "Sync this Mac" runs, and once the account isn't the one in use. */
   apply(partition: string, items: WrappedKeyItem[]): Promise<WrappedKeysOutcome>;
 }
 
@@ -136,6 +136,10 @@ export interface WrappedKeysDeps {
   deviceId: string;
   /** The device key's private half, PEM; null when this Mac has none yet. */
   privateKey(): Promise<string | null>;
+  /** A "Sync this Mac" runs: what the sidecar said of the keys here may be of before it, so none is taken; it asks again. */
+  syncing(): boolean;
+  /** Whether the account is the one in use at this moment: the keys of one that signed out were deleted, and none comes after. */
+  inUse(partition: string): boolean;
   /** A key the page must hear about: the code and its params, never a value. */
   notice(code: string, params: Record<string, string>): void;
   /** A value kept, for the engine log's scrub list. */
@@ -147,11 +151,15 @@ export interface WrappedKeysDeps {
 export function wrappedKeysPort(deps: WrappedKeysDeps): WrappedKeysPort {
   return {
     async apply(partition, items) {
+      if (deps.syncing()) throw new Error('A Sync runs');
       const pem = await deps.privateKey();
       const publicKey = pem ? publicKeyOf(pem) : null;
       if (!pem || !publicKey) throw new Error('This Mac has no device key');
       const myKeyId = deviceKeyId(publicKey);
       const outcome: WrappedKeysOutcome = { accepted: [], kept: [] };
+      const mustBeInUse = () => {
+        if (!deps.inUse(partition)) throw new Error('The account is not in use');
+      };
       for (const item of items) {
         const id = { kind: item.kind, vendor: item.vendor };
         const keep = (reason: string) => {
@@ -189,8 +197,12 @@ export function wrappedKeysPort(deps: WrappedKeysDeps): WrappedKeysPort {
           keep('this Mac has a newer one');
           continue;
         }
+        mustBeInUse();
         deps.kept?.(value);
         await deps.vault.set(item.namespace, name, value);
+        // The account signed out while the vault was at it: the keys it deleted were without this one.
+        if (!deps.inUse(partition)) await deps.vault.delete(item.namespace, name);
+        mustBeInUse();
         outcome.accepted.push({ ...id, ...(endpoint !== undefined && { endpoint }) });
         deps.log('pulled key stored', { ...id, namespace: item.namespace, replaced: existing !== null, setOn: item.setOn });
         if (existing !== null && item.setHere === true) {

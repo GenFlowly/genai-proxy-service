@@ -134,8 +134,9 @@ describe('a Build turn with an instruction picked (UA-547)', () => {
   describe('signed in, an instruction the store lacks comes from the server (the Mac answers as the website while it can reach it)', () => {
     const asked: string[] = [];
     const ACCOUNT = 'INS-account';
-    const server: ServerGet = async (path) => {
+    const server: ServerGet = async (account, path) => {
       asked.push(path);
+      expect(account).toBe('cust_1');
       if (path === `/v1/instruction/version?instructionId=${ACCOUNT}&version=4`) {
         return new Response(JSON.stringify({ ...instruction(ACCOUNT, 4, 'The account\'s v4.'), createdAt: '2026-12-20T10:00:00.000Z' }), { status: 200 });
       }
@@ -190,12 +191,12 @@ describe('a Build turn with an instruction picked (UA-547)', () => {
         sent.push({ url, init });
         return new Response('{}', { status: 200 });
       } });
-      expect((await get('/v1/instruction/version?instructionId=a&version=2'))?.status).toBe(200);
+      expect((await get('cust_1', '/v1/instruction/version?instructionId=a&version=2'))?.status).toBe(200);
       expect(sent[0].url).toBe('https://api.example.test/api/v1/instruction/version?instructionId=a&version=2');
       const headers = new Headers(sent[0].init.headers);
       expect([sent[0].init.method, headers.get('authorization'), headers.get('user-agent')]).toEqual(['GET', 'Bearer tok', 'UnbiaseCode/1']);
-      expect(await serverGet({ apiOrigin: 'https://x', token: async () => null, fetch: async () => new Response('{}') })('/v1/x')).toBeNull();
-      expect(await serverGet({ apiOrigin: 'https://x', token: async () => 't', fetch: async () => { throw new Error('offline'); } })('/v1/x')).toBeNull();
+      expect(await serverGet({ apiOrigin: 'https://x', token: async () => null, fetch: async () => new Response('{}') })('cust_1', '/v1/x')).toBeNull();
+      expect(await serverGet({ apiOrigin: 'https://x', token: async () => 't', fetch: async () => { throw new Error('offline'); } })('cust_1', '/v1/x')).toBeNull();
     });
   });
 

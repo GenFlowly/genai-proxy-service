@@ -7,6 +7,7 @@ import org.testcontainers.containers.GenericContainer
 import org.testcontainers.utility.DockerImageName
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider
+import software.amazon.awssdk.core.client.config.ClientOverrideConfiguration
 import software.amazon.awssdk.regions.Region
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeDefinition
@@ -30,35 +31,61 @@ import java.net.URI
  * test fails with Testcontainers' "Could not find a valid Docker
  * environment"; the suite never skips.
  *
+ * It keeps every table in memory for as long as the JVM runs: tests that store
+ * tens of megabytes have a [LocalDatabase] of their own.
+ *
  * Usage: call [recreate] with the tables a test touches in its setup, then
  * hand [client] to the repository under test.
  */
-object DynamoDbLocal {
+object DynamoDbLocal : LocalDatabase(storage = listOf("-inMemory")) {
     const val IMAGE = "amazon/dynamodb-local:3.3.2"
-    private const val PORT = 8000
+}
 
-    private class Container : GenericContainer<Container>(DockerImageName.parse(IMAGE))
+/** One DynamoDB Local, started by its first use, that keeps its tables as [storage] tells it to. [memoryMb] is all the memory it may take. */
+abstract class LocalDatabase(private val storage: List<String>, private val memoryMb: Int? = null) {
+    private class Container : GenericContainer<Container>(DockerImageName.parse(DynamoDbLocal.IMAGE))
 
-    private val container: Container by lazy {
+    private val started = lazy {
+        val heap = memoryMb?.let { listOf("-Xmx${it / 2}m") }.orEmpty()
         Container()
             .withExposedPorts(PORT)
-            .withCommand("-jar", "DynamoDBLocal.jar", "-inMemory", "-sharedDb")
+            .withCommand(*(heap + listOf("-jar", "DynamoDBLocal.jar", "-sharedDb") + storage).toTypedArray())
+            .withCreateContainerCmdModifier { command ->
+                memoryMb?.let { it * 1024L * 1024 }?.let { command.hostConfig?.withMemory(it)?.withMemorySwap(it) }
+            }
             .also { it.start() }
     }
+    private val container: Container by started
 
-    val client: DynamoDbClient by lazy {
+    val endpoint: String get() = "http://${container.host}:${container.getMappedPort(PORT)}"
+
+    val client: DynamoDbClient by lazy { clientWith { } }
+
+    /** Another client of the same tables, as a second server has, configured by [override]. */
+    fun clientWith(override: (ClientOverrideConfiguration.Builder) -> Unit): DynamoDbClient =
         DynamoDbClient.builder()
-            .endpointOverride(URI.create("http://${container.host}:${container.getMappedPort(PORT)}"))
+            .endpointOverride(URI.create(endpoint))
             .region(Region.US_EAST_1)
             .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("local", "local")))
+            .overrideConfiguration { override(it) }
             .build()
-    }
 
     /** Every table the CDK stack defines, by table name. */
-    val schema: Map<String, TableSchema> by lazy {
-        val text = DynamoDbLocal::class.java.getResource("/ddb-schema.json")?.readText()
-            ?: error("ddb-schema.json is missing from the test resources")
-        Json.decodeFromString<SchemaFile>(text).tables.associateBy { it.tableName }
+    val schema: Map<String, TableSchema> get() = SCHEMA
+
+    /** Ends the container, if it was started, and everything stored in it. */
+    protected fun stop() {
+        if (started.isInitialized()) container.stop()
+    }
+
+    private companion object {
+        const val PORT = 8000
+
+        val SCHEMA: Map<String, TableSchema> by lazy {
+            val text = DynamoDbLocal::class.java.getResource("/ddb-schema.json")?.readText()
+                ?: error("ddb-schema.json is missing from the test resources")
+            Json.decodeFromString<SchemaFile>(text).tables.associateBy { it.tableName }
+        }
     }
 
     /** Drops [tableNames] where they exist and creates them empty from [schema]. */

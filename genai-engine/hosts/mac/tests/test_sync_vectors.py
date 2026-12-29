@@ -8,25 +8,32 @@ the fake sync server with the vectors routes, a fake gateway and the
 harness's fake host. Run with `python -m unittest hosts.mac.tests.test_sync_vectors`."""
 import asyncio
 import json
-import os
-import secrets
-import tempfile
 import unittest
+from types import SimpleNamespace
+from typing import Optional
+from unittest.mock import patch
 
 import httpx
 
 import ports
-from hosts.mac import hostclient, search
+from graph import chunker
+from hosts.mac import search
 from hosts.mac import keys as vault_keys
 from hosts.mac.sync import vectors as cloud_vectors
+from hosts.mac.sync.state import iso
+from hosts.mac.tests import sandbox
 from hosts.mac.tests.fake_sync_server import FakeSyncServer
-from hosts.mac.tests.harness import FakeHost, Script
 from hosts.mac.tests.test_search import FakeEmbedder
-from hosts.mac.tests.test_sync import P, USER, Harness
+from hosts.mac.tests.test_sync import P, Harness
 from hosts.mac.vectors import SqliteVectors
+from items import common, parts, versions
+from ports.cloud import vectors as zilliz
+from tests.fake_zilliz import FakeMilvus, fake_vectors
 
-MAC = "7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f"
+load_tests = sandbox.whole_module(__name__)
+
 VOYAGE = "voyage/voyage-4-large"
+LONG = "\n\n".join(["word " * 300] * 3)
 
 
 class FakeGateway:
@@ -59,6 +66,18 @@ class FakeVectorsServer(FakeSyncServer):
         self.vector_pushes: list[dict] = []
         self.deletes: list[dict] = []
         self.push_reply = None
+        # Where a push's rows are written, by the cloud's own code; None keeps the calls only.
+        self.zilliz: Optional[FakeMilvus] = None
+        # How many of the next pushes are written without the Mac getting the answer.
+        self.lost_replies = 0
+
+    def store(self, body: dict) -> dict:
+        rows = [{**r, "item_id": r["itemId"], "data_type": r["dataType"]} for r in body["rows"]]
+        types = SimpleNamespace(VARCHAR="VARCHAR", FLOAT_VECTOR="FLOAT_VECTOR", INT64="INT64")
+        with patch.object(zilliz, "_data_type", lambda: types):
+            written = fake_vectors(self.zilliz).upsert(body["model"], rows, model_revision=body["modelRevision"],
+                                                       chunk_params=body["chunkParams"], account_id=P)
+        return {"upserted": written}
 
     def respond(self, method, path, query, headers, text):
         if path == cloud_vectors.MODEL_PATH:
@@ -67,6 +86,10 @@ class FakeVectorsServer(FakeSyncServer):
         if path == cloud_vectors.PUSH_PATH:
             body = json.loads(text)
             self.vector_pushes.append(body)
+            if self.zilliz is not None and self.push_reply is None:
+                written = self.store(body)
+                self.lost_replies -= 1
+                return (503, {}) if self.lost_replies >= 0 else (200, written)
             return self.push_reply or (200, {"upserted": len(body["rows"])})
         if path == cloud_vectors.DELETE_PATH:
             body = json.loads(text)
@@ -77,16 +100,9 @@ class FakeVectorsServer(FakeSyncServer):
 
 class VectorsSyncTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.h = Harness(self)
-        self.server = FakeVectorsServer(clock=self.h.clock).start()
-        self.addCleanup(self.server.stop)
-        self.script = Script()
+        self.h = Harness(self, server=FakeVectorsServer)
+        self.server, self.script = self.h.server, self.h.script
         self.script.default_keys = {("llm", "openai"), ("embedding", "voyage")}
-        socket_dir = tempfile.mkdtemp(prefix="engv", dir="/tmp")
-        token = secrets.token_bytes(16)
-        self.host = FakeHost(os.path.join(socket_dir, "h.sock"), token, self.script).start()
-        self.addCleanup(self.host.stop)
-        hostclient.install(hostclient.HostSocket(self.host.socket_path, token))
         vault_keys._cache.clear()
         self.vectors = SqliteVectors(self.h.database)
         self.index = search.install(self.h.database, self.vectors, self.h.storage)
@@ -97,13 +113,17 @@ class VectorsSyncTest(unittest.IsolatedAsyncioTestCase):
         self.gateway = FakeGateway()
         ports.install("gateway", self.gateway)
         self.sync = cloud_vectors.register(self.h.client, self.index)
+        self.addCleanup(vault_keys.embedding_key_listeners.remove, self.sync.keys_changed)
+        # The item layer stamps its rows by the test's clock, as the server does.
+        clock = patch.object(common, "now_iso", lambda: iso(self.h.clock.now))
+        clock.start()
+        self.addCleanup(clock.stop)
 
     async def asyncTearDown(self):
         await self.h.client.stop()
 
     def sign_in(self):
-        self.h.client.account(mode="signedIn", partition=P, user=USER, app_version="1.0.0", runner_id=MAC,
-                              api_origin=self.server.url)
+        self.h.sign_in()
 
     async def settled(self):
         await self.h.settle()
@@ -238,6 +258,95 @@ class VectorsSyncTest(unittest.IsolatedAsyncioTestCase):
         vault_keys._embedding_key_changed(P, "llm", "anthropic")
         await self.settled()
         self.assertEqual(self.server.model_asks, asks + 1, "another partition's key or a chat key asks nothing")
+
+    def in_the_cloud(self, collection: str) -> dict[str, str]:
+        return {rid: r["note_value"] for rid, r in self.server.zilliz.collections[collection]["rows"].items()}
+
+    def on_this_mac(self) -> dict[str, str]:
+        return dict(self.h.database.conn().execute("SELECT id, text FROM search_chunks WHERE account_id = ?", (P,)).fetchall())
+
+    async def push_everything(self):
+        while True:
+            self.embed_all()
+            await self.pass_again()
+            if not self.index.pending_count(P) and not self.sync.last_push["left"]:
+                return
+
+    async def test_long_messages_cut_over_several_calls_are_whole_in_the_cloud_whatever_order_the_calls_have(self):
+        self.server.zilliz, self.server.lost_replies = FakeMilvus(), 1
+        conversation = self.h.conversation("Long")
+        for n in range(80):
+            self.h.message(conversation, "user", f"message {n}\n\n{LONG}")
+        self.sign_in()
+        await self.settled()
+        await self.push_everything()
+
+        calls = self.server.vector_pushes
+        first, second = ({r["id"] for r in call["rows"]} for call in calls[:2])
+        self.assertLessEqual(first, second, "what got no answer comes again")
+        items = [{r["itemId"] for r in call["rows"]} for call in calls]
+        self.assertTrue(any(a & b for a, b in zip(items, items[1:])), "the calls cut an item")
+        chunks = self.on_this_mac()
+        self.assertEqual(len(chunks), 240)
+        self.assertEqual(self.in_the_cloud("conversation_voyage_4_large"), chunks)
+        for name, order in (("each call twice", [c for call in calls for c in (call, call)]), ("the last call first", calls[::-1]),
+                            ("the last call first, all of them twice", calls[::-1] * 2)):
+            with self.subTest(order=name):
+                self.server.zilliz = FakeMilvus()
+                for call in order:
+                    self.server.store(call)
+                self.assertEqual(self.in_the_cloud("conversation_voyage_4_large"), chunks)
+
+    async def test_a_message_that_gets_shorter_leaves_nothing_of_the_longer_text_in_the_cloud(self):
+        begin, words = "\n\n".join(["word " * 300, "begin " * 300]), "\n\n".join(["more " * 300] * 6)
+        for shorter in (begin, f"{begin}\n\nand another end", "word"):
+            with self.subTest(chunks=len(chunker.chunk_turn(shorter))):
+                self.server.zilliz, self.server.vector_pushes = FakeMilvus(), []
+                conversation = self.h.conversation("Long")
+                message = self.h.message(conversation, "user", f"{begin}\n\n{words}")
+                self.sign_in()
+                await self.settled()
+                await self.push_everything()
+                self.assertGreater(len(self.in_the_cloud("conversation_voyage_4_large")), 6)
+
+                stored = self.h.storage.get_item(P, "Message", {"messageId": message})
+                self.h.storage.put_item(P, "Message", {**stored, "text": shorter})
+                self.indexer._apply_queued()
+                await self.push_everything()
+
+                there = {rid: text for rid, text in self.in_the_cloud("conversation_voyage_4_large").items() if message in rid}
+                self.assertEqual(there, {rid: text for rid, text in self.on_this_mac().items() if message in rid})
+
+    async def test_the_text_after_offline_edits_replaces_the_one_pushed_under_the_macs_own_number(self):
+        """The server makes one version of several offline edits; the text keeps the number it was indexed under."""
+        for offline_edits in (2, 3):
+            with self.subTest(offline_edits=offline_edits):
+                self.server.zilliz, self.server.vector_pushes = FakeMilvus(), []
+                part = parts.create(self.h.storage, P, {"name": "Cite", "text": "one"})["id"]
+                self.sign_in()
+                await self.settled()
+                await self.push_everything()
+                part = next(p["id"] for p in self.server.parts.values() if p["clientId"] == part)
+                self.h.sign_in(mode="local", partition="local")
+                for n in range(offline_edits):
+                    self.commit(part, f"offline {n}\n\n{LONG}")
+                self.sign_in()
+                await self.settled()
+                await self.push_everything()
+                self.assertEqual(len(self.in_the_cloud("instructions_voyage_4_large")), 3)
+
+                self.commit(part, "short")
+                await self.push_everything()
+
+                versions_sent = [r["metadata"]["version"] for call in self.server.vector_pushes for r in call["rows"] if r["chunk"] == 0]
+                self.assertEqual(versions_sent, [1, offline_edits + 1, 3], "the last number is no higher than the one before")
+                self.assertEqual(self.in_the_cloud("instructions_voyage_4_large"), {f"part:{part}#0": "Cite\n\nshort"})
+
+    def commit(self, part: str, text: str) -> None:
+        self.h.clock.now += 60
+        versions.commit(self.h.storage, P, "parts", part, {"name": "Cite", "text": text}, author_id=P, reason=versions.COMMITTED)
+        self.indexer._apply_queued()
+        self.h.clock.now += 1
 
 
 if __name__ == "__main__":

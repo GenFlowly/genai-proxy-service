@@ -4,22 +4,33 @@ import com.genflowly.DynamoDBConstants.CODING_JOBS_CONVERSATION_INDEX
 import com.genflowly.DynamoDBConstants.CODING_JOBS_RUN_INDEX
 import com.genflowly.DynamoDBConstants.CODING_JOBS_TABLE
 import com.genflowly.DynamoDBConstants.CODING_JOB_EVENTS_TABLE
+import com.genflowly.DynamoDBConstants.CONVERSATION_TABLE
 import com.genflowly.contract.DynamoDbLocal
+import com.genflowly.repository.CodingAuditRepository.Companion.DIFF_CHUNK_BYTES
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import mu.KotlinLogging
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Tag
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
+import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.InternalServerErrorException
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItemsRequest
+import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
+import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Proxy
 import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -38,8 +49,12 @@ class CodingAuditRepositoryTest {
 
     @BeforeEach
     fun setUp() {
-        DynamoDbLocal.recreate(CODING_JOBS_TABLE, CODING_JOB_EVENTS_TABLE)
-        audit = CodingAuditRepository(client, KotlinLogging.logger {}) { clock }
+        DynamoDbLocal.recreate(CODING_JOBS_TABLE, CODING_JOB_EVENTS_TABLE, CONVERSATION_TABLE)
+        val owners = mapOf("C1" to "CU1", "C2" to "CU1", "C3" to "CU3")
+        owners.forEach { (conversation, owner) ->
+            client.putItem { it.tableName(CONVERSATION_TABLE).item(mapOf("customerId" to AttributeValue.fromS(owner), "conversationId" to AttributeValue.fromS(conversation))) }
+        }
+        audit = CodingAuditRepository(client, KotlinLogging.logger {}, { owners[it] }) { clock }
     }
 
     private fun job(jobId: String, runId: String = "run_1", conversationId: String? = "C1") = Json.parseToJsonElement(
@@ -133,6 +148,26 @@ class CodingAuditRepositoryTest {
     }
 
     @Test
+    fun `another account can't delete a job by its id`() = runTest {
+        audit.recordClaim("CU1", "r1", job("job_1"))
+        audit.putEvents("CU1", "r1", "job_1", listOf(event(1)))
+        assertFalse(audit.deleteJob("CU2", "job_1"))
+        assertEquals(1, audit.events(record("job_1")).events.size)
+        assertTrue(audit.deleteJob("CU1", "job_1"))
+        assertEquals(0, items())
+    }
+
+    @Test
+    fun `a batch that is partly there already stores the rest, and a number it holds twice once`() = runTest {
+        audit.recordClaim("CU1", "r1", job("job_1"))
+        assertEquals(3, audit.putEvents("CU1", "r1", "job_1", listOf(event(2), event(120), event(300))))
+        assertEquals(297, audit.putEvents("CU1", "r1", "job_1", (1..300).map { event(it, "resent $it") } + event(7, "twice")))
+        val kept = audit.events(record("job_1")).events.map { Json.parseToJsonElement(it).jsonObject.getValue("text").jsonPrimitive.content }
+        assertEquals((1..300).map { if (it in setOf(2, 120, 300)) "event $it" else "resent $it" }, kept)
+        assertEquals(0, audit.putEvents("CU1", "r1", "job_1", emptyList()))
+    }
+
+    @Test
     fun `a diff is cut into chunks under the item limit and reads back byte for byte`() = runTest {
         val kib = 1024
         suspend fun chunks(jobId: String, diff: String): String? {
@@ -156,6 +191,32 @@ class CodingAuditRepositoryTest {
         assertEquals("a".repeat(399 * kib), audit.diff(record("job_a")))
         assertEquals("0", chunks("job_none", ""))
         assertEquals("", audit.diff(record("job_none")))
+    }
+
+    /** A repository whose write number [failing] fails. */
+    private fun failingAt(failing: Int): CodingAuditRepository {
+        var writes = 0
+        return CodingAuditRepository(Proxy.newProxyInstance(javaClass.classLoader, arrayOf(DynamoDbClient::class.java)) { _, method, args ->
+            if (args?.firstOrNull().let { it is TransactWriteItemsRequest || it is UpdateItemRequest } && ++writes == failing) {
+                throw InternalServerErrorException.builder().message("DynamoDB is down").build()
+            }
+            try { method.invoke(client, *args.orEmpty()) } catch (e: InvocationTargetException) { throw e.targetException }
+        } as DynamoDbClient, KotlinLogging.logger {}, { null })
+    }
+
+    @Test
+    fun `a Mac's diff is stored whole, once, wherever storing it failed before`() = runTest {
+        val diff = "a".repeat(DIFF_CHUNK_BYTES) + "b".repeat(2048)
+        for (failing in 1..3) {
+            val id = "job_$failing"
+            audit.putLocalJob("CU1", buildJsonObject { put("jobId", id); put("status", "finished") })
+            assertFailsWith<InternalServerErrorException> { failingAt(failing).putLocalDiff("CU1", id, listOf(diff)) }
+            assertNull(field(record(id), "diffChunks"))
+            assertTrue(audit.putLocalDiff("CU1", id, listOf(diff.take(9), diff.drop(9))), "after write $failing failed")
+            assertFalse(audit.putLocalDiff("CU1", id, listOf("another")))
+            assertEquals(listOf("2", "${diff.length}"), listOf("diffChunks", "diffBytes").map { field(record(id), it) })
+            assertEquals(diff, audit.diff(record(id)))
+        }
     }
 
     @Test
@@ -195,9 +256,11 @@ class CodingAuditRepositoryTest {
         val numbers = (1..4).map { audit.reserveMcpCall("CU1", "job_1", max = 3) }
         assertEquals(listOf(1, 2, 3, null), numbers)
         assertEquals("3", field(audit.getJob("CU1", "job_1"), "mcpCalls"))
-        audit.putMcpCall("CU1", "job_1", 1, buildJsonObject { put("call", 1); put("status", "calling") })
-        audit.putMcpCall("CU1", "job_1", 2, buildJsonObject { put("call", 2); put("status", "refused") })
-        audit.putMcpCall("CU1", "job_1", 1, buildJsonObject { put("call", 1); put("status", "used"); put("excerpt", "found it") })
+        assertTrue(audit.putMcpCall("CU1", "job_1", 1, buildJsonObject { put("call", 1); put("status", "calling") }))
+        assertTrue(audit.putMcpCall("CU1", "job_1", 2, buildJsonObject { put("call", 2); put("status", "refused") }))
+        assertTrue(audit.putMcpCall("CU1", "job_1", 1, buildJsonObject { put("call", 1); put("status", "used"); put("excerpt", "found it") }))
+        assertFalse(audit.putMcpCall("CU2", "job_1", 1, buildJsonObject { put("call", 1); put("status", "forged") }))
+        assertNull(audit.reserveMcpCall("CU2", "job_1", max = 3))
         assertEquals(
             listOf("""{"call":1,"status":"used","excerpt":"found it"}""", """{"call":2,"status":"refused"}"""),
             audit.mcpCalls(record("job_1")),
@@ -215,6 +278,45 @@ class CodingAuditRepositoryTest {
         }
         assertEquals(listOf(1, 2, 3, 4, 5), numbers.filterNotNull().sorted())
         assertEquals(5, numbers.count { it == null })
+    }
+
+    @Test
+    fun `what a refused push stored is taken back from the customer's own job only`() = runTest {
+        val record = Json.parseToJsonElement("""{"jobId":"job_1","status":"running"}""").jsonObject
+        audit.putLocalJob("CU1", record)
+        audit.putLocalEvents("CU1", "job_1", listOf(event(1)))
+        val before = assertNotNull(audit.getJob("CU1", "job_1"))
+        assertEquals(LocalEventsResult.Stored(listOf(2, 3)), audit.putLocalEvents("CU1", "job_1", listOf(event(1), event(2), event(3))))
+
+        // Another account's job of the same id: its own row and event go, none of the first account's.
+        audit.putLocalJob("CU2", record)
+        audit.putLocalEvents("CU2", "job_1", listOf(event(1)))
+        audit.takeBackLocal("CU2", "job_1", listOf(1), before = null)
+        assertNull(audit.getJob("CU2", "job_1"))
+        assertEquals(3, items())
+        assertEquals("3", field(audit.getJob("CU1", "job_1"), "lastSeq"))
+
+        audit.takeBackLocal("CU1", "job_1", listOf(2, 3), before)
+        assertEquals("1", field(audit.getJob("CU1", "job_1"), "lastSeq"))
+        assertEquals(1, audit.events(record("job_1")).events.size)
+
+        audit.deleteJob("CU1", "job_1")
+        audit.takeBackLocal("CU1", "job_1", listOf(1), before)
+        assertNull(audit.getJob("CU1", "job_1"), "a job deleted meanwhile stays gone")
+    }
+
+    @Test
+    fun `a Mac's record sets none of the fields the server sets itself`() = runTest {
+        val own = listOf("deletedAt", "mcpCalls", "diffBytes", "diffChunks", "lastSeq", "source", "ownItems", "customerId")
+        for ((i, value) in listOf(JsonPrimitive("2026-12-01T00:00:00Z"), JsonPrimitive(7), buildJsonObject { put("at", "now") }).withIndex()) {
+            val id = "job_$i"
+            assertTrue(audit.putLocalJob("CU1", JsonObject(own.associateWith { value } + ("jobId" to JsonPrimitive(id)) + ("title" to JsonPrimitive("mine")))))
+            val stored = assertNotNull(audit.getJob("CU1", id))
+            assertEquals("mine", field(stored, "title"))
+            assertEquals(setOf("lastSeq", "source", "ownItems", "customerId"), own.filter { it in stored.fields }.toSet())
+            assertEquals(listOf("0", "mac", "CU1"), listOf("lastSeq", "source", "customerId").map { field(stored, it) })
+            assertEquals(LocalEventsResult.Stored(listOf(1)), audit.putLocalEvents("CU1", id, listOf(event(1))), "the job is open")
+        }
     }
 
     @Test

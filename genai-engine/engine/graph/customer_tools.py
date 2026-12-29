@@ -20,7 +20,7 @@ from typing import Optional
 
 from graph.bounded_cache import BoundedCache
 from graph_tools.providers import HttpTool, ToolDefinitionError, mcp_tools_from_record
-from graph_tools.providers.host_mcp_tool import host_mcp_tools_from_record
+from graph_tools.providers.host_mcp_tool import HostConnectorTool, HostMcpTool, host_mcp_tools_from_record
 import ports
 from ports.cloud.lazy import boto3, Key
 
@@ -82,10 +82,17 @@ def records_for(customer_id: str) -> list[dict]:
 
     A load failure serves stale records when we have them and an empty list
     otherwise: losing a custom tool should degrade the answer, never fail the
-    request.
+    request. A host's own rows are read each time: they cost no request, and
+    "ask before use" holds from the moment the person turns it on.
     """
     if not customer_id:
         return []
+    if ports.installed("storage") is not None:
+        try:
+            return _load_records(customer_id)
+        except Exception:
+            logger.exception("Failed to read this host's tool records")
+            return []
     now = time.monotonic()
     cached = _cache.get(customer_id)
     if cached and now - cached[0] < _CACHE_TTL_SECONDS:
@@ -117,7 +124,8 @@ def build_tools(record: dict) -> dict[str, object]:
         )
         return {}
     try:
-        return builder(record)
+        built = builder(record)
+        return built if ports.installed("mcp") is None else _through_host(provider, record, built)
     except ToolDefinitionError as e:
         logger.warning("Tool '%s' is not a valid definition — dropped (%s)",
                        record.get("name"), e)
@@ -125,6 +133,14 @@ def build_tools(record: dict) -> dict[str, object]:
     except Exception:
         logger.exception("Tool '%s' could not be built — dropped", record.get("name"))
         return {}
+
+
+def _through_host(provider: str, record: dict, built: dict) -> dict:
+    """On a host with an MCP port the engine has no network and no keys: every tool that would connect is the host's to call."""
+    from items.connectors import slug_for
+
+    connector_id = record["name"] if provider == "mcp" else slug_for(record.get("originRef") or record["name"])
+    return {name: tool if isinstance(tool, HostMcpTool) else HostConnectorTool(tool, connector_id) for name, tool in built.items()}
 
 
 def build_tool(record: dict) -> Optional[object]:

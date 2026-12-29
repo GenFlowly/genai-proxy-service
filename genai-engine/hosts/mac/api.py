@@ -15,6 +15,9 @@ logger = logging.getLogger(__name__)
 
 RETRY_AFTER_MS = 1000
 EXIT_BOOT_FAILED = 70  # __main__.EXIT_STARTUP
+SAVED_WAIT_S = 10
+# Below what the app waits for a removal (desktop-app/src/engine/partitions.ts).
+ERASE_WAIT_S = 30
 
 
 class State:
@@ -73,29 +76,65 @@ def create_app(token: bytes, *, boot=None, shutdown=None, version: str) -> auth.
         source, target = body.get("from"), body.get("to")
         if not _partition_id(source) or not _partition_id(target) or source == target:
             return JSONResponse({"code": "INVALID_BODY"}, status_code=400)
-        response = await _partition_change(lambda store: store.attach_partition(source, target))
-        if not isinstance(response, JSONResponse):
-            from hosts.mac import sync
-
-            sync.after_attach(target)
-        return response
+        return await _partition_change(lambda store: store.attach_partition(source, target))
 
     @app.delete("/engine/partitions/{account_id}")
     async def remove_partition(account_id: str):
         if not _partition_id(account_id):
             return JSONResponse({"code": "INVALID_BODY"}, status_code=400)
-        return await _partition_change(lambda store: store.remove_partition(account_id))
+        return await _partition_change(lambda store: store.remove_partition(account_id), before=lambda: _nothing_works_for(account_id),
+                                       after=_erased)
 
     @app.get("/engine/partitions/{account_id}/counts")
     async def partition_counts(account_id: str):
+        """What the partition holds here; of an account also `onlyHere`, how much of it the cloud
+        doesn't have (null: this Mac can't tell)."""
         import ports
         from hosts.mac import partitions
+        from hosts.mac.sync import engine, only_here
 
         if not _partition_id(account_id):
             return JSONResponse({"code": "INVALID_BODY"}, status_code=400)
         if not _ready():
             return _starting()
-        return await asyncio.to_thread(partitions.counts, ports.installed("storage"), account_id)
+        storage = ports.installed("storage")
+        counted = await asyncio.to_thread(partitions.counts, storage, account_id)
+        if account_id not in engine.UNSYNCED_PARTITIONS:
+            counted["onlyHere"] = await asyncio.to_thread(only_here.answer, storage, account_id)
+        return counted
+
+    @app.get("/engine/partitions/{account_id}/keys-in-cloud")
+    async def partition_keys_in_cloud(account_id: str, ask: bool = False):
+        import ports
+        from hosts.mac.sync import keys
+
+        if not _partition_id(account_id):
+            return JSONResponse({"code": "INVALID_BODY"}, status_code=400)
+        if not _ready():
+            return _starting()
+        # Before the rows are read: an answer that comes meanwhile is of what they say then.
+        answered = await keys.answered_now(account_id) if ask else keys.answered(account_id)
+        return {"answered": answered, "keys": await asyncio.to_thread(keys.in_cloud, ports.installed("storage"), account_id)}
+
+    @app.post("/engine/partitions/{account_id}/keys-quiet")
+    async def partition_keys_quiet(account_id: str):
+        from hosts.mac.sync import keys as cloud_keys
+
+        if not _partition_id(account_id):
+            return JSONResponse({"code": "INVALID_BODY"}, status_code=400)
+        return {"quiet": True} if await cloud_keys.quiet() else _starting()
+
+    @app.post("/engine/partitions/{account_id}/key-set")
+    async def partition_key_set(account_id: str, request: Request):
+        from hosts.mac.sync import keys as cloud_keys
+
+        body = await request.json()
+        namespace, vendor = (body.get("namespace"), body.get("vendor")) if isinstance(body, dict) else (None, None)
+        if not _partition_id(account_id) or not _vendor_key(namespace, vendor):
+            return JSONResponse({"code": "INVALID_BODY"}, status_code=400)
+        if not _ready():
+            return _starting()
+        return {"set": True} if await cloud_keys.set_here(account_id, namespace, vendor) else _starting()
 
     app.include_router(turns.router)
     from hosts.mac.sync import routes as sync_routes
@@ -106,6 +145,13 @@ def create_app(token: bytes, *, boot=None, shutdown=None, version: str) -> auth.
 
 
 _partition_lock = asyncio.Lock()
+_erasing: asyncio.Task | None = None
+
+
+def _vendor_key(namespace, vendor) -> bool:
+    from hosts.mac import keys
+
+    return isinstance(namespace, str) and namespace in keys.NAMESPACES and isinstance(vendor, str) and vendor.isidentifier()
 
 
 def _partition_id(value) -> bool:
@@ -119,9 +165,32 @@ def _starting() -> JSONResponse:
                         headers={"Retry-After": str(max(1, RETRY_AFTER_MS // 1000))})
 
 
-async def _partition_change(change):
+async def _nothing_works_for(account_id: str) -> None:
+    """What still writes for an account ends before its rows go: a reply that is being saved is waited for,
+    learning from it and the sync are ended."""
+    from hosts.mac import memory, sync
+
+    saving = turns.savers()
+    if saving:
+        await asyncio.wait(saving, timeout=SAVED_WAIT_S)
+    await memory.learner().leave(account_id)
+    await sync.leave(account_id)
+
+
+async def _erased() -> None:
+    """The deleted rows leave the file as well (cleanup.erase). A big file takes its time, and the answer waits
+    ERASE_WAIT_S for it at most: it goes on, and what an exit cuts off is done at the next start."""
+    from hosts.mac import cleanup
+
+    global _erasing
+    _erasing = asyncio.create_task(cleanup.erase())
+    await asyncio.wait({_erasing}, timeout=ERASE_WAIT_S)
+
+
+async def _partition_change(change, before=None, after=None):
     """Attach and remove rewrite or delete every row of a partition, so they wait
-    for no run: a pending run's input, checkpoints and reply name its partition."""
+    for no run: a pending run's input, checkpoints and reply name its partition.
+    `before` is awaited once nothing is pending, ahead of the change, and `after` once it is made."""
     import durable_runtime
     import ports
 
@@ -130,7 +199,12 @@ async def _partition_change(change):
     async with _partition_lock:
         if await durable_runtime.pending_runs() > 0:
             return JSONResponse({"code": "PARTITION_BUSY"}, status_code=409)
-        return await asyncio.to_thread(change, ports.installed("storage"))
+        if before is not None:
+            await before()
+        out = await asyncio.to_thread(change, ports.installed("storage"))
+        if after is not None:
+            await after()
+        return out
 
 
 def _ready() -> bool:

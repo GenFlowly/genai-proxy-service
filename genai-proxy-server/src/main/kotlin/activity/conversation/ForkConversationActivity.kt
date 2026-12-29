@@ -53,6 +53,18 @@ fun Route.registerForkConversationRoutes(
                     description = "Caller does not have access to this conversation"
                     body<ErrorResponse>()
                 }
+                code(HttpStatusCode.PayloadTooLarge) {
+                    description = "CONVERSATION_FORK_TOO_LARGE: more than one fork may copy, whenever it is asked for"
+                    body<ErrorResponse>()
+                }
+                code(HttpStatusCode.TooManyRequests) {
+                    description = "CONVERSATION_FORK_LIMIT: the caller has copied as much as they may for now; try again after Retry-After seconds"
+                    body<ErrorResponse>()
+                }
+                code(HttpStatusCode.ServiceUnavailable) {
+                    description = "SERVER_BUSY: try again after Retry-After seconds"
+                    body<ErrorResponse>()
+                }
                 code(HttpStatusCode.InternalServerError) {
                     description = "Unexpected server error"
                     body<ErrorResponse>()

@@ -34,6 +34,7 @@ from hosts.mac import keys as vault_keys
 from hosts.mac import search
 from hosts.mac.config import env_int
 from hosts.mac.sync import wire
+from hosts.mac.threads import in_thread
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +45,7 @@ META_MODEL = "account_embedding_model:{partition}"
 PUSH_ROWS_PER_CALL = env_int("ENGINE_VECTOR_PUSH_ROWS", 100)
 PUSH_ROWS_PER_PASS = env_int("ENGINE_VECTOR_PUSH_PASS_ROWS", 500)
 DELETE_ITEMS_PER_CALL = env_int("ENGINE_VECTOR_DELETE_ITEMS", 200)
-# The index kinds that go to the account's vector DB, as the cloud names their collections. Imported
+# The index kinds that go to the account's vector DB, as the cloud names their data types. Imported
 # turns and notes (agent-data) are not here and never are.
 DATA_TYPES = {"message": "conversation", "memory": "memory", "instruction": "instructions", "part": "parts"}
 
@@ -99,7 +100,7 @@ class VectorSync:
         if self._task is not None:
             self._again = True
             return
-        self._task = asyncio.ensure_future(self._pass(partition))
+        self._task = self._client.spawn(self._pass(partition), partition)
         self._task.add_done_callback(self._done)
 
     def _done(self, task: asyncio.Task) -> None:
@@ -118,7 +119,7 @@ class VectorSync:
         if client_wire is None or self._client.partition() != partition:
             return
         model = await self._resolve(partition, client_wire)
-        embedder = await asyncio.to_thread(self._apply_model, partition, model)
+        embedder = await in_thread(self._apply_model, partition, model)
         if embedder is None:
             return
         await self._delete_gone(partition, client_wire, model)
@@ -134,11 +135,11 @@ class VectorSync:
         if reply is not None and reply.status == 200 and isinstance(reply.body, dict):
             model = reply.body.get("model")
             model = model if isinstance(model, str) and model else None
-            await asyncio.to_thread(self.index.db.set_meta, key, model or "")
+            await in_thread(self.index.db.set_meta, key, model or "")
             return model
         if reply is not None:
             logger.info("The account's embedding model was not answered status=%s code=%s", reply.status, reply.code)
-        stored = await asyncio.to_thread(self.index.db.meta, key)
+        stored = await in_thread(self.index.db.meta, key)
         return stored or None
 
     def _apply_model(self, partition: str, model: Optional[str]):
@@ -157,14 +158,14 @@ class VectorSync:
 
     async def _delete_gone(self, partition: str, client_wire: wire.Wire, model: str) -> None:
         while True:
-            items = await asyncio.to_thread(self._queued_deletes, partition, DELETE_ITEMS_PER_CALL)
+            items = await in_thread(self._queued_deletes, partition, DELETE_ITEMS_PER_CALL)
             if not items:
                 return
             reply = await client_wire._call("POST", DELETE_PATH, json.dumps({"model": model, "itemIds": items}))
             if reply.status != 200:
                 logger.info("vectors: delete refused status=%s code=%s", reply.status, reply.code)
                 return
-            await asyncio.to_thread(self._unqueue_deletes, partition, items)
+            await in_thread(self._unqueue_deletes, partition, items)
 
     def _queued_deletes(self, partition: str, limit: int) -> list[str]:
         rows = self.index.db.conn().execute("SELECT item_id FROM vector_deletes WHERE account_id = ? ORDER BY item_id LIMIT ?",
@@ -181,7 +182,7 @@ class VectorSync:
         model = embedder.model_id
         pushed = 0
         while pushed < PUSH_ROWS_PER_PASS:
-            rows = await asyncio.to_thread(self._rows_to_push, partition, model,
+            rows = await in_thread(self._rows_to_push, partition, model,
                                            min(PUSH_ROWS_PER_CALL, PUSH_ROWS_PER_PASS - pushed))
             if not rows:
                 break
@@ -192,9 +193,9 @@ class VectorSync:
                 # rows stay unpushed and the next pass, after the model is resolved again, tries them.
                 logger.info("vectors: push refused status=%s code=%s rows=%s", reply.status, reply.code, len(rows))
                 break
-            await asyncio.to_thread(self.index.vectors.mark_pushed, model, account_id=partition, ids=[r["id"] for r in rows])
+            await in_thread(self.index.vectors.mark_pushed, model, account_id=partition, ids=[r["id"] for r in rows])
             pushed += len(rows)
-        left = await asyncio.to_thread(self.index.vectors.unpushed_count, model, account_id=partition)
+        left = await in_thread(self.index.vectors.unpushed_count, model, account_id=partition)
         self.last_push = {"model": model, "pushed": pushed, "left": left}
         if pushed or left:
             logger.info("vectors: pushed=%d left=%d model=%s", pushed, left, model)

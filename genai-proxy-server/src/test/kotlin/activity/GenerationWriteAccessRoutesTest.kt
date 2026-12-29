@@ -121,7 +121,7 @@ class GenerationWriteAccessRoutesTest {
 
         assertEquals(List(2) { HttpStatusCode.Forbidden to "CONVERSATION_WRITE_FORBIDDEN" }, statuses)
         assertEquals(emptyList(), logs.filter { it.level.isGreaterOrEqual(Level.ERROR) }.map { "${it.loggerName}: ${it.formattedMessage}" })
-        coVerify(exactly = 0) { conversations.createMessage(any(), any()) }
+        coVerify(exactly = 0) { conversations.createMessage(any(), any(), any()) }
         coVerify(exactly = 0) { conversations.createConversation(any()) }
     }
 

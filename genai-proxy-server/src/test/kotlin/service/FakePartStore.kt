@@ -76,8 +76,7 @@ class FakePartStore {
             Unit
         }
         coEvery { repo.unshareEntityWithCustomer(any(), any()) } answers {
-            shares[firstArg()]?.remove(secondArg<String>())
-            Unit
+            shares[firstArg()]?.remove(secondArg<String>()) != null
         }
     }
 

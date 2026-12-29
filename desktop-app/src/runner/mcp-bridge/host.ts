@@ -8,18 +8,18 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, CallToolResult, ListToolsRequestSchema, Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { McpStdioServer, PermissionLevel } from '../../adapters/types';
 import type { HeldConnectors } from '../../connectors/held';
-import { ADDRESS_NOT_ALLOWED, ADDRESS_REFUSED, addressNotAllowedText, callRemoteTool, checkServer, connectRemote, ConnectorCallError, MCP_TIMEOUT_MS, type Permit, renderHeaders, type RemoteOptions } from '../../connectors/mcpRemote';
-import { type MessageCode, messageText, MESSAGES } from '../../connectors/messages';
-import { checkOperation, OperationRow, runOperation } from '../../connectors/httpTool';
+import { callFailure, ConnectorCaller } from '../../connectors/caller';
+import { ADDRESS_NOT_ALLOWED, ADDRESS_REFUSED, checkServer, ConnectorCallError, KEY_NOT_ALLOWED, type Permit, type RemoteOptions } from '../../connectors/mcpRemote';
+import { operationOrigins } from '../../connectors/origins';
 import type { FetchDeps } from '../../connectors/safeClient';
 import type { Partition, StoredConnector } from '../../store/buildStore';
-import type { ApiReply } from '../api';
+import type { ApiReply, ReportedTool } from '../api';
 import type { JobMcpServer } from '../job';
 import type { LogFields } from '../log';
 import type { SecretStore } from '../secrets';
 import { addressOf, type ConnectorAddressGate } from './addressApproval';
 import type { LocalServerGate } from './localApproval';
-import { connectLocal, serverEnv } from './localServer';
+import { connectLocal, reportedTool, serverEnv } from './localServer';
 import type { AskedBy } from './questions';
 import { isRecallTool, recallHandlers, Searcher } from './recall';
 
@@ -27,7 +27,7 @@ import { isRecallTool, recallHandlers, Searcher } from './recall';
 export interface BridgeApi {
   mcpTools(jobId: string): Promise<ApiReply>;
   mcpCall(jobId: string, call: { connector: string; tool: string; arguments: Record<string, unknown> }): Promise<ApiReply>;
-  reportLocalTools(serverId: string, tools: { name: string; description?: string }[]): Promise<ApiReply>;
+  reportLocalTools(serverId: string, tools: ReportedTool[]): Promise<ApiReply>;
 }
 
 /** A permission request or an AskUserQuestion the CLI sends to the prompt tool (UA-480). */
@@ -67,6 +67,8 @@ export const LEFT_OUT_MESSAGES = {
   LOCAL_MCP_SERVER_TOO_LONG: "{name} is left out of this run: its command line is too long to show, so it can't be allowed on this Mac.",
   /** UA-801: the person didn't allow the connector's server, at a private address, on this Mac. */
   CONNECTOR_LEFT_OUT_NOT_ALLOWED: "{name} is left out of this run: {address} leads to a private address and wasn't allowed on this Mac. Run it again at this Mac and choose Allow.",
+  /** UA-663: the person didn't allow the connector's key to be sent to its address on this Mac. */
+  CONNECTOR_LEFT_OUT_KEY_NOT_ALLOWED: "{name} is left out of this run: sending its key to {address} wasn't allowed on this Mac. Run it again at this Mac and choose Allow.",
   /** UA-801: the connector leads to an address no connector here may use, such as this Mac's own. */
   CONNECTOR_LEFT_OUT_REFUSED: '{name} is left out of this run: {address} leads to an address a connector on this Mac may not use.',
 } as const;
@@ -78,13 +80,9 @@ export function leftOutText(code: LeftOutCode, params: Record<string, string>): 
 }
 
 /** Why a connector whose address was refused is left out, by the refusal's code. */
-const LEFT_OUT_BY: Readonly<Record<string, LeftOutCode>> = { [ADDRESS_NOT_ALLOWED]: 'CONNECTOR_LEFT_OUT_NOT_ALLOWED', [ADDRESS_REFUSED]: 'CONNECTOR_LEFT_OUT_REFUSED' };
-
-/** A refused call in words, for the model; null for a code that has none. */
-function refusalText(error: ConnectorCallError): string | null {
-  if (error.code === ADDRESS_NOT_ALLOWED) return addressNotAllowedText(error.params.address);
-  return error.code in MESSAGES ? messageText(error.code as MessageCode, error.params) : null;
-}
+const LEFT_OUT_BY: Readonly<Record<string, LeftOutCode>> = {
+  [ADDRESS_NOT_ALLOWED]: 'CONNECTOR_LEFT_OUT_NOT_ALLOWED', [KEY_NOT_ALLOWED]: 'CONNECTOR_LEFT_OUT_KEY_NOT_ALLOWED', [ADDRESS_REFUSED]: 'CONNECTOR_LEFT_OUT_REFUSED',
+};
 
 /** A server left out of the run: its name, why in a few words, and for a coded reason the message the run shows. */
 export interface LeftOut {
@@ -112,7 +110,7 @@ export interface McpHostOptions {
   ask?: (request: AskRequest) => Promise<AskReply>;
   /** The recall tools over past work in the job's folder (UA-477); when given, the app's server offers them. */
   recall?: RecallOptions;
-  /** The local servers whose tools this Mac already reported, by id and command line. */
+  /** The local servers whose tools this Mac already reported with their arguments, by id and command line. */
   reported: { has(key: string): boolean; add(key: string): void };
   /** A local server's environment before its secrets: PATH and the system basics (SERVER_ENV); nothing else is passed on. */
   env: NodeJS.ProcessEnv;
@@ -147,7 +145,7 @@ export interface HostConnectors {
   partition: Partition;
   remote?: RemoteOptions;
   /** Whether an MCP connector may reach a server at a private address: the person's approval on this Mac (UA-801). Without it none may. */
-  addressGate?: Pick<ConnectorAddressGate, 'allow'>;
+  addressGate: Pick<ConnectorAddressGate, 'allow'>;
   /** How an OpenAPI connector's operation is sent (connectors/httpTool.ts); without it, such a connector is left out. */
   fetch?: FetchDeps;
 }
@@ -383,9 +381,10 @@ export class McpHost {
    * A connector this Mac holds, served from the app: its approved tools listed as they were approved,
    * each call made here with the key read from the vault just then, and kept in the job's record. An
    * MCP connector keeps one connection for the run, opened at the first call. One that leads to a
-   * private address is put to the person before the run starts, as a local server is, and is left out
-   * when they don't allow it; each connection is checked again, and the same question is asked at
-   * most once a run.
+   * private address, or whose key was never allowed to go to its address, is put to the person before
+   * the run starts, as a local server is, and is left out when they don't allow it; each connection is
+   * checked again, an API connector's call at the origin it really goes to, and the same question is
+   * asked at most once a run while the key stays the same.
    */
   private async heldConnector(name: string, connector: StoredConnector) {
     const { held, fetch, addressGate, partition } = this.options.connectors!;
@@ -399,70 +398,24 @@ export class McpHost {
     }
     const answers = new Map<string, Promise<boolean>>();
     const permit: Permit = (server) => {
-      const question = `${server.origin} ${server.viaProxy}`;
+      const question = JSON.stringify([server.origin, server.isPublic === true, server.viaProxy, held.keyRevision(connector)]);
       const answer = answers.get(question)
-        ?? addressGate?.allow({ ...server, partition, connectorId: connector.id, name: connector.label, credentialRef: connector.credentialRef }, 'run', { signal: ended, by: this.options.by })
-        ?? Promise.resolve(false);
+        ?? addressGate.allow({ ...server, partition, connectorId: connector.id, name: connector.label, credentialRef: connector.credentialRef }, 'run', { signal: ended, by: this.options.by });
       answers.set(question, answer);
       return answer;
     };
-    if (connector.kind === 'mcp') {
-      const error: unknown = await checkServer(connector.ref, permit, remote).then(() => null, (e: unknown) => e);
-      // Any other failure is said when a call is made: the server may be back by then.
-      const code = error instanceof ConnectorCallError ? LEFT_OUT_BY[error.code] : undefined;
-      if (code) {
-        const params = { name: connector.label, address: addressOf(connector)?.origin ?? connector.ref };
-        this.skipped.push({ name: connector.label, reason: "its address wasn't allowed on this Mac", message: { code, params, text: leftOutText(code, params) } });
-        log('mcp server skipped', { server: connector.id, reason: 'address not allowed on this Mac' });
-        return null;
-      }
+    const refused = await this.refusedConnector(connector, permit, remote);
+    if (refused) {
+      const { code, address } = refused;
+      const params = { name: connector.label, address };
+      const what = code === 'CONNECTOR_LEFT_OUT_KEY_NOT_ALLOWED' ? 'key' : 'address';
+      this.skipped.push({ name: connector.label, reason: what === 'key' ? "its key wasn't allowed to go to its address on this Mac" : "its address wasn't allowed on this Mac", message: { code, params, text: leftOutText(code, params) } });
+      log('mcp server skipped', { server: connector.id, reason: `${what} not allowed on this Mac` });
+      return null;
     }
-    const timeoutMs = remote.timeoutMs ?? MCP_TIMEOUT_MS;
-    // The operations the cloud would offer: one it would drop is left out here too.
-    const operations = connector.kind === 'openapi' ? connector.operations.filter((op): op is OperationRow => {
-      try {
-        checkOperation({ ...(op as OperationRow), credentialRef: connector.credentialRef });
-        return true;
-      } catch {
-        return false;
-      }
-    }).map((op) => ({ ...op, credentialRef: connector.credentialRef })) : [];
-    let opening: Promise<Client> | null = null;
-    const open = (): Promise<Client> => {
-      opening ??= (async () => {
-        const credentials = await held.credentials(connector);
-        if (credentials === null) throw new ConnectorCallError('MCP_NOT_CONNECTED');
-        return connectRemote(await checkServer(connector.ref, permit, remote), renderHeaders(connector.headers, credentials), remote);
-      })().catch((error: unknown) => {
-        opening = null;
-        throw error;
-      });
-      return opening;
-    };
-    const send = async (tool: string, args: Record<string, unknown>): Promise<{ text: string; isError: boolean }> => {
-      if (connector.kind === 'mcp') {
-        try {
-          return await callRemoteTool(await open(), tool, args, timeoutMs);
-        } catch (error) {
-          // A connection that failed once is opened again for the next call.
-          const client = await opening?.catch(() => null);
-          if (client) void client.close().catch(() => undefined);
-          opening = null;
-          throw error;
-        }
-      }
-      const operation = operations.find((op) => op.name === tool)!;
-      // runOperation answers every outcome in words for the model, a missing key included, as the cloud's HttpTool does.
-      return { text: await runOperation(operation, args, await held.credentials(connector), fetch!), isError: false };
-    };
-    const offered = (): Tool[] => connector.kind === 'mcp'
-      ? connector.tools.map((t) => ({ name: t.name, description: t.description, inputSchema: (t.inputSchema ?? { type: 'object' }) as Tool['inputSchema'] }))
-      : operations.map((op) => {
-        const tool = checkOperation(op);
-        return { name: tool.name, description: tool.description, inputSchema: (tool.inputSchema ?? { type: 'object' }) as Tool['inputSchema'] };
-      });
+    const caller = new ConnectorCaller(connector, { key: () => held.key(connector), permit, remote, fetch: fetch ?? {} });
     return {
-      list: async (): Promise<Tool[]> => offered(),
+      list: async (): Promise<Tool[]> => caller.tools,
       call: async (tool: string, args: Record<string, unknown>): Promise<CallToolResult> => {
         const argumentsText = JSON.stringify(args);
         const record: Record<string, unknown> = {
@@ -473,26 +426,51 @@ export class McpHost {
           this.options.recordCall?.({ ...record, status: 'refused', durationMs: 0, code });
           return text(said, true);
         };
-        if (!offered().some((t) => t.name === tool)) return refuse('CODING_MCP_TOOL_NOT_FOUND', `No tool named ${tool}.`);
+        if (!caller.has(tool)) return refuse('CODING_MCP_TOOL_NOT_FOUND', `No tool named ${tool}.`);
         if (argumentsText.length > MAX_CONNECTOR_ARGUMENT_CHARS) return refuse('CODING_MCP_ARGUMENTS_TOO_LARGE', `The arguments to ${tool} are over ${MAX_CONNECTOR_ARGUMENT_CHARS} characters.`);
         if (this.connectorCalls >= MAX_CONNECTOR_CALLS) return refuse('CODING_MCP_CALL_LIMIT', `This run has made its ${MAX_CONNECTOR_CALLS} connector calls.`);
         this.connectorCalls++;
         const started = Date.now();
         try {
-          const answer = await send(tool, args);
+          const answer = await caller.call(tool, args);
           const chars = answer.text.length;
           this.options.recordCall?.({ ...record, status: 'used', durationMs: Date.now() - started, excerpt: answer.text.slice(0, RECORD_EXCERPT_CHARS), resultChars: chars, isError: answer.isError });
           log('connector called', { server: connector.id, ok: !answer.isError, ms: Date.now() - started });
           const shown = chars > MAX_CONNECTOR_RESULT_CHARS ? `${answer.text.slice(0, MAX_CONNECTOR_RESULT_CHARS)}\n\n[Cut at ${MAX_CONNECTOR_RESULT_CHARS} of ${chars} characters.]` : answer.text;
           return text(shown || 'The call succeeded but returned no content.', answer.isError);
         } catch (error) {
-          const code = error instanceof ConnectorCallError ? error.code : /timeout|timed out/i.test(String((error as Error).message)) ? 'MCP_TIMEOUT' : 'MCP_UNREACHABLE';
+          const { code, text: said } = callFailure(error, connector.label, tool);
           this.options.recordCall?.({ ...record, status: 'failed', durationMs: Date.now() - started, code });
           log('connector call failed', { server: connector.id, code });
-          return text(code === 'MCP_NOT_CONNECTED' ? `${connector.label}'s key isn't on this Mac.` : `The call to ${tool} didn't go through${error instanceof ConnectorCallError && refusalText(error) ? `: ${refusalText(error)}` : ` (${code}).`}`, true);
+          return text(said, true);
         }
       },
     };
+  }
+
+  /**
+   * Whether the connector is left out, asked before the run starts, when a coding agent doesn't wait
+   * for the answer yet: an MCP server that may not be reached or get the key, or an API connector none
+   * of whose addresses may get it. Any other failure is said when a call is made: the server may be
+   * back by then.
+   */
+  private async refusedConnector(connector: StoredConnector, permit: Permit, remote: RemoteOptions): Promise<{ code: LeftOutCode; address: string } | null> {
+    const refusalOf = async (address: string, leave: Permit, options: RemoteOptions): Promise<LeftOutCode | null> => {
+      const error: unknown = await checkServer(address, leave, options).then(() => null, (e: unknown) => e);
+      return (error instanceof ConnectorCallError && LEFT_OUT_BY[error.code]) || null;
+    };
+    if (connector.kind === 'mcp') {
+      const code = await refusalOf(connector.ref, permit, remote);
+      return code && { code, address: addressOf(connector)?.origin ?? connector.ref };
+    }
+    if (!connector.credentialRef) return null;
+    // No API connector reaches a private address, so nobody is asked about one.
+    const onlyPublic: Permit = async (server) => (server.isPublic ? permit(server) : true);
+    const { fetch } = this.options.connectors!;
+    const origins = operationOrigins(connector.operations);
+    const codes: (LeftOutCode | null)[] = [];
+    for (const origin of origins) codes.push(await refusalOf(origin, onlyPublic, { ...remote, lookup: fetch?.lookup ?? remote.lookup }));
+    return origins.length && codes.every((code) => code === 'CONNECTOR_LEFT_OUT_KEY_NOT_ALLOWED') ? { code: 'CONNECTOR_LEFT_OUT_KEY_NOT_ALLOWED', address: origins[0] } : null;
   }
 
   /**
@@ -544,7 +522,7 @@ export class McpHost {
     if (!this.options.reported.has(key)) {
       try {
         const { tools } = await client.listTools();
-        const reply = await this.options.api.reportLocalTools(server.id, tools.map((t) => ({ name: t.name, ...(t.description && { description: t.description }) })));
+        const reply = await this.options.api.reportLocalTools(server.id, tools.map(reportedTool));
         if (reply.status === 200) this.options.reported.add(key);
         log('mcp tools reported', { server: server.id, tools: tools.length, status: reply.status });
       } catch {

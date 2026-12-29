@@ -29,7 +29,7 @@ function open(sealed: Sealed, aad: Buffer): string {
 const item = (kind: VendorKeyUploadItem['kind'], vendor: string, namespace: VendorKeyUploadItem['namespace'], name: string, rest: Partial<VendorKeyUploadItem> = {}): VendorKeyUploadItem =>
   ({ kind, vendor, namespace, name, ...rest });
 
-function harness(values: Record<string, string>) {
+function harness(values: Record<string, string>, held?: jest.Mock<Promise<boolean>>) {
   const vault = new MemoryVault();
   for (const [key, value] of Object.entries(values)) vault.values.set(key, value);
   const posts: { path: string; body: Record<string, unknown> }[] = [];
@@ -37,20 +37,26 @@ function harness(values: Record<string, string>) {
   const log = jest.fn();
   const tokenRejected = jest.fn(async () => undefined);
   let sealingReply: ApiReply = { status: 200, body: SEALING_KEY };
+  const accounts: string[] = [];
   const uploader = new VendorKeyUploader({
     client: {
-      sealingKey: async () => sealingReply,
-      post: async (path, body) => {
+      sealingKey: async (account) => {
+        accounts.push(account);
+        return sealingReply;
+      },
+      post: async (path, body, account) => {
+        accounts.push(account);
         posts.push({ path, body: body as Record<string, unknown> });
         return replies[path]?.shift() ?? { status: 200, body: {} };
       },
     },
     keys: vendorKeys(vault),
+    ...(held && { held }),
     tokenRejected,
     log,
     now: () => '2026-12-24T12:30:00.000Z',
   });
-  return { uploader, posts, replies, log, tokenRejected, noSealingKey: () => { sealingReply = { status: 503, body: { code: 'KEY_SEALING_UNAVAILABLE' } }; } };
+  return { uploader, posts, accounts, replies, log, tokenRejected, noSealingKey: () => { sealingReply = { status: 503, body: { code: 'KEY_SEALING_UNAVAILABLE' } }; } };
 }
 
 describe('the vendor keys sealed to the cloud (UA-634, keys up)', () => {
@@ -115,11 +121,21 @@ describe('the vendor keys sealed to the cloud (UA-634, keys up)', () => {
     expect(cold.posts).toEqual([]);
   });
 
+  it('one that waits for a "Sync this Mac" is not sent and is tried again, also where the vault has none yet (UA-663)', async () => {
+    const held = jest.fn(async (_partition: string, key: { vendor: string }) => key.vendor !== 'xai');
+    const h = harness({ 'llm:cus_1/openai': 'sk-1', 'llm:cus_1/xai': 'xai-1' }, held as never);
+    const outcome = await h.uploader.upload(P, [item('llm', 'OPENAI', 'llm', 'openai'), item('llm', 'CLAUDE', 'llm', 'anthropic'), item('llm', 'xai', 'llm', 'xai')]);
+    expect(outcome.failed).toEqual([{ kind: 'llm', vendor: 'OPENAI', code: 'ATTACH_RUNNING', permanent: false }, { kind: 'llm', vendor: 'CLAUDE', code: 'ATTACH_RUNNING', permanent: false }]);
+    expect([outcome.uploaded.map((each) => each.vendor), h.posts.length]).toEqual([['xai'], 1]);
+    expect(held).toHaveBeenCalledWith(P, { namespace: 'llm', vendor: 'openai' });
+  });
+
   it('seals again once when the cloud changed its sealing key, and a refused token stops the upload', async () => {
     const h = harness({ 'llm:cus_1/openai': 'sk-1', 'llm:cus_1/xai': 'xai-1' });
     h.replies['/api/v1/store-api-key'] = [{ status: 409, body: { code: 'KEY_SEALING_KEY_CHANGED' } }, { status: 200, body: { apiKeyStatus: { updateSuccessful: true } } }, { status: 401, body: null }];
     await expect(h.uploader.upload(P, [item('llm', 'OPENAI', 'llm', 'openai'), item('llm', 'xai', 'llm', 'xai')])).rejects.toBeInstanceOf(SyncError);
     expect(h.posts.map((p) => p.path)).toEqual(['/api/v1/store-api-key', '/api/v1/store-api-key', '/api/v1/store-api-key']);
-    expect(h.tokenRejected).toHaveBeenCalledTimes(1);
+    expect(h.tokenRejected.mock.calls).toEqual([[P]]);
+    expect(new Set(h.accounts)).toEqual(new Set([P]));
   });
 });

@@ -15,7 +15,8 @@
 `index_params` is what an index stores with its vectors: the model, its
 `model_revision` and the chunker's parameters (the same names on the Mac's
 `vector_collections` row and in a Zilliz collection's description). A change
-in any of them is a re-embed.
+in any of them is a re-embed on the Mac; in the cloud, which pays for it, only
+another model is (ports.cloud.reembed).
 
 An account's model is named `<provider>/<model>` (`voyage/voyage-4-large`):
 the proxy resolves it from the account's embedding key and saved choice, and

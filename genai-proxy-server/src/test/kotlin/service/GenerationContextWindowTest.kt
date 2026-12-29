@@ -82,7 +82,7 @@ class GenerationContextWindowTest {
 
     private val history = slot<List<ConversationMessage>>()
     private val context = slot<ContextWindowPayload>()
-    private val budget = slot<Int>()
+    private val threadRoom = slot<ThreadRoom>()
 
     private fun message(id: String, role: String, previous: String?) = Message(
         messageId = id, conversationId = "conv-1", text = "text of $id", client = "REACT_APP", role = role,
@@ -98,13 +98,13 @@ class GenerationContextWindowTest {
 
     init {
         coEvery { conversationService.resolveWritableConversationId(cust, any(), any(), any(), any()) } returns "conv-1"
-        coEvery { conversationService.findActiveTurnUserMessage(any(), any(), any(), any()) } returns null
-        coEvery { conversationService.getLatestMessageId("conv-1") } returns "a9"
+        coEvery { conversationService.findActiveTurnUserMessage(any(), any(), any(), any(), any()) } returns null
+        coEvery { conversationService.getLatestMessageId("conv-1", any()) } returns "a9"
         coEvery { credentialsService.hasCustomerApiKey(any(), cust) } returns true
         coEvery { catalog.getCatalogEntry(AIVendor.OPENAI, "gpt-5.4-nano") } returns ModelCatalogEntry("gpt-5.4-nano", 32_000, 40_000)
         coEvery { catalog.resolveMaxTokens(any(), any(), any(), any()) } returns 4_000
         coEvery { snapshots.settingsOf(cust) } returns ContextSettings(turnsPerSnapshot = 3)
-        coEvery { snapshots.buildWindow("conv-1", "a9", any(), any(), capture(budget), any()) } answers {
+        coEvery { snapshots.buildWindow("conv-1", "a9", any(), any(), capture(threadRoom), any()) } answers {
             val current = thirdArg<Message>()
             ContextWindow(
                 messages = listOf(message("u7", "user", "a6"), message("a7", "assistant", "u7"), message("u8", "user", "a7"),
@@ -152,7 +152,9 @@ class GenerationContextWindowTest {
 
         assertSnapshotThread()
         // 40,000 − 4,000 out − 8,000 tools and memories − 3,000 snapshot (medium), less the system prompt.
-        assertTrue(budget.captured in 24_000..25_000, "budget ${budget.captured}")
+        assertTrue(threadRoom.captured.budget!! in 24_000..25_000, "budget ${threadRoom.captured}")
+        // Up to here it is sent whole: 40,000 − 8,000, less the system prompt.
+        assertEquals(7_000, threadRoom.captured.largest!! - threadRoom.captured.budget!!)
         verify { snapshots.onTurnStarted(cust, "conv-1", "a9", any(), ContextSettings(turnsPerSnapshot = 3)) }
     }
 
@@ -208,7 +210,7 @@ class GenerationContextWindowTest {
     @Test
     fun `without a catalog window nothing is refused and nothing is pinned`() = runTest {
         coEvery { catalog.getCatalogEntry(AIVendor.OPENAI, "gpt-5.4-nano") } returns null
-        coEvery { snapshots.buildWindow("conv-1", "a9", any(), any(), null, any()) } answers {
+        coEvery { snapshots.buildWindow("conv-1", "a9", any(), any(), ThreadRoom.UNKNOWN, any()) } answers {
             ContextWindow(messages = listOf(message("u9", "user", null), message("a9", "assistant", "u9"), thirdArg()))
         }
         val result = orchestrator.processTextGenerateStreamRequest(
@@ -216,7 +218,7 @@ class GenerationContextWindowTest {
         )
         result.flow.toList()
 
-        coVerify { snapshots.buildWindow("conv-1", "a9", any(), any(), null, any()) }
+        coVerify { snapshots.buildWindow("conv-1", "a9", any(), any(), ThreadRoom.UNKNOWN, any()) }
         assertEquals("text of u9", history.captured.first().content)
         assertEquals(listOf("a9"), context.captured.exclude_message_ids)
         assertNull(context.captured.pinned_turn)

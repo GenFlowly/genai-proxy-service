@@ -78,7 +78,7 @@ const FETCHED_ROW_UPDATED_AT = '1970-01-01T00:00:00.000Z';
  */
 export async function fetchInstruction(server: ServerGet, store: BuildStore, partition: Partition, instructionId: string, instructionVersion: unknown): Promise<PickedInstruction | null> {
   const version = versionOf(instructionVersion);
-  const response = await server(`/v1/instruction/version?instructionId=${encodeURIComponent(instructionId)}&version=${version}`);
+  const response = await server(partition, `/v1/instruction/version?instructionId=${encodeURIComponent(instructionId)}&version=${version}`);
   if (!response || response.status !== 200) return null;
   let body: Record<string, unknown>;
   try {

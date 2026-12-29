@@ -1,165 +1,197 @@
 package com.genflowly.heap
 
-import com.genflowly.DynamoDBConstants.CONVERSATION_TABLE
-import com.genflowly.DynamoDBConstants.CUSTOMER_BLOCKS_TABLE
-import com.genflowly.DynamoDBConstants.CUSTOMER_PROFILE_TABLE
-import com.genflowly.DynamoDBConstants.MESSAGE_TABLE
-import com.genflowly.DynamoDBConstants.SHARED_CONVERSATIONS_TABLE
-import com.genflowly.contract.DynamoDbLocal
-import com.genflowly.models.AIConfig
-import com.genflowly.models.AIVendor
-import com.genflowly.models.Conversation
-import com.genflowly.models.Message
-import com.genflowly.models.ShareRole
-import com.genflowly.repository.ConversationRepository
-import com.genflowly.repository.ShareRepository
-import io.mockk.mockk
+import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
-import java.time.Instant
+import java.time.Duration
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.runBlocking
-import mu.KotlinLogging
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
 
-/** What a conversation's messages are full of; each kind costs the heap something else for the same stored bytes. */
-enum class Content(private val attribute: String, val make: (Int) -> String) {
-    LATIN("text", { "The quick brown fox jumps over the lazy dog. ".repeat(it / 45 + 1).take(it) }),
-    /** Nothing but overhead: the objects around each message. */
-    TINY("text", { "ok" }),
-    /** One character past Latin-1 in 39 doubles the whole string. */
-    TEXT("text", { "The quick brown fox — jumps over it. ".repeat(it / 37 + 1).take(it) }),
-    CONTROL("text", { "\u0001".repeat(it) }),
-    /** A long reply's activity log: searches with their results. */
-    LOG("activity", { size ->
-        val excerpt = "The quick brown fox jumps over the lazy dog. ".repeat(5)
-        generateSequence(0) { it + 1 }.map { i ->
-            """{"type":"tool","id":"call_$i","name":"web_search","status":"done","at":179835$i,"ms":812,"args":{"query":"weather $i"},"results":[""" +
-                """{"title":"Result $i","url":"https://example.com/$i","origin":"web","excerpt":"$excerpt"},""" +
-                """{"title":"Second $i","url":"https://example.org/$i","origin":"web","excerpt":"$excerpt"}]}"""
-        }.take(size / 700 + 1).joinToString(",", "[", "]")
-    }),
-    /** Logs written to parse into as many objects as their size allows. */
-    DENSE_LOG("activity", { "[" + "0,".repeat(it / 2) + "0]" }),
-    DENSE_OBJECTS("activity", { "[" + "{\"a\":0},".repeat(it / 8) + "0]" });
-
-    /** Stores a conversation of about [bytes] that anyone with the link may read, 200 KB a message (400 KB a log). */
-    fun store(id: String, bytes: Int) = runBlocking {
-        val logger = KotlinLogging.logger("HeapServer")
-        val conversations = ConversationRepository(DynamoDbLocal.client, logger, mockk(relaxed = true))
-        conversations.createConversation(Conversation(conversationId = id, customerId = "CU-ada", client = "REACT_APP"))
-        ShareRepository(DynamoDbLocal.client, logger).shareConversationWithCustomer(id, "PUBLIC", "CU-ada", ShareRole.VIEW)
-        val log = attribute == "activity"
-        val size = minOf(bytes, when (this@Content) { LOG, DENSE_LOG, DENSE_OBJECTS -> 380_000; CONTROL -> 190_000; TINY -> 400; else -> 200_000 })
-        for (i in 0 until maxOf(1, bytes / size) * (if (log) 2 else 1)) {
-            val user = i % 2 == 0
-            conversations.createMessage(
-                Message(
-                    messageId = "m%05d".format(i), conversationId = id, text = if (log) "ok" else make(size), client = "REACT_APP",
-                    role = if (user) "user" else "assistant", customerId = "CU-ada", sequence = i, systemPrompt = "",
-                    aiConfig = listOf(AIConfig(AIVendor.CLAUDE, "claude")), previousMessageId = null,
-                    activityJson = if (log && !user) make(size) else null, createdAt = Instant.now().toString(),
-                ),
-                // A copy counts no usage: the mock that would count it keeps every message it is given.
-                preserveCreatedAt = true,
-            )
-        }
-    }
-}
-
-/** [ConversationHeapServer] in a JVM as production starts it: its heap (Dockerfile), and the collector it gets on one CPU. */
-class HeapServer(vararg options: String) : AutoCloseable {
+/**
+ * [ConversationHeapServer] over the DynamoDB at [database], in a JVM as production starts it: its heap (Dockerfile), and the collector it
+ * gets on one CPU. Nothing asked of it waits without an end: a server or a database that stands still fails the test.
+ */
+class HeapServer(database: String, vararg options: String) : AutoCloseable {
     private val process = ProcessBuilder(
         listOf(
             "${System.getProperty("java.home")}/bin/java", "-Xmx512m", "-Xms256m", "-XX:+UseSerialGC", "-XX:ActiveProcessorCount=1",
-            "-XX:+ExitOnOutOfMemoryError", *options, "-cp", System.getProperty("java.class.path"), "com.genflowly.heap.ConversationHeapServerKt",
-            DynamoDbLocal.client.serviceClientConfiguration().endpointOverride().get().toString(),
+            "-XX:+ExitOnOutOfMemoryError", *options, "-cp", System.getProperty("java.class.path"), "com.genflowly.heap.ConversationHeapServerKt", database,
         )
     ).redirectErrorStream(true).start()
-    private val output = process.inputStream.bufferedReader()
-    private val port: Int = generateSequence { output.readLine() }.first { it.startsWith("PORT ") }.removePrefix("PORT ").toInt()
-    private val http: HttpClient = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build()
+    private val output = ArrayDeque<String>()
+    private val listening = CompletableFuture<Int>()
 
-    init {
-        // Drained, or the child would stop at a full pipe.
-        Thread { runCatching { output.forEachLine { } } }.apply { isDaemon = true }.start()
+    /** Reads for as long as the server runs, or it would stop at a full pipe. */
+    private val reader = thread(isDaemon = true, name = "heap-server-output") {
+        runCatching {
+            process.inputStream.bufferedReader().forEachLine { line ->
+                if (line.startsWith("PORT ")) listening.complete(line.removePrefix("PORT ").toInt())
+                synchronized(output) {
+                    if (output.size == OUTPUT_LINES) output.removeFirst()
+                    output.addLast(line.take(OUTPUT_LINE_CHARS))
+                }
+            }
+        }
+        listening.completeExceptionally(IOException("the server ended before it listened"))
     }
+    private val port: Int = try {
+        listening.get(START.toSeconds(), TimeUnit.SECONDS)
+    } catch (e: Exception) {
+        close()
+        throw AssertionError("The server didn't start within $START: ${e.cause ?: e}\n${lastOutput()}", e)
+    }
+    private val http: HttpClient = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).connectTimeout(CONNECT).build()
 
     /** Null while it runs; 3 once it ran out of memory. */
-    fun exitCode(): Int? = if (process.waitFor(1, TimeUnit.SECONDS)) process.exitValue() else null
+    fun exitCode(): Int? = if (process.waitFor(300, TimeUnit.MILLISECONDS)) process.exitValue() else null
 
-    fun number(path: String): Long =
-        http.send(HttpRequest.newBuilder(URI("http://127.0.0.1:$port$path")).build(), HttpResponse.BodyHandlers.ofString()).body().toLong()
+    /** How it ended, if it did, and the last lines it wrote: the failures it answered with 500 among them. */
+    fun lastOutput(): String {
+        if (!process.isAlive) reader.join(1_000)
+        val state = if (process.isAlive) "runs" else "ended with ${process.exitValue()}"
+        return "The server $state. Its last output:\n" + synchronized(output) { output.joinToString("\n") }
+    }
+
+    fun number(path: String): Long = send(HttpRequest.newBuilder(URI("http://127.0.0.1:$port$path"))).body().toLong()
 
     fun read(conversationId: String, holdMs: Long = 0, customerId: String = "CU-reader"): Int =
         get("chat?conversationId=$conversationId", holdMs, customerId)
 
     /**
      * One GET by a phone on a slow network, signed out without a [customerId]: it takes the headers,
-     * nothing for [holdMs], then the rest. The status, or 0 when the server went away.
+     * nothing for [holdMs], then the rest. The status, or 0 when the server went away or was silent for [ANSWER].
      */
-    fun get(path: String, holdMs: Long, customerId: String?): Int = try {
+    fun get(path: String, holdMs: Long, customerId: String?): Int = get(path, customerId, mayBeCut = false) { Thread.sleep(holdMs) }
+
+    /** One GET that takes the headers, then nothing while [hold] runs, then the rest, unless it [mayBeCut] by then and is. */
+    private fun get(path: String, customerId: String?, mayBeCut: Boolean, hold: () -> Unit): Int = try {
         Socket().use { socket ->
             socket.receiveBufferSize = 16 * 1024
-            socket.connect(InetSocketAddress("127.0.0.1", port))
+            socket.soTimeout = ANSWER.toMillis().toInt()
+            socket.connect(InetSocketAddress("127.0.0.1", port), CONNECT.toMillis().toInt())
             socket.getOutputStream().write(("GET /api/v1/$path HTTP/1.1\r\nHost: h\r\n" +
                 customerId?.let { "Authorization: Bearer $it\r\n" }.orEmpty() + "Connection: close\r\n\r\n").toByteArray())
             val input = socket.getInputStream()
             val buffer = ByteArray(64 * 1024)
             val first = input.read(buffer, 0, 1024)
             val status = if (first <= 0) 0 else String(buffer, 0, first).substringAfter(' ').take(3).toInt()
-            Thread.sleep(holdMs)
-            while (input.read(buffer) >= 0) Unit
+            hold()
+            try {
+                while (input.read(buffer) >= 0) Unit
+            } catch (e: IOException) {
+                if (!mayBeCut) throw e
+            }
             status
         }
-    } catch (e: java.io.IOException) {
+    } catch (e: IOException) {
         0
     }
 
     /** A turn of [customerId] in [conversationId] after [after]: its status once it ran. */
     fun turn(conversationId: String, after: String, customerId: String): Int = get("turn?conversationId=$conversationId&after=$after", 0, customerId)
 
-    /** How many of [readers] customers' reads at once ended in each status. */
-    fun readAtOnce(conversationId: String, readers: Int, holdMs: Long = 0): Map<Int, Int> = atOnce(readers) { read(conversationId, holdMs, "CU-$it") }
+    /** [path] over a chat of [customerId]'s with [after] as its end: the answer's status and body. */
+    fun ask(path: String, conversationId: String, after: String, customerId: String): Pair<Int, String> =
+        send(HttpRequest.newBuilder(URI("http://127.0.0.1:$port/api/v1/$path?conversationId=$conversationId&after=$after")).header("Authorization", "Bearer $customerId"))
+            .let { it.statusCode() to it.body() }
 
-    /** How many of [readers] [request]s at once ended in each status. */
+    private fun send(request: HttpRequest.Builder): HttpResponse<String> = http.send(request.timeout(ANSWER).build(), HttpResponse.BodyHandlers.ofString())
+
+    /** Whether [readers] customers at once all open [conversationId], who ask again when they are told to wait, as the apps do. */
+    fun opensForAll(conversationId: String, readers: Int): Boolean {
+        val end = System.nanoTime() + ANSWER.toNanos()
+        return atOnce(readers) { n ->
+            generateSequence { read(conversationId, customerId = "CU-$n") }.first { it != 503 || System.nanoTime() > end }
+        } == mapOf(200 to readers)
+    }
+
+    /**
+     * [readers] requests at once, where an answer that is taken with [Held.get] is left with the server but for its headers until all of
+     * them have their status: what is admitted stays held while the others ask, however fast or slow the machine is.
+     */
+    fun heldAtOnce(readers: Int, request: Held.(Int) -> Int): Map<Int, Int> {
+        val asked = CountDownLatch(readers)
+        return atOnce(readers) { n -> Held(asked).run { try { request(n) } finally { hasStatus() } } }
+    }
+
+    inner class Held internal constructor(private val asked: CountDownLatch) {
+        private var counted = false
+
+        internal fun hasStatus() {
+            if (!counted) asked.countDown()
+            counted = true
+        }
+
+        /** The server gives up a client that takes nothing for long (`respondHeld`): on a slow machine that may be before all have asked. */
+        fun get(path: String, customerId: String?): Int = this@HeapServer.get(path, customerId, mayBeCut = true) {
+            hasStatus()
+            asked.await(ALL_ANSWERS.toSeconds(), TimeUnit.SECONDS)
+        }
+    }
+
+    /** [turns] turns at once, where the engine answers none until each of them runs or has been refused. */
+    fun turnsHeldAtOnce(turns: Int, conversationId: String, after: String, customerOf: (Int) -> String): Map<Int, Int> {
+        val refused = AtomicInteger()
+        number("/engine/hold")
+        val opener = thread(isDaemon = true, name = "heap-engine") {
+            runCatching {
+                while (refused.get() + number("/engine/running") < turns) Thread.sleep(50)
+            }
+            runCatching { number("/engine/answer") }
+        }
+        return atOnce(turns) { n -> turn(conversationId, after, customerOf(n)).also { refused.incrementAndGet() } }.also { opener.join() }
+    }
+
+    /** Whether nothing is held any more: a request gives back what it held a moment after its client has the last byte. */
+    fun givesBackAll(): Boolean {
+        val end = System.nanoTime() + CONNECT.toNanos()
+        while (number("/held") + number("/held-threads") > 0) {
+            if (System.nanoTime() > end) return false
+            Thread.sleep(50)
+        }
+        return true
+    }
+
+    /** How many of [readers] [request]s at once ended in each status; a failure when they aren't all answered within [ALL_ANSWERS]. */
     fun atOnce(readers: Int, request: (Int) -> Int): Map<Int, Int> {
-        val pool = Executors.newFixedThreadPool(readers)
+        val pool = Executors.newFixedThreadPool(readers) { Thread(it, "heap-reader").apply { isDaemon = true } }
         try {
-            return (1..readers).map { pool.submit<Int> { request(it) } }.map { it.get() }.groupingBy { it }.eachCount()
+            val answers = (1..readers).map { pool.submit<Int> { request(it) } }
+            val end = System.nanoTime() + ALL_ANSWERS.toNanos()
+            return answers.map {
+                try {
+                    it.get(end - System.nanoTime(), TimeUnit.NANOSECONDS)
+                } catch (e: TimeoutException) {
+                    throw AssertionError("${answers.count { answer -> !answer.isDone }} of $readers requests weren't answered within $ALL_ANSWERS", e)
+                } catch (e: ExecutionException) {
+                    throw e.cause ?: e
+                }
+            }.groupingBy { it }.eachCount()
         } finally {
-            pool.shutdown()
+            pool.shutdownNow()
         }
     }
 
     override fun close() {
-        process.destroyForcibly().waitFor()
+        process.destroyForcibly().waitFor(10, TimeUnit.SECONDS)
     }
 
-    companion object {
-        /** A chat of [messages] of 200 KB in one line, that CU-0 up to CU-[editors] may write in. */
-        fun storeThread(id: String, messages: Int, editors: Int) = runBlocking {
-            val logger = KotlinLogging.logger("HeapServer")
-            val conversations = ConversationRepository(DynamoDbLocal.client, logger, mockk(relaxed = true))
-            conversations.createConversation(Conversation(conversationId = id, customerId = "CU-ada", client = "REACT_APP"))
-            repeat(editors) { ShareRepository(DynamoDbLocal.client, logger).shareConversationWithCustomer(id, "CU-$it", "CU-ada", ShareRole.EDIT) }
-            repeat(messages) { i ->
-                conversations.createMessage(
-                    Message(
-                        messageId = "m%05d".format(i), conversationId = id, text = Content.LATIN.make(200_000), client = "REACT_APP", role = if (i % 2 == 0) "user" else "assistant",
-                        customerId = "CU-ada", sequence = i, systemPrompt = "", aiConfig = emptyList(), previousMessageId = if (i == 0) null else "m%05d".format(i - 1),
-                        createdAt = Instant.now().toString(),
-                    ),
-                    preserveCreatedAt = true,
-                )
-            }
-        }
-
-        fun recreateTables() =
-            DynamoDbLocal.recreate(CONVERSATION_TABLE, MESSAGE_TABLE, SHARED_CONVERSATIONS_TABLE, CUSTOMER_PROFILE_TABLE, CUSTOMER_BLOCKS_TABLE)
+    private companion object {
+        val START: Duration = Duration.ofSeconds(60)
+        val CONNECT: Duration = Duration.ofSeconds(10)
+        val ANSWER: Duration = Duration.ofSeconds(180)
+        val ALL_ANSWERS: Duration = Duration.ofSeconds(240)
+        const val OUTPUT_LINES = 40
+        const val OUTPUT_LINE_CHARS = 2_000
     }
 }

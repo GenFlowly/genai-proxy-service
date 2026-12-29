@@ -9,7 +9,10 @@ import unittest
 from hosts.mac import memory
 from hosts.mac.sync.engine import DEBOUNCE_MS
 from hosts.mac.sync.state import iso
+from hosts.mac.tests import sandbox
 from hosts.mac.tests.test_sync import P, SyncTest
+
+load_tests = sandbox.whole_module(__name__)
 
 
 def real(offset_s: float = 0) -> str:

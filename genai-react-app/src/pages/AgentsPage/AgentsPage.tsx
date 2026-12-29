@@ -29,6 +29,7 @@ import AgentDetailsDock from './components/AgentDetailsDock'
 import AgentsSidebar, { AgentsShowFilter, passesShow } from './components/AgentsSidebar'
 import { AgentPath, agentPath } from './components/agentPath'
 import { agentHome } from '../../utils/agentHome'
+import { noticeSaid } from '../../stores/hostRefusalStore'
 
 const SIDEBAR_EXPANDED_KEY = 'agentsSidebarExpanded'
 const DOCK_EXPANDED_KEY = 'agentsDockExpanded'
@@ -173,7 +174,7 @@ export default function AgentsPage() {
             navigate(`/agents/${fork.graphId}`)
         } catch (err) {
             console.error('Failed to fork agent:', err)
-            showToast(t('agentsPage.agentCard.forkFailed'))
+            if (!noticeSaid(err)) showToast(t('agentsPage.agentCard.forkFailed'))
         } finally {
             setBusy(false)
         }
@@ -206,7 +207,7 @@ export default function AgentsPage() {
             navigate(`/agents/${result.agent.graphId}`)
         } catch (err) {
             console.error('Failed to import agent:', err)
-            showToast(t('agentsPage.agentsPage.importFailed'))
+            if (!noticeSaid(err)) showToast(t('agentsPage.agentsPage.importFailed'))
         }
     }
 

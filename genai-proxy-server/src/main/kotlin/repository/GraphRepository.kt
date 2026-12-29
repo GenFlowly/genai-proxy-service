@@ -29,6 +29,7 @@ import com.genflowly.DynamoDBConstants.NODE_TYPE_KEY
 import com.genflowly.DynamoDBConstants.VERSION_KEY
 import com.genflowly.messages.AgentMessage
 import com.genflowly.messages.notFound
+import com.genflowly.messages.refusal
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -168,6 +169,7 @@ class GraphRepository(
                 val item = dynamoDbClient.getItem(request).item()
                 if (item.isNullOrEmpty() || item.containsKey(DELETED_AT_KEY)) null else item
             } catch (e: Exception) {
+                e.refusal()?.let { throw it }
                 logger.error("Failed to get graph node $nodeId", e)
                 null
             }
@@ -502,6 +504,7 @@ class GraphRepository(
                 val item = dynamoDbClient.getItem(request).item()
                 if (item.isNullOrEmpty() || item.containsKey(DELETED_AT_KEY)) null else item
             } catch (e: Exception) {
+                e.refusal()?.let { throw it }
                 logger.error("Failed to get graph $graphId", e)
                 null
             }
@@ -604,6 +607,7 @@ class GraphRepository(
                     count = 1
                 ).firstOrNull()
             } catch (e: Exception) {
+                e.refusal()?.let { throw it }
                 logger.error("Failed to get default graph for customer $customerId", e)
                 null
             }
@@ -628,24 +632,6 @@ class GraphRepository(
                 .build()
         )
         logger.info("Set graph $graphId category to $category")
-    }
-
-    /** Keeps the Mac app's own id of a live (v=0) graph it created offline, so a later push finds it. */
-    suspend fun setGraphSyncClientId(graphId: String, clientId: String) = withContext(Dispatchers.IO) {
-        dynamoDbClient.updateItem(
-            UpdateItemRequest.builder()
-                .tableName(CUSTOMER_GRAPHS_TABLE)
-                .key(mapOf(
-                    GRAPH_ID_KEY to AttributeValue.builder().s(graphId).build(),
-                    VERSION_KEY to AttributeValue.builder().n("0").build(),
-                ))
-                .updateExpression("SET #sc = :sc")
-                .conditionExpression("attribute_exists(#id)")
-                .expressionAttributeNames(mapOf("#sc" to DynamoDBConstants.GRAPH_SYNC_CLIENT_ID_KEY, "#id" to GRAPH_ID_KEY))
-                .expressionAttributeValues(mapOf(":sc" to AttributeValue.builder().s(clientId).build()))
-                .build()
-        )
-        Unit
     }
 
     /** The write that numbers a live (v=0) graph row for the Mac app's sync, for BuildSyncSequenceRepository.allocate. */

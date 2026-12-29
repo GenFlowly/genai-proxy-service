@@ -9,7 +9,10 @@ import unittest
 from hosts.mac.sync import items as sync_items
 from hosts.mac.sync.engine import BACKOFF_MS
 from hosts.mac.sync.state import iso
+from hosts.mac.tests import sandbox
 from hosts.mac.tests.test_sync import P, Harness
+
+load_tests = sandbox.whole_module(__name__)
 
 CODING = '{"agent":"codex","workspace":"repo","input_template":"{original_query}","output_key":"generated_response"}'
 LIBRARY = "PRT-0b5e3f2a-6c1d-4e8f-9a7b-1c2d3e4f5a6b"
@@ -303,6 +306,31 @@ class PartsAndInstructions(ItemsTest):
         self.assertEqual(h.state.pending_count(P), 0)
         self.assertFalse(any("parts" in p for p in h.server.pushes), "a read-only part never goes up")
 
+    async def test_a_change_others_keep_overtaking_stays_pending_while_the_rest_goes_and_is_pushed_again(self):
+        from items import versions
+
+        h = self.h
+        h.part("Citations", "Cite sources.")
+        h.instruction("Analyst", [text("Hi.")])
+        h.sign_in()
+        await h.synced()
+        part, instruction = next(iter(h.server.parts)), next(iter(h.server.instructions))
+
+        h.server.overtaken = {part, instruction}
+        h.clock.now += 60
+        h.commit_part(part, "Cite every source.")
+        versions.commit(h.storage, P, "instructions", instruction, {"name": "Analyst", "blocks": [text("Hello.")]}, author_id=P, reason=versions.COMMITTED)
+        conversation = h.conversation("Goes on")
+        await h.client.sync_now()
+        self.assertIn(conversation, h.server.conversations)
+        self.assertEqual((h.pending("Parts"), h.pending("Instructions")), ([part], [instruction]))
+        self.assertEqual(h.client.status()["phase"], "idle")
+
+        h.server.overtaken = set()
+        await h.client.sync_now()
+        self.assertEqual((h.server.parts[part]["versions"][-1]["text"], h.server.text_of(instruction)), ("Cite every source.", "Hello."))
+        self.assertEqual(h.state.pending_count(P), 0)
+
     async def test_after_a_sync_the_servers_numbering_is_the_truth(self):
         h = self.h
         cite = h.part("Citations", "one")
@@ -372,11 +400,11 @@ class PartsAndInstructions(ItemsTest):
         h = self.h
         cite = h.part("Citations", "Cite sources.", partition="local")
         h.instruction("Mine", [part_block(cite)], partition="local")
-        self.assertEqual(h.status()["local"], {"conversations": 0, "agents": 0, "jobs": 0, "instructions": 1, "parts": 1, "connectors": 0})
+        self.assertEqual(h.status()["local"], {"conversations": 0, "projects": 0, "agents": 0, "jobs": 0, "instructions": 1, "parts": 1, "connectors": 0})
         h.sign_in()
         await h.synced()
         self.assertEqual(h.storage.attach_partition("local", P)["sync_marks"], 2, "one mark per item, not per version row")
-        h.client.attached(P)
+        h.client.run("attach")
         await h.synced()
         self.assertEqual((len(h.server.parts), len(h.server.instructions)), (1, 1))
         self.assertEqual(h.state.pending_count(P), 0)

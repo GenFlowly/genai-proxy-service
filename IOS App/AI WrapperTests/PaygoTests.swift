@@ -145,18 +145,18 @@ struct PaygoTests {
 
     @Test func aTurnRefusedBeforeTheStreamShowsTheMessageAndIsRemembered() {
         let limit = Data(#"{"error":"x","code":"LIMIT_REACHED","params":{"cap":"daily_usd","resetsAt":"2099-12-17T00:00:00Z"}}"#.utf8)
-        let limitError = GenerateTextStreamService.paygoRefusal(status: 429, body: limit)
+        let limitError = GenerateTextStreamService.paygoRefusal(status: 429, body: limit, of: store.customerId)
         #expect(limitError?.message == "You've reached the free plan's usage limit. It resets at \(LocalTime.text(reset)).")
         #expect(limitError?.status == 429)
 
         let noKey = Data(#"{"error":"x","code":"NO_PLATFORM_KEY"}"#.utf8)
-        let noKeyError = GenerateTextStreamService.paygoRefusal(status: 503, body: noKey)
+        let noKeyError = GenerateTextStreamService.paygoRefusal(status: 503, body: noKey, of: store.customerId)
         #expect(noKeyError?.message == "No AI provider is available for this request right now. Try again later.")
         #expect(store.refusal?.code == "NO_PLATFORM_KEY")
-        store.clearRefusal()
+        store.clearRefusal(of: store.customerId)
 
-        #expect(GenerateTextStreamService.paygoRefusal(status: 503, body: Data(#"{"error":"busy","code":"OTHER"}"#.utf8)) == nil)
-        #expect(GenerateTextStreamService.paygoRefusal(status: 500, body: noKey) == nil)
+        #expect(GenerateTextStreamService.paygoRefusal(status: 503, body: Data(#"{"error":"busy","code":"OTHER"}"#.utf8), of: store.customerId) == nil)
+        #expect(GenerateTextStreamService.paygoRefusal(status: 500, body: noKey, of: store.customerId) == nil)
         #expect(store.refusal == nil)
     }
 
@@ -184,13 +184,25 @@ struct PaygoTests {
 
     @Test func onlyThePaygoCodesAreRemembered() {
         defer { store.setCustomer(nil) }
-        #expect(!store.record(ServerMessage(code: "TURN_RATE_LIMIT")))
-        #expect(!store.record(nil))
+        #expect(!store.record(ServerMessage(code: "TURN_RATE_LIMIT"), of: nil))
+        #expect(!store.record(nil, of: nil))
         #expect(store.refusal == nil)
-        #expect(store.record(ServerMessage(error: "x", code: "LIMIT_REACHED", params: ["resetsAt": reset], detail: "d")))
+        #expect(store.record(ServerMessage(error: "x", code: "LIMIT_REACHED", params: ["resetsAt": reset], detail: "d"), of: nil))
         #expect(store.refusal == ServerMessage(code: "LIMIT_REACHED", params: ["resetsAt": reset]))
-        store.clearRefusal()
+        store.clearRefusal(of: nil)
         #expect(store.refusal == nil)
+    }
+
+    /// It would stop the next person's work until the limit of the last one resets.
+    @Test func aRefusalThatComesLateIsNotTheNextAccounts() {
+        defer { store.setCustomer(nil) }
+        store.setCustomer("CU-paygo-second")
+        let limit = ServerMessage(code: "LIMIT_REACHED", params: ["resetsAt": reset])
+        #expect(!store.record(limit, of: "CU-paygo-first"))
+        #expect(store.refusal == nil)
+        #expect(store.record(limit, of: "CU-paygo-second"))
+        store.clearRefusal(of: "CU-paygo-first")
+        #expect(store.refusal == limit)
     }
 
     // MARK: The views
@@ -229,10 +241,10 @@ struct PaygoTests {
         store.replace(customerId: "CU-paygo-test", accountClass: "PAYGO", tier: "FREE", usage: usage())
         #expect(height(PaygoNoticeView()) == 0)
 
-        store.record(ServerMessage(code: "NO_PLATFORM_KEY"))
+        store.record(ServerMessage(code: "NO_PLATFORM_KEY"), of: store.customerId)
         #expect(height(PaygoNoticeView()) > 0)
 
-        store.clearRefusal()
+        store.clearRefusal(of: store.customerId)
         store.replace(customerId: "CU-paygo-test", accountClass: "PAYGO", tier: "FREE", usage: usage(limitReached: "monthly_usd"))
         #expect(height(PaygoNoticeView()) > 0)
         CacheStore.shared.remove(StorageSuffix.customerKey("CU-paygo-test", StorageSuffix.accountClass))

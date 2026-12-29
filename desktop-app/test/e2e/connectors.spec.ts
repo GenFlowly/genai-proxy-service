@@ -3,10 +3,11 @@ import { execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { HOST_TOKEN_MARKER } from '../../src/facade/types';
+import { hostToken } from '../../src/facade/types';
 import { APP_SCHEME_ORIGIN } from '../../src/main/config';
+import { connectorAddressTitle } from '../../src/main/jobDialogs';
 import { plant, scan } from '../helpers/secretScan';
-import { closeApp, DIALOG_MS, launchApp, LaunchedApp, LIVE, localServerDialog, pressRun, screenshot, screenshotOnFailure, screenshotsDir, secretDialog, windowTitled } from './app';
+import { closeApp, DIALOG_MS, launchApp, LaunchedApp, LIVE, localServerDialog, pressRun, readToEnd, refuse, screenshot, screenshotOnFailure, screenshotsDir, secretDialog, windowTitled } from './app';
 import { bundledAgent, conversationIdOf, fakeCliEnv, hasWebBuild, logLines, pageReady, recordFrames, rows, runDialogTitle, splashGone, startTurn, turnFrames, UNREACHABLE_API, WEB_BUILD, WEB_BUILD_HELP } from './webBuild';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -19,7 +20,7 @@ const { startFakeMcpHttp } = require('../fake-mcp/http-server.js') as { startFak
  */
 
 const TURN_MS = 90_000;
-const AUTH = { Authorization: `Bearer ${HOST_TOKEN_MARKER}`, 'Content-Type': 'application/json' };
+const AUTH = { Authorization: `Bearer ${hostToken('local')}`, 'Content-Type': 'application/json' };
 const MCP_AUTH = { Authorization: 'Bearer {{credential.token}}' };
 
 /** One of the page's API calls, made from the page as the web app makes it. */
@@ -151,7 +152,7 @@ test.describe('Connectors without an account (P-UA-41), CI mode', () => {
     test.setTimeout(TURN_MS + 60_000);
     const { app, window, userDataDir } = await launch();
     expect((await api(window, 'GET', '/v1/tool-credentials/sealing-key')).body).toEqual({ local: true });
-    expect((await api(window, 'POST', '/v1/tool-credentials', { toolType: 'FAKE', authType: 'api_key', credentials: { token: decoys.token } })).status).toBe(200);
+    expect((await api(window, 'POST', '/v1/tool-credentials', { toolType: 'FAKE', authType: 'api_key', credentials: { token: decoys.token }, addresses: [remote.url] })).status).toBe(200);
     const discovered = await api(window, 'POST', '/v1/connectors/mcp/discover', { serverUrl: remote.url, credentialRef: 'FAKE', headers: MCP_AUTH });
     expect(discovered).toMatchObject({ status: 200, body: { ok: true, server_name: 'fake-remote', tool_count: 4 } });
     const tools = (discovered.body as { tools: { name: string }[] }).tools.filter((t) => t.name === 'echo' || t.name === 'authorized');
@@ -195,5 +196,44 @@ test.describe('Connectors without an account (P-UA-41), CI mode', () => {
 
     expect(await api(window, 'DELETE', '/v1/connectors/fake_remote')).toEqual({ status: 200, body: { id: 'fake_remote', removed: 2, rowsDeleted: 1 } });
     expect((await api(window, 'GET', '/v1/tool-credentials')).body).toEqual({ toolCredentialStatuses: [] });
+  });
+
+  test("a key that was never allowed to go to a connector's address is asked about at its first use: Deny sends nothing, Always allow is kept (UA-663)", async () => {
+    test.setTimeout(2 * TURN_MS + 60_000);
+    const { app, window } = await launch();
+    // As after a sync: the key is on this Mac, and nobody typed it for this address.
+    expect((await api(window, 'POST', '/v1/tool-credentials', { toolType: 'FAKE', authType: 'api_key', credentials: { token: decoys.token } })).status).toBe(200);
+    expect((await api(window, 'POST', '/v1/connectors/mcp/connect', { serverUrl: remote.url, label: 'Fake remote', credentialRef: 'FAKE', headers: MCP_AUTH, tools: [{ name: 'echo', description: 'Echoes.' }] })).status).toBe(200);
+    const origin = new URL(remote.url).origin;
+    const turn = async (answer: (dialog: Page) => Promise<void>) => {
+      await window.goto(`${APP_SCHEME_ORIGIN}/build`);
+      await pageReady(window);
+      await recordFrames(window);
+      await startTurn(window, bundledAgent('claude-code'), 'Echo through the connector.');
+      const run = await windowTitled(app, runDialogTitle('claude-code'), 30_000);
+      await run.locator('input[name=server][value="connector:fake_remote"]').check();
+      await run.locator('input[name=level][value=edit]').check();
+      await run.locator('input[name=remember][value=run]').check();
+      await pressRun(run);
+      const dialog = await windowTitled(app, connectorAddressTitle({ isPublic: true, viaProxy: false }), 30_000);
+      await expect(dialog.getByTestId('address')).toHaveText(origin);
+      for (const name of ['FAKE', 'Fake remote']) await expect(dialog.getByText(name, { exact: true })).toBeVisible();
+      expect(remote.headers).toEqual([]);
+      await answer(dialog);
+      return JSON.stringify(await turnFrames(window, TURN_MS));
+    };
+
+    expect(await turn((dialog) => refuse(dialog, 'Deny'))).toContain(`Fake remote is left out of this run: sending its key to ${origin} wasn't allowed on this Mac.`);
+    expect([remote.headers, remote.calls]).toEqual([[], []]);
+
+    expect(await turn(async (dialog) => {
+      await dialog.screenshot({ path: path.join(screenshotsDir(test.info()), 'mac-e2e-connector-key-dialog.png') });
+      await readToEnd(dialog);
+      await dialog.getByRole('button', { name: 'Always allow' }).click();
+    })).not.toContain('left out');
+    expect(remote.calls).toEqual([{ tool: 'echo', arguments: { text: 'from the run' } }]);
+    // Discovery with the same key at the same address asks no more.
+    expect(await api(window, 'POST', '/v1/connectors/mcp/discover', { serverUrl: remote.url, credentialRef: 'FAKE', headers: MCP_AUTH })).toMatchObject({ status: 200, body: { ok: true } });
+    expect(app.windows()).toHaveLength(1);
   });
 });

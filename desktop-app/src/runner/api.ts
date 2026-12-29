@@ -12,6 +12,13 @@ export interface ApiReply {
   body: unknown;
 }
 
+/** A tool a Mac-run server offers, as this Mac reports it. */
+export interface ReportedTool {
+  name: string;
+  description?: string;
+  inputSchema?: object;
+}
+
 /** The server couldn't be reached at all: no answer, or no answer in time. */
 export class Unreachable extends Error {}
 
@@ -144,8 +151,9 @@ export class RunnerApi {
   }
 
   /** The tools a local MCP server offers, the first time this Mac started it, for Settings → Connectors. */
-  reportLocalTools(serverId: string, tools: { name: string; description?: string }[]): Promise<ApiReply> {
-    return this.call('PUT', `/api/v1/local-mcp-servers/${encodeURIComponent(serverId)}/tools`, { tools });
+  reportLocalTools(serverId: string, tools: ReportedTool[]): Promise<ApiReply> {
+    // The account's list keeps names and descriptions; a tool's arguments are the Mac's that runs it.
+    return this.call('PUT', `/api/v1/local-mcp-servers/${encodeURIComponent(serverId)}/tools`, { tools: tools.map(({ name, description }) => ({ name, ...(description && { description }) })) });
   }
 
   private runner(runnerId: string): string {

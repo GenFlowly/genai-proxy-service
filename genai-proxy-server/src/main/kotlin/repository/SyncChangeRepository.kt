@@ -6,8 +6,6 @@ import com.genflowly.DynamoDBConstants.ENTITY_VERSIONS_TABLE
 import com.genflowly.DynamoDBConstants.ENTITY_VERSION_KEY
 import com.genflowly.DynamoDBConstants.SYNC_SEQ_KEY
 import java.time.Instant
-import kotlinx.coroutines.CancellationException
-import mu.KLogger
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.Put
@@ -29,13 +27,12 @@ data class SyncChange(val table: String, val itemId: String, val seq: Long, val 
 class SyncChangeRepository(
     private val dynamoDbClient: DynamoDbClient,
     private val sequence: BuildSyncSequenceRepository,
-    private val logger: KLogger,
 ) {
 
-    /** Renumbers [table]'s [itemId] for each of [customerIds]; a failure is logged, the change it rides on stands. */
+    /** Renumbers [table]'s [itemId] for each of [customerIds]; the change it rides on stands, whatever becomes of it. */
     suspend fun mark(customerIds: Collection<String>, table: String, itemId: String, at: Instant = Instant.now()) {
         for (customerId in customerIds.distinct()) {
-            try {
+            sequence.numberStored("item") {
                 sequence.allocate(customerId) { seq ->
                     listOf(
                         TransactWriteItem.builder().put(
@@ -51,10 +48,6 @@ class SyncChangeRepository(
                         ).build()
                     )
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                logger.error(e) { "Build sync: couldn't mark $table $itemId changed for $customerId; their Mac sees it on the next history pull" }
             }
         }
     }

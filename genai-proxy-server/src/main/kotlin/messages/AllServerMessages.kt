@@ -19,7 +19,6 @@ val ALL_SERVER_MESSAGES: List<ServerMessage> =
     KeyMessage.entries +
     MemoryMessage.entries +
     ModerationMessage.entries +
-    NoteMessage.entries +
     PartMessage.entries +
     PaygoMessage.entries +
     ProjectMessage.entries +

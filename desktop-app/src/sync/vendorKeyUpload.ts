@@ -1,7 +1,7 @@
 import { isSealingKey, seal, sealText, type Sealed, type SealingKey, vectorDbAad, vendorKeyAad } from '../connectors/sealing';
 import type { ApiReply } from '../runner/api';
 import type { LogFields } from '../runner/log';
-import type { VendorKeyNamespace, VendorKeys } from '../runner/secrets';
+import type { VendorKeyName, VendorKeyNamespace, VendorKeys } from '../runner/secrets';
 import type { SyncClient } from './syncClient';
 import { SYNC_CODES, SyncError } from './syncError';
 
@@ -33,8 +33,10 @@ export interface VendorKeyUploadOutcome {
 export interface VendorKeyUploaderDeps {
   client: Pick<SyncClient, 'sealingKey' | 'post'>;
   keys: Pick<VendorKeys, 'get'>;
-  /** Our API refused the token. */
-  tokenRejected(): Promise<void>;
+  /** Whether the key waits for a "Sync this Mac" to end (LocalAttach.holds). */
+  held?(partition: string, key: VendorKeyName): Promise<boolean>;
+  /** Our API refused the account's token. */
+  tokenRejected(account: string): Promise<void>;
   log(event: string, fields?: LogFields): void;
   now?(): string;
 }
@@ -76,7 +78,7 @@ export class VendorKeyUploader {
   async upload(partition: string, items: VendorKeyUploadItem[]): Promise<VendorKeyUploadOutcome> {
     const outcome: VendorKeyUploadOutcome = { uploaded: [], failed: [] };
     if (!items.length) return outcome;
-    let sealing = await this.sealingKey();
+    let sealing = await this.sealingKey(partition);
     for (const item of items) {
       const id = { kind: item.kind, vendor: item.vendor };
       const fail = (code: string, permanent: boolean) => {
@@ -88,6 +90,11 @@ export class VendorKeyUploader {
         continue;
       }
       const value = await this.deps.keys.get(item.namespace, partition, item.name);
+      // Asked once the value is read: a Sync that began since wrote none of it.
+      if (await this.deps.held?.(partition, { namespace: item.namespace, vendor: item.name })) {
+        fail('ATTACH_RUNNING', false);
+        continue;
+      }
       if (!value) {
         fail('KEY_NOT_HELD', true);
         continue;
@@ -95,7 +102,7 @@ export class VendorKeyUploader {
       const send = (key: SealingKey) => this.post(item, partition, value, key);
       let { reply, statusField } = await send(sealing);
       if (reply.status === 409 && codeOf(reply.body) === KEY_SEALING_KEY_CHANGED) {
-        const fresh = await this.sealingKey();
+        const fresh = await this.sealingKey(partition);
         if (!fresh) {
           fail('KEY_SEALING_KEY_UNAVAILABLE', false);
           continue;
@@ -104,7 +111,7 @@ export class VendorKeyUploader {
         ({ reply, statusField } = await send(sealing));
       }
       if (reply.status === 401) {
-        await this.deps.tokenRejected();
+        await this.deps.tokenRejected(partition);
         throw new SyncError(SYNC_CODES.UNAUTHORIZED);
       }
       const result = verdict(reply, statusField);
@@ -119,7 +126,7 @@ export class VendorKeyUploader {
   }
 
   private post(item: VendorKeyUploadItem, partition: string, value: string, key: SealingKey): Promise<{ reply: ApiReply; statusField: string | null }> {
-    const posted = async (path: string, body: Record<string, unknown>, statusField: string | null) => ({ reply: await this.deps.client.post(path, body), statusField });
+    const posted = async (path: string, body: Record<string, unknown>, statusField: string | null) => ({ reply: await this.deps.client.post(path, body, partition), statusField });
     switch (item.kind) {
       case 'llm': {
         const aiVendor = item.aiVendor ?? item.vendor;
@@ -140,11 +147,11 @@ export class VendorKeyUploader {
   }
 
   /** The cloud's sealing key, or null (logged) when the cloud can't give one now. */
-  private async sealingKey(): Promise<SealingKey | null> {
-    const reply = await this.deps.client.sealingKey();
+  private async sealingKey(account: string): Promise<SealingKey | null> {
+    const reply = await this.deps.client.sealingKey(account);
     if (reply.status === 200 && isSealingKey(reply.body)) return reply.body;
     if (reply.status === 401) {
-      await this.deps.tokenRejected();
+      await this.deps.tokenRejected(account);
       throw new SyncError(SYNC_CODES.UNAUTHORIZED);
     }
     this.deps.log('vendor keys wait: no sealing key', { status: reply.status, code: codeOf(reply.body) ?? '' });

@@ -35,11 +35,24 @@ export const RECHECK_MS = 3000
 /** How long one probe may take before it counts as unanswered. */
 export const PROBE_TIMEOUT_MS = 3000
 
-let probeNow: (() => void) | null = null
+let probeNow: (() => Promise<void>) | null = null
 
 /** A request failed without an answer (fetch threw): the browser watch checks the connection now. */
 export function noteNetworkFailure(): void {
-    probeNow?.()
+    void probeNow?.()
+}
+
+/** Resolves once our cloud answers: after a check now, or when it is back. */
+export async function whenReachable(): Promise<void> {
+    await probeNow?.()
+    if (state.cloud) return
+    await new Promise<void>(resolve => {
+        const stop = subscribeConnectivity(() => {
+            if (!state.cloud) return
+            stop()
+            resolve()
+        })
+    })
 }
 
 interface BrowserDeps {
@@ -63,16 +76,20 @@ const browserDeps = (): BrowserDeps => ({
 export function watchBrowserConnectivity(probeUrl: string, deps: BrowserDeps = browserDeps()): () => void {
     let timer: ReturnType<typeof setTimeout> | null = null
     let stopped = false
-    let probing = false
+    let probing: Promise<void> | null = null
 
     const schedule = () => {
         if (timer) clearTimeout(timer)
         timer = stopped ? null : setTimeout(() => void probe(), RECHECK_MS)
     }
 
-    const probe = async () => {
-        if (stopped || probing) return
-        probing = true
+    const probe = (): Promise<void> => {
+        if (stopped) return Promise.resolve()
+        probing ??= check().finally(() => { probing = null })
+        return probing
+    }
+
+    const check = async () => {
         const controller = new AbortController()
         const abort = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS)
         let reached = false
@@ -85,7 +102,6 @@ export function watchBrowserConnectivity(probeUrl: string, deps: BrowserDeps = b
             reached = false
         } finally {
             clearTimeout(abort)
-            probing = false
         }
         if (stopped) return
         setConnectivity(reached ? ONLINE : OFFLINE)
@@ -100,7 +116,7 @@ export function watchBrowserConnectivity(probeUrl: string, deps: BrowserDeps = b
 
     deps.target.addEventListener('offline', offline)
     deps.target.addEventListener('online', online)
-    probeNow = () => void probe()
+    probeNow = probe
     if (!deps.online()) offline()
 
     return () => {

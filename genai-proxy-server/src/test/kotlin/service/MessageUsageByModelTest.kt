@@ -8,20 +8,19 @@ import com.genflowly.models.ModelCostShare
 import com.genflowly.models.ModelShare
 import com.genflowly.models.ShareRole
 import com.genflowly.repository.ConversationRepository
+import com.genflowly.repository.storesMessages
 import com.genflowly.repository.ShareRepository
 import com.genflowly.repository.UsageRollupRepository
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
-import io.mockk.slot
 import kotlinx.coroutines.test.runTest
 import mu.KLogger
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
+import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.GetItemResponse
-import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
-import software.amazon.awssdk.services.dynamodb.model.PutItemResponse
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -61,16 +60,15 @@ class MessageUsageByModelTest {
     private val client = mockk<DynamoDbClient>()
     private val repository = ConversationRepository(client, mockk<KLogger>(relaxed = true), mockk<UsageRollupRepository>(relaxed = true))
 
-    private fun saved(message: Message): PutItemRequest {
-        val put = slot<PutItemRequest>()
-        every { client.putItem(capture(put)) } returns PutItemResponse.builder().build()
+    private fun saved(message: Message): Map<String, AttributeValue> {
+        val rows = client.storesMessages()
         kotlinx.coroutines.runBlocking { repository.createMessage(message) }
-        return put.captured
+        return rows.single()
     }
 
     @Test
     fun `the split is stored compactly on the message row and read back with it`() = runTest {
-        val item = saved(reply()).item()
+        val item = saved(reply())
         assertEquals(
             """[{"aiVendor":"OPENAI","model":"gpt-5.4-nano","inputTokens":900,"outputTokens":120,"tokensReadFromCache":300,"costUsd":4.0E-4},""" +
                 """{"aiVendor":"xai","model":"grok-4.3","inputTokens":1000,"outputTokens":178,"costUsd":7.0E-4}]""",
@@ -85,7 +83,7 @@ class MessageUsageByModelTest {
 
     @Test
     fun `a reply on one model stores no split`() = runTest {
-        val item = saved(reply(usageByModel = emptyList())).item()
+        val item = saved(reply(usageByModel = emptyList()))
         assertFalse("usageByModelJson" in item)
 
         every { client.getItem(any<GetItemRequest>()) } returns GetItemResponse.builder().item(item).build()
@@ -94,7 +92,7 @@ class MessageUsageByModelTest {
 
     @Test
     fun `a row whose split can't be read comes back without one`() = runTest {
-        val item = saved(reply()).item().toMutableMap()
+        val item = saved(reply()).toMutableMap()
         item["usageByModelJson"] = software.amazon.awssdk.services.dynamodb.model.AttributeValue.builder().s("not json").build()
         every { client.getItem(any<GetItemRequest>()) } returns GetItemResponse.builder().item(item).build()
         assertNull(assertNotNull(repository.getMessage(conv, "m-2")).costShares())

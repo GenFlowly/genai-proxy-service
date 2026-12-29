@@ -20,16 +20,20 @@ import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.SealingKey
 import com.genflowly.providers.SealingKeyProvider
 import com.genflowly.providers.SealingUnavailableException
+import com.genflowly.DynamoDBConstants.BUILT_IN_TOOL_TYPES
 import com.genflowly.DynamoDBConstants.KEY_SET_ON_WEBSITE
 import com.genflowly.repository.CustomerCredentialsRepository
 import com.genflowly.repository.CustomerDeviceRepository
 import com.genflowly.repository.CustomerProfileRepository
+import com.genflowly.repository.KeyAddressList
+import com.genflowly.utils.KeyAddress
 import com.genflowly.utils.desktopRunnerId
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import mu.KotlinLogging
 import java.util.Base64
+import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 
 private val logger = KotlinLogging.logger {}
 
@@ -67,6 +71,12 @@ class CustomerCredentialsService(
      * kind for a week on prod; the Backend Services dashboard charts it per day.
      */
     private val refusePlaintextVendorKeys: Boolean = false,
+    /**
+     * KEY_ADDRESS_MIGRATION=apply: a connector's key must name the addresses it may be sent to
+     * ([KeyAddressMigration]). `connector_key_without_addresses_total` counts those that don't.
+     */
+    private val requireKeyAddresses: Boolean = false,
+    private val keyAddresses: ConnectorKeyAddresses? = null,
     private val accountEmbeddingModel: AccountEmbeddingModelService? = null,
     private val engineVectors: com.genflowly.providers.EngineVectorsClient? = null,
     /** The account's Macs, so a key saved from one is recorded as set on that Mac (UA-634). */
@@ -551,7 +561,14 @@ class CustomerCredentialsService(
 
     /**
      * Stores [credentials] KMS-encrypted, or a key [sealed] on the device as it came ([sealedValue]).
-     * @throws com.genflowly.messages.InvalidInputException KEY_SEALED_INVALID for a sealed key of the wrong shape.
+     * A connector's key may be sent to [addresses] and nowhere else ([ConnectorKeyAddresses]); they
+     * replace those of the key before it. A Mac app that names no addresses sends its own copy of a key
+     * by itself wherever the stored one doesn't go to a connector's address, so without them a key
+     * [fromMac] never replaces one that has a list. [fromMac] is what the client says of itself: it keeps
+     * an app from mixing up two keys. A caller without it replaces the stored key only by one it has.
+     * @throws com.genflowly.messages.InvalidInputException KEY_SEALED_INVALID for a sealed key of the wrong shape,
+     *   KEY_ADDRESS_INVALID for an address that isn't public or in its exact form, KEY_TYPE_ON_WEBSITE for a key
+     *   [fromMac] that would take the stored one's list away.
      * @throws com.genflowly.messages.ConflictException KEY_SEALING_KEY_CHANGED for one sealed with a key that isn't the current one.
      * @throws SealingUnavailableException when the current sealing key can't be read.
      */
@@ -562,6 +579,8 @@ class CustomerCredentialsService(
         credentials: Map<String, String>?,
         settings: Map<String, String>? = null,
         sealed: SealedCredential? = null,
+        addresses: List<String>? = null,
+        fromMac: Boolean = false,
     ): StoreToolCredentialsResponse {
         requireInput(!credentials.isNullOrEmpty() || sealed != null || settings != null, KeyMessage.KEY_TOOL_CREDENTIALS_EMPTY)
         requireInput(sealed == null || credentials.isNullOrEmpty(), KeyMessage.KEY_SEALED_INVALID, "field" to "credentials")
@@ -569,6 +588,8 @@ class CustomerCredentialsService(
             Metrics.count("credential_plaintext_received_total", 1.0, "result" to if (refusePlaintextCredentials) "refused" else "accepted")
             requireInput(!refusePlaintextCredentials, KeyMessage.KEY_PLAINTEXT_REFUSED)
         }
+        val hasKey = sealed != null || !credentials.isNullOrEmpty()
+        requireAddresses(toolType, hasKey, addresses)
         settings?.let { validateToolSettings(it) }
         val encrypted = when {
             sealed != null -> sealedValue(sealed)
@@ -576,9 +597,12 @@ class CustomerCredentialsService(
             else -> null
         }
         val settingsJson = settings?.let { Json.encodeToString(it) }
-        customerCredentialsRepository.saveCustomerToolCredentials(
-            customerId, toolType, authType, encrypted, settingsJson
+        val unlisted = hasKey && addresses == null && toolType !in BUILT_IN_TOOL_TYPES
+        val saved = customerCredentialsRepository.saveCustomerToolCredentials(
+            customerId, toolType, authType, encrypted, settingsJson, addresses = addresses?.distinct(), unlessListed = unlisted && fromMac,
         )
+        if (unlisted) countUnlisted(refused = !saved)
+        requireInput(saved, KeyMessage.KEY_TYPE_ON_WEBSITE)
         customerEntitlementService.refresh(customerId)
         // Read back so `connected` reflects what is actually stored — a
         // settings-only save on an item with no key must not report connected.
@@ -587,12 +611,40 @@ class CustomerCredentialsService(
             toolCredentialStatus = ToolCredentialStatus(
                 toolType = toolType,
                 authType = item?.get("authType")?.s() ?: authType,
-                connected = !item?.get("credentials")?.s().isNullOrBlank(),
+                connected = item != null && isConnected(toolType, item),
                 connectedAt = item?.get("createdAt")?.s(),
                 settings = parseToolSettings(item?.get(com.genflowly.DynamoDBConstants.TOOL_SETTINGS_KEY)?.s()),
+                addresses = item?.let { addressesShown(toolType, it) },
             )
         )
     }
+
+    private suspend fun requireAddresses(toolType: String, hasKey: Boolean, addresses: List<String>?) {
+        if (addresses != null) {
+            requireInput(hasKey, KeyMessage.KEY_TOOL_CREDENTIALS_EMPTY)
+            ConnectorKeyAddresses.requireOwnName(toolType)
+            requireInput(addresses.size in 1..KeyAddress.MAX_PER_KEY, KeyMessage.KEY_ADDRESS_INVALID, "address" to "${addresses.size}")
+            addresses.forEach { address ->
+                requireInput(KeyAddress.isListable(address, hostResolver), KeyMessage.KEY_ADDRESS_INVALID, "address" to address.take(200))
+            }
+        } else if (hasKey && toolType !in BUILT_IN_TOOL_TYPES) {
+            ConnectorKeyAddresses.requireOwnName(toolType)
+            // Once every key has its list the engine sends one without it nowhere, whatever the switch says now.
+            val refused = requireKeyAddresses || customerCredentialsRepository.isKeyAddressMigrationDone()
+            if (refused) countUnlisted(refused = true)
+            requireInput(!refused, KeyMessage.KEY_PLAINTEXT_REFUSED)
+        }
+    }
+
+    private fun countUnlisted(refused: Boolean) =
+        Metrics.count("connector_key_without_addresses_total", 1.0, "result" to if (refused) "refused" else "accepted")
+
+    /** Whether a key is stored that goes anywhere: one with an empty list has to be typed again. */
+    private fun isConnected(toolType: String, row: Map<String, AttributeValue>): Boolean =
+        ConnectorKeyAddresses.holdsKey(row) && addressesShown(toolType, row)?.isEmpty() != true
+
+    private fun addressesShown(toolType: String, row: Map<String, AttributeValue>): List<String>? =
+        if (toolType in BUILT_IN_TOOL_TYPES) null else KeyAddressList.read(row)
 
     /**
      * What a sealed key is stored as: [SealedCredential.STORED_PREFIX] and base64 of its JSON,
@@ -636,14 +688,18 @@ class CustomerCredentialsService(
             runCatching { Json.decodeFromString<Map<String, String>>(it) }.getOrNull()
         }
 
+    /** The keys stored, each [ToolCredentialStatus.connected] while a connector or tool that uses it can use it. */
     suspend fun listToolCredentialStatuses(customerId: String): GetToolCredentialStatusListResponse {
-        val statuses = customerCredentialsRepository.listCustomerToolCredentials(customerId).map { item ->
+        val items = customerCredentialsRepository.listCustomerToolCredentials(customerId)
+        val worksSomewhere = keyAddresses?.worksSomewhere(customerId, items) ?: { true }
+        val statuses = items.map { item ->
             ToolCredentialStatus(
                 toolType = item["toolType"]?.s() ?: "",
                 authType = item["authType"]?.s() ?: "api_key",
-                connected = !item["credentials"]?.s().isNullOrBlank(),
+                connected = isConnected(item["toolType"]?.s() ?: "", item) && worksSomewhere(item["toolType"]?.s() ?: ""),
                 connectedAt = item["createdAt"]?.s(),
                 settings = parseToolSettings(item[com.genflowly.DynamoDBConstants.TOOL_SETTINGS_KEY]?.s()),
+                addresses = addressesShown(item["toolType"]?.s() ?: "", item),
             )
         }
         return GetToolCredentialStatusListResponse(toolCredentialStatuses = statuses)

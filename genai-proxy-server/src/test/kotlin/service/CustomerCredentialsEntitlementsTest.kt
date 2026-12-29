@@ -29,6 +29,7 @@ class CustomerCredentialsEntitlementsTest {
 
     init {
         coEvery { kms.encrypt(any(), any()) } answers { "enc-${firstArg<String>()}" }
+        coEvery { credsRepo.saveCustomerToolCredentials(any(), any(), any(), any(), any()) } returns true
     }
 
     @Test

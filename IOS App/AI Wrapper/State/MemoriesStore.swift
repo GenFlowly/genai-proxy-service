@@ -48,28 +48,22 @@ final class MemoriesStore: ObservableObject {
             projects = known
         }
         guard let auth, auth.isAuthenticated else { return }
-        let session = auth.customerId
-        guard let token = try? await auth.getAccessTokenSilently() else { return }
         isLoading = true
-        defer { isLoading = false }
-        async let fetchedProjects = try? ConversationHistoryService.getProjects(token: token)
+        async let fetchedProjects = auth.ask { try await ConversationHistoryService.getProjects(token: $0) }
+        guard let list = await auth.ask({ try await MemoriesService.list(token: $0) }) else { return }
         do {
-            let loaded = try await MemoriesService.list(token: token)
-            guard session == auth.customerId else { return }
-            memories = loaded
+            memories = try list.get()
             loadFailed = false
             persist()
         } catch is CancellationError {
+            isLoading = false
             return
         } catch {
             loadFailed = true
         }
-        if let fresh = await fetchedProjects, session == auth.customerId { projects = fresh }
-    }
-
-    private func token() async throws -> String {
-        guard let auth else { throw APIError(status: 401, message: "Not signed in") }
-        return try await auth.getAccessTokenSilently()
+        guard let answer = await fetchedProjects else { return }
+        if case .success(let fresh) = answer { projects = fresh }
+        isLoading = false
     }
 
     private func persist() {
@@ -82,37 +76,32 @@ final class MemoriesStore: ObservableObject {
         persist()
     }
 
-    func create(text: String, kind: MemoryKind, projectId: String?) async throws -> CustomerMemory {
-        let memory = try await MemoriesService.create(token: try await token(), text: text, kind: kind, projectId: projectId)
+    /// The new memory, or nil when the person has signed out since, as for each change below.
+    func create(text: String, kind: MemoryKind, projectId: String?) async throws -> CustomerMemory? {
+        try await change { try await MemoriesService.create(token: $0, text: text, kind: kind, projectId: projectId) }
+    }
+
+    private func change(_ make: (_ token: String) async throws -> CustomerMemory) async throws -> CustomerMemory? {
+        guard let memory = try await auth?.ask(make)?.get() else { return nil }
         apply(memory)
         return memory
     }
 
     /// The memory as the server has it now, after a commit.
     func reload(_ memoryId: String) async {
-        do {
-            apply(try await MemoriesService.detail(token: try await token(), memoryId: memoryId).memory)
-        } catch {
-            return
+        _ = try? await change { try await MemoriesService.detail(token: $0, memoryId: memoryId).memory }
+    }
+
+    func move(_ memory: CustomerMemory, from: MemoryPlacement, toProjectId: String?, kind: MemoryKind) async throws -> CustomerMemory? {
+        try await change {
+            try await MemoriesService.move(token: $0, memoryId: memory.memoryId, fromProjectId: from.projectId, toProjectId: toProjectId, kind: kind)
         }
     }
 
-    func move(_ memory: CustomerMemory, from: MemoryPlacement, toProjectId: String?, kind: MemoryKind) async throws -> CustomerMemory {
-        let updated = try await MemoriesService.move(
-            token: try await token(), memoryId: memory.memoryId,
-            fromProjectId: from.projectId, toProjectId: toProjectId, kind: kind
-        )
-        apply(updated)
-        return updated
-    }
-
-    func copy(_ memory: CustomerMemory, fromProjectId: String, toProjectId: String, kind: MemoryKind) async throws -> CustomerMemory {
-        let updated = try await MemoriesService.copy(
-            token: try await token(), memoryId: memory.memoryId,
-            fromProjectId: fromProjectId, toProjectId: toProjectId, kind: kind
-        )
-        apply(updated)
-        return updated
+    func copy(_ memory: CustomerMemory, fromProjectId: String, toProjectId: String, kind: MemoryKind) async throws -> CustomerMemory? {
+        try await change {
+            try await MemoriesService.copy(token: $0, memoryId: memory.memoryId, fromProjectId: fromProjectId, toProjectId: toProjectId, kind: kind)
+        }
     }
 
     /// A project renamed from the history menu.
@@ -134,8 +123,8 @@ final class MemoriesStore: ObservableObject {
     }
 
     /// True when the memory is gone; false when it only left `projectId`.
-    func delete(_ memoryId: String, projectId: String? = nil) async throws -> Bool {
-        let deleted = try await MemoriesService.delete(token: try await token(), memoryId: memoryId, projectId: projectId)
+    func delete(_ memoryId: String, projectId: String? = nil) async throws -> Bool? {
+        guard let deleted = try await auth?.ask({ try await MemoriesService.delete(token: $0, memoryId: memoryId, projectId: projectId) })?.get() else { return nil }
         if deleted {
             memories.removeAll { $0.memoryId == memoryId }
         } else if let index = memories.firstIndex(where: { $0.memoryId == memoryId }) {

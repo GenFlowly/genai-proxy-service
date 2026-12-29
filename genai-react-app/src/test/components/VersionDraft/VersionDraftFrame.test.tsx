@@ -4,6 +4,9 @@ import userEvent from '@testing-library/user-event'
 import VersionDraftFrame from '../../../components/VersionDraft/VersionDraftFrame'
 import { VersionedDraft } from '../../../hooks/useVersionedDraft'
 
+const mockShowToast = jest.fn()
+jest.mock('../../../context/ToastContext', () => ({ useToast: () => ({ showToast: mockShowToast }) }))
+
 interface Snapshot {
     text: string
 }
@@ -21,13 +24,14 @@ function stubDraft(overrides: Partial<VersionedDraft<Snapshot>> = {}): Versioned
         error: null,
         status: 'saved',
         hasDraft: true,
+        canDiscard: true,
         replacing: null,
         replaceDraft: jest.fn(),
         keepDraft: jest.fn(),
         committing: false,
         commit: jest.fn().mockResolvedValue(5),
         commitFailure: null,
-        discard: jest.fn().mockResolvedValue(true),
+        discard: jest.fn().mockResolvedValue('discarded'),
         ...overrides,
     }
 }
@@ -92,8 +96,17 @@ describe('VersionDraftFrame', () => {
         await waitFor(() => expect(screen.queryByTestId('frame-discard-confirm')).not.toBeInTheDocument())
     })
 
+    test('a draft saved somewhere else opens instead of going, and the person hears it', async () => {
+        renderFrame(stubDraft({ discard: jest.fn().mockResolvedValue('savedElsewhere') }))
+        await userEvent.click(screen.getByTestId('frame-more'))
+        await userEvent.click(screen.getByTestId('frame-discard'))
+        await userEvent.click(screen.getByTestId('frame-discard-confirm-confirm'))
+        await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith('What you typed here is discarded. This is your draft as it was saved somewhere else.'))
+        expect(screen.queryByTestId('frame-discard-confirm')).not.toBeInTheDocument()
+    })
+
     test('without a draft the menu holds only Close editor, which keeps the draft and leaves', async () => {
-        const draft = stubDraft({ changed: false, hasDraft: false })
+        const draft = stubDraft({ changed: false, hasDraft: false, canDiscard: false })
         const { onClose } = renderFrame(draft)
 
         await userEvent.click(screen.getByTestId('frame-more'))

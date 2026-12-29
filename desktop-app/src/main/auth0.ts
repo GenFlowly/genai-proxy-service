@@ -35,7 +35,7 @@ export type Auth0Fetch = (url: string, init: { method: string; headers: Record<s
   Promise<{ status: number; text(): Promise<string> }>;
 
 export interface Auth0ClientOptions {
-  /** The main process passes Electron's net.fetch. */
+  /** Electron's network stack, none of whose answers is kept in the cache (main/netCache.ts). */
   fetch?: Auth0Fetch;
   /** Where the tenant answers; tests point it at a fake. */
   origin?: string;

@@ -276,6 +276,21 @@ class MemoryServiceTest {
     }
 
     @Test
+    fun `a memory a model decided to remove goes only as the model read it`() = runTest {
+        val seen = memory(inA, inB)
+        coEvery { memoryRepo.getMemory("CU1", "MEM#1") } returns seen.copy(text = "What the person wrote.", version = seen.version + 1)
+        coEvery { memoryRepo.setPlacements(any(), any(), any(), any(), any(), any()) } returns false
+        coEvery { memoryRepo.deleteMemory(any(), any(), any(), any(), any(), any()) } returns false
+        val cause = MemoryChangeCause(MemoryChangeType.REMOVED_FROM_PROJECT)
+
+        assertFailsWith<MemoryConflictException> { service.deleteMemory("CU1", "MEM#1", "PRJa", cause, seen) }
+        assertFailsWith<MemoryConflictException> { service.deleteMemory("CU1", "MEM#1", null, cause, seen) }
+
+        coVerify { memoryRepo.setPlacements("CU1", seen, listOf(inB), cause, any(), any()) }
+        coVerify { memoryRepo.deleteMemory("CU1", "MEM#1", cause, null, null, seen) }
+    }
+
+    @Test
     fun `deleting a project removes its memories as decided`() = runTest {
         val shared = memory(inA, inB)
         val only = memory(inA).copy(memoryId = "MEM#2")

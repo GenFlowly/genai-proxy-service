@@ -92,7 +92,7 @@ def discover_proxy_paths():
         for name, suffix in re.findall(r'Routes\.([A-Z_]+)\}?([/\w{}-]*)"?', src):
             if name in consts:
                 add(consts[name] + suffix.rstrip('"'))
-        # inline literals (e.g. the notes routes)
+        # inline literals
         for path in re.findall(r'"(/api/v1/[^"$ ]*)"', src):
             add(path)
     return paths

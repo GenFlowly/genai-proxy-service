@@ -1180,7 +1180,8 @@ class RetrievalServerClient(
     }
 
     /**
-     * Hard-deletes a note's embeddings in the vector DB via /delete-note-vectors.
+     * Hard-deletes a note's embeddings in the vector DB via /delete-note-vectors,
+     * for a note's deletion that is still open.
      * Throws on transport errors — callers decide whether that is fatal.
      */
     suspend fun deleteNoteVectors(customerId: String, noteKey: String): Boolean {
@@ -1200,7 +1201,7 @@ class RetrievalServerClient(
 
     /**
      * Unified semantic search over the customer's vector collections via
-     * /search — conversations, notes, memories, emails and future data types.
+     * /search — conversations, memories, emails and future data types.
      * Returns chunk hits already grouped to one entry per source item (best
      * snippet + score). Pass [types] to restrict the searched data types;
      * null searches everything. [allowedKeys] maps a data type to the exact
@@ -1612,7 +1613,7 @@ internal fun searchRefusalOf(errorBody: String, retryAfter: String?, now: Instan
 }
 
 /**
- * An item-level search hit (one per conversation/note/...), decoupled from the wire format. The engine's
+ * An item-level search hit (one per conversation/memory/...), decoupled from the wire format. The engine's
  * search is hybrid (UA-637): [match] is "semantic" for an item its vectors found (then [score] is the cosine)
  * and "keyword" for one only its words found.
  */

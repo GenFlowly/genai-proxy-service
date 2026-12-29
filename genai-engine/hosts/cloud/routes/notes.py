@@ -22,6 +22,7 @@ from encoding_library.utils.vector_db import (
 )
 
 from graph.vector_db_endpoints import clients_for_delete as get_milvus_clients_for_delete
+from ports.cloud import vectors as cloud_vectors
 
 import service_auth
 from routes.paygo_refusals import refusal_response
@@ -119,24 +120,25 @@ def _escape_filter_value(value: str) -> str:
 
 def _tenant_scoped_collections(client, customer_id: str, type_token: str, legacy_prefix: str):
     """Yield (collection_name, filter_scope) pairs a tenant's delete must sweep:
-    shared '{type}_{model}' collections (rows scoped by the customer_id
-    partition key) plus, on the customer's own cluster, any legacy
+    shared '{type}_{model}' collections that can hold the type (rows scoped by
+    the customer_id partition key) plus, on the customer's own cluster, any legacy
     per-customer '{legacy_prefix}*' collections (single-tenant by naming, no
     customer_id field — remove this branch once they are migrated and
     dropped). A platform cluster never holds legacy collections."""
     platform = is_platform_client(client)
     for collection_name in client.list_collections():
-        if collection_data_type(collection_name) == type_token:
+        if type_token in cloud_vectors.data_types_in(collection_data_type(collection_name)):
             yield collection_name, True
         elif not platform and collection_name.startswith(legacy_prefix):
             yield collection_name, False
 
 
 def _delete_item_vectors(customer_id: str, type_token: str, item_filter: str) -> dict:
-    """Deletes the rows matching `item_filter` from every collection of
-    `type_token` on every cluster that may hold the customer's vectors (their
-    own and the platform cluster they're assigned to), scoped to their rows
-    in shared collections. Returns the deleted count per collection."""
+    """Deletes the rows matching `item_filter`, which names one item of the
+    type by its key, from every collection that can hold the type on every
+    cluster that may hold the customer's vectors (their own and the platform
+    cluster they're assigned to), scoped to their rows in shared collections.
+    Returns the deleted count per collection."""
     deleted_counts: dict[str, int] = {}
     for client in get_milvus_clients_for_delete(customer_id):
         for collection_name, shared in _tenant_scoped_collections(
@@ -156,7 +158,8 @@ def delete_note_vectors(req: DeleteNoteVectorsRequest, request: Request):
     Hard-delete every vector chunk of a note from the vector DB: the shared
     'notes_{model}' collections (scoped to the customer's rows) plus any
     not-yet-migrated legacy '{customer_id}_notes*' collections, on the
-    customer's own cluster and on their platform cluster.
+    customer's own cluster and on their platform cluster. No app has notes any
+    more; the proxy calls this only to finish a note's deletion that is still open.
     """
     req.customer_id = service_auth.require_customer(request, req.customer_id)
     if not req.customer_id or not req.note_key:
@@ -513,9 +516,10 @@ def delete_instruction_vectors(req: DeleteInstructionVectorsRequest, request: Re
 @router.post("/delete-part-vectors")
 def delete_part_vectors(req: DeletePartVectorsRequest, request: Request):
     """
-    Hard-delete every vector chunk of a part from the shared 'parts_{model}'
-    collections, scoped to the customer's rows, on the customer's own cluster
-    and on their platform cluster.
+    Hard-delete every vector chunk of a part from the shared
+    'instructions_{model}' collections, where the parts' rows live, and any
+    earlier 'parts_{model}' ones, scoped to the customer's rows, on the
+    customer's own cluster and on their platform cluster.
     """
     req.customer_id = service_auth.require_customer(request, req.customer_id)
     if not req.customer_id or not req.part_key:
@@ -533,7 +537,7 @@ def delete_part_vectors(req: DeletePartVectorsRequest, request: Request):
             )
 
         if not deleted_counts:
-            logger.info("No part collections found for customer %s; nothing to delete", req.customer_id)
+            logger.info("No collections with parts found for customer %s; nothing to delete", req.customer_id)
 
         return {"status": "success", "deleted": deleted_counts}
     except VectorDBNotConfigured:
@@ -585,7 +589,7 @@ def delete_customer_vectors(req: DeleteCustomerVectorsRequest, request: Request)
     rows in each shared '{type}_{model}' collection on their own cluster and
     on the platform cluster they're assigned to, and the legacy per-customer
     '{customer_id}_*' collections on their own cluster, which hold nobody
-    else's rows and are dropped. data_type narrows both to one type. Raises
+    else's rows and are dropped. data_type narrows both to one type's rows. Raises
     on any failure so the caller retries; a customer with no vector DB has
     nothing to delete.
     """
@@ -602,11 +606,12 @@ def delete_customer_vectors(req: DeleteCustomerVectorsRequest, request: Request)
         for client in get_milvus_clients_for_delete(req.customer_id):
             platform = is_platform_client(client)
             for collection_name in client.list_collections():
-                data_type = collection_data_type(collection_name)
-                if data_type is not None:
-                    if req.data_type and data_type != req.data_type:
+                collection_type = collection_data_type(collection_name)
+                if collection_type is not None:
+                    if req.data_type and req.data_type not in cloud_vectors.data_types_in(collection_type):
                         continue
-                    result = client.delete(collection_name=collection_name, filter=customer_filter(req.customer_id))
+                    rows = cloud_vectors.rows_of(collection_type, req.data_type) if req.data_type else None
+                    result = client.delete(collection_name=collection_name, filter=customer_filter(req.customer_id, rows))
                     count_deleted = result.get("delete_count", 0) if hasattr(result, "get") else 0
                     deleted[collection_name] = deleted.get(collection_name, 0) + count_deleted
                 elif not platform and collection_name.startswith(legacy_prefix):

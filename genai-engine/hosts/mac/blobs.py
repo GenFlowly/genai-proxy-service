@@ -7,6 +7,7 @@ temporary file and a rename, so a reader never sees half a blob.
 """
 import os
 import tempfile
+from contextlib import contextmanager
 from typing import Optional
 
 from ports.blobs import BlobNotFound
@@ -69,12 +70,18 @@ class FolderBlobs:
             raise BlobNotFound(key) from e
 
     def write(self, key, data, content_type=None, tags=None):
+        with self.writing(key) as f:
+            f.write(data)
+
+    @contextmanager
+    def writing(self, key):
+        """A file to write the blob into; the blob is there once the block ends, and not at all when it raises."""
         path = self.path(key)
         os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".blob-")
         try:
             with os.fdopen(fd, "wb") as f:
-                f.write(data)
+                yield f
             os.chmod(tmp, 0o600)
             os.replace(tmp, path)
         except BaseException:

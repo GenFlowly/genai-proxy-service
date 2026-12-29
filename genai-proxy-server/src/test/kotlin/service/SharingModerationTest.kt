@@ -1,5 +1,6 @@
 package com.genflowly.service
 
+import com.genflowly.config.ConversationReads
 import com.genflowly.repository.SharedItem
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.emptyFlow
@@ -32,7 +33,10 @@ class SharingModerationTest {
     private val conv = "conv-1"
     private val filter = ContentFilter(listOf("badword"))
 
-    private val conversationRepo = mockk<ConversationRepository>(relaxed = true)
+    private val conversationRepo = mockk<ConversationRepository>(relaxed = true).also {
+        every { it.reads } returns ConversationReads()
+        coEvery { it.getNewestMessages(any(), any()) } returns emptyList()
+    }
     private val shareRepo = mockk<ShareRepository>(relaxed = true)
     private val blockRepo = mockk<CustomerBlockRepository>(relaxed = true)
     private val blockService = mockk<BlockService>(relaxed = true)

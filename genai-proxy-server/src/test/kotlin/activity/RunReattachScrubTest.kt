@@ -50,7 +50,7 @@ class RunReattachScrubTest {
 
     init {
         coEvery { conversationService.pendingRunIdsIfAccessible(conv, any()) } returns com.genflowly.service.PendingRunIds("CU-OWNER", setOf(runId), authors = mapOf(runId to author))
-        coEvery { conversationService.getLatestMessageId(conv) } returns "u1"
+        coEvery { conversationService.getLatestMessageId(conv, any()) } returns "u1"
         coEvery { conversationService.getMessage(conv, "u1") } returns Message(
             messageId = "u1", conversationId = conv, text = "hello", client = "REACT_APP", role = "user",
             customerId = author, systemPrompt = "", aiConfig = emptyList(), previousMessageId = null

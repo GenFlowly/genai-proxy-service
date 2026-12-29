@@ -6,7 +6,8 @@ import { useVendorDisplayNames } from '../../../../hooks/useVendorDisplayNames'
 import { ICONS } from '../../../../constants/icons'
 import { estimateTokens } from '../../../../utils/tokenEstimate'
 import { useConversationUI } from '../../../../context/ConversationContext'
-import { ConversationBlock } from '../../../../models/conversation.models'
+import { useOlderTurns } from '../../../../context/OlderTurnsContext'
+import { ConversationBlock, VendorUsage } from '../../../../models/conversation.models'
 import { usageByModelOf } from '../../../../utils/replyUsage'
 import styles from './TokenCounter.module.scss'
 
@@ -40,6 +41,22 @@ function splitByModel(blocks: ConversationBlock[]): ConversationBlock[] {
     })
 }
 
+/** The usage of the turns that aren't loaded as one turn, with a reply for each vendor. */
+function usageTurn(usage: VendorUsage[]): ConversationBlock {
+    return {
+        conversationBlockId: 'older-turns',
+        prompt: '',
+        isLoading: false,
+        status: 'resolved',
+        responseMessages: usage.map(({ aiVendor, ...totals }) => ({
+            ...totals,
+            aiVendor: aiVendor ?? '',
+            messageId: '',
+            text: '',
+        })),
+    }
+}
+
 /**
  * The Tokens card: the prompt being typed, estimated, and every vendor's
  * usage and cost in this conversation so far, a reply that also ran on other
@@ -67,7 +84,11 @@ export default function TokenCounter({ 'data-testid': testId }: { 'data-testid'?
         return () => clearTimeout(timeout)
     }, [editorPrompt, textEditorVisible])
 
-    const usage = useMemo(() => conversationUsageByVendor(splitByModel(conversationBlockList)), [conversationBlockList])
+    const { older } = useOlderTurns()
+    const usage = useMemo(() => {
+        const loaded = splitByModel(conversationBlockList)
+        return conversationUsageByVendor(older ? [usageTurn(older.usage), ...loaded] : loaded)
+    }, [conversationBlockList, older])
 
     return (
         <SidebarWidget

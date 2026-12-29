@@ -39,11 +39,15 @@ class PurgeRepository(
 
     /**
      * Deletes one owned conversation: every share of it (its public link
-     * included), its messages and its row. Returns how many items it deleted.
+     * included), its messages and its row. The row is archived first, so no
+     * message can join while the others go: once the row is gone, nothing would
+     * find it. Returns how many items it deleted.
      */
-    suspend fun deleteConversation(customerId: String, conversationId: String): Int =
-        deleteConversationShares(conversationId) + deleteMessages(conversationId) +
+    suspend fun deleteConversation(customerId: String, conversationId: String): Int {
+        deleteConversationRow(customerId, conversationId)
+        return deleteConversationShares(conversationId) + deleteMessages(conversationId) +
             deleteContextSnapshots(conversationId) + deleteConversationRows(customerId, listOf(conversationId))
+    }
 
     /** Deletes the customer's rows of these conversations and nothing that hangs on their ids. Returns how many. */
     suspend fun deleteConversationRows(customerId: String, conversationIds: List<String>): Int = deleteKeys(
@@ -193,12 +197,12 @@ class PurgeRepository(
                 UpdateItemRequest.builder()
                     .tableName(DynamoDBConstants.CONVERSATION_TABLE)
                     .key(key)
-                    .updateExpression("SET #aa = if_not_exists(#aa, :now), #ua = :now REMOVE #t, #pa, #pid, #v, #pr, #lr, #rd, #ag")
+                    .updateExpression("SET #aa = if_not_exists(#aa, :now), #ua = :now REMOVE #t, #pa, #pid, #v, #pr, #rm, #lr, #rd, #ag")
                     .conditionExpression("attribute_exists(#cid)")
                     .expressionAttributeNames(mapOf(
                         "#cid" to DynamoDBConstants.CONVERSATION_ID_KEY, "#aa" to DynamoDBConstants.ARCHIVED_AT_KEY, "#ua" to "updatedAt", "#t" to "title",
                         "#pa" to DynamoDBConstants.PINNED_AT_KEY, "#pid" to DynamoDBConstants.PROJECT_ID_KEY, "#v" to DynamoDBConstants.VENDORS_KEY,
-                        "#pr" to DynamoDBConstants.PENDING_RUNS_KEY, "#lr" to DynamoDBConstants.LAST_REPLY_AT_KEY,
+                        "#pr" to DynamoDBConstants.PENDING_RUNS_KEY, "#rm" to DynamoDBConstants.RECENT_MESSAGES_KEY, "#lr" to DynamoDBConstants.LAST_REPLY_AT_KEY,
                         "#rd" to DynamoDBConstants.LAST_READ_AT_KEY, "#ag" to DynamoDBConstants.CONVERSATION_AGENT_ID_KEY,
                     ))
                     .expressionAttributeValues(mapOf(":now" to s(java.time.Instant.now().toString())))
@@ -720,7 +724,7 @@ class PurgeRepository(
         dynamoDbClient.queryPaginator(
             QueryRequest.builder()
                 .tableName(table)
-                .apply { if (indexName != null) indexName(indexName) }
+                .apply { if (indexName != null) indexName(indexName) else consistentRead(true) }
                 .keyConditionExpression(condition)
                 .projectionExpression(attributes.joinToString(", ") { alias.getValue(it) })
                 .expressionAttributeNames(aliases)

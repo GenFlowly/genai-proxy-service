@@ -71,7 +71,7 @@ fun Route.registerGenerateTextRoutes(
                     body<BatchGenerateTextResponse>()
                 }
                 code(HttpStatusCode.BadRequest) {
-                    description = "Malformed request body or empty aiConfig list"
+                    description = "Malformed request body, empty aiConfig list, or a message that takes more than can be stored (GENERATION_MESSAGE_TOO_LONG)"
                     body<ErrorResponse>()
                 }
                 code(HttpStatusCode.Forbidden) {
@@ -79,7 +79,7 @@ fun Route.registerGenerateTextRoutes(
                     body<ErrorResponse>()
                 }
                 code(HttpStatusCode.PayloadTooLarge) {
-                    description = "CONVERSATION_FULL: the conversation takes no more turns"
+                    description = "CONVERSATION_FULL: the conversation takes no more turns. CONVERSATION_TURN_FULL: this one takes no more replies, a new prompt does"
                     body<ErrorResponse>()
                 }
                 code(HttpStatusCode.ServiceUnavailable) {
@@ -125,11 +125,13 @@ fun Route.registerGenerateTextRoutes(
                 }
 
                 // The engine path (UA-583); a request the engine doesn't take runs on the Kotlin path.
-                if (engineRelay != null && enginePath.pathFor(customerId) == GenerationPath.ENGINE) {
+                if (engineRelay != null && enginePath.pathFor(customerId) == GenerationPath.ENGINE &&
                     generationOrchestrator.validateCallerInput(
                         customerId, request.aiConfig, request.prompt.attachments, request.tools,
                         request.toolResults, request.responseSchema, request.agentId, request.conversationId,
+                        request.prompt, request.selectedResponseId,
                     )
+                ) {
                     val answered = engineRelay.complete(
                         EngineIdentity(customerId, client), engineJson.encodeToString(GenerateTextRequest.serializer(), request),
                     )

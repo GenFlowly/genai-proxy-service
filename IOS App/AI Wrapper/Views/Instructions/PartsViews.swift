@@ -3,14 +3,17 @@ import SwiftUI
 // MARK: - Labels
 
 enum PartPageLabels {
-    /// Who can use a part: only you, you and others, or anyone (the Library).
-    static func sharing(_ part: PartResponse, shares: [SearchUserResponse]?) -> String {
+    /// Who can use a part: only you, you and others, or anyone (the Library). `isKnown`: the part is as the server had it
+    /// when it was last asked.
+    static func sharing(_ part: PartResponse, shares: [SearchUserResponse]?, isKnown: Bool = true) -> String {
+        if !isKnown, part.role == "OWNER" { return L("common.shareModal.loadFailed") }
         if part.visibility == .public || shares?.contains(where: { $0.customerId == PublicShare.customerId }) == true {
             return L("instructionsPage.part.inLibrary")
         }
         if part.role != "OWNER" { return L("instructionsPage.part.sharedWithYou") }
         let people = (shares ?? []).filter { $0.customerId != PublicShare.customerId }
-        if people.isEmpty { return part.visibility == .shared && shares == nil ? L("instructionsPage.part.shared") : L("instructionsPage.part.onlyYou") }
+        // The part is there before the list of its people.
+        if people.isEmpty { return L(part.visibility == .shared ? "instructionsPage.part.shared" : "instructionsPage.part.onlyYou") }
         return L("instructionsPage.part.sharedWith", ["count": people.count])
     }
 
@@ -233,6 +236,9 @@ struct PartDetailView: View {
     @State private var loadFailed = false
     @State private var followers: PartFollowersResponse?
     @State private var shares: [SearchUserResponse]?
+    @State private var isSharingKnown = true
+    /// How often the part was asked for: the page shows only the last answer.
+    @State private var reads = 0
     @State private var opened = false
     @State private var showShare = false
     @State private var confirmDelete = false
@@ -308,10 +314,7 @@ struct PartDetailView: View {
         .task(id: auth.isAuthenticated) { await open() }
         .webModal(isPresented: $showShare, title: L("common.shareModal.title")) {
             if let currentId {
-                ShareModal(target: .part(currentId), onClose: {
-                    showShare = false
-                    Task { await reload() }
-                })
+                ShareModal(target: .part(currentId), isOwner: isOwner, onPeopleChange: { Task { await reload() } }, onClose: { showShare = false })
             }
         }
         .webConfirm(PartPageLabels.deleteConfirm(part?.name ?? "", followers), isPresented: $confirmDelete) {
@@ -389,7 +392,7 @@ struct PartDetailView: View {
                         icon: "document-text",
                         accent: true,
                         title: L("instructionsPage.dock.details"),
-                        summary: L("instructionsPage.dock.phoneDetails", ["version": part.version, "sharing": PartPageLabels.sharing(part, shares: shares)]),
+                        summary: L("instructionsPage.dock.phoneDetails", ["version": part.version, "sharing": PartPageLabels.sharing(part, shares: shares, isKnown: isSharingKnown)]),
                         action: canEdit && auth.canShare ? { showShare = true } : nil
                     ),
                     DetailRowItem(
@@ -465,43 +468,69 @@ struct PartDetailView: View {
     private func open() async {
         guard auth.isAuthenticated, !opened else { return }
         let auth = auth
+        let session = auth.session
+        draft.onLeftEmpty = { if session == auth.session { auth.removePart($0) } }
         if isNew {
+            var listedBefore: Set<String> = []
             draft.create = { snapshot in
-                let token = try await auth.getAccessTokenSilently()
-                return try await PartService.createDraft(token: token, request: CreatePartDraftRequest(name: snapshot.name, text: snapshot.text)).id
+                listedBefore = Set(auth.myParts.map(\.id))
+                return try await auth.askOrThrow { try await PartService.createDraft(token: $0, request: CreatePartDraftRequest(name: snapshot.name, text: snapshot.text)) }.id
             }
-            draft.start(published: Self.empty) { try await auth.getAccessTokenSilently() }
+            draft.findCreated = { sent in
+                try await auth.askOrThrow { try await PartService.findCreated(token: $0, sent: sent, before: listedBefore, draft: true) }?.id
+            }
+            draft.start(published: Self.empty, getToken: auth.tokenSource())
             opened = true
             return
         }
         await reload()
         guard let part, part.role != "VIEW" else { return }
         draft.onStale = { Task { await auth.refreshParts(force: true) } }
-        await draft.load(published: Self.published(part), version: part.version, restoreFrom: nil) { try await auth.getAccessTokenSilently() }
+        await draft.load(published: Self.published(part), version: part.version, restoreFrom: nil, getToken: auth.tokenSource())
         opened = true
     }
 
-    private func reload() async {
-        guard let currentId, let token = try? await auth.getAccessTokenSilently() else { return }
-        do {
-            let fresh = try await PartService.get(token: token, partId: currentId)
-            part = fresh
-            draft.setPublished(Self.published(fresh), version: fresh.version)
-            loadFailed = false
-        } catch {
-            if part == nil { loadFailed = true }
-            return
+    /// The part as the server has it now; nil when it couldn't be read.
+    @discardableResult
+    private func reload() async -> PartResponse? {
+        guard let currentId else { return nil }
+        reads += 1
+        let read = reads
+        guard let token = try? await auth.getAccessTokenSilently() else {
+            if read == reads { isSharingKnown = false }
+            return nil
         }
-        guard committed else { return }
-        followers = try? await PartService.followers(token: token, partId: currentId)
-        if canEdit { shares = try? await PartService.sharedUsers(token: token, partId: currentId) }
+        let fresh: PartResponse
+        do {
+            fresh = try await PartService.get(token: token, partId: currentId)
+        } catch {
+            guard read == reads else { return nil }
+            if part == nil { loadFailed = true }
+            isSharingKnown = false
+            return nil
+        }
+        guard read == reads else { return fresh }
+        part = fresh
+        draft.setPublished(Self.published(fresh), version: fresh.version)
+        loadFailed = false
+        isSharingKnown = true
+        guard committed else { return fresh }
+        let followers = try? await PartService.followers(token: token, partId: currentId)
+        guard read == reads else { return fresh }
+        self.followers = followers
+        guard canEdit else { return fresh }
+        let shares = try? await PartService.sharedUsers(token: token, partId: currentId)
+        if read == reads { self.shares = shares }
+        return fresh
     }
 
     private func committed(_ version: Int) {
         toasts.showToast(L("versionDraft.committed", ["version": version]))
         let first = !committed
+        let session = auth.session
         Task {
             await reload()
+            guard session == auth.session else { return }
             if let part { auth.updatePart(part) }
             // The instructions that follow it were re-rendered.
             await auth.refreshInstructions(force: true)
@@ -515,31 +544,17 @@ struct PartDetailView: View {
         router.navigate(.parts(.mine))
     }
 
-    /// Publish to the Library is a share with everyone; Unpublish takes it back.
     private func setPublished(_ publish: Bool) async {
-        guard let currentId, let name = part?.name else { return }
+        guard let part else { return }
         publishing = true
         defer { publishing = false }
-        do {
-            let token = try await auth.getAccessTokenSilently()
-            if publish {
-                try await PartService.share(token: token, partId: currentId, targetCustomerId: PublicShare.customerId)
-            } else {
-                try await PartService.unshare(token: token, partId: currentId, targetCustomerId: PublicShare.customerId)
-            }
-            toasts.showToast(L(publish ? "instructionsPage.part.published" : "instructionsPage.part.unpublished", ["name": name]))
-            await reload()
-            if let part { auth.updatePart(part) }
-        } catch {
-            toasts.showToast(ModerationRefusal(error: error)?.shareMessage ?? L("instructionsPage.partPage.publishFailed"))
-        }
+        await PartLibrary.set(part, isIn: publish, auth: auth, toasts: toasts, read: reload)
     }
 
     private func delete() async {
         guard let currentId else { return }
         do {
-            let token = try await auth.getAccessTokenSilently()
-            try await PartService.delete(token: token, partId: currentId, freezeOwn: true)
+            guard try await auth.ask({ try await PartService.delete(token: $0, partId: currentId, freezeOwn: true) })?.get() != nil else { return }
             auth.removePart(currentId)
             await auth.refreshInstructions(force: true)
             toasts.showToast(L("instructionsPage.part.deleted", ["name": part?.name ?? ""]))
@@ -553,7 +568,7 @@ struct PartDetailView: View {
     /// version adopted, any other following its latest.
     private func useIn(_ target: AppRouter.PartTarget) {
         guard let part else { return }
-        draft.leave()
+        draft.save()
         router.partToAdd = AppRouter.PartToAdd(target: target, part: part, library: part.visibility == .public && part.role != "OWNER")
         router.addingPartTo = nil
         switch target {

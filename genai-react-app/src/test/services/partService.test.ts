@@ -1,6 +1,7 @@
 import {
     createPart,
     createPartDraft,
+    findCreatedPart,
     deletePart,
     getPart,
     getPartFollowers,
@@ -44,6 +45,17 @@ describe('partService', () => {
         expect(error).toBeInstanceOf(ServerMessageError)
         expect(error).toMatchObject({ status: 400, code: 'PART_SCOPE_UNKNOWN_X', params: { scope: 'x' }, message: "Unknown list of parts: 'x'." })
     })
+    test('the part a lost create made: the newest of the own ones that holds the same, is new to the page and of the kind sent', async () => {
+        const part = (id: string, version: number, name = 'Tone', text = 'Be brief.') => ({ id, version, name, text })
+        const listed = [part('PRT-V1', 1), part('PRT-BEFORE', 0), part('PRT-NAME', 0, 'Tones'), part('PRT-TEXT', 0, 'Tone', 'Be long.'), part('PRT-DRAFT', 0)]
+        fetchMock().mockResolvedValue(ok({ parts: listed }))
+        const sent = { name: 'Tone', text: 'Be brief.' }
+        expect((await findCreatedPart('tok', sent, new Set(['PRT-BEFORE']), true))?.id).toBe('PRT-DRAFT')
+        expect((await findCreatedPart('tok', sent, new Set(['PRT-BEFORE']), false))?.id).toBe('PRT-V1')
+        expect(await findCreatedPart('tok', sent, new Set(['PRT-BEFORE', 'PRT-DRAFT']), true)).toBeNull()
+        expect(fetchMock().mock.calls[0][0]).toBe(`${endpoints.parts}?scope=mine`)
+    })
+
     test('every route the contract names, with its method and body', async () => {
         fetchMock().mockResolvedValue(ok({}))
         await searchParts('tok', 'cite', 'all', 8)

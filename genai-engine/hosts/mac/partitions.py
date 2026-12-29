@@ -1,13 +1,14 @@
 """What a partition holds in the sidecar's storage (UA-630): the counts the
-attach offer shows, by the same rules as each kind's listing route, and its
-coding jobs. Keys are Electron's and are counted there."""
+attach offer and the removal question show, by the same rules as each kind's
+listing route, and its coding jobs. Keys are Electron's and are counted there."""
 
 
 def counts(storage, account_id: str) -> dict:
-    from items import agents, connectors, conversations, instructions, parts
+    from items import agents, connectors, conversations, instructions, parts, projects
 
     return {
         "conversations": sum(1 for r in storage.query(account_id, conversations.TABLE) if not r.get("archivedAt")),
+        "projects": len(storage.query(account_id, projects.TABLE)),
         "agents": sum(1 for r in storage.query(account_id, agents.TABLE) if agents._live(r)),
         "instructions": len(instructions.latest_rows(storage, account_id)),
         "parts": len({r["partId"] for r in storage.query(account_id, parts.TABLE)

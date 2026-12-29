@@ -1,7 +1,8 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import type { Block } from '@genflowly/component-library'
-import { useVersionedDraft } from '../../hooks/useVersionedDraft'
+import { LOOK_AFTER_MS, useVersionedDraft } from '../../hooks/useVersionedDraft'
 import { useAuth } from '../../context/AuthContext'
+import { setConnectivity } from '../../stores/connectivityStore'
 import * as versioningService from '../../services/versioningService'
 import { VersioningError } from '../../services/versioningService'
 import { InstructionSnapshot, sameSnapshot } from '../../pages/InstructionsPage/instructionModel'
@@ -152,6 +153,164 @@ describe('a new item, made on its first save', () => {
         act(() => result.current.update({ name: 'AB', blocks: [] }))
         await waitFor(() => expect(result.current.id).toBe('INS-NEW'))
         expect(create).toHaveBeenLastCalledWith({ name: 'AB', blocks: [] })
+    })
+})
+
+describe('a new item whose first save lost its answer (UA-851)', () => {
+    const NOT_SAVED = "This isn't saved yet. What you typed is still here."
+    const typed = (name: string): InstructionSnapshot => ({ name, blocks: [] })
+    const wait = (ms: number) => act(async () => {
+        for (let i = 0; i < 20; i++) await Promise.resolve()
+        jest.advanceTimersByTime(ms)
+        for (let i = 0; i < 20; i++) await Promise.resolve()
+    })
+
+    beforeEach(() => {
+        jest.useFakeTimers()
+        setConnectivity({ internet: true, cloud: true })
+    })
+    afterEach(() => jest.useRealTimers())
+
+    /** The items the server made. [answers] says what becomes of each create: null is an answer, else the error in its place. */
+    const setUp = async (...answers: ('answer' | 'answer lost' | 'call lost' | 'refused')[]) => {
+        const made: { id: string; draft: InstructionSnapshot }[] = []
+        const lost = () => new VersioningError('Something went wrong.', 502, 'ANSWER_LOST')
+        const create = jest.fn(async (first: InstructionSnapshot) => {
+            const how = answers.shift() ?? 'answer'
+            if (how === 'refused') throw new VersioningError('Too large.', 400, 'VERSION_DRAFT_INVALID')
+            if (how === 'call lost') throw lost()
+            made.push({ id: `INS-${made.length + 1}`, draft: first })
+            if (how === 'answer lost') throw lost()
+            return made[made.length - 1].id
+        })
+        const findCreated = jest.fn(async (sent: InstructionSnapshot) => made.find(item => sameSnapshot(item.draft, sent))?.id ?? null)
+        mocked(versioningService.getDraft).mockImplementation(async (_t, _k, id) => ({
+            publishedVersion: 0, draft: { baseVersion: 0, rev: 1, updatedAt: 'now' }, snapshot: made.find(item => item.id === id)?.draft,
+        }))
+        const onCreated = jest.fn()
+        const page = draftHook({ id: null, published: EMPTY, publishedVersion: 0, create, findCreated, onCreated })
+        await wait(0)
+        const type = async (name: string) => {
+            act(() => page.result.current.update(typed(name)))
+            await wait(10)
+        }
+        return { ...page, made, create, findCreated, onCreated, type }
+    }
+
+    test('it was made: found once a moment later, with what was typed since saved into it', async () => {
+        const { result, made, create, findCreated, onCreated, type } = await setUp('answer lost')
+        await type('A')
+        expect(result.current.status).toBe('failed')
+        expect(result.current.error).toBe(NOT_SAVED)
+        await type('AB')
+        await wait(LOOK_AFTER_MS)
+
+        expect(onCreated).toHaveBeenCalledWith('INS-1')
+        expect(result.current.id).toBe('INS-1')
+        expect(result.current.error).toBeNull()
+        expect(result.current.tryAgain).toBeNull()
+        await wait(10)
+        expect(versioningService.saveDraft).toHaveBeenLastCalledWith('tok', 'instructions', 'INS-1', { baseVersion: 0, rev: 1, snapshot: typed('AB') })
+        expect(made).toHaveLength(1)
+        expect(create).toHaveBeenCalledTimes(1)
+        expect(findCreated).toHaveBeenCalledTimes(1)
+        expect(findCreated).toHaveBeenCalledWith(typed('A'))
+    })
+
+    test('it is found without another key pressed', async () => {
+        const { result, type } = await setUp('answer lost')
+        await type('A')
+        await wait(LOOK_AFTER_MS)
+        expect(result.current.id).toBe('INS-1')
+        expect(result.current.status).toBe('saved')
+    })
+
+    test('it was not: looked for once, and not made again however much is typed, until the person asks', async () => {
+        const { result, made, create, findCreated, type } = await setUp('call lost')
+        for (const name of ['A', 'AB', 'ABC', 'ABCD']) await type(name)
+        await wait(LOOK_AFTER_MS)
+        await type('ABCDE')
+        expect(create).toHaveBeenCalledTimes(1)
+        expect(findCreated).toHaveBeenCalledTimes(1)
+        expect(result.current.id).toBeNull()
+        expect(result.current.snapshot).toEqual(typed('ABCDE'))
+        expect(result.current.status).toBe('failed')
+        expect(result.current.error).toBe(NOT_SAVED)
+
+        act(() => result.current.tryAgain!())
+        await wait(0)
+        expect(made).toEqual([{ id: 'INS-1', draft: typed('ABCDE') }])
+        expect(result.current.id).toBe('INS-1')
+        expect(result.current.error).toBeNull()
+    })
+
+    test('asked before the look: the item is found, and not made twice', async () => {
+        const { result, made, type } = await setUp('answer lost')
+        await type('A')
+        act(() => result.current.tryAgain!())
+        await wait(0)
+        expect(result.current.id).toBe('INS-1')
+        expect(made).toHaveLength(1)
+    })
+
+    test('the look itself fails: it is no answer, so the next pause looks again, and nothing is made', async () => {
+        const { result, made, findCreated, type } = await setUp('answer lost')
+        findCreated.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+        await type('A')
+        await type('AB')
+        expect(result.current.status).toBe('failed')
+        expect(result.current.error).toBe(NOT_SAVED)
+        await type('ABC')
+        expect(result.current.id).toBe('INS-1')
+        expect(made).toHaveLength(1)
+    })
+
+    test('no connection: it is looked for when that is back', async () => {
+        const { result, findCreated, type } = await setUp('answer lost')
+        setConnectivity({ internet: false, cloud: false })
+        await type('A')
+        await wait(LOOK_AFTER_MS)
+        expect(findCreated).not.toHaveBeenCalled()
+        setConnectivity({ internet: true, cloud: true })
+        await wait(0)
+        await wait(LOOK_AFTER_MS)
+        expect(result.current.id).toBe('INS-1')
+    })
+
+    test('the page is left: nothing is looked for or opened any more', async () => {
+        const { unmount, findCreated, onCreated, type } = await setUp('answer lost')
+        setConnectivity({ internet: false, cloud: false })
+        await type('A')
+        unmount()
+        setConnectivity({ internet: true, cloud: true })
+        await wait(0)
+        await wait(LOOK_AFTER_MS)
+        expect(findCreated).not.toHaveBeenCalled()
+        expect(onCreated).not.toHaveBeenCalled()
+    })
+
+    test('made and answered, but its draft could not be read: read again, not made again', async () => {
+        const { result, create, findCreated, type } = await setUp()
+        mocked(versioningService.getDraft).mockRejectedValueOnce(new TypeError('Failed to fetch'))
+        await type('A')
+        expect(result.current.status).toBe('failed')
+        await type('AB')
+        expect(result.current.id).toBe('INS-1')
+        expect(create).toHaveBeenCalledTimes(1)
+        expect(findCreated).not.toHaveBeenCalled()
+    })
+
+    test('refused with a reason: nothing was made, so the next edit is sent, or the same when asked', async () => {
+        const { result, create, findCreated, type } = await setUp('refused', 'refused')
+        await type('A')
+        expect(result.current.error).toBe('Too large.')
+        await type('AB')
+        expect(create).toHaveBeenCalledTimes(2)
+        act(() => result.current.tryAgain!())
+        await wait(0)
+        expect(create).toHaveBeenLastCalledWith(typed('AB'))
+        expect(result.current.id).toBe('INS-1')
+        expect(findCreated).not.toHaveBeenCalled()
     })
 })
 

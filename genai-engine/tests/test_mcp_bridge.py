@@ -17,6 +17,7 @@ import coding_jobs
 import mcp_bridge
 from graph_tools.providers import mcp_tool
 from graph_tools.providers.mcp_tool import McpTool
+from tests.stored_keys_support import stored
 
 URL = "https://api.githubcopilot.com/mcp/"
 KEY = "ghp_STORED_KEY_1234567890"
@@ -58,7 +59,7 @@ class BridgeTestCase(unittest.IsolatedAsyncioTestCase):
         self.row = _row()
         patches = [
             patch.object(mcp_bridge, "_record", side_effect=lambda customer, name: self.row if (customer, name) == ("CU-A", "mcp-github") else None),
-            patch("graph.tool_credentials.resolve_tool_credentials", side_effect=lambda customer, refs: {"GITHUB": {"token": KEY}} if customer == "CU-A" else {}),
+            patch("graph.tool_credentials.resolve_tool_credentials", side_effect=lambda customer, refs: stored({"GITHUB": {"token": KEY}}) if customer == "CU-A" else {}),
             patch.object(mcp_tool, "validate_url", return_value=("api.githubcopilot.com", 443)),
         ]
         for p in patches:
@@ -223,7 +224,7 @@ class McpToolRunTimeoutTest(unittest.IsolatedAsyncioTestCase):
         from graph_tools.base import ToolContext
 
         context = ToolContext(customer_id="CU-A", store=object())
-        context.secrets = lambda ref: {"token": KEY}
+        context.secrets = lambda ref, url, request: {"token": KEY}
         with patch.object(McpTool, "_call", side_effect=slow), \
                 patch.object(mcp_tool, "validate_url", return_value=("h", 443)):
             result = await tool.run({}, context)

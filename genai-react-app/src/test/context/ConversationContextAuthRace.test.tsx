@@ -46,9 +46,9 @@ const TestComponent = () => {
     return <button onClick={() => loadConversation('conv-403')}>Load</button>;
 };
 
-const renderProvider = () =>
+const renderProvider = (path = '/chat/conv-403') =>
     render(
-        <MemoryRouter>
+        <MemoryRouter initialEntries={[path]}>
             <ConversationProvider>
                 <TestComponent />
             </ConversationProvider>
@@ -90,6 +90,22 @@ describe('loadConversation during the post-login onboarding window', () => {
         expect(mockAuthState.loginWithRedirect).not.toHaveBeenCalled();
         expect(mockShowToast).toHaveBeenCalled();
         expect(mockNavigate).toHaveBeenCalledWith('/chat');
+    });
+
+    test('a refusal that comes once the page has moved on, as after an account switch, says nothing and moves nothing (UA-846)', async () => {
+        const { getConversation } = require('../../services/conversationService');
+        getConversation.mockRejectedValue(forbidden());
+        mockAuthState = {
+            isAuthenticated: true, isSessionAuthenticated: true, customerId: 'cust-1',
+            loginWithRedirect: jest.fn(), logout: jest.fn(), getAccessTokenSilently: jest.fn().mockResolvedValue('token'),
+        };
+
+        renderProvider('/chat');
+        await act(async () => { screen.getByText('Load').click(); });
+
+        expect(getConversation).toHaveBeenCalledTimes(1);
+        expect(mockShowToast).not.toHaveBeenCalled();
+        expect(mockNavigate).not.toHaveBeenCalled();
     });
 
     test('still redirects to login on 403 when there is no Auth0 session', async () => {

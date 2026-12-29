@@ -205,7 +205,7 @@ class KnowledgeDiscoveryExclusionTests(unittest.TestCase):
 
         client = MagicMock()
         client.list_collections.return_value = [
-            "notes_voyage_4_large",
+            "notes_voyage_4_large",          # excluded: no app has notes any more
             "email_voyage_4_large",
             "conversation_voyage_4_large",   # included: past-chat grounding (2026-10-20)
             "memory_voyage_4_large",         # excluded: consent-gated read paths own it
@@ -220,7 +220,7 @@ class KnowledgeDiscoveryExclusionTests(unittest.TestCase):
         names = sorted(n for group in grouped.values() for n in group)
         self.assertEqual(
             names,
-            ["conversation_voyage_4_large", "email_voyage_4_large", "notes_voyage_4_large"],
+            ["conversation_voyage_4_large", "email_voyage_4_large"],
         )
 
 

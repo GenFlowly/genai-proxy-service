@@ -5,12 +5,66 @@ import json
 import os
 import sqlite3
 import time
+import unittest
+from unittest.mock import patch
 
+from fastapi.testclient import TestClient
+
+from hosts.mac.tests.harness import IDENTITY
 from hosts.mac.tests.test_durability import PARK_GRAPH, SPAWN_GRAPH, _Durable, _graphs, _seed
 
 CUST = json.dumps({"mode": "signedIn", "partition": "cust-1", "user": {"id": "u1"}})
 _ID_COLUMNS = ("workflow_uuid", "workflow_id", "thread_id", "run_id", "destination_uuid", "parent_workflow_id",
                "child_workflow_id")
+
+
+class StartingTest(unittest.TestCase):
+    def test_no_partition_is_read_or_written_before_the_engine_is_ready(self):
+        from hosts.mac import api, use_mac_bindings
+
+        use_mac_bindings()
+        import durable_runtime
+
+        client = TestClient(api.create_app(b"token", version="1").app)
+        with patch.object(durable_runtime, "is_ready", return_value=False):
+            for method, path, body in (("GET", "keys-in-cloud", None), ("GET", "keys-in-cloud?ask=1", None),
+                                       ("POST", "key-set", {"namespace": "llm", "vendor": "openai"})):
+                said = client.request(method, f"/engine/partitions/cust-1/{path}", json=body)
+                self.assertEqual((said.status_code, said.json()["code"]), (503, "ENGINE_STARTING"), path)
+
+    def test_a_removal_ends_the_accounts_sync_and_learning_first(self):
+        from hosts.mac import api, memory, sync, use_mac_bindings
+
+        use_mac_bindings()
+        import durable_runtime
+        import ports
+
+        done = []
+
+        async def left(what, account_id):
+            done.append((what, account_id))
+
+        async def pending():
+            return 0
+
+        class Learner:
+            async def leave(self, account_id):
+                await left("learning", account_id)
+
+        class Store:
+            def remove_partition(self, account_id):
+                done.append(("rows", account_id))
+                return {"items": 1}
+
+        async def erased():
+            done.append(("file", None))
+
+        with patch.object(durable_runtime, "is_ready", return_value=True), patch.object(durable_runtime, "pending_runs", pending), \
+                patch.object(memory, "learner", Learner), patch.object(sync, "leave", lambda account: left("sync", account)), \
+                patch.object(ports, "installed", lambda _name: Store()), patch.object(api, "_erased", erased):
+            said = TestClient(api.create_app(b"token", version="1").app).delete("/engine/partitions/cust-1")
+        self.assertEqual((said.status_code, said.json()), (200, {"items": 1}))
+        self.assertEqual(done, [("learning", "cust-1"), ("sync", "cust-1"), ("rows", "cust-1"), ("file", None)])
 
 
 class PartitionTest(_Durable):
@@ -96,12 +150,149 @@ class PartitionTest(_Durable):
             conn.close()
         self.assertEqual(owner, "cust-2")
 
+    def _on_disk(self, word: str) -> list[str]:
+        """The engine's files that hold the word, a deleted row's leftovers included."""
+        found = []
+        for folder, _, names in os.walk(self.sidecar.data_dir):
+            for name in names:
+                try:
+                    with open(os.path.join(folder, name), "rb") as f:
+                        if word in f.read().lower().decode("latin-1"):
+                            found.append(name)
+                except FileNotFoundError:
+                    pass
+        return sorted(found)
+
+    def test_no_word_of_a_removed_account_can_be_read_in_a_file_and_this_macs_own_stay(self):
+        theirs, mine = "quittenmus", "zwetschgen"
+        _seed(self.sidecar, "cust-1")
+        for word, identity in ((theirs, CUST), (mine, IDENTITY)):
+            self.script.answers[word] = f"the recipe for {word}"
+            run = self.turn(f"park {word}", graph=PARK_GRAPH, identity=identity)
+            self.parked(run)
+            self.resume(run, identity=identity)
+            self.done(run)
+            with self.sidecar.client() as c:
+                made = c.post("/api/v1/memories", json={"text": f"Likes {word}.", "kind": "CORE"}, headers={"X-Identity": identity})
+                self.assertLess(made.status_code, 300, made.text)
+        conn = self.sidecar.db()
+        try:
+            deadline = time.time() + 30
+            while conn.execute("SELECT COUNT(*) FROM search_fts WHERE search_fts MATCH ?", (theirs,)).fetchone()[0] < 2:
+                self.assertLess(time.time(), deadline, "the search index never had it")
+                time.sleep(0.1)
+        finally:
+            conn.close()
+        self.assertTrue(self._on_disk(theirs))
+        with self.sidecar.client(timeout=60) as c:
+            removed = c.delete("/engine/partitions/cust-1")
+        self.assertEqual(removed.status_code, 200, removed.text)
+        self.assertEqual(self._on_disk(theirs), [])
+        self.assertTrue(self._on_disk(mine))
+        self.assertNotIn(theirs, self.sidecar.logs().lower())
+        conn = self.sidecar.db()
+        try:
+            left = [r[0] for r in conn.execute("SELECT key FROM engine_meta WHERE key = 'erase_due' OR key LIKE '%cust-1%'")]
+            self.assertEqual(left, [])
+            self.assertEqual(conn.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+            self.assertTrue(conn.execute("SELECT COUNT(*) FROM search_fts WHERE search_fts MATCH ?", (mine,)).fetchone()[0])
+        finally:
+            conn.close()
+
     def test_counts_say_what_a_partition_holds_here(self):
         _seed(self.sidecar, "cust-1")
         with self.sidecar.client() as c:
             counted = c.get("/engine/partitions/cust-1/counts")
             self.assertEqual(counted.status_code, 200, counted.text)
-            self.assertEqual(counted.json(), {"conversations": 0, "agents": len(_graphs()), "instructions": 0,
-                                              "parts": 0, "connectors": 0, "jobs": 0})
+            self.assertEqual(counted.json(), {"conversations": 0, "projects": 0, "agents": len(_graphs()), "instructions": 0,
+                                              "parts": 0, "connectors": 0, "jobs": 0, "onlyHere": 0})
             self.assertEqual(c.get("/engine/partitions/cust-2/counts").json()["agents"], 0)
             self.assertEqual(c.get("/engine/partitions/bad%20id/counts").status_code, 400)
+
+    def test_the_counts_of_an_account_say_how_much_is_only_on_this_mac(self):
+        with self.sidecar.client() as c:
+            for identity in (CUST, IDENTITY):
+                made = c.post("/api/v1/project", json={"name": "Garden", "space": "build"}, headers={"X-Identity": identity})
+                self.assertLess(made.status_code, 300, made.text)
+            counts = {account: c.get(f"/engine/partitions/{account}/counts").json() for account in ("cust-1", "cust-2", "local")}
+        self.assertEqual([(n["projects"], n["onlyHere"]) for n in (counts["cust-1"], counts["cust-2"])], [(1, 1), (0, 0)])
+        # This Mac's own rows never sync, so there is nothing to compare them with.
+        self.assertEqual((counts["local"]["projects"], "onlyHere" in counts["local"]), (1, False))
+
+    def _write(self, statement: str, *rows: tuple) -> None:
+        conn = sqlite3.connect(f"{self.sidecar.data_dir}/engine.sqlite", timeout=30)
+        try:
+            conn.executemany(statement, rows)
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _vendor_key(self, partition: str, name: str, **fields) -> None:
+        namespace, vendor = name.split("/")
+        row = {"keyName": name, "namespace": namespace, "vendor": vendor, "setOn": "website", "updatedAt": "2026-12-20T00:00:00Z",
+               "customerId": partition, **fields}
+        self._write("INSERT INTO items (account_id, tbl, pk, body) VALUES (?, 'VendorKeys', ?, ?)", (partition, name, json.dumps(row)))
+
+    def _vendor_rows(self, partition: str) -> dict:
+        conn = self.sidecar.db()
+        try:
+            return {pk: json.loads(body) for pk, body in
+                    conn.execute("SELECT pk, body FROM items WHERE account_id = ? AND tbl = 'VendorKeys'", (partition,))}
+        finally:
+            conn.close()
+
+    def test_says_which_of_a_partitions_keys_the_cloud_has_and_whether_it_was_asked(self):
+        self._vendor_key("cust-1", "llm/openai", cloudUpdatedAt="2026-12-20T00:00:00Z")
+        self._vendor_key("cust-1", "llm/xai")
+        with self.sidecar.client() as c:
+            self.assertEqual(c.get("/engine/partitions/cust-1/keys-in-cloud").json(),
+                             {"answered": False, "keys": [{"namespace": "llm", "vendor": "openai"}]}, "no account is in use, so none is asked for")
+            self.assertEqual(c.get("/engine/partitions/cust-2/keys-in-cloud").json(), {"answered": False, "keys": []})
+            self.assertEqual(c.get("/engine/partitions/bad%20id/keys-in-cloud").status_code, 400)
+            self.assertEqual(c.get("/engine/partitions/cust-1/keys-in-cloud?ask=1").json(),
+                             {"answered": False, "keys": [{"namespace": "llm", "vendor": "openai"}]})
+            quiet = c.post("/engine/partitions/cust-1/keys-quiet")
+            self.assertEqual((quiet.status_code, quiet.json()), (200, {"quiet": True}))
+            self.assertEqual(c.post("/engine/partitions/bad%20id/keys-quiet").status_code, 400)
+
+    def test_an_attach_leaves_every_vendor_keys_row_where_its_key_is_until_the_app_moved_both(self):
+        theirs = {"endpoint": "https://account.example", "webVendor": "Zilliz", "cloudUpdatedAt": "2026-12-20T00:00:00Z"}
+        its = {"endpoint": "https://this-mac.example", "webVendor": "Zilliz", "updatedAt": "2026-12-22T00:00:00Z", "setOn": "Here"}
+        self._vendor_key("cust-1", "vectordb/zilliz", **theirs)
+        self._vendor_key("local", "vectordb/zilliz", **its)
+        self._vendor_key("local", "llm/openai", selectedModel="its")
+        before = self._vendor_rows("cust-1"), self._vendor_rows("local")
+        with self.sidecar.client() as c:
+            attached = c.post("/engine/partitions/attach", json={"from": "local", "to": "cust-1"})
+            self.assertEqual(attached.status_code, 200, attached.text)
+            self.assertEqual((self._vendor_rows("cust-1"), self._vendor_rows("local")), before)
+
+            for vendor in ("vectordb/zilliz", "llm/openai"):
+                namespace, name = vendor.split("/")
+                self.assertEqual(c.post("/engine/partitions/cust-1/key-set", json={"namespace": namespace, "vendor": name}).status_code, 200)
+        rows = self._vendor_rows("cust-1")
+        row = rows["vectordb/zilliz"]
+        self.assertEqual((row["endpoint"], row["cloudUpdatedAt"], row["customerId"]), ("https://this-mac.example", "2026-12-20T00:00:00Z", "cust-1"))
+        self.assertGreater(row["updatedAt"], its["updatedAt"], "set now, not when This Mac's was")
+        self.assertNotIn(row["setOn"], ("website", "Here"))
+        self.assertEqual((rows["llm/openai"]["selectedModel"], rows["llm/openai"]["customerId"]), ("its", "cust-1"))
+        self.assertEqual(self._vendor_rows("local"), before[1], "for as long as the app may still have its key")
+
+    def test_a_key_the_app_sets_itself_is_written_in_the_partitions_own_row(self):
+        def rows():
+            with self.sidecar.client() as c:
+                return {partition: [(k["namespace"], k["vendor"]) for k in
+                                    c.get(f"/engine/partitions/{partition}/keys-in-cloud").json()["keys"]]
+                        for partition in ("cust-1", "cust-2")}
+
+        for partition in ("cust-1", "cust-2"):
+            self._vendor_key(partition, "llm/openai", cloudUpdatedAt="2026-12-20T00:00:00Z")
+        self.assertEqual(rows(), {"cust-1": [("llm", "openai")], "cust-2": [("llm", "openai")]})
+        with self.sidecar.client() as c:
+            said = c.post("/engine/partitions/cust-1/key-set", json={"namespace": "llm", "vendor": "openai"})
+            self.assertEqual((said.status_code, said.json()), (200, {"set": True}))
+            self.assertEqual(rows(), {"cust-1": [], "cust-2": [("llm", "openai")]}, "the cloud has the one before it")
+            self.assertNotEqual(self._vendor_rows("cust-1")["llm/openai"]["setOn"], "website", "it was set on this Mac, so the cloud's doesn't replace it")
+            for where, body in (("bad%20id", {"namespace": "llm", "vendor": "openai"}), ("cust-1", {"namespace": "tool", "vendor": "openai"}),
+                                ("cust-1", {"namespace": "llm", "vendor": "../x"}), ("cust-1", {"namespace": "llm"}), ("cust-1", [])):
+                self.assertEqual(c.post(f"/engine/partitions/{where}/key-set", json=body).status_code, 400, (where, body))

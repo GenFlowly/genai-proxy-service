@@ -160,4 +160,28 @@ struct CredentialSealingTests {
         let vectorDb = try JSONEncoder().encode(StoreCustomerVectorDBConfigBody(vendor: "Zilliz", sealed: sealed))
         #expect(Set((try #require(JSONValue.parse(vectorDb)).pairs ?? []).map(\.0)) == ["vendor", "sealed"])
     }
+
+    /// UA-810: the phone reads a URL as the engine and the proxy do, so a key is saved for the address its requests go to.
+    @Test func anAddressIsReadAsTheCloudReadsIt() throws {
+        struct Cases: Decodable {
+            struct Case: Decodable { let url: String; let address: String? }
+            let addresses: [Case]
+        }
+        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let cases = try JSONDecoder().decode(Cases.self, from: Data(contentsOf: repo.appendingPathComponent("genai-engine/tests/fixtures/key_addresses.json")))
+        #expect(cases.addresses.count > 20)
+        for one in cases.addresses { #expect(KeyAddress.of(one.url) == one.address, "\(one.url)") }
+        #expect(KeyAddress.shown("https://crm.example.com:8443") == "crm.example.com:8443")
+    }
+
+    /// UA-810: a key goes with the addresses it was typed for, but not to a cloud that would refuse them.
+    @Test func theAddressesGoWithTheKeyWhereTheCloudTakesThem() throws {
+        let pair = try keyPair()
+        let sealed = try CredentialSealing.seal(["token": "t"], customerId: "CU1", toolType: "NOTION",
+                                                with: SealingKey(keyId: "k", algorithm: "RSAES_OAEP_SHA_256", publicKey: pair.spki))
+        let request = StoreToolCredentialsRequest(toolType: "NOTION", authType: "api_key", credentials: ["token": "t"],
+                                                  addresses: ["https://MCP.example.com/mcp", "https://mcp.example.com", "http://nas.local"])
+        #expect(StoreToolCredentialsBody(request, sealed: sealed, takesAddresses: true).addresses == ["https://mcp.example.com", "http://nas.local"])
+        #expect(StoreToolCredentialsBody(request, sealed: sealed, takesAddresses: false).addresses == nil)
+    }
 }

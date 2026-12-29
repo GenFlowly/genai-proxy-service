@@ -5,6 +5,7 @@ import { ConversationProvider, useConversation } from '../../context/Conversatio
 import { generateTextStream } from '../../services/generateTextStreamService';
 import { createConversationTitle } from '../../services/createConversationTitleService';
 import { markConversationRead } from '../../services/conversationHistoryService';
+import { getConversation } from '../../services/conversationService';
 
 jest.mock('../../context/AuthContext', () => ({
     useAuth: () => ({
@@ -69,6 +70,7 @@ const Tester = () => {
             <div data-testid="title">{conversation.conversationTitle ?? ''}</div>
             <button data-testid="stream" onClick={() => conversation.generateResponsesStream('conv-default', 'Old question')}>stream</button>
             <button data-testid="reset" onClick={() => conversation.resetConversation()}>reset</button>
+            <button data-testid="load" onClick={() => conversation.loadConversation('c-old')}>load</button>
         </div>
     );
 };
@@ -103,6 +105,44 @@ describe('ConversationContext when the user leaves a new chat mid-reply', () => 
         expect(getByTestId('title')).toHaveTextContent(/^$/);
         // The reply finished away from the chat: it stays unread.
         expect(mockMarkRead).not.toHaveBeenCalled();
+    });
+
+    test('a chat that left the page with its account opens nothing and marks nothing read when its reply ends (UA-846)', async () => {
+        let finish: () => void = () => {};
+        mockGenerate.mockImplementation((...args: any[]) => {
+            args[3]?.({ conversationId: 'c-old', responseMessageId: 'rm1' });
+            args[2]?.('partial');
+            return new Promise<void>(resolve => { finish = resolve; });
+        });
+        mockCreateTitle.mockResolvedValue({ title: 'Old title' });
+        const Path = () => <div data-testid="page">{useLocation().pathname}</div>;
+        const page = (shown: boolean) => (
+            <MemoryRouter initialEntries={['/chat']}><Path />{shown && <ConversationProvider><Tester /></ConversationProvider>}</MemoryRouter>
+        );
+        const { getByTestId, rerender } = render(page(true));
+        await act(async () => { getByTestId('stream').click(); });
+        rerender(page(false));
+        await act(async () => { finish(); });
+
+        expect(getByTestId('page')).toHaveTextContent(/^\/chat$/);
+        expect(mockMarkRead).not.toHaveBeenCalled();
+    });
+
+    test('a chat that is refused after its account left the page leads nowhere (UA-846)', async () => {
+        const Path = () => <div data-testid="page">{useLocation().pathname}</div>;
+        const page = (shown: boolean) => (
+            <MemoryRouter initialEntries={['/chat/c-old']}><Path />{shown && <ConversationProvider><Tester /></ConversationProvider>}</MemoryRouter>
+        );
+        for (const leaves of [true, false]) {
+            let refuse: (error: Error) => void = () => {};
+            (getConversation as jest.Mock).mockReturnValue(new Promise((_resolve, reject) => { refuse = reject; }));
+            const { getByTestId, rerender, unmount } = render(page(true));
+            await act(async () => { getByTestId('load').click(); });
+            if (leaves) rerender(page(false));
+            await act(async () => { refuse(Object.assign(new Error('Forbidden'), { status: 403 })); });
+            expect(getByTestId('page').textContent).toBe(leaves ? '/chat/c-old' : '/chat');
+            unmount();
+        }
     });
 
     test('staying on the chat still opens it when the reply ends', async () => {

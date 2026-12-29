@@ -7,7 +7,7 @@ import ch.qos.logback.core.read.ListAppender
 import com.genflowly.Routes
 import com.genflowly.activity.project.registerProjectRoutes
 import com.genflowly.messages.GeneralMessage
-import com.genflowly.messages.NoteMessage
+import com.genflowly.messages.MemoryMessage
 import com.genflowly.messages.ProjectMessage
 import com.genflowly.messages.notFound
 import com.genflowly.messages.respondError
@@ -86,7 +86,7 @@ class InternalErrorsTest {
             }
             get("/uncaught") { throw IllegalStateException(failureText, RuntimeException("cause: $secretKey")) }
             get("/ktor-not-found") { throw NotFoundException("no such thing") }
-            get("/coded-5xx") { call.respondMessage(HttpStatusCode.ServiceUnavailable, NoteMessage.NOTE_FETCH_FAILED, detail = failureText) }
+            get("/coded-5xx") { call.respondMessage(HttpStatusCode.ServiceUnavailable, MemoryMessage.MEMORY_LEARNED_FACTS_FETCH_FAILED, detail = failureText) }
             get("/error-5xx") { call.respondError(HttpStatusCode.ServiceUnavailable, IllegalStateException(failureText), GeneralMessage.INTERNAL_ERROR) }
             get("/coded-4xx") { call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST, detail = "bad name") }
             get("/answered-then-failed") {
@@ -199,7 +199,7 @@ class InternalErrorsTest {
     @Test
     fun `a coded 5xx drops any detail and carries the request id`() = testApplication {
         setUp()
-        client.get("/coded-5xx").assertServerError(HttpStatusCode.ServiceUnavailable, "NOTE_FETCH_FAILED")
+        client.get("/coded-5xx").assertServerError(HttpStatusCode.ServiceUnavailable, "MEMORY_LEARNED_FACTS_FETCH_FAILED")
         client.get("/error-5xx").assertServerError(HttpStatusCode.ServiceUnavailable, "INTERNAL_ERROR")
     }
 

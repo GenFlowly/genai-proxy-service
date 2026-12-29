@@ -65,8 +65,8 @@ _EXCLUDED_OVERFETCH_CAP = 40
 
 # Shared collections injected into generation context as knowledge.
 # conversation is included by product decision (2026-10-20): chat may ground
-# answers in the user's past exchanges, not only notes/email. The remaining
-# types stay deliberately excluded:
+# answers in the user's past exchanges, not only email. The remaining types
+# stay deliberately excluded:
 #  - instructions, parts: back the semantic instruction and part search
 #    only — instruction (persona) text and the parts it is made of are not
 #    knowledge and must not be injected into context.
@@ -75,7 +75,9 @@ _EXCLUDED_OVERFETCH_CAP = 40
 #    the source of truth. Surfacing raw memory chunks here would bypass
 #    consent and resurface deleted memories (stale vectors) as anonymous
 #    "knowledge".
-_KNOWLEDGE_TYPES = {"notes", "email", "conversation"}
+#  - notes: no app has them, but vectors made from old ones can still be in
+#    a vector DB until they are deleted.
+_KNOWLEDGE_TYPES = {"email", "conversation"}
 
 
 def _discover_collections(

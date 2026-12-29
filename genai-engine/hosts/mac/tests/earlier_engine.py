@@ -7,7 +7,8 @@ a killed sidecar:
     git archive <its commit> genai-engine | tar -x -C <empty folder>
     python -m hosts.mac.tests.earlier_engine <that folder>/genai-engine
 
-0.1.1 is commit 2a8744810.
+0.1.1 is commit 2a8744810; it asked the app for the Mac-run servers, which this file's fake
+app answered as of commit 9b859b3ef and no longer does (load adds the row they come from).
 
 Each run is found by its generation id, which is its kind below. Every kind but
 `finished` is still going when the sidecar is killed.
@@ -20,7 +21,7 @@ import time
 from pathlib import Path
 
 from hosts.mac.tests import test_attachments, test_durability
-from hosts.mac.tests.harness import IDENTITY, FakeHost, Script, Sidecar, cleanup, short_dir
+from hosts.mac.tests.harness import FILES_TOOLS, IDENTITY, FakeHost, Script, Sidecar, add_files_server, cleanup, short_dir
 
 FIXTURES = Path(__file__).parent / "fixtures"
 # Rebuilt by the engine from the items: the search index.
@@ -77,7 +78,6 @@ def graphs() -> list[dict]:
 def script() -> Script:
     s = Script()
     s.default_keys = {("llm", "openai"), ("search", "tavily")}
-    s.mcp_asks["files"] = True
     s.tool_calls.update({
         "READ": [_call("call_1", "files_read_file", path="README.md")],
         "LOOK": [[_call("call_s", "web_search", query="Porto weather"), _call("call_f", "files_read_file", path="NOTES.md")],
@@ -177,6 +177,7 @@ def _write(folder: Folder) -> None:
                      (graph["graphId"], json.dumps(graph)))
     conn.commit()
     conn.close()
+    add_files_server(folder.sidecar)
 
     folder.turn(FINISHED, "Name a colour", None)
     assert folder.wait(FINISHED, lambda row: row["terminal"])
@@ -236,6 +237,10 @@ def load(version: str, data_dir: str) -> None:
     shutil.copytree(source / "blobs", Path(data_dir) / "blobs")
     conn = sqlite3.connect(f"{data_dir}/engine.sqlite")
     conn.executescript((source / "engine.sql").read_text())
+    if not conn.execute("SELECT 1 FROM items WHERE tbl = 'CustomerLocalMcpServers'").fetchone():
+        conn.execute("INSERT INTO items (account_id, tbl, pk, body) VALUES ('local', 'CustomerLocalMcpServers', 'files', ?)",
+                     (json.dumps({"serverId": "files", "name": "files", "command": "npx", "tools": FILES_TOOLS}),))
+        conn.commit()
     conn.close()
 
 

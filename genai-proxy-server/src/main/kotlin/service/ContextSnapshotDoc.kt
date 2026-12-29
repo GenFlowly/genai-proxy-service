@@ -323,6 +323,21 @@ object SnapshotTrimmer {
 }
 
 /**
+ * What the prompt says when it leaves out the oldest turns and no snapshot
+ * stands for them. Always the same bytes, as the block of a snapshot is.
+ */
+object LeftOutNote {
+    private const val MISSING = "Older turns of this conversation are not here: it is longer than you can read at once. " +
+        "The turns that follow are its latest, word for word."
+    private const val HONEST = "When something depends on the older turns, say that you no longer have them instead of guessing what they said."
+
+    const val TEXT = "<earlier_turns_missing>\n$MISSING\n$HONEST\n</earlier_turns_missing>"
+
+    /** For a turn that has the engine's tools. */
+    const val WITH_SEARCH = "<earlier_turns_missing>\n$MISSING\nSearch earlier exchanges: search_knowledge_base(scope=\"this_conversation\").\n$HONEST\n</earlier_turns_missing>"
+}
+
+/**
  * Turns a snapshot document into the `<conversation_snapshot>` block that
  * opens the first verbatim user turn. Deterministic: the same document and
  * turn range always render to the same bytes, so the block keeps the
@@ -359,7 +374,9 @@ object SnapshotRenderer {
                 appendLine("$label: ${oneLine(line.line)}")
             }
         }
-        appendLine("Turns $nextTurn onward follow verbatim; the turns before are only summarized here.")
+        val missing = throughTurn + 1 until nextTurn
+        if (missing.isEmpty()) appendLine("Turns $nextTurn onward follow verbatim; the turns before are only summarized here.")
+        else appendLine("Turns $nextTurn onward follow verbatim; turns ${missing.first}–${missing.last} are not here, and the turns before them are only summarized.")
         appendLine("To quote or check an earlier turn word for word (the first message is T1), call read_conversation_turn(t).")
         appendLine("Search earlier exchanges: search_knowledge_base(scope=\"this_conversation\").")
         append("</conversation_snapshot>")

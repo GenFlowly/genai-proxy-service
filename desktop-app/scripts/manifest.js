@@ -60,7 +60,10 @@
  * `add-model` puts a model package's entry (--entry, from fetch.mjs) into `models` under the
  * package's key, replacing the model's earlier entry; the releases are left as they are, and the
  * stage must have one already. `add-engine` does the same for an engine package, by version; an
- * entry for a version already listed replaces it. A release given --engine needs that version listed.
+ * entry for a version already listed replaces it. A release given --engine needs that version listed,
+ * and one that isn't older than package.json's lowestEngine; an empty --engine, a build without a
+ * pin, is refused too. Only a first release by hand, on a stage that lists no engine yet, leaves
+ * --engine out.
  */
 const crypto = require('crypto');
 const fs = require('fs');
@@ -79,6 +82,8 @@ const POOLINGS = ['cls', 'mean', 'last'];
 /** A macOS version as Info.plist's LSMinimumSystemVersion writes it: 14.0, 14.4, 15.1.2. */
 const MACOS = /^\d{2}(\.\d+){0,2}$/;
 const { MINIMUM_MACOS } = require('./package');
+/** The oldest engine this app's code works with; see the README's Releasing for when to raise it. */
+const { lowestEngine: LOWEST_ENGINE } = require('../package.json');
 
 function isVersion(value) {
   return typeof value === 'string' && VERSION.test(value);
@@ -215,6 +220,16 @@ function notesForArch(notes, arch) {
   const text = typeof notes === 'string' ? notes.trim() : '';
   if (arch !== 'arm64' || text.includes(ARCH_NOTE)) return text;
   return text ? `${text} ${ARCH_NOTE}` : ARCH_NOTE;
+}
+
+/** Refuses a release whose pinned engine lacks what the app asks of it: it would start, and parts of it would fail. */
+function checkLowestEngine(engine, lowest) {
+  parseVersion(lowest, 'lowestEngine in desktop-app/package.json');
+  const pinned = engine.trim();
+  if (pinned && compareVersions(pinned, lowest) >= 0) return;
+  throw new Error(`This app needs engine ${lowest} or newer, but resources/engine/engine.json pins ${pinned ? `engine ${pinned}` : 'no engine'}. `
+    + `Until it pins one, no Mac app is released, and this failure is meant. If production's feed doesn't list engine ${lowest} yet, publish it once all of its code is on main, `
+    + "by raising genai-engine/hosts/mac/VERSION to it. Then commit the pin that Mac Engine Publish shows in its run's summary.");
 }
 
 function required(value, what) {
@@ -356,6 +371,8 @@ function unreachedNotes(notesFile, version) {
 
 /** The line of a commit message that gives the update toast a sentence: "Release-note: …". */
 const RELEASE_NOTE = /^release-note:[ \t]*(.*)$/i;
+/** What a commit writes there when the person updating notices nothing. */
+const NO_NOTE = /^(none|no|n\/a|-)\.?$/i;
 /** A trailer line, such as "Co-Authored-By: …", which ends a release note wrapped over lines. */
 const TRAILER = /^[A-Za-z][A-Za-z0-9-]*:\s/;
 /** A list of Linear issue ids in parentheses: " (UA-404)", " (UA-409, UA-411)". */
@@ -365,7 +382,7 @@ const ISSUE_IDS = /\s*\((?:[A-Z][A-Z0-9]*-\d+)(?:\s*,\s*[A-Z][A-Z0-9]*-\d+)*\)/g
  * Release notes from commit messages, newest first: each `Release-note:` line, written for the
  * person updating, as a sentence without issue ids; at most `max`, once each. A note may wrap onto
  * the lines after it, up to a blank line or the next trailer. Subjects are never used: they are
- * written for whoever reads the code. Empty when no message has a note.
+ * written for whoever reads the code, and a line that only says "none" is no note. Empty when no message has a note.
  */
 function notesFromCommits(messages, max = 3) {
   const lines = [];
@@ -380,7 +397,7 @@ function notesFromCommits(messages, max = 3) {
         text = `${text} ${rows[i].trim()}`;
       }
       text = text.replace(ISSUE_IDS, '').replace(/\s+/g, ' ').trim();
-      if (!text) continue;
+      if (!text || NO_NOTE.test(text)) continue;
       const line = `${text[0].toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? '' : '.'}`;
       if (!lines.includes(line)) lines.push(line);
     }
@@ -460,7 +477,7 @@ const USAGE = 'Usage: node scripts/manifest.js add [--in old.json] (--out new.js
  * version to release, `last-commit` the current release's commit, `commit-notes` the notes made
  * from the commit messages on standard input.
  */
-function cli(argv, { now = new Date(), log = console.log, readInput = () => fs.readFileSync(0, 'utf8') } = {}) {
+function cli(argv, { now = new Date(), log = console.log, readInput = () => fs.readFileSync(0, 'utf8'), lowestEngine = LOWEST_ENGINE } = {}) {
   const { command, options } = parseArgs(argv);
   if (!Object.prototype.hasOwnProperty.call(KNOWN, command)) throw new Error(USAGE);
   const unknown = Object.keys(options).filter((name) => !KNOWN[command].includes(name));
@@ -517,6 +534,7 @@ function cli(argv, { now = new Date(), log = console.log, readInput = () => fs.r
     return next;
   }
 
+  if (options.engine !== undefined) checkLowestEngine(options.engine, lowestEngine);
   const notesFile = options['notes-file'] ? readJson(options['notes-file']) : null;
   const unreached = notesFile ? unreachedNotes(notesFile, options.version) : [];
   if (unreached.length) {

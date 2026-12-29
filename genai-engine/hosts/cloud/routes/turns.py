@@ -27,6 +27,9 @@ ENGINE_RUN_PREFIX = "eng_"
 # The run's id for the proxy, which cancels by it and never passes it on.
 RUN_ID_HEADER = "X-Engine-Run-Id"
 _CUSTOMER_ID = re.compile(r"^[A-Za-z0-9_.@:-]{1,128}$")
+# The proxy's constants of the same names.
+MAX_TURN_FIELD_CHARS = 200
+MAX_TURN_MODELS = 50
 _store = None
 
 
@@ -71,10 +74,26 @@ def _ready() -> bool:
     return durable_runtime.is_ready()
 
 
+def _check_lengths(body: dict, ai_config: dict) -> None:
+    """The proxy's GenerationRequestValidator.validateLengths: what a message
+    keeps besides its content is also in the proxy's message index."""
+    from turn_semantics.turn import TurnRefused
+
+    prompt = body.get("prompt") if isinstance(body.get("prompt"), dict) else {}
+    kept = {**{f: ai_config.get(f) for f in ("aiVendor", "model", "thinkingLevel")},
+            **{f: prompt.get(f) for f in ("instructionId", "instructionVersion")},
+            "selectedResponseId": body.get("selectedResponseId")}
+    for field, value in kept.items():
+        if len(str(value or "")) > MAX_TURN_FIELD_CHARS:
+            raise TurnRefused(400, "GENERATION_FIELD_TOO_LONG", field=field, max=MAX_TURN_FIELD_CHARS)
+
+
 async def _start(ident, body: dict, ai_config: dict):
     from turn_semantics import cost
     from turn_semantics import turn as turns
 
+    if isinstance(ai_config, dict):
+        _check_lengths(body, ai_config)
     return await turns.start(store(), ident, body, ai_config, run_id=engine_run_id(ident.account_id),
                              rates=cost.overlaid(store().catalog_rates))
 
@@ -113,6 +132,8 @@ async def generate_text(request: Request):
     configs = body.get("aiConfig") if isinstance(body.get("aiConfig"), list) else []
     if not configs:
         return _refused(400, "GENERATION_NO_AI_VENDOR")
+    if len(configs) > MAX_TURN_MODELS:
+        return JSONResponse(turns.TurnRefused(400, "GENERATION_TOO_MANY_MODELS", max=MAX_TURN_MODELS).body(), status_code=400)
     if not _ready():
         return _refused(503, "ENGINE_STARTING")
     results = []
@@ -129,6 +150,7 @@ async def generate_text(request: Request):
             "aiVendor": started.ai_vendor, "conversationId": started.conversation_id,
             "messageId": started.response_message_id, "inputTokens": usage.get("input_tokens"),
             "outputTokens": usage.get("output_tokens"), "totalTokens": usage.get("total_tokens"),
+            **({} if result["saved"] else {"code": turns.REPLY_NOT_SAVED["code"]}),
         })
     return {"results": results}
 

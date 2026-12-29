@@ -77,6 +77,7 @@ const run: ApprovalRequest = {
   servers: [{ kind: 'connector', id: 'deepwiki', name: 'DeepWiki' }, { kind: 'local', id: 'lms_1', name: 'Browser' }],
 };
 const address = { name: 'Home NAS', origin: 'https://nas.example.com:8443', addresses: ['192.168.1.20'], credentialRef: 'NAS_KEY', changed: true, viaProxy: false, internalName: false, purpose: 'run' as const };
+const LONG_ORIGINS = Array.from({ length: 6 }, (_, n) => `https://${n}${Array.from({ length: 4 }, () => 'b'.repeat(60)).join('.')}.example:8443`);
 const local = { serverId: 'lms_1', name: 'Browser', command: 'npx', args: ['-y', '@playwright/mcp'], secretNames: ['BROWSER_TOKEN'], changed: true, purpose: 'run' as const };
 
 type Size = keyof typeof DIALOG_SIZES;
@@ -86,9 +87,10 @@ const ASKER_ROWS = 2;
 const asker = (name: string) => ({ agentName: name, stepName: name, folder: `/Users/someone/${name}` });
 for (const [kind, name] of Object.entries(NAMES)) {
   pages[`local-${kind}`] = { size: 'localServer', url: localServerPage({ ...local, by: asker(name), name, secretNames: Array.from({ length: 32 }, () => name) }) };
-  pages[`address-${kind}`] = { size: 'connectorAddress', url: connectorAddressPage({ ...address, by: asker(name), name, credentialRef: name || 'K', addresses: Array.from({ length: 60 }, (_, i) => `fd12:3456:789a:bcde:f012:3456:789a:${i.toString(16)}`) }) };
+  pages[`address-${kind}`] = { size: 'connectorAddress', url: connectorAddressPage({ ...address, by: asker(name), name, credentialRef: name || 'K', keyGoesUp: true, addresses: Array.from({ length: 60 }, (_, i) => `fd12:3456:789a:bcde:f012:3456:789a:${i.toString(16)}`) }) };
   pages[`proxy-${kind}`] = { size: 'connectorAddress', url: connectorAddressPage({ ...address, by: asker(name), name, viaProxy: true }) };
   pages[`proxy-internal-${kind}`] = { size: 'connectorAddress', url: connectorAddressPage({ ...address, name, origin: 'https://nas.home.arpa:8443', viaProxy: true, internalName: true }) };
+  pages[`key-${kind}`] = { size: 'connectorAddress', url: connectorAddressPage({ ...address, by: asker(name), name, credentialRef: name || 'K', keyGoesTo: LONG_ORIGINS, keyGoesUp: true, origin: 'https://mcp.example.com', isPublic: true }) };
   pages[`secret-${kind}`] = { size: 'secret', url: secretPage({ server: name, name, by: asker(name) }) };
   pages[`run-${kind}`] = { size: 'run', url: approvalPage({
     ...run, agentName: name, stepName: name, folder: `/Users/someone/${name}`, prompt: name, note: 'OpenCode can only read here.', saved: { level: 'edit', source: 'chat' }, serverSecretsReadableAt: ['edit_and_run'],
@@ -107,6 +109,8 @@ pages['local-long-command'] = { size: 'localServer', url: localServerPage({ ...l
 pages['local-usual'] = { size: 'localServer', url: localServerPage({ ...local, changed: false, by: USUAL }) };
 pages['address-usual'] = { size: 'connectorAddress', url: connectorAddressPage({ ...address, changed: false, by: USUAL }) };
 pages['address-long-origin'] = { size: 'connectorAddress', url: connectorAddressPage({ ...address, origin: `https://${Array.from({ length: 8 }, () => 'a'.repeat(63)).join('.')}.example:8443` }) };
+pages['key-usual'] = { size: 'connectorAddress', url: connectorAddressPage({ ...address, changed: false, keyGoesTo: ['https://api.github.com'], origin: 'https://mcp.example.com', isPublic: true, by: USUAL }) };
+pages['key-long-origin'] = { size: 'connectorAddress', url: connectorAddressPage({ ...address, isPublic: true, origin: `https://${Array.from({ length: 8 }, () => 'a'.repeat(63)).join('.')}.example:8443` }) };
 for (const [cli, adapter] of [['Claude Code', claudeCode.createClaudeCodeAdapter({ isPackaged: true })], ['Codex', codex.createCodexAdapter({ isPackaged: true })], ['OpenCode', opencode.createOpenCodeAdapter({ isPackaged: true })]] as const) {
   pages[`run-${adapter.id}-usual`] = { size: 'run', url: approvalPage({
     ...run, cli, levelDetails: adapter.levelDetails, serverSecretsReadableAt: adapter.serverSecretsReadableAt,
@@ -121,8 +125,8 @@ pages['secret-usual'] = { size: 'secret', url: secretPage({ server: 'Browser', n
 pages['confirm-usual'] = { size: 'confirm', url: confirmPage({ title: "Move Claude Code's originals to the Trash?", message: '12 files (3 MB) that Claude Code keeps on this Mac go to the Trash.', details: Array.from({ length: 12 }, (_, i) => `/Users/someone/.claude/projects/site/${i}.jsonl`), action: 'Move to Trash' }) };
 pages['confirm-loss-usual'] = { size: 'confirm', url: confirmPage({
   title: `Remove ${named('Ana')}'s data from this Mac?`, action: 'Remove',
-  message: "Its 1200 conversations, 14 agents, 310 coding jobs, 25 instructions and 12 connectors on this Mac are deleted. Only what is in Unbiase AI's cloud stays. You are signed out.",
-  loss: { warning: "3480 changes exist only on this Mac: they never reached Unbiase AI's cloud.", choice: "Also delete the 3480 changes that exist only on this Mac. They can't be brought back." },
+  message: "Its 1200 conversations, 35 projects, 14 agents, 310 coding jobs, 25 instructions and 12 connectors on this Mac are deleted. Only what is in Unbiase AI's cloud stays. You are signed out.",
+  loss: { warning: "At least 3480 changes exist only on this Mac: they never reached Unbiase AI's cloud.", choice: "Also delete what exists only on this Mac. It can't be brought back." },
 }) };
 
 describe('the dialogs at their real size (UA-803)', () => {
@@ -165,7 +169,7 @@ describe('the dialogs at their real size (UA-803)', () => {
       expect(part.bottom).toBeLessThanOrEqual(Math.min(...opened.buttons.map((b) => b.top)));
     }
     // A command, an address or a path reads in the order it runs in.
-    expect(opened.exact).toEqual(/^(local|address|proxy|path)-/.test(id) ? [true] : []);
+    expect(opened.exact).toEqual(/^(local|address|proxy|key|path)-/.test(id) ? [true] : []);
     // A name takes one line, wherever it stands, and says no more than a name can.
     for (const name of opened.names) {
       expect(name.bottom - name.top).toBeLessThanOrEqual(30);
@@ -217,11 +221,11 @@ describe('the dialogs at their real size (UA-803)', () => {
 
   it.each(Object.keys(NAMES))('a name (%s) stands in its own rows of an approval, never in its title or heading', (kind) => {
     const shown = shownName(NAMES[kind]);
-    for (const [id, count] of [[`proxy-${kind}`, 1], [`local-${kind}`, 33]] as const) {
+    for (const [id, count] of [[`proxy-${kind}`, 1], [`local-${kind}`, 33], [`key-${kind}`, NAMES[kind] ? 2 : 1]] as const) {
       const { opened } = results[id];
       expect(opened.names.filter((n) => n.text === shown)).toHaveLength(count + (NAMES[kind] ? ASKER_ROWS : 0));
       expect([opened.title, opened.heading.text]).toEqual([opened.title, opened.title]);
-      expect(opened.title).toMatch(/^(Allow this local MCP server to run on this Mac|Let this connector connect through your network or proxy app)\?$/);
+      expect(opened.title).toMatch(/^(Allow this local MCP server to run on this Mac|Let this connector connect through your network or proxy app|Send this connector's key to this address)\?$/);
     }
   });
 });

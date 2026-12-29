@@ -1,4 +1,4 @@
-import { RECHECK_MS, getConnectivity, noteNetworkFailure, setConnectivity, watchBrowserConnectivity } from './connectivityStore'
+import { RECHECK_MS, getConnectivity, noteNetworkFailure, setConnectivity, watchBrowserConnectivity, whenReachable } from './connectivityStore'
 
 function fakeWindow() {
     const handlers: Record<string, () => void> = {}
@@ -65,6 +65,26 @@ describe('watchBrowserConnectivity', () => {
         await flush()
         expect(fetch).toHaveBeenCalledTimes(1)
         expect(getConnectivity().internet).toBe(false)
+        stop()
+    })
+
+    test('whenReachable: after the check that is running, or when the cloud is back', async () => {
+        const win = fakeWindow()
+        const fetch = jest.fn().mockRejectedValue(new TypeError('Failed to fetch'))
+        const stop = watchBrowserConnectivity('https://api.example/health', { fetch, online: () => true, target: win.target })
+        const back = jest.fn()
+        noteNetworkFailure()
+        void whenReachable().then(back)
+        await flush()
+        await flush()
+        expect(fetch).toHaveBeenCalledTimes(1)
+        expect(back).not.toHaveBeenCalled()
+
+        fetch.mockResolvedValue({ type: 'opaque' })
+        jest.advanceTimersByTime(RECHECK_MS)
+        await flush()
+        await flush()
+        expect(back).toHaveBeenCalledTimes(1)
         stop()
     })
 

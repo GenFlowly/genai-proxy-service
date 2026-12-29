@@ -9,6 +9,7 @@ import { AIVendor } from '../../../../../constants/vendors';
 import { APIKeyStatus } from '../../../../../models/storeCustomerVendorAPIKeys.models';
 import * as refreshService from '../../../../../services/getTextGenerationModelsService';
 import * as configService from '../../../../../services/saveAIConfigService';
+import { ChangeReplacedError, ModelsGaveWayError } from '../../../../../utils/changeOrder';
 import '@testing-library/jest-dom';
 
 // Mocks
@@ -319,5 +320,23 @@ describe('AIVendorWidget', () => {
         render(withQueryClient(<AIVendorWidget />));
         fireEvent.click(screen.getByRole('button', { name: 'Set as default' }));
         await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith('Failed to save preferences: offline'));
+    });
+
+    test('models that gave way to one set in Settings: it says that they may not be saved, and why', async () => {
+        mockSaveAIConfigPreferences.mockRejectedValueOnce(new ModelsGaveWayError('CLAUDE'));
+        render(withQueryClient(<AIVendorWidget />));
+        fireEvent.click(screen.getByRole('button', { name: 'Set as default' }));
+        await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith(
+            'These models may not be saved, because the model of Claude was changed in Settings at the same time. Check them and save again.'));
+        expect(mockShowToast).toHaveBeenCalledTimes(1);
+    });
+
+    test('models that gave way to a newer save of them: that one says how it went', async () => {
+        mockSaveAIConfigPreferences.mockRejectedValueOnce(new ChangeReplacedError());
+        render(withQueryClient(<AIVendorWidget />));
+        fireEvent.click(screen.getByRole('button', { name: 'Set as default' }));
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Set as default' })).toBeEnabled());
+        expect(mockSaveAIConfigPreferences).toHaveBeenCalledTimes(1);
+        expect(mockShowToast).not.toHaveBeenCalled();
     });
 });
