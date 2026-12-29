@@ -32,6 +32,7 @@ import io.ktor.server.auth.Authentication
 import io.ktor.server.auth.authenticate
 import io.ktor.server.auth.bearer
 import io.ktor.server.auth.principal
+import io.ktor.server.engine.connector
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.netty.Netty
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
@@ -40,9 +41,14 @@ import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
 import io.ktor.server.routing.routing
 import io.mockk.mockk
+import io.netty.channel.ChannelOption
 import java.net.URI
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.boolean
@@ -56,10 +62,10 @@ import software.amazon.awssdk.regions.Region
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 
 /**
- * GET /chat, the lists of instructions and parts, a turn at an engine that takes 1.5 s, learning from a chat, forking it and syncing it to a Mac, over the real services and repositories, as [HeapServer] starts it in a JVM of its own
+ * GET /chat, the lists of instructions and parts, a turn at an engine that takes 1.5 s or waits for the test ([Engine]), learning from a chat, forking it and syncing it to a Mac, over the real services and repositories, as [HeapServer] starts it in a JVM of its own
  * with production's flags. Argument: DynamoDB Local's endpoint. `-Dunlimited` lifts the limits, to
  * measure what a read takes; `/peak` answers the most heap (KB) that survived a collection since it
- * was last asked, and starts the sampling; `/held` what the reads' budget holds.
+ * was last asked, and starts the sampling; `/held` what the reads' budget holds, `/held-threads` what the running turns' does.
  */
 fun main(args: Array<String>) {
     val ddb = DynamoDbClient.builder().endpointOverride(URI.create(args[0])).region(Region.US_EAST_1)
@@ -68,7 +74,7 @@ fun main(args: Array<String>) {
     val limits = ConversationLimits()
     val reads = ConversationReads(
         if (System.getProperty("unlimited") == null) limits
-        else limits.copy(readHeapBytes = 1L shl 40, budgetBytes = 1L shl 60, clientBudgetBytes = 1L shl 60)
+        else limits.copy(readHeapBytes = 1L shl 40, budgetBytes = 1L shl 60, clientBudgetBytes = 1L shl 60, threadBudgetBytes = 1L shl 60)
     )
     val conversations = ConversationRepository(ddb, logger, UsageRollupRepository(ddb, logger), reads = reads)
     val service = ConversationService(
@@ -77,7 +83,8 @@ fun main(args: Array<String>) {
     )
     val items = ItemLimits()
     val lists = ItemLists(ddb, reads, if (System.getProperty("unlimited") == null) items else items.copy(publicHeapBytes = 1L shl 40))
-    val turns = orchestratorOver(service, conversations, reads, runMs = 1_500)
+    val engine = Engine()
+    val turns = orchestratorOver(service, conversations, reads, runMs = 0, engine = engine::answer)
     val projects = ProjectRepository(ddb, logger)
     val management = ConversationManagementService(
         service, conversations, ShareRepository(ddb, logger), projects, mockk(relaxed = true), mockk(relaxed = true), mockk(), mockk(), mockk(relaxed = true), mockk(),
@@ -88,7 +95,11 @@ fun main(args: Array<String>) {
         conversations, projects, mockk(), management, agents.graphRepo, agents.graphService, agents.specService, BuildSyncSequenceRepository(ddb, logger), CodingAuditRepository(ddb, logger, { null }),
     )
     val heap = Sampler().apply { isDaemon = true; start() }
-    val server = embeddedServer(Netty, port = 0) {
+    val server = embeddedServer(Netty, configure = {
+        connector { port = 0 }
+        // What the client hasn't taken stays with the server, not in as large a buffer as the system has to spare.
+        configureBootstrap = { childOption(ChannelOption.SO_SNDBUF, 64 * 1024) }
+    }) {
         configureRequestErrors()
         install(ContentNegotiation) { json() }
         install(Authentication) {
@@ -102,6 +113,9 @@ fun main(args: Array<String>) {
             get("/peak") { call.respondText(heap.peakKb().toString()) }
             get("/held") { call.respondText(reads.inUse.toString()) }
             get("/held-threads") { call.respondText(reads.threadsInUse.toString()) }
+            get("/engine/hold") { engine.hold(); call.respondText("0") }
+            get("/engine/answer") { engine.answerAll(); call.respondText("0") }
+            get("/engine/running") { call.respondText(engine.running.toString()) }
             authenticate("auth0") {
                 get("/api/v1/turn") {
                     val customer = call.principal<ApiKeyPrincipal>()!!.customerId
@@ -141,6 +155,26 @@ fun main(args: Array<String>) {
     }.start(wait = false)
     println("PORT " + runBlocking { server.engine.resolvedConnectors().first().port })
     Thread.currentThread().join()
+}
+
+/** An engine that takes 1.5 s over a turn; while it is told to [hold], over every turn until [answerAll]. */
+private class Engine {
+    private val held = MutableStateFlow(false)
+    private val turns = AtomicInteger()
+    val running: Int get() = turns.get()
+
+    fun hold() { held.value = true }
+
+    fun answerAll() { held.value = false }
+
+    suspend fun answer() {
+        turns.incrementAndGet()
+        try {
+            if (held.value) held.first { !it } else delay(1_500)
+        } finally {
+            turns.decrementAndGet()
+        }
+    }
 }
 
 private class Sampler : Thread("heap-sampler") {

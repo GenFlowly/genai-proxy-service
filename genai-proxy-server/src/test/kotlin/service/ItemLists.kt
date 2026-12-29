@@ -11,6 +11,7 @@ import com.genflowly.config.ConversationLimits
 import com.genflowly.config.ConversationReads
 import com.genflowly.config.ItemLimits
 import com.genflowly.contract.DynamoDbLocal
+import com.genflowly.contract.LocalDatabase
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.repository.CustomerBlockRepository
 import com.genflowly.repository.CustomerProfileRepository
@@ -45,7 +46,7 @@ class ItemLists(ddb: DynamoDbClient, val reads: ConversationReads, limits: ItemL
     )
 
     companion object {
-        fun recreateTables() = DynamoDbLocal.recreate(
+        fun recreateTables(database: LocalDatabase = DynamoDbLocal) = database.recreate(
             INSTRUCTION_TABLE, PART_TABLE, SHARED_INSTRUCTIONS_TABLE, ENTITY_VERSIONS_TABLE, CUSTOMER_BLOCKS_TABLE, CUSTOMER_PROFILE_TABLE,
             INSTRUCTION_USAGE_TABLE,
         )

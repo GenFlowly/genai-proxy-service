@@ -120,6 +120,7 @@ tasks.test {
     maxHeapSize = "1g"
     useJUnitPlatform { excludeTags(*onRequestTags.keys.toTypedArray()) }
     environment(testEnvironment)
+    providers.gradleProperty("heapServerOptions").orNull?.let { systemProperty("heapServerOptions", it) }
 }
 
 onRequestTags.forEach { (tag, taskName) ->

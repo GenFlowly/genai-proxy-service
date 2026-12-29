@@ -14,6 +14,9 @@ uvicorn[standard]
 pydantic
 genflowly-encoding-library
 langgraph>=1.2
+# The first versions without orjson (../../requirements.txt says why).
+langgraph-sdk>=0.4.16
+langsmith>=0.16.11
 dbos==3.4.0
 # DBOS's own dependency; the pool is cloud-only.
 psycopg[binary]>=3.3.6
