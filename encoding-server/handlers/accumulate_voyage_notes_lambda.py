@@ -19,7 +19,7 @@ from encoding_library.utils.voyage_batch import (
     create_batch,
 )
 
-from encoding_library.observability import count, setup_logging, track
+from encoding_library.observability import count, describe_error, setup_logging, track
 
 from services.content_logging import default_log_level
 
@@ -124,7 +124,7 @@ def _reset_note(customer_id: str, note_key: str) -> None:
             ConditionExpression="attribute_exists(noteKey)",
         )
     except Exception as e:
-        logger.error(f"Failed to reset note {note_key} to pending: {e}")
+        logger.error(f"Failed to reset note {note_key} to pending: {describe_error(e)}")
 
 
 def _note_doc_key(customer_id: str, note_key: str) -> str:
@@ -271,7 +271,7 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
         except PaygoRefusal as e:
             keys[(customer_id, state.model_name)] = e
         except Exception as e:
-            logger.error(f"Failed to resolve voyage key for customer {customer_id}: {e}")
+            logger.error(f"Failed to resolve voyage key for customer {customer_id}: {describe_error(e)}")
             keys[(customer_id, state.model_name)] = None
         key = keys.get((customer_id, state.model_name))
         if isinstance(key, PaygoRefusal):
@@ -330,7 +330,7 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
             notes_submitted += len(g["refs"])
             logger.info(f"Submitted batch {batch_id}: {len(g['refs'])} note(s), model={model_name}.")
         except Exception as e:
-            logger.error(f"Submit failed for model {model_name}; rolling back {len(g['refs'])} note(s): {e}", exc_info=True)
+            logger.error(f"Submit failed for model {model_name}; rolling back {len(g['refs'])} note(s): {describe_error(e)}", exc_info=True)
             for ref in g["refs"]:
                 _reset_note(ref["customer_id"], ref["note_key"])
 

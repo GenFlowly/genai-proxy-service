@@ -6,7 +6,7 @@ from typing import Dict, Any
 from encoding_library.processors.processor_factory import ProcessorFactory
 from services.authorization_service import AuthorizationService
 from encoding_library.models.memory_request_internal_state import MemoryRequestInternalState
-from encoding_library.observability import count, request_id_from_lambda_event, set_request_id, setup_logging, track
+from encoding_library.observability import count, describe_error, request_id_from_lambda_event, set_request_id, setup_logging, track
 from handlers.http_metrics import track_http_status
 
 # Trigger build - separated ECR repos
@@ -154,15 +154,14 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
                 failed_count += 1
                 count("ingest_item_total", status="refused", data_type=item_data_type)
             except ValueError as ve:
-                error_msg = f"Item {idx}: Validation error: {str(ve)}"
-                logger.error(error_msg)
-                errors.append(error_msg)
+                # The answer tells the sender what is wrong with their item; the log has no word of it.
+                logger.error(f"Item {idx}: Validation error: {describe_error(ve)}")
+                errors.append(f"Item {idx}: Validation error: {str(ve)}")
                 failed_count += 1
                 count("ingest_item_total", status="validation_error", data_type=item_data_type)
             except Exception as e:
-                error_msg = f"Item {idx}: Error processing: {str(e)}"
-                logger.error(error_msg, exc_info=True)
-                errors.append(error_msg)
+                logger.error(f"Item {idx}: Error processing: {describe_error(e)}", exc_info=True)
+                errors.append(f"Item {idx}: Error processing: {str(e)}")
                 failed_count += 1
                 count("ingest_item_total", status="error", data_type=item_data_type)
 
@@ -202,7 +201,7 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
         }
         
     except json.JSONDecodeError as e:
-        logger.error(f"Invalid JSON in request body: {str(e)}")
+        logger.error(f"Invalid JSON in request body: {describe_error(e)}")
         return {
             'statusCode': 400,
             'headers': {
@@ -214,7 +213,7 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
         }
     
     except Exception as e:
-        logger.error(f"Error processing request: {str(e)}", exc_info=True)
+        logger.error(f"Error processing request: {describe_error(e)}", exc_info=True)
         return {
             'statusCode': 500,
             'headers': {

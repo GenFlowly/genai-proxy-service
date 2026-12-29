@@ -16,7 +16,7 @@ from typing import Any, Iterable
 from botocore.exceptions import ClientError
 
 from encoding_library.models.memory_request_internal_state import MemoryRequestInternalState
-from encoding_library.observability import count
+from encoding_library.observability import count, describe_error
 from encoding_library.utils.vector_db import collection_data_type, customer_filter, earlier_row_ids, escape_filter_value
 
 logger = logging.getLogger()
@@ -70,7 +70,7 @@ def delete_prior_chunks(milvus_client, collection_name: str, state: MemoryReques
     try:
         milvus_client.delete(collection_name=collection_name, filter=customer_filter(state.customer_id, match))
     except Exception as e:
-        logger.warning(f"Failed to delete prior chunks of {state.data_type} {item_id}: {str(e)}")
+        logger.warning(f"Failed to delete prior chunks of {state.data_type} {item_id}: {describe_error(e)}")
 
 
 def delete_stored_batch(milvus_client, collection_name: str, customer_id: str, records: list) -> None:
@@ -101,7 +101,7 @@ def delete_from_parts_collections(milvus_client, stored_in: str, state: MemoryRe
             if collection_data_type(name) == "parts" and name != stored_in:
                 milvus_client.delete(collection_name=name, filter=customer_filter(state.customer_id, match))
     except Exception as e:
-        logger.warning(f"Failed to delete the chunks of {state.data_type} {item_id} in a parts collection: {str(e)}")
+        logger.warning(f"Failed to delete the chunks of {state.data_type} {item_id} in a parts collection: {describe_error(e)}")
 
 
 def mark_synced(state: MemoryRequestInternalState, milvus_ids: Iterable[Any], dynamodb=None) -> None:
@@ -134,10 +134,10 @@ def mark_synced(state: MemoryRequestInternalState, milvus_ids: Iterable[Any], dy
             logger.info(f"{state.data_type} {item_id} v{version} was deleted while it was being stored")
         else:
             count("vector_store_ddb_writeback_failure_total", data_type=state.data_type)
-            logger.error(f"Failed to update DDB for {state.data_type}: {str(e)}")
+            logger.error(f"Failed to update DDB for {state.data_type}: {describe_error(e)}")
     except Exception as e:
         count("vector_store_ddb_writeback_failure_total", data_type=state.data_type)
-        logger.error(f"Failed to update DDB for {state.data_type}: {str(e)}")
+        logger.error(f"Failed to update DDB for {state.data_type}: {describe_error(e)}")
 
 
 def _table(kind: KeyedType) -> str:

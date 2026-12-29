@@ -5,7 +5,7 @@ from typing import Dict, Any, List, Optional
 from botocore.exceptions import ClientError
 from encoding_library.chunkers.enums import ChunkingType
 from encoding_library.models.memory_request_internal_state import MemoryRequestInternalState
-from encoding_library.observability import count, set_request_id, setup_logging, track
+from encoding_library.observability import count, describe_error, set_request_id, setup_logging, track
 from encoding_library.processors.processor_factory import ProcessorFactory
 from encoding_library.utils.embedding_utils import (
     EmbeddingKeyMissing,
@@ -23,7 +23,7 @@ from encoding_library.utils.vector_db import (
 
 from handlers.keyed_items import delete_from_parts_collections, delete_prior_chunks, delete_stored_batch, mark_synced
 from handlers.vector_sync_pending import clear_pending
-from services.content_logging import default_log_level
+from services.content_logging import StepFailed, default_log_level
 from services import vector_db_endpoints
 from services.content_source import content_sha256, load_raw_data
 
@@ -158,7 +158,7 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
                 data_type=memory_request_internal_state.data_type,
                 status=_skip_status(e),
             )
-            logger.warning(f"Not storing {memory_request_internal_state.data_type}: {e}")
+            logger.warning(f"Not storing {memory_request_internal_state.data_type}: {describe_error(e)}")
             return _summary(memory_request_internal_state, collection="", inserted=0, code=getattr(e, "code", None))
 
         if not memory_request_internal_state.data_chunks and expected_digest:
@@ -266,13 +266,13 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
                     logger.info(f"Note {note_key} was deleted while it was being stored; not marking it synced")
                 else:
                     count("vector_store_ddb_writeback_failure_total", data_type="NOTE")
-                    logger.error(f"Failed to update DDB for NOTE: {str(e)}")
+                    logger.error(f"Failed to update DDB for NOTE: {describe_error(e)}")
             except Exception as e:
                 # Swallowed by design (the vectors ARE stored), but counted:
                 # the note is never marked synced, so unalarmed failures here
                 # cause silent re-processing drift.
                 count("vector_store_ddb_writeback_failure_total", data_type="NOTE")
-                logger.error(f"Failed to update DDB for NOTE: {str(e)}")
+                logger.error(f"Failed to update DDB for NOTE: {describe_error(e)}")
 
         mark_synced(memory_request_internal_state, milvus_ids)
 
@@ -283,5 +283,5 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
         )
 
     except Exception as e:
-        logger.error(f"Error in create_and_store handler: {str(e)}", exc_info=True)
-        raise
+        logger.error(f"Error in create_and_store handler: {describe_error(e)}", exc_info=True)
+        raise StepFailed(describe_error(e)) from None

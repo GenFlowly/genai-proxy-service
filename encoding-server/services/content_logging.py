@@ -32,3 +32,8 @@ def mask_sub(sub) -> str:
         return text
     sep = text.find("|")
     return (text[: sep + 3] if sep >= 0 else text[:3]) + "…"
+
+
+class StepFailed(Exception):
+    """What a step of the pipeline raises when it failed: Lambda logs that itself, so it says which error
+    it was and has no text of a vendor or the vector database, which can quote what it was sent."""

@@ -4,7 +4,7 @@ import boto3
 import logging
 from typing import Dict, Any
 
-from encoding_library.observability import count, set_request_id, setup_logging, track
+from encoding_library.observability import count, describe_error, set_request_id, setup_logging, track
 
 # Trigger build - separated ECR repos
 
@@ -82,7 +82,7 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
                 logger.info(f"Execution {response.get('executionArn')} dispatched for {message_id}")
                     
             except Exception as e:
-                logger.error(f"Error processing message {message_id}: {str(e)}", exc_info=True)
+                logger.error(f"Error processing message {message_id}: {describe_error(e)}", exc_info=True)
                 batch_item_failures.append({"itemIdentifier": message_id})
         
         return {
@@ -90,7 +90,7 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
         }
         
     except Exception as e:
-        logger.error(f"Fatal error in trigger handler: {str(e)}", exc_info=True)
+        logger.error(f"Fatal error in trigger handler: {describe_error(e)}", exc_info=True)
         # Fail all
         return {
             'batchItemFailures': [

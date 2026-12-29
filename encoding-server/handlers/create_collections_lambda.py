@@ -11,7 +11,7 @@ from encoding_library.utils.model_registry import (
     build_collection_description,
 )
 from services.authorization_service import AuthorizationService
-from encoding_library.observability import request_id_from_lambda_event, set_request_id, setup_logging, track
+from encoding_library.observability import describe_error, request_id_from_lambda_event, set_request_id, setup_logging, track
 from handlers.http_metrics import track_http_status
 
 from services.content_logging import LOG_USER_CONTENT, default_log_level
@@ -179,7 +179,7 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
             'body': json.dumps({'error': str(e), 'code': e.code}),
         }
     except VectorDBNotConfigured as e:
-        logger.warning(f"Cannot create collections: {e}")
+        logger.warning(f"Cannot create collections: {describe_error(e)}")
         return {
             'statusCode': 409,
             'headers': {
@@ -188,7 +188,7 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
             'body': json.dumps({'error': str(e)}),
         }
     except Exception as e:
-        logger.error(f"Error creating collections: {str(e)}", exc_info=True)
+        logger.error(f"Error creating collections: {describe_error(e)}", exc_info=True)
         return {
             'statusCode': 500,
             'headers': {
