@@ -5,12 +5,10 @@ the Mac's paths that were fed through them; off, nothing is sent."""
 import json
 import os
 import secrets
-import subprocess
-import sys
 import time
 import unittest
 
-from hosts.mac.tests.harness import ROOT, FakeHost, Script, Sidecar, cleanup, short_dir, stream_turn
+from hosts.mac.tests.harness import FakeHost, Script, Sidecar, cleanup, short_dir, stream_turn
 
 # Built at run time, so no key-shaped literal sits in the source (gitleaks reads the tests too).
 DECOY_KEY = "-".join(["sk", "proj", secrets.token_hex(24)])
@@ -100,13 +98,12 @@ class SidecarCrashReportTest(unittest.TestCase):
             self.assertNotIn(decoy, raw)
 
     def test_a_crash_at_startup_reaches_electron_scrubbed(self):
-        data_dir = os.path.join(str(self.base), DECOY_KEY[:20], "data")
+        data_dir = os.path.join(self.sidecar.data_dir, DECOY_KEY[:20], "data")
         os.makedirs(data_dir)
         with open(os.path.join(data_dir, "engine.sqlite"), "wb") as f:
             f.write(f"not a database {DECOY_KEY} {DECOY_PROMPT}".encode() * 200)
         line = self.sidecar.launch_line(dataDir=data_dir, crashReports=True)
-        out = subprocess.run([sys.executable, "-m", "hosts.mac"], cwd=str(ROOT), env=self.sidecar.env,
-                             input=line.encode(), capture_output=True, timeout=60)
+        out = self.sidecar.run(line)
         self.assertEqual(out.returncode, 70, out.stderr[-2000:])
         events = self.wait_reports()
         self.assertTrue(events, "the startup failure was reported")

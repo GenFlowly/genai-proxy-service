@@ -19,12 +19,13 @@ describe('keys the cloud wrapped for this Mac (UA-634)', () => {
   let notices: { code: string; params: Record<string, string> }[];
   let logged: string[];
   let scrubbed: string[];
+  let inUse: () => boolean;
 
   const port = () => wrappedKeysPort({
     vault,
     deviceId: MAC,
     privateKey: async () => pair.privateKeyPem,
-    notice: (code, params) => notices.push({ code, params }),
+    syncing: () => false, inUse: () => inUse(), notice: (code, params) => notices.push({ code, params }),
     kept: (value) => scrubbed.push(value),
     log: (event, fields) => logged.push(`${event} ${JSON.stringify(fields ?? {})}`),
   });
@@ -46,6 +47,7 @@ describe('keys the cloud wrapped for this Mac (UA-634)', () => {
     notices = [];
     logged = [];
     scrubbed = [];
+    inUse = () => true;
   });
 
   it('round-trips through the device key, bound to the account, the Mac, the kind and the vendor', () => {
@@ -104,8 +106,35 @@ describe('keys the cloud wrapped for this Mac (UA-634)', () => {
     expect(broken.kept).toEqual([{ kind: 'vectordb', vendor: 'Zilliz' }]);
   });
 
+  it('while a "Sync this Mac" runs none is taken: the sidecar is told to ask again (UA-663)', async () => {
+    let syncing = true;
+    const busy = wrappedKeysPort({ vault, deviceId: MAC, privateKey: async () => pair.privateKeyPem, syncing: () => syncing, inUse: () => true, notice: () => undefined, log: () => undefined });
+    const pulled = item('llm', 'CLAUDE', 'llm', 'anthropic', 'sk-cloud');
+    await expect(busy.apply(ACCOUNT, [pulled])).rejects.toThrow('A Sync runs');
+    expect(await vault.get('llm', `${ACCOUNT}/anthropic`)).toBeNull();
+    syncing = false;
+    expect((await busy.apply(ACCOUNT, [pulled])).accepted).toHaveLength(1);
+  });
+
+  it('an account that signed out gets no key on this Mac any more, one that was just being kept included (UA-840)', async () => {
+    const pulled = [item('llm', 'CLAUDE', 'llm', 'anthropic', 'sk-cloud'), item('llm', 'OPENAI', 'llm', 'openai', 'sk-other')];
+    inUse = () => false;
+    await expect(port().apply(ACCOUNT, pulled)).rejects.toThrow('not in use');
+    expect([scrubbed, [...vault.values.keys()]]).toEqual([[], []]);
+
+    // The sign-out deletes the keys it finds, and the vault hasn't written this one yet.
+    inUse = () => true;
+    const set = vault.set.bind(vault);
+    vault.set = async (...given) => {
+      inUse = () => false;
+      await set(...given);
+    };
+    await expect(port().apply(ACCOUNT, pulled)).rejects.toThrow('not in use');
+    expect([...vault.values.keys()]).toEqual([]);
+  });
+
   it('without a device key nothing opens', async () => {
-    const none = wrappedKeysPort({ vault, deviceId: MAC, privateKey: async () => null, notice: () => undefined, log: () => undefined });
+    const none = wrappedKeysPort({ vault, deviceId: MAC, privateKey: async () => null, syncing: () => false, inUse: () => true, notice: () => undefined, log: () => undefined });
     await expect(none.apply(ACCOUNT, [item('llm', 'CLAUDE', 'llm', 'anthropic', 'x')])).rejects.toThrow();
   });
 
@@ -119,9 +148,9 @@ describe('keys the cloud wrapped for this Mac (UA-634)', () => {
       dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eng-keys-'));
       socket = path.join(dir, 'host.sock');
       host = new EngineHost({
-        gateway: new VendorGateway({ key: async () => null, connector: async () => null, log: () => undefined }),
+        gateway: new VendorGateway({ key: async () => null, log: () => undefined }),
         coding: { start: async () => ({ status: 404, code: 'NOT_FOUND' }), get: () => null, events: () => null, questions: () => [], ended: () => null, answer: () => false, stop: () => false, watch: () => () => undefined } as never,
-        mcp: { servers: async () => [], call: async () => null } as never,
+        mcp: { call: async () => null, connector: async () => null } as never,
         wrappedKeys: port(),
         runActive: () => undefined,
         knownPartition: (p) => p === ACCOUNT,

@@ -1,6 +1,6 @@
 import http from 'http';
 import net from 'net';
-import { callRemoteTool, checkServer, CheckedServer, connectRemote, ConnectorCallError, discoverTools, Permit, PrivateServer } from '../../src/connectors/mcpRemote';
+import { callRemoteTool, checkServer, CheckedServer, connectRemote, ConnectorCallError, discoverTools, FoundServer, Permit } from '../../src/connectors/mcpRemote';
 import { pinnedFetch, pinnedLookup } from '../../src/connectors/pinned';
 import { isPrivateNetworkAddress, isPublicAddress } from '../../src/connectors/safeClient';
 import { NAS_ADDRESS, PrivateMcp, startPrivateMcp } from '../helpers/privateServer';
@@ -13,8 +13,10 @@ const named = (table: Record<string, string[]>) => async (host: string) => {
 
 /** What a check came to: the pinned addresses, or the refusal's code and params; and whom it asked about. */
 async function check(raw: string, table: Record<string, string[]> = {}, answer = true, options: { allowLoopbackHttp?: boolean } = {}) {
-  const asked: PrivateServer[] = [];
+  const asked: FoundServer[] = [];
   const permit: Permit = async (server) => {
+    // Of a public one only its key is asked about (the test below).
+    if (server.isPublic) return true;
     asked.push(server);
     return answer;
   };
@@ -29,6 +31,22 @@ describe('where an MCP connector may connect (UA-801)', () => {
   it('lets a public server through and asks nobody', async () => {
     expect(await check('https://mcp.example.com/mcp', { 'mcp.example.com': ['93.184.216.34', '2606:4700::1111'] })).toEqual({ addresses: ['93.184.216.34', '2606:4700::1111'], asked: [] });
     expect(await check('https://93.184.216.34/mcp')).toEqual({ addresses: ['93.184.216.34'], asked: [] });
+  });
+
+  it("has the key's own question put before a public server is let through, with the exact origin; no leave, no address to connect to (UA-663)", async () => {
+    const lookup = named({ 'mcp.example.com': ['93.184.216.34'], localhost: ['127.0.0.1'] });
+    const asked: FoundServer[] = [];
+    const leave = (answer: boolean): Permit => async (server) => {
+      asked.push(server);
+      return answer;
+    };
+    expect((await checkServer('https://mcp.example.com:8443/mcp?x=1', leave(true), { lookup })).addresses).toEqual(['93.184.216.34']);
+    await expect(checkServer('https://mcp.example.com:8443/mcp', leave(false), { lookup })).rejects.toMatchObject({ code: 'CONNECTOR_KEY_NOT_ALLOWED', params: { address: 'https://mcp.example.com:8443' } });
+    await expect(checkServer('http://localhost:9/mcp', leave(false), { lookup, allowLoopbackHttp: true })).rejects.toMatchObject({ code: 'CONNECTOR_KEY_NOT_ALLOWED', params: { address: 'http://localhost:9' } });
+    expect(asked).toEqual([
+      ...[1, 2].map(() => ({ origin: 'https://mcp.example.com:8443', addresses: ['93.184.216.34'], isPublic: true, viaProxy: false, internalName: false })),
+      { origin: 'http://localhost:9', addresses: ['127.0.0.1'], isPublic: true, viaProxy: false, internalName: false },
+    ]);
   });
 
   it.each([

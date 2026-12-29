@@ -7,6 +7,7 @@ import SwiftUI
 /// warning when a newer version was committed, and the optional commit message. Back and
 /// Commit are `VersionDraftActions`, pinned below the page.
 struct VersionDraftFields<Snapshot: Codable & Equatable, Fields: View>: View {
+    @EnvironmentObject private var toasts: ToastCenter
     @ObservedObject var draft: VersionedDraft<Snapshot>
     /// The prefix of the controls' accessibility ids ("instruction-draft").
     let testId: String
@@ -31,6 +32,9 @@ struct VersionDraftFields<Snapshot: Codable & Equatable, Fields: View>: View {
             if let error = draft.error {
                 Text(error).webText(14, lineHeight: 20).foregroundStyle(AppTheme.danger).padding(.horizontal, 4)
                     .accessibilityIdentifier("\(testId)-error")
+                if draft.canTryAgain {
+                    VersionTextButton(label: L("versionDraft.tryAgain"), id: "\(testId)-try-again") { Task { await draft.tryAgain() } }
+                }
             }
             InputTextWithHint(placeholder: L("versionDraft.message"), text: $draft.message)
                 .accessibilityIdentifier("\(testId)-message")
@@ -46,20 +50,19 @@ struct VersionDraftFields<Snapshot: Codable & Equatable, Fields: View>: View {
                 .webText(13.5, changed ? 600 : 400)
                 .foregroundStyle(changed ? AppTheme.textPrimary : AppTheme.textMuted)
                 .frame(minHeight: 36)
-            if let saveState = VersionLabels.saveState(draft.autosave.status) {
-                Text(saveState).webText(13.5).foregroundStyle(draft.autosave.status == .failed ? AppTheme.danger : AppTheme.textMuted)
+            if let saveState = VersionLabels.saveState(draft.status) {
+                Text(saveState).webText(13.5).foregroundStyle(draft.status == .failed ? AppTheme.danger : AppTheme.textMuted)
                     .frame(minHeight: 36)
             }
-            if draft.autosave.hasDraft {
+            if draft.canDiscard {
                 if confirmingDiscard {
                     Text(L("versionDraft.discardConfirm")).webText(13.5).foregroundStyle(AppTheme.textPrimary)
                         .frame(minHeight: 36)
                     VersionTextButton(label: L("versionDraft.discardYes"), id: "\(testId)-discard-confirm") {
                         Task {
-                            if await draft.discard() {
-                                confirmingDiscard = false
-                                onDiscarded()
-                            }
+                            guard let discarded = await draft.discard() else { return }
+                            confirmingDiscard = false
+                            if discarded == .gone { onDiscarded() } else { toasts.showToast(L("versionDraft.discardedForOther")) }
                         }
                     }
                     VersionTextButton(label: L("versionDraft.cancel")) { confirmingDiscard = false }

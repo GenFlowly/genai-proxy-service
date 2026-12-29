@@ -47,7 +47,7 @@ final class Auth0Service: NSObject {
     private let vault: TokenVault
     private var refreshTask: Task<Tokens, Error>?
     /// Moves on when the session is cleared, so a refresh still in flight can't bring it back.
-    private var sessionGeneration = 0
+    private(set) var sessionGeneration = 0
 
     init(
         vault: TokenVault = KeychainVault(),

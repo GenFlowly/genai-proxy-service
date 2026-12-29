@@ -1,7 +1,7 @@
 /*
  * An MCP server over Streamable HTTP for tests, on this Mac's loopback: a stand-in for a remote
  * connector. With a token it wants `Authorization: Bearer <token>` on every request and answers 401
- * without it. `echo` returns its text, `authorized` says the header was right (never the token),
+ * without it. `echo` returns its text, `times` over, `authorized` says the header was right (never the token),
  * `slow` waits longer than a test's time limit, `fail` returns an error result. It counts the calls
  * it took and keeps every request's headers, for tests to check.
  *
@@ -39,7 +39,7 @@ function startFakeMcpHttp({ token = process.env.FAKE_MCP_TOKEN || '', port = 0, 
     mcp.setRequestHandler(CallToolRequestSchema, async (request) => {
       const { name: tool, arguments: args = {} } = request.params;
       calls.push({ tool, arguments: args });
-      if (tool === 'echo') return { content: [{ type: 'text', text: String(args.text ?? '') }] };
+      if (tool === 'echo') return { content: [{ type: 'text', text: String(args.text ?? '').repeat(Number(args.times ?? 1)) }] };
       if (tool === 'authorized') return { content: [{ type: 'text', text: wanted ? 'authorized' : 'no key needed' }] };
       if (tool === 'slow') {
         await new Promise((resolve) => setTimeout(resolve, Number(args.ms ?? 60_000)));

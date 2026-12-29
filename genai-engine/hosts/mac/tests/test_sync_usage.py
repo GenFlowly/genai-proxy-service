@@ -7,8 +7,11 @@ import unittest
 
 from hosts.mac.sync import usage
 from hosts.mac.sync.engine import BACKOFF_MS, CODES, DEBOUNCE_MS
+from hosts.mac.tests import sandbox
 from hosts.mac.tests.test_sync import P, RUNNER, SyncTest
 from turn_semantics.turn import PortTurnStore
+
+load_tests = sandbox.whole_module(__name__)
 
 GPT = "2026-12-24#llm#OPENAI#gpt-5"
 CLAUDE = "2026-12-24#llm#CLAUDE#claude-4"

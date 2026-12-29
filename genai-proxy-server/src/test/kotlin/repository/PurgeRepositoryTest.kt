@@ -106,8 +106,16 @@ class PurgeRepositoryTest {
             (21..30).map { mapOf("conversationId" to s("C1"), "messageId" to s("M$it")) },
         )
 
+        var archivedWhenRead: Boolean? = null
+        every { ddb.queryPaginator(match<QueryRequest> { it.tableName() == DynamoDBConstants.MESSAGE_TABLE }) } answers {
+            val request = firstArg<QueryRequest>()
+            archivedWhenRead = updates.any { it.updateExpression().startsWith("SET #aa = ") } && request.consistentRead() == true
+            QueryIterable(ddb, request)
+        }
+
         val deleted = repo.deleteConversation("CU1", "C1")
 
+        assertEquals(true, archivedWhenRead, "no message can join between the read of the messages and the row's end")
         assertEquals(33, deleted)
         assertEquals(
             listOf("PUBLIC", "CU9"),

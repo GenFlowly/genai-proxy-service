@@ -51,8 +51,8 @@ class GenerationOrchestratorTitleKickoffTest {
         coEvery {
             conversationService.resolveWritableConversationId(cust, any(), any(), any(), any())
         } answers { thirdArg<String?>().takeUnless { it.isNullOrBlank() } ?: "conv-new" }
-        coEvery { conversationService.findActiveTurnUserMessage(any(), any(), any(), any()) } returns null
-        coEvery { conversationService.getLatestMessageId(any()) } returns "prev-1"
+        coEvery { conversationService.findActiveTurnUserMessage(any(), any(), any(), any(), any()) } returns null
+        coEvery { conversationService.getLatestMessageId(any(), any()) } returns "prev-1"
     }
 
     private suspend fun run(

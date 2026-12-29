@@ -28,6 +28,7 @@ ENGLISH: dict[str, str] = {
     # A stored tool record isn't a usable tool definition.
     "TOOL_DEFINITION_NAME_REQUIRED": "name is required",
     "TOOL_DEFINITION_NO_DESCRIPTION": "Tool '{name}' has no description",
+    "KEY_NAME_INVALID": "The key's name has an invisible character in it that can't be used. Type the name again.",
     "TOOL_DEFINITION_URL_REQUIRED": "request.url is required",
     "TOOL_DEFINITION_URL_NOT_HTTPS": "request.url must be an https URL",
     "TOOL_DEFINITION_URL_NO_HOST": "request.url must include a host",
@@ -58,6 +59,15 @@ ENGLISH: dict[str, str] = {
     "UNSAFE_REQUEST_URL_NO_HOST": "URL has no host",
     "UNSAFE_REQUEST_HEADER_NEWLINE": "Header '{header}' contains a newline and would allow header injection",
     "UNSAFE_REQUEST_METHOD_NOT_ALLOWED": "HTTP method '{method}' is not allowed",
+    # A stored key was asked for by a request it isn't for.
+    "TOOL_KEY_NOT_FOR_ADDRESS": (
+        "This connector's address is {address}, and the saved key '{credentialRef}' isn't for that address. "
+        "If the address is right, type the key again. If you don't know it, remove the connector."
+    ),
+    "TOOL_KEY_NO_ADDRESS": "A saved key is sent only to an https address with a host name, such as https://crm.example.com.",
+    "TOOL_KEY_PLACE_NOT_ALLOWED": (
+        "{placeholder} stands where a key can't go. Put it in a header, or in a query parameter named for a key, such as api_key."
+    ),
     # A tool's request template couldn't be rendered.
     "TEMPLATE_ARGUMENT_MISSING": "'{name}' is not present in the call arguments",
     "TEMPLATE_CREDENTIAL_MISSING": "'{name}' is not present in the stored credentials",

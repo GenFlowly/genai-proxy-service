@@ -6,6 +6,8 @@ from encoding_library.models.memory_request_internal_state import MemoryRequestI
 from encoding_library.utils.vector_db import (
     CUSTOMER_ID_MAX_LENGTH,
     add_customer_id_field,
+    fit,
+    row_id,
     shared_collection_name,
 )
 
@@ -80,14 +82,14 @@ class ConversationProcessor(DataProcessor):
         records = []
         for i, chunk_data in enumerate(embeddings):
             record = {
-                "id": f"{conversation_model.message_key}_{i}",
+                "id": row_id(state.customer_id, conversation_model.message_key, i),
                 "customer_id": state.customer_id[:CUSTOMER_ID_MAX_LENGTH],
                 "vector": chunk_data['vector'],
-                "note_value": chunk_data['text'][:65535],
-                "title": (conversation_model.title or "")[:500],
+                "note_value": fit(chunk_data['text'], 65535),
+                "title": fit(conversation_model.title, 512),
                 "conversation_key": (conversation_model.conversation_key or "")[:256],
                 "message_key": (conversation_model.message_key or "")[:256],
-                "client": state.client[:100],
+                "client": fit(state.client, 100),
                 "created_at": conversation_model.created_at,
             }
             records.append(record)

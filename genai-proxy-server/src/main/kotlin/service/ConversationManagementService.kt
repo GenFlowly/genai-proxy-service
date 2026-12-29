@@ -1,9 +1,11 @@
 package com.genflowly.service
 
+import com.genflowly.DynamoDBConstants.ARCHIVED_AT_KEY
 import com.genflowly.config.ClientRateLimiter
 import com.genflowly.config.ConversationReads
 import com.genflowly.messages.ConversationRefusedException
 import com.genflowly.messages.ConversationMessage
+import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.HasServerMessage
 import com.genflowly.messages.ModerationMessage
 import com.genflowly.messages.ProjectMessage
@@ -20,8 +22,11 @@ import com.genflowly.models.api.ForkConversationResponse
 import com.genflowly.models.api.GetCustomerConversationsResponse
 import com.genflowly.models.api.GetPinnedConversationsResponse
 import com.genflowly.repository.ConversationRepository
+import com.genflowly.repository.MessageHead
 import com.genflowly.repository.ProjectRepository
+import com.genflowly.repository.RecentMessage
 import com.genflowly.repository.ShareRepository
+import com.genflowly.utils.HeapWeight
 import com.genflowly.utils.SharedMessageView
 import com.genflowly.utils.redactedForLog
 import kotlinx.coroutines.CoroutineStart
@@ -68,8 +73,9 @@ class ConversationManagementService(
         ClientRateLimiter(perMinute = (perHour / 60).toInt().coerceAtLeast(1), burst = perHour.toDouble())
     }
 
-    private fun spendForkQuota(customerId: String, bytes: Long) {
-        forkQuota.tryAcquire(customerId, bytes / 1024.0)?.let { throw ConversationRefusedException.forkLimit(it) }
+    /** Takes [bytes] of the quota, or refuses with the time until a fork of [wanted] may go. */
+    private fun spendForkQuota(customerId: String, bytes: Long, wanted: Long = bytes) {
+        if (forkQuota.tryAcquire(customerId, bytes / 1024.0) != null) throw ConversationRefusedException.forkLimit(forkQuota.secondsUntil(customerId, wanted / 1024.0))
     }
 
     private fun returnForkQuota(customerId: String, bytes: Long) = forkQuota.giveBack(customerId, bytes / 1024.0)
@@ -146,6 +152,7 @@ class ConversationManagementService(
         }
         // Title lives on the OWNER's row (the caller may be a shared editor)
         conversationRepository.getConversationById(conversationId)?.let { owner ->
+            if (owner.deleted) throw ConversationRefusedException.deleted()
             conversationRepository.getConversationTitle(conversationId, owner.customerId)
                 ?.takeIf { it.isNotBlank() }
                 ?.let { return it }
@@ -159,8 +166,9 @@ class ConversationManagementService(
      * Uses AI (via the retrieval-server) to generate and store a short title
      * for the conversation based on the first prompt and instruction name.
      * The prompt template and model come from the CONVERSATION_TITLE agent
-     * (the published RequestAgentMap graph). Returns the title, or null
-     * when generation failed or produced nothing usable.
+     * (the published RequestAgentMap graph). Returns the title the
+     * conversation has then (one it was given meanwhile stands), or null when
+     * generation failed or produced nothing usable, or it was deleted.
      */
     private suspend fun generateAndStoreTitle(
         conversationId: String,
@@ -188,8 +196,7 @@ class ConversationManagementService(
             val title = result.text.trim().removePrefix("\"").removeSuffix("\"").trim().take(200)
             if (title.isNotBlank()) {
                 updateConversationTitle(conversationId, customerId, title)
-                logger.info("Conversation title set for $conversationId (${title.length} chars)")
-                title
+                    ?.also { logger.info("Conversation $conversationId is titled (${it.length} chars)") }
             } else {
                 null
             }
@@ -199,16 +206,17 @@ class ConversationManagementService(
         }
     }
 
+    /** Stores a generated [title] for a conversation without one; returns the title it has then ([ConversationRepository.updateConversationTitle]). */
     suspend fun updateConversationTitle(
         conversationId: String,
         customerId: String,
         title: String
-    ) {
+    ): String? {
         // Title update must be authorized by role, then persisted against the true owner
         // (the underlying row is keyed by owner customerId).
         requireEditOrOwner(conversationId, customerId, ConversationMessage.CONVERSATION_RENAME_FORBIDDEN)
-        val owner = conversationRepository.getConversationById(conversationId) ?: return
-        conversationRepository.updateConversationTitle(conversationId, owner.customerId, title)
+        val owner = conversationRepository.getConversationById(conversationId) ?: return null
+        return conversationRepository.updateConversationTitle(conversationId, owner.customerId, title)
     }
 
     enum class DeleteResult {
@@ -230,17 +238,20 @@ class ConversationManagementService(
     ): DeleteResult {
         if (isOwner(conversationId, customerId)) {
             val attributes = conversationRepository.getConversationAttributes(conversationId, customerId)
-            // A build conversation's row stays as its tombstone, so every Mac's next pull drops it too.
-            if (attributes?.space == Space.BUILD) {
-                conversationRepository.tombstoneBuildConversation(customerId, conversationId, Instant.now().toString())
-            }
-            contentDeletionService.requestConversationDeletion(customerId, conversationId, attributes?.parentConversationId)
+            deleteOwned(customerId, conversationId, attributes?.space, attributes?.parentConversationId)
             return DeleteResult.DELETED
         }
         conversationService.getConversationRole(conversationId, customerId)
             ?: throw forbidden(ConversationMessage.CONVERSATION_DELETE_FORBIDDEN, customerId, conversationId)
         shareRepository.unshareConversationWithCustomer(conversationId, customerId)
         return DeleteResult.LEFT_SHARE
+    }
+
+    /** Deletes the conversation [conversationId], which the caller knows to be [customerId]'s. */
+    private suspend fun deleteOwned(customerId: String, conversationId: String, space: Space?, parentId: String?) {
+        // A build conversation's row stays as its tombstone, so every Mac's next pull drops it too.
+        if (space == Space.BUILD) conversationRepository.tombstoneBuildConversation(customerId, conversationId, Instant.now().toString())
+        contentDeletionService.requestConversationDeletion(customerId, conversationId, parentId)
     }
 
     /**
@@ -319,34 +330,11 @@ class ConversationManagementService(
             ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED)
         val source = conversationRepository.getConversationById(conversationId)
             ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND)
+        if (source.deleted) throw ConversationRefusedException.deleted()
         val attributes = conversationRepository.getConversationAttributes(conversationId, source.customerId)
 
-        // Same ordering the history endpoint renders (sequence, with createdAt
-        // breaking the ties racing parallel vendor streams can produce), so
-        // "everything above the fork point" matches what the user saw.
-        spendForkQuota(callerCustomerId, FORK_ATTEMPT_BYTES)
-        val index = try {
-            conversationRepository.getMessageIndex(conversationId, sizedFor = callerCustomerId)
-        } catch (e: ConversationRefusedException) {
-            returnForkQuota(callerCustomerId, FORK_ATTEMPT_BYTES)
-            throw e
-        }
-        val messages = index.refs
-            .sortedWith(compareBy({ it.sequence }, { it.createdAt ?: "" }))
-        val forkIndex = messages.indexOfFirst { it.messageId == forkAtMessageId }
-        requireInput(
-            forkIndex >= 0,
-            ConversationMessage.CONVERSATION_MESSAGE_NOT_FOUND,
-            "messageId" to forkAtMessageId,
-            "conversationId" to conversationId
-        )
-        val toCopy = messages.subList(0, forkIndex + 1)
-        // Anyone with the link can fork, into storage and an index that aren't
-        // theirs alone: one copy is no larger than a conversation may grow, and
-        // the hour's copies together stay within the caller's quota.
-        if (toCopy.sumOf { it.storedBytes } > reads.limits.turnBytes) throw ConversationRefusedException.full()
-        val copyBytes = toCopy.sumOf { maxOf(it.storedBytes, MIN_FORK_BYTES_PER_MESSAGE) }
-        spendForkQuota(callerCustomerId, copyBytes)
+        val content = contentToFork(source, forkAtMessageId, callerCustomerId)
+        val toCopy = content.messages
 
         val isOwner = role == ShareRole.OWNER
         val fork = Conversation(
@@ -365,63 +353,68 @@ class ConversationManagementService(
         // copy remembers its source message: knowledge search leaves out both
         // when the exchange is already in the prompt.
         val newIdByOldId = toCopy.associate { it.messageId to UUID.randomUUID().toString() }
+        val withinReach = snapshotReach(content.batches)
+        val snapshotReplies = mutableListOf<String>()
         // The vector index is keyed by (conversationId, messageId), so the
-        // source's entries don't cover the copies: each copied exchange is
-        // re-indexed under the fork's ids. Fire-and-forget, like the
-        // generation-time indexing.
-        var lastUserText: String? = null
-        val now = copying(callerCustomerId, copyBytes, fork.conversationId) {
+        // source's entries don't cover the copies: each copied exchange (a
+        // prompt and its reply) is re-indexed under the fork's ids.
+        val exchanges = mutableListOf<Pair<String, String>>()
+        var lastPromptId: String? = null
+        val now = copying(content, fork, parentId = conversationId) {
             val createdAt = conversationRepository.createForkedConversation(
                 conversation = fork,
                 title = title,
                 pinnedAt = pinnedAt,
-                parentConversationId = conversationId
+                parentConversationId = conversationId,
+                newest = toCopy.takeLast(RecentMessage.KEPT).map { newIdByOldId.getValue(it.messageId) },
             )
-            for (batch in toCopy.chunked(FORK_READ_BATCH)) {
-                val byId = conversationRepository.getMessages(batch.map { conversationId to it.messageId }).associateBy { it.messageId }
-                for (message in batch.mapNotNull { byId[it.messageId] }) {
+            for ((batch, ids) in content.batches.flatMap { batch -> batch.readable().map { batch to it } }) {
+                val byId = conversationRepository.getMessages(conversationId, ids).associateBy { it.messageId }
+                // One that is gone was deleted since it was listed: a copy without it would be another chat, and the next try lists what there is.
+                val found = ids.map { byId[it] ?: throw ConversationRefusedException.busy(FORK_RETRY_SECONDS) }
+                batch.isWritten = true
+                conversationRepository.createCopies(found.map { message ->
                     val visible = if (message.customerId == callerCustomerId) message else SharedMessageView.forkCopy(message)
-                    val newId = newIdByOldId.getValue(message.messageId)
-                    conversationRepository.createMessage(
-                        visible.copy(
-                            messageId = newId,
-                            conversationId = fork.conversationId,
-                            previousMessageId = message.previousMessageId
-                                ?.takeIf { it.isNotBlank() }
-                                ?.let { newIdByOldId[it] }
-                                ?: "",
-                            forkedFromMessageId = message.messageId
-                        ),
-                        preserveCreatedAt = true
+                    val hasSnapshot = message.contextSnapshot && message.messageId in withinReach
+                    if (hasSnapshot) snapshotReplies += message.messageId
+                    visible.copy(
+                        messageId = newIdByOldId.getValue(message.messageId),
+                        conversationId = fork.conversationId,
+                        previousMessageId = message.previousMessageId
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let { newIdByOldId[it] }
+                            ?: "",
+                        forkedFromMessageId = message.messageId,
+                        contextSnapshot = hasSnapshot,
                     )
-                    when (message.role) {
-                        "user" -> lastUserText = message.text
-                        "assistant" -> lastUserText?.let { userText ->
-                            conversationIndexingService.indexExchangeAsync(
-                                customerId = callerCustomerId,
-                                conversationId = fork.conversationId,
-                                client = fork.client,
-                                userText = userText,
-                                responseMessageId = newId,
-                                bearerToken = bearerToken
-                            )
-                        }
-                    }
+                })
+                for (message in found) when (message.role) {
+                    "user" -> lastPromptId = newIdByOldId[message.messageId]
+                    "assistant" -> lastPromptId?.let { exchanges += it to newIdByOldId.getValue(message.messageId) }
                 }
+            }
+            // The copies are stored without a look at the fork's row. A deletion that comes after this one finds them all.
+            if (conversationRepository.getConversationRow(callerCustomerId, fork.conversationId)?.containsKey(ARCHIVED_AT_KEY) != false) {
+                conversationRepository.deleteCopies(fork.conversationId, newIdByOldId.values.toList())
+                throw ConversationRefusedException.deleted()
             }
             conversationRepository.recordBuildMessages(callerCustomerId, fork.conversationId, newIdByOldId.values.toList())
             createdAt
         }
+        // Fire-and-forget, like the generation-time indexing.
+        conversationIndexingService.indexCopiesAsync(callerCustomerId, fork.conversationId, fork.client, exchanges, bearerToken)
         // Best effort: a fork without its snapshots rebuilds them from the
         // transcript at its next fold, and pins nothing until then.
         contextSnapshots?.let { service ->
-            runCatching { service.copyForFork(conversationId, fork.conversationId, callerCustomerId, newIdByOldId) }
+            runCatching { service.copyForFork(conversationId, fork.conversationId, callerCustomerId, newIdByOldId, snapshotReplies) }
                 .onSuccess { copied -> if (copied > 0) logger.info("Copied $copied context snapshot(s) into fork ${fork.conversationId}") }
                 .onFailure { logger.warn("Could not copy the context snapshots of $conversationId into fork ${fork.conversationId}: ${it.message}") }
         }
+        // The app opens the fork as soon as it is answered.
+        conversationRepository.awaitListed(fork.conversationId, toCopy.size)
         logger.info(
             "Forked conversation $conversationId at $forkAtMessageId into ${fork.conversationId} " +
-                "(${toCopy.size} of ${messages.size} messages) for $callerCustomerId"
+                "(${toCopy.size} messages) for $callerCustomerId"
         )
 
         return ForkConversationResponse(
@@ -436,26 +429,106 @@ class ConversationManagementService(
         )
     }
 
+    /** What a fork copies, and what keeping the list of it takes while it is copied. */
+    private class ForkContent(val messages: List<MessageHead>, val batches: List<ForkBatch>, val listBytes: Long) {
+        /** What a copy that fails now gives back to the quota: the batches it didn't write, but for what measuring them all counts. */
+        fun unspent(): Long = (batches.filterNot { it.isWritten }.sumOf { it.bytes } - batches.sumOf { it.measured }).coerceAtLeast(0)
+    }
+
     /**
-     * Runs [copy], which creates the fork [forkId] and copies messages into it, with room for the batch it reads held before
-     * anything exists. A copy that fails leaves no half-made conversation, and its [bytes] go back to the quota.
+     * The messages of [source] up to [forkAtMessageId], in the order the history endpoint renders, so "everything above the fork point"
+     * matches what the user saw. Anyone with the link can fork, into storage and an index that aren't theirs alone: one copy is no longer
+     * than a conversation may grow, and the hour's copies together stay within the customer's quota, from which this one is taken.
      */
-    private suspend fun <T> copying(customerId: String, bytes: Long, forkId: String, copy: suspend () -> T): T {
+    private suspend fun contentToFork(source: Conversation, forkAtMessageId: String, customerId: String): ForkContent = reads.leased(customerId) {
+        spendForkQuota(customerId, FORK_ATTEMPT_BYTES)
+        val all = try {
+            val recent = conversationRepository.getConversationHead(source.customerId, source.conversationId).recentMessageIds
+            reads.gather(customerId, tooLarge = ConversationRefusedException::forkTooLarge) { room ->
+                chatHeads(conversationRepository, source.conversationId, recent, usageOf = "", room)
+            }
+        } catch (e: ConversationRefusedException) {
+            // Waiting for room costs nothing; reading all there is room for does.
+            if (e.serverMessage == GeneralMessage.SERVER_BUSY) returnForkQuota(customerId, FORK_ATTEMPT_BYTES)
+            throw e
+        }
+        val forkIndex = all.indexOfFirst { it.messageId == forkAtMessageId }
+        requireInput(
+            forkIndex >= 0,
+            ConversationMessage.CONVERSATION_MESSAGE_NOT_FOUND,
+            "messageId" to forkAtMessageId,
+            "conversationId" to source.conversationId
+        )
+        if (forkIndex >= reads.limits.messages) throw ConversationRefusedException.forkTooLarge()
+        val messages = all.subList(0, forkIndex + 1)
+        ForkContent(messages, takeForForking(customerId, source.conversationId, messages), all.sumOf(HeapWeight::ofHead) + messages.size * COPY_HEAP_BYTES)
+    }
+
+    /** Up to [FORK_BATCH_MESSAGES] messages of a fork, in its order, and what they take in the table. */
+    private class ForkBatch(val messageIds: List<String>, val bytes: Long) {
+        /** What reading the size of it counts for in the quota. */
+        val measured = bytes / COPIES_PER_READ
+        /** From before its first write on: a write that fails may have stored its messages all the same. */
+        var isWritten = false
+        /** What is read and written at once: no more than [FORK_BATCH_BYTES]. */
+        fun readable(): List<List<String>> = if (bytes <= FORK_BATCH_BYTES) listOf(messageIds) else messageIds.chunked(FORK_LARGE_MESSAGES)
+    }
+
+    /**
+     * Takes from the customer's quota what copies of [messages] store, or refuses them; answers the batches they are copied in. Only those
+     * messages are measured, and no more of them than a fork may copy. Measuring counts too, for a [COPIES_PER_READ]th of the bytes and as
+     * it goes on, so tries that are refused end as well; when the copies may go, only they count.
+     */
+    private suspend fun takeForForking(customerId: String, conversationId: String, messages: List<MessageHead>): List<ForkBatch> {
+        val batches = mutableListOf<ForkBatch>()
+        var bytes = 0L
+        for (ids in messages.map { it.messageId }.chunked(FORK_BATCH_MESSAGES)) {
+            val stored = maxOf(conversationRepository.getStoredBytes(conversationId, ids), ids.size * MIN_FORK_BYTES_PER_MESSAGE)
+            val batch = ForkBatch(ids, stored).also { batches += it }
+            bytes += stored
+            spendForkQuota(customerId, batch.measured, wanted = bytes)
+            // More than the whole hour's quota is refused as such: waiting would never let it through.
+            if (bytes > reads.limits.forkBytesPerHour - FORK_ATTEMPT_BYTES) throw ConversationRefusedException.forkTooLarge()
+        }
+        val measured = batches.sumOf { it.measured }
+        returnForkQuota(customerId, measured)
+        try {
+            spendForkQuota(customerId, bytes)
+        } catch (e: ConversationRefusedException) {
+            spendForkQuota(customerId, measured, wanted = bytes)
+            throw ConversationRefusedException.forkLimit(forkQuota.secondsUntil(customerId, (bytes + FORK_ATTEMPT_BYTES) / 1024.0))
+        }
+        return batches
+    }
+
+    /** The newest messages of [batches], back to [SNAPSHOT_REACH_BYTES]: a snapshot further back is never pinned, since no model reads as much after it. */
+    private fun snapshotReach(batches: List<ForkBatch>): Set<String> {
+        var bytes = 0L
+        return batches.asReversed().takeWhile { batch -> (bytes < SNAPSHOT_REACH_BYTES).also { bytes += batch.bytes } }.flatMapTo(mutableSetOf()) { it.messageIds }
+    }
+
+    /**
+     * Runs [copy], which creates the [fork] of [parentId] and copies [content] into it, with room held for the batch it reads and the
+     * list of what it copies before anything exists. A copy that fails leaves no half-made conversation, and only what it didn't write goes
+     * back to the quota ([ForkContent.unspent]), so tries that fail end too. The fork is deleted without asking whose it is: the index that
+     * would say so may not list it yet.
+     */
+    private suspend fun <T> copying(content: ForkContent, fork: Conversation, parentId: String, copy: suspend () -> T): T {
         var begun = false
         var done = false
         try {
-            return reads.leased(customerId) {
-                reads.current()?.add(ConversationReads.PAGE_HEAP_BYTES)
+            return reads.leased(fork.customerId) {
+                reads.current()?.add(ConversationReads.PAGE_HEAP_BYTES + content.listBytes)
                 begun = true
                 copy()
             }.also { done = true }
         } finally {
             if (!done) withContext(NonCancellable) {
-                returnForkQuota(customerId, bytes)
+                returnForkQuota(fork.customerId, content.unspent())
                 if (begun) try {
-                    deleteConversation(forkId, customerId)
+                    deleteOwned(fork.customerId, fork.conversationId, fork.space, parentId)
                 } catch (e: Exception) {
-                    logger.error("Could not delete the unfinished fork $forkId", e.redactedForLog())
+                    logger.error("Could not delete the unfinished fork ${fork.conversationId}", e.redactedForLog())
                 }
             }
         }
@@ -621,9 +694,20 @@ class ConversationManagementService(
         ConversationForbiddenException(refusal, params("customerId" to customerId, "conversationId" to conversationId))
 
     private companion object {
-        /** Messages a fork reads at a time: each may be 400 KB. */
-        const val FORK_READ_BATCH = 4
-        /** What a try counts for, refused or not: finding out how large the source is reads all of it. */
+        /** What a fork copies at a time: as many messages as DynamoDB writes at once, or as much as their copies fit [ConversationReads.PAGE_HEAP_BYTES]. */
+        const val FORK_BATCH_MESSAGES = 25
+        const val FORK_BATCH_BYTES = 1600L * 1024
+        /** As many as never store more than that. */
+        const val FORK_LARGE_MESSAGES = 4
+        /** What a fork keeps of each message it copies, besides where it stands: its two ids, and the exchange it is part of. */
+        const val COPY_HEAP_BYTES = 400L
+        /** What DynamoDB charges for writing some bytes, in consistent reads of them. */
+        const val COPIES_PER_READ = 4
+        /** How long a fork whose source changed under it is told to wait. */
+        const val FORK_RETRY_SECONDS = 1L
+        /** More text than any model's window holds. */
+        const val SNAPSHOT_REACH_BYTES = 8L * 1024 * 1024
+        /** What a try counts for, refused or not: it reads where every message of the source stands. */
         const val FORK_ATTEMPT_BYTES = 256L * 1024
         /** What the smallest message counts for in the fork quota: it still costs a write and an embedding. */
         const val MIN_FORK_BYTES_PER_MESSAGE = 4L * 1024

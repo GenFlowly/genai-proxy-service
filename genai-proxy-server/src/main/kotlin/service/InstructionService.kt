@@ -6,6 +6,7 @@ import com.genflowly.messages.ModerationMessage
 import com.genflowly.messages.ServerMessage
 import com.genflowly.messages.params
 import com.genflowly.messages.requireInput
+import com.genflowly.models.FrozenPart
 import com.genflowly.models.InstructionBlock
 import com.genflowly.models.PartBlock
 import com.genflowly.models.TextBlock
@@ -211,14 +212,13 @@ class InstructionService(
             details = copied?.let { mapOf("forkedFrom" to it.id, "forkedFromVersion" to it.version.toString()) }.orEmpty(),
             snapshot = InstructionSnapshot.of(newInstruction).toJson().toString(),
         )
-        if (composed != null && versions != null) {
-            val writes = composed.writes + instructionRepository.instructionPut(newInstruction) +
+        if (versions != null) {
+            val writes = composed?.writes.orEmpty() + instructionRepository.instructionPut(newInstruction) +
                 versions.versionPut(VersionedType.INSTRUCTION, instructionId, firstRow) +
-                followerChanges(instructionId, emptyList(), composed.blocks)
+                composed?.let { followerChanges(instructionId, emptyList(), it.blocks) }.orEmpty()
             check(versions.transact(writes, "create $instructionId")) { "Instruction $instructionId exists already" }
         } else {
             instructionRepository.saveInstruction(newInstruction)
-            versions?.putVersionIfAbsent(VersionedType.INSTRUCTION, instructionId, firstRow)
         }
         changed(instructionId, creator)
 
@@ -471,6 +471,15 @@ class InstructionService(
 
     suspend fun versionOf(instructionId: String, version: Int): com.genflowly.models.Instruction? =
         instructionRepository.getInstruction(instructionId, version, consistent = true)
+
+    /**
+     * Each of [partIds] as the newest version of [instructionId] that places it rendered it, without those
+     * none places; none at all when [customerId] can't see the instruction.
+     */
+    suspend fun lastShown(customerId: String, instructionId: String, partIds: Set<String>): Map<String, FrozenPart> {
+        if (latestRow(instructionId)?.let { roleOf(customerId, it) } == null) return emptyMap()
+        return instructionRepository.lastShown(instructionId, partIds)
+    }
 
     /** Every version of [instructionId], oldest first. */
     suspend fun allVersions(instructionId: String): List<com.genflowly.models.Instruction> =
@@ -846,7 +855,10 @@ class InstructionService(
         changed(instructionId, instruction.creator)
     }
 
-    /** Takes [targetCustomerId] off [instructionId], as [SharePolicy.mayRevoke] allows [sharedByCustomerId]. */
+    /**
+     * Takes [targetCustomerId] off [instructionId], as [SharePolicy.mayRevoke] allows [sharedByCustomerId].
+     * Anyone may leave any id, so leaving has others read again only when there was a share.
+     */
     suspend fun unshareInstruction(instructionId: String, targetCustomerId: String, sharedByCustomerId: String) {
         if (targetCustomerId != sharedByCustomerId) {
             val instruction = sharedRow(instructionId) ?: throw InstructionForbiddenException(InstructionMessage.INSTRUCTION_SHARE_FORBIDDEN)
@@ -858,8 +870,8 @@ class InstructionService(
                 throw InstructionForbiddenException(InstructionMessage.INSTRUCTION_SHARE_FORBIDDEN)
             }
         }
-        shareRepository.unshareEntityWithCustomer(instructionId, targetCustomerId)
-        changed(instructionId, also = listOf(targetCustomerId))
+        val ended = shareRepository.unshareEntityWithCustomer(instructionId, targetCustomerId)
+        if (ended || targetCustomerId != sharedByCustomerId) changed(instructionId, also = listOf(targetCustomerId))
     }
 
     /** The latest row of [instructionId], whose creator owns its shares. */
@@ -899,21 +911,34 @@ class InstructionService(
                 // Reports on it lose its text first, so a failure here fails the delete and a retry redoes both.
                 purge?.scrubReportsOn(instructionId)
                 instructionRepository.deleteInstruction(instructionId)
-                versions?.deleteItem(VersionedType.INSTRUCTION, instructionId)
-                followers?.deleteForInstruction(instructionId)
-                changed(instructionId, instruction.creator)
-                // Hard-delete its embeddings asynchronously (same fire-and-forget
-                // convention as notes); a failure leaves orphaned vectors but
-                // never blocks or fails the delete itself.
-                appScope.launch {
-                    try {
-                        retrievalServerClient.deleteInstructionVectors(customerId, instructionId)
-                    } catch (e: Exception) {
-                        logger.error(e) { "Error deleting vectors for instruction $instructionId" }
-                    }
-                }
+                forget(customerId, instructionId)
             } else {
                 throw SecurityException("Customer $customerId does not own instruction $instructionId or it does not exist")
+            }
+        }
+    }
+
+    /**
+     * Takes back the instruction [instructionId], which [customerId] just made for something that then
+     * couldn't be stored. One changed since stays: somebody uses it.
+     */
+    suspend fun takeBack(customerId: String, instructionId: String) {
+        if (instructionRepository.deleteUnchanged(customerId, instructionId)) forget(customerId, instructionId)
+    }
+
+    /** Removes what [creator]'s deleted instruction [instructionId] leaves: its versions, its parts' followers and its embeddings. */
+    private suspend fun forget(creator: String, instructionId: String) {
+        versions?.deleteItem(VersionedType.INSTRUCTION, instructionId)
+        followers?.deleteForInstruction(instructionId)
+        changed(instructionId, creator)
+        // Hard-delete its embeddings asynchronously (same fire-and-forget
+        // convention as notes); a failure leaves orphaned vectors but
+        // never blocks or fails the delete itself.
+        appScope.launch {
+            try {
+                retrievalServerClient.deleteInstructionVectors(creator, instructionId)
+            } catch (e: Exception) {
+                logger.error(e) { "Error deleting vectors for instruction $instructionId" }
             }
         }
     }
@@ -975,28 +1000,28 @@ class InstructionService(
         }
     }
 
-    /** Fire-and-forget AI backfill of missing persona metadata (icon/category). */
+    /**
+     * Generates, after the answer, the persona of each of [customerId]'s own [instructionsToCheck] that has
+     * no icon or category. One they only see is its maker's to change. Only the persona is stored, and only on
+     * a version that still exists: the call takes long enough for the instruction to be deleted meanwhile, and
+     * `createdAt` is what the sync compares a Mac's edit with.
+     */
     fun backfillInstructionsAsync(
         customerId: String,
         instructionsToCheck: List<InstructionResponse>
     ) {
         // Their ids only: generating takes a while, and the texts would stay in memory with it.
-        val missing = instructionsToCheck.filter { it.icon == null || it.category == null }.map { it.id to it.version }
+        val missing = instructionsToCheck
+            .filter { it.role == ShareRole.OWNER && (it.icon == null || it.category == null) }
+            .map { it.id to it.version }
         if (missing.isEmpty()) return
         appScope.launch {
             try {
                 for ((id, version) in missing) {
-                    val existing = instructionRepository.getInstruction(id, version) ?: continue
-                    val generatedPersona = generateInstructionPersona(existing.instructions, customerId)
-                    val backfilled = existing.copy(
-                        category = generatedPersona.category,
-                        icon = generatedPersona.icon,
-                        color = generatedPersona.color,
-                        tags = generatedPersona.tags
-                    )
-                    instructionRepository.saveInstruction(backfilled)
-                    changed(existing.id, existing.creator)
-                    logger.info { "AI backfilled instruction ${existing.id} for $customerId" }
+                    val text = instructionRepository.getInstruction(id, version)?.takeIf { it.creator == customerId }?.instructions ?: continue
+                    instructionRepository.updatePersona(id, version, generateInstructionPersona(text, customerId))
+                    changed(id, customerId)
+                    logger.info { "AI backfilled instruction $id for $customerId" }
                 }
             } catch (e: Exception) {
                 logger.error(e) { "Failed AI backfill for customer $customerId" }

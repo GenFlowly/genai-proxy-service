@@ -30,11 +30,14 @@ where they are: nothing of a chat is embedded or written, and nothing is deleted
 preference can't be read the rest moves and the run ends failed (CHAT_PREFERENCE_UNREADABLE),
 never done: the chats are still on the old model.
 
-Resumable: an item already in the new collection is skipped, so a run cut
-short picks up where it was. Whether the new collection can be made and takes
-the vectors is asked before the first of them is paid for. One run per account
-at a time; a second ask while one runs is answered with its status. The cloud
-never embeds without the account's own key: without one the run refuses
+Resumable: an item already on the new model is skipped, so a run cut short
+picks up where it was. That is asked again before each text is paid for and
+before it is written: what a Mac or the pipeline stored meanwhile is newer, and
+an item deleted meanwhile stays deleted. Whether the new collection can be made
+and takes the vectors is asked before the first of them is paid for. A kind that
+fails doesn't stop the others; the run then ends failed. One run per account at
+a time; a second ask while one runs is answered with its status. The cloud never
+embeds without the account's own key: without one the run refuses
 (EMBEDDING_KEY_MISSING).
 """
 import logging
@@ -44,7 +47,7 @@ import time
 from typing import Callable, Optional
 
 from ports.cloud import vectors as cloud_vectors
-from ports.cloud.vectors import customer_filter, item_field, shared_collection_name
+from ports.cloud.vectors import customer_filter, escape_filter_value, item_field, keyed_filter, shared_collection_name
 
 logger = logging.getLogger(__name__)
 
@@ -85,15 +88,6 @@ def stitch(chunks: list[str]) -> str:
                 break
         text += chunk[longest:]
     return text
-
-
-def _chunk_number(chunk_id: str) -> int:
-    for sep in ("#", "_"):
-        if sep in chunk_id:
-            tail = chunk_id.rsplit(sep, 1)[1]
-            if tail.isdigit():
-                return int(tail)
-    return 0
 
 
 def account_embedder(account_id: str, model: str):
@@ -194,17 +188,19 @@ class Reembed:
                   if c["type"] in MOVED_TYPES and c["name"] != shared_collection_name(c["type"], model_name)]
         # Parts collections last: a part that is in an instructions collection too is newer there.
         others.sort(key=lambda c: c["type"] == cloud_vectors.PARTS)
-        unread: Optional[PreferenceUnreadable] = None
+        failure: Optional[Exception] = None
         for collection in others:
-            try:
-                through = [self._move(client, collection, data_type, embedder)
-                           for data_type in cloud_vectors.data_types_in(collection["type"])]
-                if all(through):
-                    self.collections += 1
-            except PreferenceUnreadable as e:
-                unread = e
-        if unread is not None:
-            raise unread
+            through = True
+            for data_type in cloud_vectors.data_types_in(collection["type"]):
+                try:
+                    through = self._move(client, collection, data_type, embedder) and through
+                except Exception as e:
+                    logger.warning("The %s of %s in %s didn't move: %s", data_type, self.account_id, collection["name"], type(e).__name__)
+                    failure, through = failure or e, False
+            if through:
+                self.collections += 1
+        if failure is not None:
+            raise failure
 
     def _may_move(self, collection: dict) -> bool:
         """Whether another item of the collection may be embedded now: always, but for chats."""
@@ -220,18 +216,21 @@ class Reembed:
 
         if not self._may_move(collection):
             return False
-        target_type = cloud_vectors.collection_type_of(type_token)
-        target = shared_collection_name(target_type, cloud_vectors.model_parts(self.model)[1])
-        done = self._items_in(client, target, target_type, type_token)
-        left = {item: chunks for item, chunks in self._items(client, collection["name"], collection["type"], type_token).items()
-                if item not in done}
+        # Where the type's rows are on the new model: a part's can be in a `parts_…` collection too.
+        homes = [shared_collection_name(home, cloud_vectors.model_parts(self.model)[1])
+                 for home in sorted({cloud_vectors.collection_type_of(type_token), type_token})]
+        done = {item for home in homes if client.has_collection(home)
+                for item in self._items(client, home, type_token, fields=["id"])}
+        left = {item: chunks for item, chunks in self._items(client, collection["name"], type_token).items() if item not in done}
         dim = EMBEDDING_MODEL_DIMENSIONS.get(cloud_vectors.model_parts(self.model))
         if left and dim:
             self.vectors.ensure_collection(client, type_token, self.model, dim, embedder.model_revision, chunker.PARAMS)
         for item, chunks in left.items():
             if not self._may_move(collection):
                 return False
-            text = stitch([c["note_value"] for c in sorted(chunks, key=lambda c: _chunk_number(c["id"]))])
+            if not self._still_to_move(client, collection["name"], homes, type_token, item):
+                continue
+            text = stitch([c["note_value"] for c in sorted(chunks, key=lambda c: cloud_vectors.chunk_number(c["id"], item))])
             first = chunks[0]
             meta = {"title": first.get("title"), "client": first.get("client"), "createdAt": first.get("created_at"),
                     "version": first.get("version"), "category": first.get("category"),
@@ -241,6 +240,8 @@ class Reembed:
             rows = [{"id": p["id"], "item_id": item, "chunk": p["chunk"], "data_type": type_token, "text": p["text"],
                      "metadata": meta, "vector": v} for p, v in zip(pieces, vectors)]
             if rows:
+                if not self._still_to_move(client, collection["name"], homes, type_token, item):
+                    continue
                 self.vectors.upsert(self.model, rows, model_revision=embedder.model_revision, chunk_params=chunker.PARAMS,
                                     account_id=self.account_id)
             self.items += 1
@@ -248,42 +249,48 @@ class Reembed:
                       filter=customer_filter(self.account_id, cloud_vectors.rows_of(collection["type"], type_token)))
         return True
 
-    def _items_in(self, client, name: str, collection_type: str, type_token: str) -> set[str]:
-        if not client.has_collection(name):
-            return set()
-        return set(self._items(client, name, collection_type, type_token, fields=[item_field(type_token)]))
+    def _still_to_move(self, client, name: str, homes: list[str], type_token: str, item: str) -> bool:
+        """Whether the item is still in the old collection and not yet on the new model."""
+        def held(collection: str) -> bool:
+            return client.has_collection(collection) and bool(client.query(
+                collection_name=collection, filter=keyed_filter(self.account_id, item_field(type_token), [item]),
+                output_fields=["id"], limit=1, consistency_level="Strong"))
 
-    def _items(self, client, name: str, collection_type: str, type_token: str,
-               fields: Optional[list[str]] = None) -> dict[str, list[dict]]:
+        return held(name) and not any(held(home) for home in homes)
+
+    def _items(self, client, name: str, type_token: str, fields: Optional[list[str]] = None) -> dict[str, list[dict]]:
         """The account's rows of one data type in a collection, grouped by item, read in batches."""
         out: dict[str, list[dict]] = {}
         field = item_field(type_token)
         wanted = (fields or _OUTPUT_FIELDS) + [field] + (["conversation_key"] if field == "message_key" else [])
-        scope = customer_filter(self.account_id, cloud_vectors.rows_of(collection_type, type_token))
-        for row in self._rows(client, name, scope, sorted(set(wanted))):
+        kind = cloud_vectors.rows_of(cloud_vectors.collection_data_type(name), type_token)
+        for row in self._rows(client, name, kind, sorted(set(wanted))):
             key = row.get(field)
             if key:
                 out.setdefault(str(key), []).append(row)
         return out
 
-    @staticmethod
-    def _rows(client, name: str, expression: str, fields: list[str]):
+    def _rows(self, client, name: str, kind: Optional[str], fields: list[str]):
         from encoding_library.utils.vector_db import is_platform_client
 
         # The tenant guard of a platform cluster has no iterator: it refuses what it can't scope.
         iterator = None if is_platform_client(client) else getattr(client, "query_iterator", None)
         if iterator is not None:
-            it = iterator(collection_name=name, filter=expression, output_fields=fields, batch_size=READ_BATCH)
+            it = iterator(collection_name=name, filter=customer_filter(self.account_id, kind), output_fields=fields, batch_size=READ_BATCH)
             while True:
                 batch = it.next()
                 if not batch:
                     it.close()
                     return
                 yield from batch
-        offset = 0
+        # From id to id, as that iterator reads: Milvus takes no offset beyond 16,384 rows. The flag keeps
+        # a batch from passing over a smaller id, so one can be short before the last.
+        after = ""
         while True:
-            batch = client.query(collection_name=name, filter=expression, output_fields=fields, limit=READ_BATCH, offset=offset)
-            yield from batch
-            if len(batch) < READ_BATCH:
+            conditions = [c for c in (kind, f'id > "{escape_filter_value(after)}"') if c]
+            batch = client.query(collection_name=name, filter=customer_filter(self.account_id, " and ".join(conditions)),
+                                 output_fields=fields, limit=READ_BATCH, consistency_level="Strong", reduce_stop_for_best=True)
+            if not batch:
                 return
-            offset += READ_BATCH
+            yield from batch
+            after = max(row["id"] for row in batch)

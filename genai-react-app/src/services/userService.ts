@@ -8,6 +8,7 @@ import { PROFILE_QUERY_KEY } from "../hooks/queries/queryKeys";
 import { createCustomerCache } from "../utils/customerListCache";
 import { StorageSuffix } from "../utils/storageKeys";
 import { serverMessageErrorFrom } from "../utils/serverMessage";
+import { isReplaced, startChange } from '../utils/changeOrder';
 
 // SWR seed for the profile (username, name, email, picture, discoverability):
 // paints instantly on the next session while the fresh fetch is in flight.
@@ -113,6 +114,8 @@ export async function updateDiscoverability(token: string, isDiscoverable: boole
     try {
         const response = await fetchWithRetry(endpoints.updateDiscoverability, {
             method: HttpMethod.POST,
+            safeToRepeat: 'setting',
+            changes: startChange('discoverable'),
             headers: {
                 'Content-Type': 'application/json',
                 Authorization: `Bearer ${token}`,
@@ -127,6 +130,7 @@ export async function updateDiscoverability(token: string, isDiscoverable: boole
         patchProfileCache({ isDiscoverable });
         return true;
     } catch (error) {
+        if (isReplaced(error)) return true;
         console.error("Error updating discoverability:", error);
         return false;
     }
@@ -136,6 +140,7 @@ export async function updateDiscoverability(token: string, isDiscoverable: boole
 export async function acceptAiDataConsent(token: string): Promise<string> {
     const response = await fetchWithRetry(endpoints.aiDataConsent, {
         method: HttpMethod.POST,
+        safeToRepeat: 'setting',
         headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
@@ -153,6 +158,7 @@ export async function acceptAiDataConsent(token: string): Promise<string> {
 export async function completeOnboarding(token: string): Promise<boolean> {
     const response = await fetchWithRetry(endpoints.completeOnboarding, {
         method: HttpMethod.POST,
+        safeToRepeat: 'setting',
         headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,

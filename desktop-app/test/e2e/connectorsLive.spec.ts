@@ -3,7 +3,7 @@ import { execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { HOST_TOKEN_MARKER } from '../../src/facade/types';
+import { hostToken } from '../../src/facade/types';
 import { plant, scan } from '../helpers/secretScan';
 import { closeApp, launchApp, LaunchedApp, localServerDialog, pressRun, screenshot, screenshotOnFailure, screenshotsDir, secretDialog, windowTitled } from './app';
 import { fakeCliEnv, hasWebBuild, logLines, pageReady, recordFrames, rows, runDialogTitle, splashGone, startTurn, turnFrames, UNREACHABLE_API, WEB_BUILD, WEB_BUILD_HELP } from './webBuild';
@@ -18,7 +18,7 @@ import { fakeCliEnv, hasWebBuild, logLines, pageReady, recordFrames, rows, runDi
 
 const DEEPWIKI = 'https://mcp.deepwiki.com/mcp';
 const TURN_MS = 240_000;
-const AUTH = { Authorization: `Bearer ${HOST_TOKEN_MARKER}`, 'Content-Type': 'application/json' };
+const AUTH = { Authorization: `Bearer ${hostToken('local')}`, 'Content-Type': 'application/json' };
 
 async function api(page: Page, method: string, apiPath: string, body?: unknown): Promise<{ status: number; body: unknown }> {
   return page.evaluate(async ([m, p, b, headers]) => {

@@ -11,7 +11,9 @@ import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * F-06 (UA-684) on DynamoDB Local: share rows come back with who added them,
@@ -76,7 +78,10 @@ class ShareRepositoryContractTest {
         assertEquals(ShareRole.VIEW, shares.getEntityShare("INS-1", "PUBLIC"))
         assertNull(shares.getEntityShare("INS-1", "CU-D"))
         assertNull(shares.getEntityShare("INS-2", "CU-B"))
-        shares.unshareEntityWithCustomer("INS-1", "CU-B")
+        assertFalse(shares.unshareEntityWithCustomer("INS-1", "CU-D"))
+        assertFalse(shares.unshareEntityWithCustomer("INS-2", "CU-B"))
+        assertTrue(shares.unshareEntityWithCustomer("INS-1", "CU-B"))
+        assertFalse(shares.unshareEntityWithCustomer("INS-1", "CU-B"))
         assertNull(shares.getEntityShare("INS-1", "CU-B"))
     }
 }

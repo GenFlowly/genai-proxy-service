@@ -11,6 +11,7 @@ import com.genflowly.models.retrieval.NdjsonFramer
 import com.genflowly.models.retrieval.StreamChunk
 import com.genflowly.repository.ContextSnapshot
 import com.genflowly.repository.TurnIds
+import com.genflowly.repository.storesMessages
 import com.genflowly.service.ChatKeyResolver
 import com.genflowly.service.ContextEstimate
 import com.genflowly.service.ContextWindowBuilder
@@ -18,6 +19,7 @@ import com.genflowly.service.CostCalculationService
 import com.genflowly.service.ModelCatalogService
 import com.genflowly.service.SnapshotDoc
 import com.genflowly.service.SnapshotTimelineLine
+import com.genflowly.service.ThreadRoom
 import com.genflowly.service.TokenUsageBreakdown
 import io.mockk.coEvery
 import io.mockk.mockk
@@ -203,7 +205,7 @@ class TurnSemanticsFixturesTest {
                 summarizeAtPercent = defaults.int("summarize_at_percent")!!,
             )
             val builder = ContextWindowBuilder(loadMessage = { messages[it] }, loadSnapshot = { snapshots[it] })
-            val window = builder.build(case.str("reply"), message("now", "user", case.str("reply"), chars = 40), settings, case.int("budget"))
+            val window = builder.build(case.str("reply"), message("now", "user", case.str("reply"), chars = 40), settings, ThreadRoom(case.int("budget"), null))
 
             val expect = case["expect"]!!.jsonObject
             val label = case.name()
@@ -238,8 +240,7 @@ class TurnSemanticsFixturesTest {
     @Test
     fun `message rows`() = runTest {
         val ddb = mockk<software.amazon.awssdk.services.dynamodb.DynamoDbClient>()
-        val put = io.mockk.slot<software.amazon.awssdk.services.dynamodb.model.PutItemRequest>()
-        io.mockk.every { ddb.putItem(capture(put)) } returns software.amazon.awssdk.services.dynamodb.model.PutItemResponse.builder().build()
+        val rows = ddb.storesMessages()
         val repository = com.genflowly.repository.ConversationRepository(ddb, mockk(relaxed = true), mockk(relaxed = true))
         for (case in fixture("message_rows.json").cases()) {
             val m = case["message"]!!.jsonObject
@@ -271,7 +272,7 @@ class TurnSemanticsFixturesTest {
                 activityJson = m.str("activityJson"), stopReason = m.str("stopReason"), errorJson = m.str("errorJson"),
             ).also { it.sequence = m.int("sequence") }
             repository.createMessage(message)
-            val item = plain(put.captured.item()).jsonObject.filterKeys { it != "createdAt" && it != "updatedAt" }
+            val item = plain(rows.last()).jsonObject.filterKeys { it != "createdAt" && it != "updatedAt" }
             assertEquals(normalized(case["item"]!!), normalized(JsonObject(item)), case.name())
         }
     }

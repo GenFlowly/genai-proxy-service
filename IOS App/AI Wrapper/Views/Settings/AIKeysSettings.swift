@@ -377,20 +377,20 @@ struct AISettingsView: View {
             ]
         )
         .task {
-            guard let token = try? await auth.getAccessTokenSilently() else { return }
-            await catalog.load(token: token)
-            await ai.fetchModels(token: token, vendors: Self.liveModelVendors)
+            await catalog.load(auth: auth)
+            await ai.fetchModels(vendors: Self.liveModelVendors)
         }
     }
 
     private func saveKey(_ vendor: String, _ apiKey: String) async throws -> VendorKeySaveResult {
-        let token = try await auth.getAccessTokenSilently()
-        let response = try await StoreConfigService.storeVendorApiKey(token: token, customerId: auth.customerId, aiVendor: vendor, apiKey: apiKey)
+        let response = try await auth.askOrThrow {
+            try await StoreConfigService.storeVendorApiKey(token: $0, customerId: auth.customerId, aiVendor: vendor, apiKey: apiKey)
+        }
         let success = response.apiKeyStatus.updateSuccessful == true
         if success {
             auth.updateVendorApiKeyStatus(response.apiKeyStatus)
             // The live lists are key-scoped, so a new key makes them stale.
-            Task { await ai.fetchModels(token: token, vendors: Self.liveModelVendors) }
+            Task { await ai.fetchModels(vendors: Self.liveModelVendors) }
         }
         return VendorKeySaveResult(
             success: success, code: response.apiKeyStatus.code, params: response.apiKeyStatus.params, status: response.apiKeyStatus.status
@@ -398,12 +398,13 @@ struct AISettingsView: View {
     }
 
     private func saveConfig(_ vendor: String, _ model: String, _ priority: Int, _ thinkingLevel: String) async throws {
-        let token = try await auth.getAccessTokenSilently()
         let level = thinkingLevel.isEmpty ? nil : thinkingLevel
-        try await StoreConfigService.storeVendorConfig(
-            token: token,
-            request: StoreCustomerVendorConfigRequest(aiVendor: vendor, model: model, priority: priority, thinkingLevel: thinkingLevel)
-        )
+        try await auth.askOrThrow {
+            try await StoreConfigService.storeVendorConfig(
+                token: $0,
+                request: StoreCustomerVendorConfigRequest(aiVendor: vendor, model: model, priority: priority, thinkingLevel: thinkingLevel)
+            )
+        }
         // The server mirrors this into preferredModels; every surface reflects it now
         // rather than at the next /onboard sync.
         var preferred = auth.aiConfigPreferences?.preferredModels ?? []
@@ -496,11 +497,12 @@ struct EmbeddingKeysSettingsView: View {
     }
 
     private func saveKey(_ vendor: String, _ apiKey: String) async throws -> VendorKeySaveResult {
-        let token = try await auth.getAccessTokenSilently()
         if vendor == EmbeddingVendor.openAI {
             // One OpenAI key for both pages. The embedding verdict lands asynchronously
             // (the server probes on save), so reflect the save result optimistically.
-            let response = try await StoreConfigService.storeVendorApiKey(token: token, customerId: auth.customerId, aiVendor: vendor, apiKey: apiKey)
+            let response = try await auth.askOrThrow {
+                try await StoreConfigService.storeVendorApiKey(token: $0, customerId: auth.customerId, aiVendor: vendor, apiKey: apiKey)
+            }
             let success = response.apiKeyStatus.updateSuccessful == true
             if success {
                 auth.updateVendorApiKeyStatus(response.apiKeyStatus)
@@ -510,7 +512,9 @@ struct EmbeddingKeysSettingsView: View {
                 success: success, code: response.apiKeyStatus.code, params: response.apiKeyStatus.params, status: response.apiKeyStatus.status
             )
         }
-        let status = try await EmbeddingService.storeKey(token: token, customerId: auth.customerId, vendor: vendor, apiKey: apiKey)
+        let status = try await auth.askOrThrow {
+            try await EmbeddingService.storeKey(token: $0, customerId: auth.customerId, vendor: vendor, apiKey: apiKey)
+        }
         let success = status.updateSuccessful == true
         if success { setStatus(status) }
         return VendorKeySaveResult(success: success, code: status.code, params: status.params, status: status.status)
@@ -606,12 +610,13 @@ struct VectorDBSettingsView: View {
         isSaving = true
         defer { isSaving = false }
         do {
-            let accessToken = try await auth.getAccessTokenSilently()
-            let response = try await StoreConfigService.storeVectorDBConfig(
-                token: accessToken,
-                customerId: auth.customerId,
-                request: StoreCustomerVectorDBConfigRequest(vendor: "Zilliz", endpoint: endpoint, token: token)
-            )
+            guard let response = try await auth.ask({
+                try await StoreConfigService.storeVectorDBConfig(
+                    token: $0,
+                    customerId: auth.customerId,
+                    request: StoreCustomerVectorDBConfigRequest(vendor: "Zilliz", endpoint: endpoint, token: token)
+                )
+            })?.get() else { return }
             if response.configStatus.updateSuccessful == true {
                 auth.updateVectorDBConfigStatus(response.configStatus)
             }

@@ -11,7 +11,7 @@ enum ClientID {
 enum OnboardUserService {
     static func onboardCustomer(user: Auth0Service.AuthUser, token: String) async throws -> OnboardCustomerResponse {
         let body = request(for: user)
-        let (data, _) = try await APIClient.request(Endpoints.onboardCustomer, method: .post, token: token, body: body, retries: 1)
+        let (data, _) = try await APIClient.request(Endpoints.onboardCustomer, method: .post, token: token, body: body, retries: 1, safeToRepeat: .signIn)
         return try JSONDecoder().decode(OnboardCustomerResponse.self, from: data)
     }
 
@@ -31,15 +31,44 @@ enum GenerateTextService {
 // MARK: - Conversations (src/services/conversationService.ts)
 
 enum ConversationService {
-    /// GET /api/v1/chat?conversationId={id} — the conversation fetch (query param, not a path segment).
-    static func getConversation(token: String, conversationId: String) async throws -> GetConversationResult {
-        var components = URLComponents(url: AppConfig.backendBaseURL.appendingPathComponent("api/v1/chat"), resolvingAgainstBaseURL: false)!
-        components.queryItems = [URLQueryItem(name: "conversationId", value: conversationId)]
-        let (data, _) = try await APIClient.request(components.url!, method: .get, token: token.isEmpty ? nil : token)
+    /// Messages asked for at a time. A page holds whole turns, so it can come back with fewer.
+    static let pageSize = 50
+
+    /// GET /api/v1/chat?conversationId={id} — one page of the conversation (query param, not a path
+    /// segment): its newest turns, or with a cursor the turns before it. A server that doesn't know
+    /// pages answers with the whole conversation.
+    static func getConversation(token: String, conversationId: String, cursor: String? = nil, retries: Int = APIClient.defaultRetries) async throws -> GetConversationResult {
+        let (data, _) = try await APIClient.request(pageURL(conversationId, cursor: cursor), token: token.isEmpty ? nil : token, retries: retries)
         guard let json = JSONValue.parse(data), let backend = BackendGetConversationResponse(json: json) else {
             throw APIError(status: -1, message: "Invalid conversation response")
         }
         return result(conversationId: conversationId, backend: backend)
+    }
+
+    /// Every turn of the conversation, by its ids and the start of its prompt. Nil from a server
+    /// that doesn't know the view and answers with the conversation itself.
+    static func getOutline(token: String, conversationId: String) async throws -> [OutlineTurn]? {
+        struct Answer: Decodable { let turns: [OutlineTurn]? }
+        let (data, _) = try await APIClient.request(outlineURL(conversationId), token: token.isEmpty ? nil : token)
+        return try JSONDecoder().decode(Answer.self, from: data).turns
+    }
+
+    static func pageURL(_ conversationId: String, cursor: String?) -> URL {
+        var query = [URLQueryItem(name: "limit", value: String(pageSize))]
+        if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
+        return chatURL(conversationId, query)
+    }
+
+    static func outlineURL(_ conversationId: String) -> URL {
+        chatURL(conversationId, [URLQueryItem(name: "view", value: "outline")])
+    }
+
+    private static func chatURL(_ conversationId: String, _ query: [URLQueryItem]) -> URL {
+        var components = URLComponents(url: AppConfig.backendBaseURL.appendingPathComponent("api/v1/chat"), resolvingAgainstBaseURL: false)!
+        components.queryItems = [URLQueryItem(name: "conversationId", value: conversationId)] + query
+        // A form decoder on the server reads a bare "+" as a space, and a cursor can hold one.
+        components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        return components.url!
     }
 
     /// The conversation as the app shows it, from what the server returned.
@@ -51,7 +80,9 @@ enum ConversationService {
             )
         }
         var pendingRuns: [PendingRunRef] = []
-        let blocks: [ConversationBlock] = backend.items.enumerated().map { index, item in
+        let blocks: [ConversationBlock] = backend.items.map { item in
+            // Ids stay the same whichever page a turn comes on, and never repeat across pages.
+            let turnId = item.promptMessageId ?? UUID().uuidString
             var responses: [Message] = []
             for (respIndex, resp) in item.responses.enumerated() {
                 // Responses with text, plus an in-flight placeholder (empty text) for a
@@ -64,7 +95,7 @@ enum ConversationService {
                 responses.append(Message(
                     aiVendor: vendorRaw.isEmpty ? AIVendor.openai : AIVendor(rawValue: vendorRaw),
                     text: resp.text ?? "",
-                    messageId: resp.messageId ?? "msg-\(index)-\(respIndex)",
+                    messageId: resp.messageId ?? "msg-\(turnId)-\(respIndex)",
                     previousMessageId: item.promptMessageId,
                     isLoading: resp.inFlight,
                     // An in-flight placeholder's log continues over the reattach stream,
@@ -87,7 +118,7 @@ enum ConversationService {
                     pendingRuns.append(PendingRunRef(messageId: messageId, runId: runId))
                 }
             }
-            let blockId = item.responses.first?.messageId.map { "block-\($0)" } ?? "block-\(index)-\(UUID().uuidString)"
+            let blockId = item.responses.first?.messageId.map { "block-\($0)" } ?? "block-\(turnId)"
             return ConversationBlock(
                 conversationBlockId: blockId,
                 prompt: item.promptText,
@@ -96,13 +127,15 @@ enum ConversationService {
                 isLoading: responses.contains { $0.isLoading },
                 status: .resolved,
                 sentAt: ServerDate.parse(item.promptCreatedAt),
-                sender: item.sender
+                sender: item.sender,
+                promptMessageId: item.promptMessageId
             )
         }
 
         // The instruction can change mid-conversation (a default applied after some
         // messages existed), so surface the most recent prompt that carries one.
         let instructionId = backend.items.reversed().first { !($0.instructionId ?? "").isEmpty }?.instructionId
+            ?? backend.older?.instructionId
 
         return GetConversationResult(
             conversationId: conversationId,
@@ -111,13 +144,14 @@ enum ConversationService {
             instructionId: instructionId,
             role: backend.role ?? .owner,
             pendingRunId: backend.pendingRunId,
-            pendingRuns: pendingRuns
+            pendingRuns: pendingRuns,
+            older: backend.older
         )
     }
 
     static func shareConversation(token: String, conversationId: String, targetCustomerId: String, role: String = "VIEW") async throws {
         let body = ShareRequest(conversationId: conversationId, instructionId: nil, targetCustomerId: targetCustomerId, role: role)
-        _ = try await APIClient.request(Endpoints.conversationShare, method: .post, token: token, body: body)
+        _ = try await APIClient.request(Endpoints.conversationShare, method: .post, token: token, body: body, safeToRepeat: .share, change: .ofAccess(.conversation(conversationId), targetCustomerId, role: role))
     }
 
     static func unshareConversation(token: String, conversationId: String, targetCustomerId: String) async throws {
@@ -126,7 +160,7 @@ enum ConversationService {
             URLQueryItem(name: "conversationId", value: conversationId),
             URLQueryItem(name: "targetCustomerId", value: targetCustomerId),
         ]
-        _ = try await APIClient.request(components.url!, method: .delete, token: token)
+        _ = try await APIClient.request(components.url!, method: .delete, token: token, change: .ofAccess(.conversation(conversationId), targetCustomerId, role: nil))
     }
 
     static func getSharedUsers(token: String, conversationId: String) async throws -> [SearchUserResponse] {
@@ -159,16 +193,16 @@ enum ConversationHistoryService {
     }
 
     static func pinConversation(token: String, conversationId: String) async throws {
-        _ = try await APIClient.request(Endpoints.pinConversation(conversationId), method: .post, token: token)
+        _ = try await APIClient.request(Endpoints.pinConversation(conversationId), method: .post, token: token, safeToRepeat: .pin)
     }
 
     static func unpinConversation(token: String, conversationId: String) async throws {
-        _ = try await APIClient.request(Endpoints.unpinConversation(conversationId), method: .post, token: token)
+        _ = try await APIClient.request(Endpoints.unpinConversation(conversationId), method: .post, token: token, safeToRepeat: .pin)
     }
 
     /// Clears the conversation's unread dot: its owner has seen its latest reply.
     static func markConversationRead(token: String, conversationId: String) async throws {
-        _ = try await APIClient.request(Endpoints.markConversationRead(conversationId), method: .post, token: token)
+        _ = try await APIClient.request(Endpoints.markConversationRead(conversationId), method: .post, token: token, safeToRepeat: .readMark)
     }
 
     // MARK: - Fork
@@ -199,7 +233,7 @@ enum ConversationHistoryService {
 
     /// The server trims the name and takes 1 to 100 characters.
     static func renameProject(token: String, projectId: String, name: String) async throws {
-        _ = try await APIClient.request(Endpoints.renameProject(projectId), method: .post, token: token, body: RenameProjectRequest(name: name))
+        _ = try await APIClient.request(Endpoints.renameProject(projectId), method: .post, token: token, body: RenameProjectRequest(name: name), safeToRepeat: .projectName)
     }
 
     /// Unassigns the project's conversations and deletes the memories that belonged only to it.
@@ -213,11 +247,11 @@ enum ConversationHistoryService {
     }
 
     static func assignProject(token: String, conversationId: String, projectId: String) async throws {
-        _ = try await APIClient.request(Endpoints.assignConversationProject(conversationId, projectId: projectId), method: .post, token: token)
+        _ = try await APIClient.request(Endpoints.assignConversationProject(conversationId, projectId: projectId), method: .post, token: token, safeToRepeat: .chatProject)
     }
 
     static func unassignProject(token: String, conversationId: String) async throws {
-        _ = try await APIClient.request(Endpoints.unassignConversationProject(conversationId), method: .post, token: token)
+        _ = try await APIClient.request(Endpoints.unassignConversationProject(conversationId), method: .post, token: token, safeToRepeat: .chatProject)
     }
 }
 
@@ -274,7 +308,7 @@ enum AgentsService {
             entryPoint: graph.entryPoint, edges: graph.edges,
             nodes: graph.nodes.map { Node(nodeId: $0.nodeId, nodeType: $0.nodeType, name: $0.name, config: $0.config) }
         ))
-        let (data, _) = try await APIClient.request(Endpoints.agentCheck, method: .post, token: token, body: body, retries: 0)
+        let (data, _) = try await APIClient.request(Endpoints.agentCheck, method: .post, token: token, body: body, retries: 0, safeToRepeat: .check)
         return try JSONDecoder().decode(AgentValidationResponse.self, from: data)
     }
 }
@@ -374,6 +408,12 @@ enum InstructionService {
         try await APIClient.requestJSON(Endpoints.createInstructionDraft, method: .post, token: token, body: request, as: CreatedDraftResponse.self)
     }
 
+    /// The one of `listed` that a `createInstructionDraft` of `sent` made without an answer: a draft alone, it holds the same and
+    /// isn't one of `before`.
+    static func created(_ sent: InstructionSnapshot, in listed: [InstructionResponse], before: Set<String>) -> InstructionResponse? {
+        listed.first { $0.version == 0 && !before.contains($0.id) && sent.name.isSame(as: $0.name) && $0.content == sent.blocks }
+    }
+
     /// The System and public instructions offered as starting points, with their blocks.
     static func templates(token: String) async throws -> [InstructionResponse] {
         try await APIClient.requestJSON(Endpoints.instructionTemplates, token: token, as: GetCustomerInstructionListResponse.self).instructions
@@ -387,7 +427,7 @@ enum InstructionService {
     static func shareInstruction(token: String, instructionId: String, targetCustomerId: String, role: String = "VIEW") async throws {
         let url = AppConfig.backendBaseURL.appendingPathComponent("api/v1/instruction/share")
         struct Body: Codable { var instructionId: String; var targetCustomerId: String; var role: String }
-        _ = try await APIClient.request(url, method: .post, token: token, body: Body(instructionId: instructionId, targetCustomerId: targetCustomerId, role: role))
+        _ = try await APIClient.request(url, method: .post, token: token, body: Body(instructionId: instructionId, targetCustomerId: targetCustomerId, role: role), safeToRepeat: .share, change: .ofAccess(.instruction(instructionId), targetCustomerId, role: role))
     }
 
     static func unshareInstruction(token: String, instructionId: String, targetCustomerId: String) async throws {
@@ -396,7 +436,7 @@ enum InstructionService {
             URLQueryItem(name: "instructionId", value: instructionId),
             URLQueryItem(name: "targetCustomerId", value: targetCustomerId),
         ]
-        _ = try await APIClient.request(components.url!, method: .delete, token: token)
+        _ = try await APIClient.request(components.url!, method: .delete, token: token, change: .ofAccess(.instruction(instructionId), targetCustomerId, role: nil))
     }
 
     /// DP-002: the route takes the id as a query parameter (`/instruction/shared?instructionId=`).
@@ -429,6 +469,14 @@ enum PartService {
     /// A new part as its creator's draft alone (version 0) until its first commit makes v1.
     static func createDraft(token: String, request: CreatePartDraftRequest = CreatePartDraftRequest()) async throws -> CreatedDraftResponse {
         try await APIClient.requestJSON(Endpoints.createPartDraft, method: .post, token: token, body: request, as: CreatedDraftResponse.self)
+    }
+
+    /// The person's own part that a create of `sent` made without an answer: it holds the same and isn't one of `before`; `draft`
+    /// for one that is a draft alone. Nil when there is none among their newest.
+    static func findCreated(token: String, sent: PartSnapshot, before: Set<String>, draft: Bool) async throws -> PartResponse? {
+        try await list(token: token, scope: .mine).parts.first { part in
+            (part.version == 0) == draft && !before.contains(part.id) && sent.name.isSame(as: part.name) && sent.text.isSame(as: part.text)
+        }
     }
 
     /// The latest version of each part in one list, newest first.
@@ -465,11 +513,11 @@ enum PartService {
     /// Shares with a person, or with PUBLIC (the Library).
     static func share(token: String, partId: String, targetCustomerId: String, role: String = "VIEW") async throws {
         struct Body: Codable { var partId: String; var targetCustomerId: String; var role: String }
-        _ = try await APIClient.request(Endpoints.partShare, method: .post, token: token, body: Body(partId: partId, targetCustomerId: targetCustomerId, role: role))
+        _ = try await APIClient.request(Endpoints.partShare, method: .post, token: token, body: Body(partId: partId, targetCustomerId: targetCustomerId, role: role), safeToRepeat: .share, change: .ofAccess(.part(partId), targetCustomerId, role: role))
     }
 
     static func unshare(token: String, partId: String, targetCustomerId: String) async throws {
-        _ = try await APIClient.request(Endpoints.partUnshare(partId, targetCustomerId: targetCustomerId), method: .delete, token: token)
+        _ = try await APIClient.request(Endpoints.partUnshare(partId, targetCustomerId: targetCustomerId), method: .delete, token: token, change: .ofAccess(.part(partId), targetCustomerId, role: nil))
     }
 
     static func sharedUsers(token: String, partId: String) async throws -> [SearchUserResponse] {
@@ -507,23 +555,84 @@ enum VersioningService {
 
     /// Saves your draft over the one at `rev` (none when nil); 409 when it was saved elsewhere since.
     static func saveDraft<Snapshot: Codable>(token: String, type: String, id: String, request: SaveDraftRequest<Snapshot>) async throws -> DraftState<Snapshot> {
-        try await APIClient.requestJSON(itemURL(type, id).appendingPathComponent("draft"), method: .put, token: token, body: request, as: DraftState<Snapshot>.self)
+        try await APIClient.requestJSON(itemURL(type, id).appendingPathComponent("draft"), method: .put, token: token, body: request, safeToRepeat: .draftSave, as: DraftState<Snapshot>.self)
     }
 
-    static func discardDraft(token: String, type: String, id: String, rev: Int?) async throws {
+    /// The draft, read because a change of it lost its answer: asked for a second time only, as the person waits.
+    private static func held<Snapshot: Codable>(token: String, type: String, id: String, as: Snapshot.Type) async throws -> DraftState<Snapshot> {
+        let (data, _) = try await APIClient.request(itemURL(type, id).appendingPathComponent("draft"), token: token, retries: 1)
+        return try JSONDecoder().decode(DraftState<Snapshot>.self, from: data)
+    }
+
+    /// `send`, a change of the draft, or what it did when its answer was lost, as `found` reads it from the server.
+    private static func readBack<Answer>(_ send: () async throws -> Answer, found: () async throws -> Answer?) async throws -> Answer {
+        do {
+            return try await send()
+        } catch where error.isAnswerLost {
+            if let done = try? await found() { return done }
+            throw error
+        }
+    }
+
+    /// Removes your draft at `rev`; what is there without it. A draft that is gone already is what was asked for: a call whose
+    /// answer never came removed it, or another window.
+    static func discardDraft<Snapshot: Codable>(token: String, type: String, id: String, rev: Int, as: Snapshot.Type) async throws -> DraftState<Snapshot> {
         var components = URLComponents(url: itemURL(type, id).appendingPathComponent("draft"), resolvingAgainstBaseURL: false)!
-        if let rev { components.queryItems = [URLQueryItem(name: "rev", value: String(rev))] }
-        _ = try await APIClient.request(components.url!, method: .delete, token: token)
+        components.queryItems = [URLQueryItem(name: "rev", value: String(rev))]
+        do {
+            return try await APIClient.requestJSON(components.url!, method: .delete, token: token, as: DraftState<Snapshot>.self)
+        } catch where error.isAnswerLost || error.isDraftChanged {
+            do {
+                let state = try await held(token: token, type: type, id: id, as: Snapshot.self)
+                if state.draft == nil { return state }
+            } catch let missing as APIError where missing.status == 404 {
+                // An item that was only its draft went with it.
+                return DraftState(publishedVersion: 0)
+            } catch {}
+            throw error
+        }
     }
 
-    /// Makes your draft at `rev` the next version, what chats and the apps run.
+    /// Makes your draft at `rev` the next version, what chats and the apps run. A commit takes the draft away: gone, it was done.
     static func commit(token: String, type: String, id: String, request: CommitDraftRequest) async throws -> CommitDraftResponse {
-        try await APIClient.requestJSON(itemURL(type, id).appendingPathComponent("commit"), method: .post, token: token, body: request, as: CommitDraftResponse.self)
+        try await readBack {
+            try await APIClient.requestJSON(itemURL(type, id).appendingPathComponent("commit"), method: .post, token: token, body: request, as: CommitDraftResponse.self)
+        } found: {
+            let state = try await held(token: token, type: type, id: id, as: AnySnapshot.self)
+            return state.draft == nil ? CommitDraftResponse(version: state.publishedVersion) : nil
+        }
+    }
+
+    /// Commits `snapshot` over version `base` of a part; the new version's number.
+    static func commitPart(token: String, partId: String, base: Int, snapshot: PartSnapshot) async throws -> Int {
+        let saved: DraftState<PartSnapshot>
+        do {
+            saved = try await saveDraft(token: token, type: "parts", id: partId, request: SaveDraftRequest(baseVersion: base, rev: nil, snapshot: snapshot))
+        } catch where error.isDraftChanged {
+            // The draft in the way is this one when an earlier try lost its answer.
+            let held = try await draft(token: token, type: "parts", id: partId, as: PartSnapshot.self)
+            guard held.draft != nil, held.snapshot == snapshot else { throw error }
+            saved = held
+        }
+        return try await commit(token: token, type: "parts", id: partId, request: CommitDraftRequest(rev: saved.draft?.rev ?? 0, message: nil)).version
     }
 
     /// Puts `version` into your draft, replacing the one at `rev`.
     static func restore<Snapshot: Codable>(token: String, type: String, id: String, request: RestoreVersionRequest, as: Snapshot.Type) async throws -> DraftState<Snapshot> {
-        try await APIClient.requestJSON(itemURL(type, id).appendingPathComponent("restore"), method: .post, token: token, body: request, as: DraftState<Snapshot>.self)
+        try await readBack {
+            try await APIClient.requestJSON(itemURL(type, id).appendingPathComponent("restore"), method: .post, token: token, body: request, as: DraftState<Snapshot>.self)
+        } found: {
+            let state = try await held(token: token, type: type, id: id, as: Snapshot.self)
+            guard let draft = state.draft, draft.restoredFrom == request.version, draft.rev != request.rev else { return nil }
+            return state
+        }
+    }
+}
+
+private extension String {
+    /// The server keeps a name or a text of nothing but spaces as none.
+    func isSame(as kept: String) -> Bool {
+        self == kept || (kept.isEmpty && trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 }
 
@@ -566,6 +675,7 @@ enum AttachmentService {
         let presign = try await APIClient.requestJSON(
             Endpoints.attachments, method: .post, token: token,
             body: Body(fileName: fileName, mediaType: mediaType, sizeBytes: data.count),
+            safeToRepeat: .fileUpload,
             as: CreateAttachmentUploadResponse.self
         )
         guard let url = URL(string: presign.uploadUrl) else { throw APIError(status: -1, message: "Invalid upload URL") }
@@ -667,7 +777,7 @@ enum SaveAIConfigService {
         )
         let body = SaveAIConfigPreferencesRequest(aiConfigPreferences: context.map(preferences.with) ?? preferences)
         do {
-            _ = try await APIClient.request(Endpoints.saveAIConfig, method: .post, token: token, body: body)
+            _ = try await APIClient.request(Endpoints.saveAIConfig, method: .post, token: token, body: body, safeToRepeat: .setting)
         } catch let error as APIError {
             throw saveError(error)
         }
@@ -709,7 +819,7 @@ enum StoreConfigService {
     static func storeVendorApiKey(token: String, customerId: String?, aiVendor: String, apiKey: String) async throws -> StoreCustomerVendorApiKeyResponse {
         do {
             let sealed = try await ToolsService.sealForAccount(text: apiKey, customerId: customerId, token: token) { CredentialSealing.vendorKeyAad(customerId: $0, vendor: aiVendor) }
-            return try await APIClient.requestJSON(Endpoints.storeCustomerVendorApiKey, method: .post, token: token, body: StoreCustomerVendorApiKeyBody(aiVendor: aiVendor, sealed: sealed), as: StoreCustomerVendorApiKeyResponse.self)
+            return try await APIClient.requestJSON(Endpoints.storeCustomerVendorApiKey, method: .post, token: token, body: StoreCustomerVendorApiKeyBody(aiVendor: aiVendor, sealed: sealed), safeToRepeat: .providerKey, as: StoreCustomerVendorApiKeyResponse.self)
         } catch let error as APIError {
             ToolsService.forgetSealingKey()
             throw APIError(status: error.status, message: L("settingsPage.aiSettings.saveKeyFailed", ["vendor": aiVendor, "reason": error.statusText]))
@@ -721,7 +831,7 @@ enum StoreConfigService {
         let document = try JSONEncoder().encode(["endpoint": request.endpoint, "token": request.token])
         let sealed = try await ToolsService.sealForAccount(text: String(decoding: document, as: UTF8.self), customerId: customerId, token: token) { CredentialSealing.vectorDbAad(customerId: $0, vendor: request.vendor) }
         do {
-            return try await APIClient.requestJSON(Endpoints.storeCustomerVectorDBConfig, method: .post, token: token, body: StoreCustomerVectorDBConfigBody(vendor: request.vendor, sealed: sealed), as: StoreCustomerVectorDBConfigResponse.self)
+            return try await APIClient.requestJSON(Endpoints.storeCustomerVectorDBConfig, method: .post, token: token, body: StoreCustomerVectorDBConfigBody(vendor: request.vendor, sealed: sealed), safeToRepeat: .providerKey, as: StoreCustomerVectorDBConfigResponse.self)
         } catch {
             ToolsService.forgetSealingKey()
             throw error
@@ -731,7 +841,7 @@ enum StoreConfigService {
     /// Model + failover priority (1 = primary) internal generations use for a vendor.
     static func storeVendorConfig(token: String, request: StoreCustomerVendorConfigRequest) async throws {
         do {
-            _ = try await APIClient.request(Endpoints.storeCustomerVendorConfig, method: .post, token: token, body: request)
+            _ = try await APIClient.request(Endpoints.storeCustomerVendorConfig, method: .post, token: token, body: request, safeToRepeat: .providerKey)
         } catch let error as APIError {
             throw APIError(status: error.status, message: L("settingsPage.aiSettings.saveConfigFailed", ["vendor": request.aiVendor, "reason": error.statusText]))
         }
@@ -764,7 +874,7 @@ enum UserService {
     }
 
     static func updateDiscoverability(token: String, isDiscoverable: Bool) async throws {
-        _ = try await APIClient.request(Endpoints.updateDiscoverability, method: .post, token: token, body: UpdateDiscoverabilityRequest(isDiscoverable: isDiscoverable))
+        _ = try await APIClient.request(Endpoints.updateDiscoverability, method: .post, token: token, body: UpdateDiscoverabilityRequest(isDiscoverable: isDiscoverable), safeToRepeat: .setting)
     }
 }
 

@@ -8,8 +8,11 @@ import com.genflowly.DynamoDBConstants.CUSTOMER_BLOCKS_TABLE
 import com.genflowly.DynamoDBConstants.CUSTOMER_PREFERENCES_TABLE
 import com.genflowly.DynamoDBConstants.CUSTOMER_PROFILE_TABLE
 import com.genflowly.DynamoDBConstants.CUSTOMER_PROJECTS_TABLE
+import com.genflowly.DynamoDBConstants.MESSAGE_SEQUENCE_GSI_KEY
 import com.genflowly.DynamoDBConstants.MESSAGE_TABLE
 import com.genflowly.DynamoDBConstants.SHARED_CONVERSATIONS_TABLE
+import com.genflowly.config.ConversationLimits
+import com.genflowly.config.ConversationReads
 import com.genflowly.di.AppScope
 import com.genflowly.messages.ConversationMessage
 import com.genflowly.messages.HasServerMessage
@@ -41,6 +44,7 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.spyk
 import java.time.Instant
 import java.util.UUID
 import kotlin.test.BeforeTest
@@ -50,6 +54,9 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.milliseconds
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -82,11 +89,12 @@ class ConversationOwnerContractTest {
     private val shares = ShareRepository(ddb, logger)
     private val projects = ProjectRepository(ddb, logger, sequence)
     private val purge = PurgeRepository(ddb, logger)
-    private val audit = CodingAuditRepository(ddb, logger)
+    private val audit = CodingAuditRepository(ddb, logger, { conversations.getConversationById(it)?.customerId })
     private val deletions = mockk<ContentDeletionService>(relaxed = true)
-    private val service = ConversationService(
-        conversations, shares, CustomerProfileRepository(ddb, logger), projects, CustomerBlockRepository(ddb, logger), ContentFilter(emptyList())
+    private fun service(over: ConversationRepository) = ConversationService(
+        over, shares, CustomerProfileRepository(ddb, logger), projects, CustomerBlockRepository(ddb, logger), ContentFilter(emptyList())
     )
+    private val service = service(conversations)
     private val management = ConversationManagementService(
         service, conversations, shares, projects, mockk(relaxed = true), mockk(relaxed = true), mockk(), mockk(), deletions, mockk(), mockk(relaxed = true),
         ContentFilter(emptyList()),
@@ -220,7 +228,9 @@ class ConversationOwnerContractTest {
             if (!reads) assertEquals("CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED", code { service.pendingRunIdsIfAccessible(id, who.name) }, at)
             if (!reads) assertEquals("CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED", code { management.forkConversation(id, "any", who.name) }, at)
 
-            assertEquals("CONVERSATION_WRITE_FORBIDDEN", code { service.requireRoomForTurn(id, who.name) }, at)
+            for (toStoredPrompt in listOf(false, true)) {
+                assertEquals("CONVERSATION_WRITE_FORBIDDEN", code { service.mayEngineRunTurn(id, who.name, toStoredPrompt) }, at)
+            }
             assertEquals("CONVERSATION_WRITE_FORBIDDEN", code { service.resolveWritableConversationId(who.name, "REACT_APP", id, space = space) }, at)
             assertEquals("CONVERSATION_RENAME_FORBIDDEN", code { management.updateConversationTitle(id, who.name, "Theirs now") }, at)
             assertEquals("CONVERSATION_PIN_FORBIDDEN", code { management.pinConversation(id, who.name) }, at)
@@ -236,6 +246,70 @@ class ConversationOwnerContractTest {
             assertTrue(ADAS_QUESTION in opened && ADAS_ANSWER in opened, at)
         }
         coVerify(exactly = 0) { deletions.requestConversationDeletion(any(), any(), any()) }
+    }
+
+    @Test
+    fun `a page, an outline and a fork go by the row of the account the conversation belongs to`() = runBlocking<Unit> {
+        forEachOutsider { space, who ->
+            val id = adasChat(space, who)
+            val last = service.addMessageInConversation(message(id, ada, "user", ADAS_LAST_QUESTION))
+            ownRow(id, who.name, space, message = false)
+            ddb.updateItem {
+                it.tableName(CONVERSATION_TABLE).key(mapOf("customerId" to s(who.name), "conversationId" to s(id)))
+                    .updateExpression("SET pinnedAt = :p, projectId = :p").expressionAttributeValues(mapOf(":p" to s("2020-01-01T00:00:00Z")))
+            }
+            val at = "$space $who"
+            val cursor = assertNotNull(service.getConversationPage(id, ada, limit = 1).older, at).cursor
+            val ways = mapOf<String, suspend () -> Any?>(
+                "a page" to { service.getConversationPage(id, who.name) },
+                "the page before" to { service.getConversationPage(id, who.name, cursor = cursor) },
+                "the outline" to { service.getConversationOutline(id, who.name) },
+                "a fork" to { management.forkConversation(id, last, who.name) },
+            )
+            if (who == Outsider.STRANGER || who == Outsider.REMOVED_EDITOR) {
+                for ((way, read) in ways) assertEquals("CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED", code(read), "$way: $at")
+                return@forEachOutsider
+            }
+            for ((page, text) in listOf(service.getConversationPage(id, who.name, limit = 1) to ADAS_LAST_QUESTION, service.getConversationPage(id, who.name, cursor = cursor) to ADAS_QUESTION)) {
+                assertEquals(ADAS_TITLE to ShareRole.VIEW, page.title to page.role, at)
+                assertEquals(listOf(text), page.promptAndResponseList.map { it.prompt.prompt }, at)
+                assertFalse(ada in page.toString(), at)
+            }
+            assertEquals(listOf(ADAS_QUESTION, ADAS_LAST_QUESTION), service.getConversationOutline(id, who.name).turns.map { it.preview }, at)
+            val fork = management.forkConversation(id, last, who.name)
+            assertEquals(listOf("Forked $ADAS_TITLE", null, null), listOf(fork.title, fork.pinnedAt, fork.projectId), at)
+            assertEquals(texts(id), texts(fork.conversationId), at)
+        }
+    }
+
+    @Test
+    fun `what an editor with a row of their own adds is new to everyone, before the index lists it`() = runBlocking<Unit> {
+        val eve = "CU-eve"
+        for (space in Space.entries) {
+            val id = adasChat(space, Outsider.STRANGER)
+            val listed = rows(MESSAGE_TABLE, id).map { it.getValue("messageId").s() }
+            shares.shareConversationWithCustomer(id, eve, ada, ShareRole.EDIT)
+            ownRow(id, eve, space, message = false)
+            val hers = conversations.getConversationRow(eve, id)
+            val behind = spyk(ddb) {
+                every { query(any<QueryRequest>()) } answers {
+                    val page = ddb.query(firstArg<QueryRequest>())
+                    if (firstArg<QueryRequest>().indexName() != MESSAGE_SEQUENCE_GSI_KEY) page
+                    else page.toBuilder().items(page.items().filter { it.getValue("messageId").s() in listed }).build()
+                }
+            }
+            val lagging = service(ConversationRepository(behind, logger, mockk(relaxed = true), sequence, ConversationReads(ConversationLimits(messages = 3))))
+            assertTrue(lagging.mayEngineRunTurn(id, eve, toStoredPrompt = false), "$space")
+
+            val added = lagging.addMessageInConversation(message(id, eve, "user", "the editor's turn"))
+            assertEquals(hers, conversations.getConversationRow(eve, id), "$space")
+            for (who in listOf(ada, eve)) {
+                assertEquals(added, lagging.getLatestMessageId(id, who), "$space $who")
+                assertEquals("the editor's turn", lagging.getConversationPage(id, who, limit = 1).promptAndResponseList.single().prompt.prompt, "$space $who")
+                assertEquals("CONVERSATION_FULL", code { lagging.mayEngineRunTurn(id, who, toStoredPrompt = false) }, "$space $who")
+                assertEquals("CONVERSATION_FULL", code { lagging.resolveWritableConversationId(who, "REACT_APP", id, space = space) }, "$space $who")
+            }
+        }
     }
 
     @Test
@@ -284,7 +358,7 @@ class ConversationOwnerContractTest {
 
         // A fork may hold no message of its account at all: its parent is on its row.
         val fork = Conversation(customerId = ada, client = "REACT_APP")
-        conversations.createForkedConversation(fork, "Forked", null, parentConversationId = chat)
+        conversations.createForkedConversation(fork, "Forked", null, parentConversationId = chat, newest = emptyList())
         conversations.createMessage(message(fork.conversationId, "CU-someone", "user", "copied"))
         ownRow(fork.conversationId, eve, Space.CHAT)
         assertEquals(ada, conversations.getConversationById(fork.conversationId)?.customerId)
@@ -314,6 +388,91 @@ class ConversationOwnerContractTest {
         assertFalse(unlisted.isAnotherAccounts("CU-eve", UUID.randomUUID().toString()))
     }
 
+    /** Makes every message of [id] look [minutes] older than it is, in the order they were received. */
+    private fun age(id: String, minutes: Long) {
+        for (row in rows(MESSAGE_TABLE, id)) ddb.updateItem {
+            it.tableName(MESSAGE_TABLE).key(row.filterKeys { key -> key == "conversationId" || key == "messageId" }).updateExpression("SET updatedAt = :at")
+                .expressionAttributeValues(mapOf(":at" to s(Instant.parse(row.getValue("updatedAt").s()).minusSeconds(60 * minutes).toString())))
+        }
+    }
+
+    @Test
+    fun `whose a conversation with two rows is takes one read of it for many openings, on the share of everyone with a link`() = runBlocking<Unit> {
+        val id = adasChat(Space.CHAT, Outsider.PUBLIC_READER)
+        repeat(40) { conversations.createMessage(message(id, ada, "user", "more of it")) }
+        ownRow(id, "CU-eve", Space.CHAT)
+        age(id, minutes = 5)
+        val reads = ConversationReads(ConversationLimits(wait = 20.milliseconds))
+        val held = mutableListOf<Long>()
+        var rowsRead = 0
+        val counting = spyk(ddb) {
+            every { query(any<QueryRequest>()) } answers {
+                val asked = firstArg<QueryRequest>()
+                ddb.query(asked).also { if (asked.tableName() == MESSAGE_TABLE && asked.indexName() == null) { rowsRead += it.scannedCount(); held += reads.inUse } }
+            }
+        }
+        // Each remembers for itself.
+        fun instance() = service(ConversationRepository(counting, logger, mockk(relaxed = true), sequence, reads))
+        var opened = instance()
+        val gotAll = CompletableDeferred<Unit>()
+        val done = CompletableDeferred<Unit>()
+        val crowd = launch { reads.leased(PUBLIC) { reads.current()!!.hold(reads.limits.clientBudgetBytes); gotAll.complete(Unit); done.await() } }
+        gotAll.await()
+        val saved = opened.addMessageInConversation(message(id, ada, "assistant", "a reply").copy(previousMessageId = "asked"))
+        assertEquals(43, rowsRead, "a message is saved on its author's share")
+        assertTrue(rows(MESSAGE_TABLE, id).any { it.getValue("messageId").s() == saved })
+        rowsRead = 0
+        opened = instance()
+        for (reader in listOf(PUBLIC, "CU-anyone")) assertEquals("SERVER_BUSY", code { opened.getConversationPage(id, reader, limit = 1) }, reader)
+        done.complete(Unit)
+        crowd.join()
+        assertEquals(0, rowsRead)
+
+        repeat(5) { assertEquals(ADAS_TITLE, opened.getConversationPage(id, PUBLIC, limit = 1).title) }
+        assertEquals(ShareRole.OWNER, opened.getConversationRole(id, ada))
+        assertEquals(44, rowsRead)
+        assertTrue(held.all { it >= ConversationReads.PAGE_HEAP_BYTES }, "$held")
+        assertEquals(0L, reads.inUse)
+    }
+
+    @Test
+    fun `whose a conversation is isn't remembered while its first message may still be on its way`() = runBlocking<Unit> {
+        val eve = "CU-eve"
+        val id = UUID.randomUUID().toString()
+        conversations.createConversation(Conversation(conversationId = id, customerId = ada, client = "REACT_APP"))
+        ownRow(id, eve, Space.CHAT)
+        assertEquals(eve, conversations.getConversationById(id)?.customerId)
+
+        // Ada's was sent before Eve's, and is stored after it.
+        val hers = message(id, ada, "user", ADAS_QUESTION)
+        conversations.createMessage(hers)
+        ddb.updateItem {
+            it.tableName(MESSAGE_TABLE).key(mapOf("conversationId" to s(id), "messageId" to s(hers.messageId))).updateExpression("SET updatedAt = :at")
+                .expressionAttributeValues(mapOf(":at" to s(Instant.now().minusSeconds(20).toString())))
+        }
+        assertEquals(ada, conversations.getConversationById(id)?.customerId)
+        assertTrue(conversations.isAnotherAccounts(eve, id))
+    }
+
+    @Test
+    fun `whose a conversation is isn't remembered while one of its accounts deletes it`() = runBlocking<Unit> {
+        val eve = "CU-eve"
+        val id = adasChat(Space.CHAT, Outsider.STRANGER)
+        val adas = rows(MESSAGE_TABLE, id).map { it.getValue("messageId").s() }
+        ownRow(id, eve, Space.CHAT)
+        conversations.createMessage(message(id, ada, "user", ADAS_LAST_QUESTION))
+        age(id, minutes = 5)
+        ddb.updateItem {
+            it.tableName(CONVERSATION_TABLE).key(mapOf("customerId" to s(ada), "conversationId" to s(id))).updateExpression("SET archivedAt = :at")
+                .expressionAttributeValues(mapOf(":at" to s(Instant.now().toString())))
+        }
+        suspend fun delete(ids: List<String>) = ids.forEach { conversations.deleteMessage(id, it) }
+        delete(adas)
+        assertEquals(eve, conversations.getConversationById(id)?.customerId)
+        delete(rows(MESSAGE_TABLE, id).filter { it.getValue("customerId").s() == eve }.map { it.getValue("messageId").s() })
+        assertEquals(ada, conversations.getConversationById(id)?.customerId)
+    }
+
     @Test
     fun `an account's own conversations, its forks and its editors work as before`() = runBlocking<Unit> {
         val eve = "CU-eve"
@@ -332,7 +491,7 @@ class ConversationOwnerContractTest {
             assertEquals(emptyList(), sync.push(eve, push(hers, space)).rejected)
 
             shares.shareConversationWithCustomer(own, eve, ada, ShareRole.EDIT)
-            service.requireRoomForTurn(own, eve)
+            assertTrue(service.mayEngineRunTurn(own, eve, toStoredPrompt = false))
             assertEquals(own, service.resolveWritableConversationId(eve, "REACT_APP", own, space = space))
             service.addMessageInConversation(
                 message(own, eve, "user", "the editor's turn").copy(
@@ -344,13 +503,13 @@ class ConversationOwnerContractTest {
             assertFalse("job_eves" in editorsTurn)
 
             val fork = Conversation(customerId = eve, client = "REACT_APP", space = space)
-            conversations.createForkedConversation(fork, "Forked", null, parentConversationId = own)
+            conversations.createForkedConversation(fork, "Forked", null, parentConversationId = own, newest = emptyList())
             conversations.createMessage(message(fork.conversationId, ada, "user", "copied from Ada"))
             assertEquals(emptyList(), sync.push(eve, push(fork.conversationId, space)).rejected)
             assertTrue("copied from Ada" in pulled(eve).getValue("messages").toString())
         }
         // A turn in a conversation the index doesn't list yet is left to whoever keeps its row.
-        service.requireRoomForTurn(UUID.randomUUID().toString(), ada)
+        assertTrue(service.mayEngineRunTurn(UUID.randomUUID().toString(), ada, toStoredPrompt = false))
     }
 
     @Test
@@ -375,6 +534,7 @@ class ConversationOwnerContractTest {
         const val ADAS_TITLE = "Ada's title"
         const val ADAS_QUESTION = "Ada's question"
         const val ADAS_ANSWER = "Ada's answer"
+        const val ADAS_LAST_QUESTION = "Ada's last question"
         const val THEIR_TEXT = "from the other account"
         const val PUBLIC = "PUBLIC"
     }

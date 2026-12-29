@@ -1,4 +1,4 @@
-import { addLocalMcpServer, changeLocalMcpServer } from '../../services/connectorsService';
+import { addLocalMcpServer, changeLocalMcpServer, freeCredentialRef, type Connector } from '../../services/connectorsService';
 import { endpoints } from '../../config/endpoints';
 import * as apiUtils from '../../utils/apiUtils';
 
@@ -66,4 +66,20 @@ describe('local MCP servers', () => {
 
         await expect(changeLocalMcpServer('test-token', 'lms_1', REQUEST)).rejects.toThrow('Something new went wrong.');
     });
+});
+
+test("a new connector's key takes no name whose key goes to another address (UA-810)", () => {
+    const connectors = [
+        { credentialRef: 'EXAMPLE', addresses: ['https://a.example.com'] },
+        { credentialRef: 'EXAMPLE_2', addresses: ['https://b.example.com'] },
+        // From a cloud that doesn't say where it goes
+        { credentialRef: 'NOTION' },
+    ] as Connector[];
+    const name = (address: string, url = address) => freeCredentialRef(url, address, connectors);
+    expect(name('https://A.example.com/mcp')).toBe('EXAMPLE');
+    expect(name('https://b.example.com/mcp')).toBe('EXAMPLE_2');
+    expect(name('https://c.example.com/mcp')).toBe('EXAMPLE_3');
+    expect(name('https://c.example.com', 'https://a.example.com/openapi.json')).toBe('EXAMPLE_3');
+    expect(name('https://mcp.notion.com/mcp')).toBe('NOTION');
+    expect(name('')).toBe('');
 });

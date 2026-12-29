@@ -1,6 +1,7 @@
 """Row-filter selection for unified /search: customer partition by default,
 group-key allow-list for types whose access control the caller owns
-(instructions and parts, whose rows live under their creators)."""
+(instructions and parts, whose rows live under their creators). Notes left in
+a vector DB are never searched."""
 import asyncio
 import unittest
 from unittest.mock import patch
@@ -119,6 +120,17 @@ class PartsSearchTests(unittest.TestCase):
 
         self.assertEqual(result, {"results": []})
         self.assertEqual(client.searches, [])
+
+    def test_the_notes_left_in_a_vector_db_are_never_searched(self):
+        note = {"id": "N-1_0", "distance": 0.9, "entity": {"note_key": "N-1", "note_value": "Cite", "title": "Old note"}}
+        # The instructions' collection is searched for its instructions, and again for its parts.
+        others = [name for name in _FakeMilvus.COLLECTIONS if name != "notes_voyage_4_large"
+                  for _ in range(2 if name.startswith("instructions_") else 1)]
+        for types, searched in ((None, others), (["notes", "instructions"], ["instructions_voyage_4_large"]), (["notes"], [])):
+            with self.subTest(types=types):
+                client = _FakeMilvus({"notes_voyage_4_large": [note]})
+                self.assertEqual(self._search(client, types=types), {"results": []})
+                self.assertEqual([name for name, _, _ in client.searches], searched)
 
 
 if __name__ == "__main__":

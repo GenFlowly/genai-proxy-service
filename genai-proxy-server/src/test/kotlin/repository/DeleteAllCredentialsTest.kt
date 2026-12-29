@@ -69,7 +69,7 @@ class DeleteAllCredentialsTest {
         assertEquals(2, repo.removeAllToolCredentials("CU1"))
 
         assertEquals(listOf("WEB_SEARCH"), updates.map { it.key().getValue("toolType").s() })
-        assertEquals("REMOVE #credentials, #authType", updates.single().updateExpression())
+        assertEquals("REMOVE #credentials, #authType, #addresses, #savedAt", updates.single().updateExpression())
         assertEquals(listOf("connector:github"), deletes.map { it.key().getValue("toolType").s() })
     }
 

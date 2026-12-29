@@ -6,7 +6,6 @@ import json
 import os
 import stat
 import struct
-import subprocess
 import sys
 import time
 import unittest
@@ -15,7 +14,7 @@ import httpx
 
 from hosts.mac import auth
 from hosts.mac.tests.harness import (
-    IDENTITY, MODELS_DIR, ROOT, FakeHost, Script, Sidecar, cleanup, short_dir, stream_turn,
+    IDENTITY, MODELS_DIR, FakeHost, Script, Sidecar, cleanup, short_dir, stream_turn,
 )
 
 
@@ -208,15 +207,11 @@ class SidecarTest(unittest.TestCase):
 
 
 class LaunchTest(unittest.TestCase):
-    def _run(self, line: str) -> subprocess.CompletedProcess:
-        return subprocess.run([sys.executable, "-m", "hosts.mac"], cwd=str(ROOT), input=line.encode(),
-                              capture_output=True, timeout=60)
-
     def test_a_different_engine_version_is_refused(self):
         base = short_dir("eng")
         try:
             sidecar = Sidecar(base)
-            out = self._run(sidecar.launch_line(engineVersion="0.0.0-other"))
+            out = sidecar.run(sidecar.launch_line(engineVersion="0.0.0-other"))
             self.assertEqual(out.returncode, 65, out.stderr)
             self.assertFalse(os.path.exists(sidecar.api_socket))
         finally:
@@ -230,25 +225,27 @@ class LaunchTest(unittest.TestCase):
         base = short_dir("eng")
         try:
             sidecar = Sidecar(base)
-            os.makedirs(sidecar.data_dir)
             path = os.path.join(sidecar.data_dir, "engine.sqlite")
             db.migrate(path)
             conn = sqlite3.connect(path)
             conn.execute("UPDATE engine_meta SET value = '999' WHERE key = 'schema_version'")
             conn.commit()
             conn.close()
-            self.assertEqual(self._run(sidecar.launch_line()).returncode, 66)
+            self.assertEqual(sidecar.run(sidecar.launch_line()).returncode, 66)
             os.unlink(path)
             with open(sidecar.api_socket, "w") as f:
                 f.write("not a socket")
-            out = self._run(sidecar.launch_line())
+            out = sidecar.run(sidecar.launch_line())
             self.assertEqual(out.returncode, 70, out.stderr)
         finally:
             cleanup(base)
 
     def test_a_bad_launch_line_is_refused(self):
-        self.assertEqual(self._run("not json\n").returncode, 64)
-        self.assertEqual(self._run(json.dumps({"token": "x"}) + "\n").returncode, 64)
+        base = short_dir("eng")
+        self.addCleanup(cleanup, base)
+        sidecar = Sidecar(base)
+        self.assertEqual(sidecar.run("not json\n").returncode, 64)
+        self.assertEqual(sidecar.run(json.dumps({"token": "x"}) + "\n").returncode, 64)
 
     def test_a_second_engine_on_the_same_data_folder_is_refused(self):
         base = short_dir("eng")
@@ -258,8 +255,8 @@ class LaunchTest(unittest.TestCase):
         try:
             first.start()
             second = Sidecar(base)
-            second.api_socket = str(base / "api2.sock")
-            out = self._run(second.launch_line())
+            second.api_socket = str(second.socket_dir / "api2.sock")
+            out = second.run(second.launch_line())
             self.assertEqual(out.returncode, 75, out.stderr)
         finally:
             first.stop()

@@ -102,7 +102,7 @@ class SealedToolCredentialTests(unittest.TestCase):
     def test_a_sealed_value_opens_with_the_sealing_key_under_its_row(self):
         ddb, kms, calls = _fake_clients({(self.customer, self.tool): _seal(VECTOR["plaintext"], self.customer, self.tool)})
 
-        values = ToolCredentialResolver(dynamodb_resource=ddb, kms_client=kms).credentials(self.customer, self.tool)
+        values = ToolCredentialResolver(dynamodb_resource=ddb, kms_client=kms).credentials(self.customer, self.tool).values_for("https://api.example.com", {})
 
         self.assertEqual({"token": "test-token-not-real-123"}, values)
         self.assertEqual(1, len(calls))
@@ -115,21 +115,21 @@ class SealedToolCredentialTests(unittest.TestCase):
             with self.subTest(row=row):
                 ddb, kms, _ = _fake_clients({row: blob})
                 with self.assertRaises(InvalidTag):
-                    ToolCredentialResolver(dynamodb_resource=ddb, kms_client=kms).credentials(*row)
+                    ToolCredentialResolver(dynamodb_resource=ddb, kms_client=kms).credentials(*row).values_for("https://api.example.com", {})
 
     def test_a_blob_opened_for_its_row_is_not_served_to_another_row_from_the_cache(self):
         blob = _seal(VECTOR["plaintext"], self.customer, self.tool)
         ddb, kms, _ = _fake_clients({(self.customer, self.tool): blob, ("CU_OTHER_0002", self.tool): blob})
-        ToolCredentialResolver(dynamodb_resource=ddb, kms_client=kms).credentials(self.customer, self.tool)
+        ToolCredentialResolver(dynamodb_resource=ddb, kms_client=kms).credentials(self.customer, self.tool).values_for("https://api.example.com", {})
 
         with self.assertRaises(InvalidTag):
-            ToolCredentialResolver(dynamodb_resource=ddb, kms_client=kms).credentials("CU_OTHER_0002", self.tool)
+            ToolCredentialResolver(dynamodb_resource=ddb, kms_client=kms).credentials("CU_OTHER_0002", self.tool).values_for("https://api.example.com", {})
 
     def test_a_second_run_reads_the_opened_key_from_the_cache(self):
         ddb, kms, calls = _fake_clients({(self.customer, self.tool): _seal(VECTOR["plaintext"], self.customer, self.tool)})
 
         for _ in range(2):
-            ToolCredentialResolver(dynamodb_resource=ddb, kms_client=kms).credentials(self.customer, self.tool)
+            ToolCredentialResolver(dynamodb_resource=ddb, kms_client=kms).credentials(self.customer, self.tool).values_for("https://api.example.com", {})
 
         self.assertEqual(1, len(calls))
 
@@ -143,7 +143,7 @@ class SealedToolCredentialTests(unittest.TestCase):
         ddb, kms, _ = _fake_clients({(self.customer, self.tool): tampered})
 
         with self.assertRaises(InvalidTag):
-            ToolCredentialResolver(dynamodb_resource=ddb, kms_client=kms).credentials(self.customer, self.tool)
+            ToolCredentialResolver(dynamodb_resource=ddb, kms_client=kms).credentials(self.customer, self.tool).values_for("https://api.example.com", {})
 
     def test_a_value_that_is_not_sealed_key_v1_is_refused_before_kms(self):
         good = json.loads(base64.b64decode(_seal("{}", self.customer, self.tool)[len(SEALED_PREFIX):]))
@@ -156,7 +156,7 @@ class SealedToolCredentialTests(unittest.TestCase):
             with self.subTest(stored=stored[:40]):
                 ddb, kms, calls = _fake_clients({(self.customer, self.tool): stored})
                 with self.assertRaises(SealedCredentialError):
-                    ToolCredentialResolver(dynamodb_resource=ddb, kms_client=kms).credentials(self.customer, self.tool)
+                    ToolCredentialResolver(dynamodb_resource=ddb, kms_client=kms).credentials(self.customer, self.tool).values_for("https://api.example.com", {})
                 self.assertEqual([], calls)
 
     def test_without_a_sealing_key_id_a_sealed_value_is_not_opened(self):
@@ -164,14 +164,14 @@ class SealedToolCredentialTests(unittest.TestCase):
 
         with patch.dict(os.environ, {"SEALING_KMS_KEY_ID": ""}):
             with self.assertRaises(SealedCredentialError):
-                ToolCredentialResolver(dynamodb_resource=ddb, kms_client=kms).credentials(self.customer, self.tool)
+                ToolCredentialResolver(dynamodb_resource=ddb, kms_client=kms).credentials(self.customer, self.tool).values_for("https://api.example.com", {})
         self.assertEqual([], calls)
 
     def test_a_legacy_row_keeps_the_symmetric_decrypt(self):
         legacy = _b64(json.dumps({"api_key": "tvly-abc"}).encode("utf-8"))
         ddb, kms, calls = _fake_clients({(self.customer, "WEB_SEARCH"): legacy})
 
-        values = ToolCredentialResolver(dynamodb_resource=ddb, kms_client=kms).credentials(self.customer, "WEB_SEARCH")
+        values = ToolCredentialResolver(dynamodb_resource=ddb, kms_client=kms).credentials(self.customer, "WEB_SEARCH").values_for("https://api.tavily.com/search", {})
 
         self.assertEqual({"api_key": "tvly-abc"}, values)
         self.assertEqual([{"CiphertextBlob": base64.b64decode(legacy)}], calls)

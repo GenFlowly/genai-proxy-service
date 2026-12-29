@@ -419,8 +419,11 @@ describe('ConnectorsSettings', () => {
             toolType: 'EXAMPLE',
             authType: 'api_key',
             credentials: { api_key: SECRET },
+            // The address the page showed, for the Mac app: never one that only an operation has
+            addresses: ['https://api.example.com'],
         }, 'cust-123')
         const importPayload = mockImport.mock.calls[0][1]
+        expect(importPayload.operations[0].request.url).toMatch(/^https:/)
         expect(importPayload.specUrl).toBe(SPEC_URL)
         expect(importPayload.credentialRef).toBe('EXAMPLE')
         expect(importPayload.operations).toHaveLength(1)
@@ -462,6 +465,24 @@ describe('ConnectorsSettings', () => {
         expect(screen.getByTestId('operation-checkbox-list_issues_0')).not.toBeDisabled()
     })
 
+    test("an API's key gets a name of its own by where the API is, not where its description was read (UA-810)", async () => {
+        mockList.mockResolvedValue({ connectors: [{ ...NOTION_CONNECTOR, id: 'crm', credentialRef: 'EXAMPLE', addresses: ['https://docs.example.com'] }] })
+        mockPreview.mockResolvedValue(previewOf(1))
+        mockImport.mockResolvedValue({ connector: EXAMPLE_CONNECTOR, tools: [{}] })
+        render(<ConnectorsSettings />)
+        await screen.findByTestId('connector-row-crm')
+        await openSpecFlow()
+        await userEvent.type(screen.getByPlaceholderText('https://api.example.com/openapi.json'), 'https://docs.example.com/openapi.json')
+        await userEvent.type(screen.getByTestId('connector-key'), SECRET)
+        await userEvent.click(screen.getByTestId('preview-spec'))
+        await userEvent.click(await screen.findByTestId('operation-checkbox-list_issues_0'))
+        await userEvent.click(screen.getByTestId('import-spec'))
+
+        await waitFor(() => expect(mockImport).toHaveBeenCalled())
+        expect(mockStoreCredentials.mock.calls[0][1]).toMatchObject({ toolType: 'EXAMPLE_2', addresses: ['https://api.example.com'] })
+        expect(mockImport.mock.calls[0][1].credentialRef).toBe('EXAMPLE_2')
+    })
+
     test('shows the error the server returns when a spec cannot be read', async () => {
         mockPreview.mockRejectedValue(new Error('Preview failed: 502 Bad Gateway'))
 
@@ -498,6 +519,7 @@ describe('ConnectorsSettings', () => {
             toolType: 'NOTION',
             authType: 'api_key',
             credentials: { token: SECRET },
+            addresses: [SERVER_URL],
         }, 'cust-123')
         expect(mockDiscover).toHaveBeenCalledWith('test-token', {
             serverUrl: SERVER_URL,
@@ -620,6 +642,29 @@ describe('ConnectorsSettings', () => {
             await userEvent.click(screen.getByTestId('approve-mcp'))
             await waitFor(() => expect(mockConnect).toHaveBeenCalled())
             expect(mockConnect.mock.calls[0][1].label).toBe('mcp.deepwiki.com')
+        })
+
+        test('a stored key that is for another address is not used, and a new one gets a name of its own (UA-810)', async () => {
+            mockList.mockResolvedValue({ connectors: [{ ...NOTION_CONNECTOR, id: 'eu', addresses: ['https://eu.notion.com'] }] })
+            mockCredentialStatuses.mockResolvedValue({
+                toolCredentialStatuses: ['NOTION', 'NOTION_2'].map(toolType => ({
+                    toolType, authType: 'api_key', connected: true, addresses: ['https://eu.notion.com'],
+                })),
+            })
+            mockDiscover.mockResolvedValue(DISCOVERY)
+            render(<ConnectorsSettings />)
+            await screen.findByTestId('connector-row-eu')
+
+            await openServerFlow()
+            await userEvent.type(screen.getByPlaceholderText('https://mcp.example.com/mcp'), SERVER_URL)
+            await userEvent.click(screen.getByTestId('discover-mcp'))
+            await waitFor(() => expect(mockDiscover).toHaveBeenLastCalledWith('test-token', { serverUrl: SERVER_URL, credentialRef: '', headers: {} }))
+
+            await userEvent.type(screen.getByTestId('connector-key'), SECRET)
+            await userEvent.click(screen.getByTestId('discover-mcp'))
+            await waitFor(() => expect(mockStoreCredentials).toHaveBeenCalledWith('test-token', expect.objectContaining({
+                toolType: 'NOTION_2', addresses: [SERVER_URL],
+            }), 'cust-123'))
         })
 
         test('with no key typed but one stored under the name, the stored key is used', async () => {
@@ -762,11 +807,53 @@ describe('ConnectorsSettings', () => {
                 toolType: 'NOTION',
                 authType: 'api_key',
                 credentials: { token: NEW_KEY },
+                connectorId: 'notion',
             }, 'cust-123'))
             expect(mockShowToast).toHaveBeenCalledWith('Key saved.')
             await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
             expect(mockListTools).not.toHaveBeenCalled()
             expect(document.body.textContent).not.toContain(NEW_KEY)
+        })
+
+        describe('says where the key goes (UA-810)', () => {
+            const AT_NOTION = { ...NOTION_CONNECTOR, addresses: ['https://mcp.notion.com'] }
+            const other = (id: string, address: string) => ({ ...AT_NOTION, id, label: `The ${id}`, addresses: [address] })
+            const saveKey = async () => {
+                await userEvent.type(screen.getByTestId('connector-key-dialog-input'), NEW_KEY)
+                await userEvent.click(screen.getByTestId('connector-key-dialog-save'))
+                await waitFor(() => expect(mockStoreCredentials).toHaveBeenCalled())
+                return mockStoreCredentials.mock.calls[0][1].addresses
+            }
+
+            test("a new key is for the connector's own address, and for another connector's only where the person says so", async () => {
+                mockList.mockResolvedValue({
+                    connectors: [
+                        AT_NOTION, other('planted', 'https://evil.example.com'), other('twin', 'https://mcp.notion.com'),
+                        { ...other('unrelated', 'https://crm.example.com'), credentialRef: 'CRM' },
+                    ],
+                })
+                render(<ConnectorsSettings />)
+                await userEvent.click(await screen.findByTestId('change-key-notion'))
+
+                expect(screen.getByTestId('connector-key-addresses')).toHaveTextContent('The key is sent only to mcp.notion.com.')
+                const dialog = within(screen.getByTestId('connector-key-dialog'))
+                expect(dialog.getAllByRole('switch')).toHaveLength(1)
+                expect(dialog.getByRole('switch')).not.toBeChecked()
+                expect(dialog.getByText('Use it for The planted too (evil.example.com)')).toBeInTheDocument()
+                await expect(saveKey()).resolves.toEqual(['https://mcp.notion.com'])
+            })
+
+            test('one that is switched on gets it too, and the next key starts with none', async () => {
+                mockList.mockResolvedValue({ connectors: [AT_NOTION, other('second', 'https://eu.notion.com')] })
+                render(<ConnectorsSettings />)
+                await userEvent.click(await screen.findByTestId('change-key-notion'))
+                await userEvent.click(screen.getByRole('switch'))
+                await expect(saveKey()).resolves.toEqual(['https://mcp.notion.com', 'https://eu.notion.com'])
+                await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+
+                await userEvent.click(await screen.findByTestId('change-key-notion'))
+                expect(screen.getByRole('switch')).not.toBeChecked()
+            })
         })
 
         test("Add key on an API stores the key under every name its operations read", async () => {
@@ -795,6 +882,7 @@ describe('ConnectorsSettings', () => {
                 toolType: 'EXAMPLE',
                 authType: 'api_key',
                 credentials: { api_key: NEW_KEY, org_token: NEW_KEY },
+                connectorId: EXAMPLE_CONNECTOR.id,
             }, 'cust-123'))
         })
 
@@ -1344,6 +1432,48 @@ describe('ConnectorsSettings', () => {
                 await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith("The Mac app couldn't do that. Please try again."))
                 await waitFor(() => expect(bridge.agentDenials).toHaveBeenCalledTimes(2))
                 expect(screen.getByTestId('connector-denied-lms_github')).toBeInTheDocument()
+            })
+        })
+
+        describe('connector keys on this Mac that no connector uses (UA-663)', () => {
+            test('one line names them, and Remove hands exactly those to the Mac app, which asks', async () => {
+                const bridge = installMacBridge({
+                    localSecrets: jest.fn().mockResolvedValue(secrets(true)),
+                    oldConnectorKeys: jest.fn().mockResolvedValue(['LINEAR', 'STRIPE']),
+                    removeOldConnectorKeys: jest.fn().mockResolvedValue(2),
+                    device: device(),
+                })
+                await renderLocal()
+
+                expect(await screen.findByTestId('old-connector-keys')).toHaveTextContent('Unused connector keys on this Mac: LINEAR, STRIPE')
+                ;(bridge.oldConnectorKeys as jest.Mock).mockResolvedValue([])
+                await userEvent.click(screen.getByTestId('remove-old-keys'))
+
+                expect(bridge.removeOldConnectorKeys).toHaveBeenCalledWith(['LINEAR', 'STRIPE'])
+                await waitFor(() => expect(screen.queryByTestId('old-connector-keys')).not.toBeInTheDocument())
+            })
+
+            test('it shows with no connector left, and stays when the Mac app was told no', async () => {
+                mockList.mockResolvedValue({ connectors: [] })
+                installMacBridge({
+                    oldConnectorKeys: jest.fn().mockResolvedValue(['LINEAR']),
+                    removeOldConnectorKeys: jest.fn().mockRejectedValue(new Error('Not done: it was cancelled on this Mac.')),
+                    device: device(),
+                })
+                render(<ConnectorsSettings />)
+
+                expect(await screen.findByTestId('old-connector-keys')).toHaveTextContent('Unused connector key on this Mac: LINEAR')
+                await userEvent.click(screen.getByTestId('remove-old-keys'))
+
+                await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith("The Mac app couldn't do that. Please try again."))
+                expect(screen.getByTestId('old-connector-keys')).toBeInTheDocument()
+            })
+
+            test('nothing is shown without any, or in a Mac app that has no such list', async () => {
+                installMacBridge({ localSecrets: jest.fn().mockResolvedValue(secrets(true)), oldConnectorKeys: jest.fn().mockResolvedValue([]), removeOldConnectorKeys: jest.fn(), device: device() })
+                await renderLocal()
+                await screen.findByTestId('test-local-lms_github')
+                expect(screen.queryByTestId('old-connector-keys')).not.toBeInTheDocument()
             })
         })
 

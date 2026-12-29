@@ -6,6 +6,8 @@ from encoding_library.models.memory_request_internal_state import MemoryRequestI
 from encoding_library.utils.vector_db import (
     CUSTOMER_ID_MAX_LENGTH,
     add_customer_id_field,
+    fit,
+    row_id,
     shared_collection_name,
 )
 
@@ -79,15 +81,15 @@ class InstructionProcessor(DataProcessor):
         records = []
         for i, chunk_data in enumerate(embeddings):
             record = {
-                "id": f"{instruction_model.instruction_id}_{i}",
+                "id": row_id(state.customer_id, instruction_model.instruction_id, i),
                 "customer_id": state.customer_id[:CUSTOMER_ID_MAX_LENGTH],
                 "vector": chunk_data['vector'],
-                "note_value": chunk_data['text'][:65535],
-                "title": (instruction_model.name or "")[:500],
+                "note_value": fit(chunk_data['text'], 65535),
+                "title": fit(instruction_model.name, 512),
                 "instruction_key": instruction_model.instruction_id[:256],
                 "version": instruction_model.version,
-                "category": (instruction_model.category or "")[:256],
-                "client": state.client[:100],
+                "category": fit(instruction_model.category, 256),
+                "client": fit(state.client, 100),
                 "created_at": instruction_model.created_at,
             }
             records.append(record)

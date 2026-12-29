@@ -122,15 +122,15 @@ export interface PullPage {
 }
 
 /** A connector's key going up (POST /tool-credentials): sealed on this Mac, never the key itself. */
-export interface SealedCredentialBody { toolType: string; authType: string; sealed: Sealed }
+export interface SealedCredentialBody { toolType: string; authType: string; sealed: Sealed; addresses?: string[] }
 
 type Fetch = (url: string, init: { method: string; headers: Record<string, string>; body?: string; signal?: AbortSignal; redirect?: 'manual' }) =>
   Promise<{ status: number; text(): Promise<string> }>;
 
 export interface SyncClientOptions {
   apiOrigin: string;
-  /** The account's access token, refreshed when about to expire; null when there is none to be had. */
-  token: () => Promise<string | null>;
+  /** This account's access token, refreshed when about to expire; null when the app isn't signed in to it, or there is none to be had. */
+  token: (account: string) => Promise<string | null>;
   /** Sent as the User-Agent: the server reads the app's version from it (userAgent.ts desktopMarker). */
   userAgent: string;
   fetch?: Fetch;
@@ -147,7 +147,8 @@ function parseJson(text: string): unknown {
 
 /**
  * The sync engine's calls to our API: a push, a pull page, a probe of the origin, and a connector
- * key's sealed upload with the key that seals it. No token
+ * key's sealed upload with the key that seals it. Each names the account it is for, whose token it
+ * goes with and no other's, whoever has signed in since (UA-840). No token
  * answers 401 without a call; a server that can't be reached throws Unreachable; a 426 for this
  * version throws UpdateRequiredError (the same as the runner's).
  */
@@ -160,31 +161,31 @@ export class SyncClient {
     this.timeoutMs = options.timeoutMs ?? 60_000;
   }
 
-  push(body: PushBody): Promise<ApiReply> {
-    return this.call('POST', SYNC_PATH, JSON.stringify(body));
+  push(body: PushBody, account: string): Promise<ApiReply> {
+    return this.call(account, 'POST', SYNC_PATH, JSON.stringify(body));
   }
 
   /** A page from the cursor; `settingsHash` is the snapshot this Mac has, so the page carries the settings only when they changed. */
-  pull(since: string | null, limit = MAX_PULL_LIMIT, settingsHash: string | null = null): Promise<ApiReply> {
+  pull(since: string | null, limit: number, settingsHash: string | null, account: string): Promise<ApiReply> {
     const query = new URLSearchParams({ limit: String(Math.min(limit, MAX_PULL_LIMIT)) });
     if (since) query.set('since', since);
     if (settingsHash) query.set('settingsHash', settingsHash);
-    return this.call('GET', `${SYNC_PATH}?${query}`);
+    return this.call(account, 'GET', `${SYNC_PATH}?${query}`);
   }
 
   /** The cloud's key for sealing a connector's key (never the facade's `{local: true}`). */
-  sealingKey(): Promise<ApiReply> {
-    return this.call('GET', SEALING_KEY_PATH);
+  sealingKey(account: string): Promise<ApiReply> {
+    return this.call(account, 'GET', SEALING_KEY_PATH);
   }
 
   /** Stores a connector's key in the cloud, sealed. */
-  storeSealed(body: SealedCredentialBody): Promise<ApiReply> {
-    return this.call('POST', TOOL_CREDENTIALS_PATH, JSON.stringify(body));
+  storeSealed(body: SealedCredentialBody, account: string): Promise<ApiReply> {
+    return this.call(account, 'POST', TOOL_CREDENTIALS_PATH, JSON.stringify(body));
   }
 
   /** One POST to our API as the account with the desktop marker: a vendor key's sealed save (sync/vendorKeyUpload.ts). */
-  post(path: string, body: unknown): Promise<ApiReply> {
-    return this.call('POST', path, JSON.stringify(body));
+  post(path: string, body: unknown, account: string): Promise<ApiReply> {
+    return this.call(account, 'POST', path, JSON.stringify(body));
   }
 
   /** Whether our API origin answers at all: any reply short of a server error. */
@@ -201,8 +202,8 @@ export class SyncClient {
     }
   }
 
-  private async call(method: string, path: string, body?: string): Promise<ApiReply> {
-    const token = await this.options.token();
+  private async call(account: string, method: string, path: string, body?: string): Promise<ApiReply> {
+    const token = await this.options.token(account);
     if (!token) return { status: 401, body: null };
     let response;
     try {

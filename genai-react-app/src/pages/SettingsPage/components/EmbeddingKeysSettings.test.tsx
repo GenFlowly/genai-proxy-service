@@ -13,6 +13,7 @@ import {
 import { storeCustomerVendorApiKey } from '../../../services/storeCustomerVendorApiKeysService';
 import { AIVendor } from '../../../constants/vendors';
 import { APIKeyStatus } from '../../../models/storeCustomerVendorAPIKeys.models';
+import { answerCalls } from '../../../test/utils/answerCalls';
 
 jest.mock('../../../context/AuthContext');
 jest.mock('../../../services/embeddingKeysService', () => ({
@@ -49,6 +50,7 @@ describe('EmbeddingKeysSettings', () => {
     };
 
     beforeEach(() => {
+        answerCalls({ 'GET /api/v1/providers': { providers: [] } });
         jest.clearAllMocks();
         mockGetAccessTokenSilently.mockResolvedValue('test-token');
         mockGetEmbeddingKeys.mockResolvedValue({

@@ -72,6 +72,8 @@ Every turn streams an activity log next to its content: `{"activity": <event>}` 
 Every outbound call to a third-party API MUST go through `encoding_library.utils.retry` (`@retry`, `retry_call`, or a `RetryingProxy`-wrapped client). Each retry emits `retry_attempt_total{operation}`; giving up emits `retry_exhausted_total{operation}`.
 
 - **Milvus/Zilliz**: `get_milvus_client()` already returns a retry-wrapped client — use it, never construct `MilvusClient` directly.
+- **The vector store in tests** is `tests/fake_zilliz.py`. `tests/test_vector_store_contract.py` runs the same tests on it and on a real Milvus 2.6 in a container (`tests/real_milvus.py`; skipped without Docker, required in CI on Linux, `RAG_TEST_MILVUS_URI` names a running server instead). Something new the engine relies on goes into those tests first, then into the stand-in.
+- **A row's id** in the shared collections comes from `row_id` (`ports/cloud/vectors.py`, the library's `utils/vector_db.py`) and nowhere else.
 - **Embeddings**: `create_embeddings()` retries internally, never on a refused key or exhausted credits (`EmbeddingKeyRejected`).
 - **HTTP calls**: pass `retry_if=is_transient_http_error` so only connection errors, 429 and 5xx retry — a 401/404 must fail fast. Call `raise_for_status()` *inside* the retried function, or 429/5xx responses won't trigger a retry.
 - **LLM chat calls are the exception**: they retry inside the vendor SDKs (`max_retries` in `graph/llm_factory.py`), not through this util — re-issuing a generation from our layer can double-bill when the original request actually succeeded server-side. Same for key validation (SDK-level; auth errors must not retry).
@@ -358,6 +360,25 @@ step's `ToolResult`, `PersistedError` and DBOS's own exceptions); it refuses any
 is written. DBOS's pickle path is replaced by one that refuses, so a `py_pickle` row is never
 unpickled, and at startup runs an earlier serializer left pending end `CANCELLED` without being
 read. Startup also turns on row-level security for every table in the DBOS schema.
+
+**Saving a cloud reply.** A stream's `done` waits at most `SAVE_WAIT_SEC` (5 s,
+`turn_semantics/turn.py`) for the reply to be in DynamoDB. A reply that isn't there by then ends with
+`TURN_REPLY_NOT_SAVED`, which says that it may not be saved, and its save goes on in the background for
+up to `_REPLY_SEC` (30 s, `hosts/cloud/turn_store.py`). `turn_done_unsaved_total` counts the streams
+that ended so, `turn_reply_lost_total` the replies that were given up in the end. A turn without a
+stream (`/turns/generate-text`) waits as long and answers 200 with the text, and with that code when
+the reply isn't saved: any other status makes the proxy run the turn again, and it was paid for.
+
+The calls a turn waits for use a client of their own with `TURN_SAVE_CONNECT_TIMEOUT_SEC` (default
+0.5) and `TURN_SAVE_READ_TIMEOUT_SEC` (0.9). One that met another transaction, a busy table or no
+answer is made again, with the same client token, as long as one more try fits into its time: 30 s
+for a reply, `_WAITED_SEC` (3.8 s) for a prompt and a price; so a try's two timeouts together should
+stay well under half of that. A transaction cancelled by a condition or for its content is never made
+again, and a reply never replaces a newer one with its id. The saves of replies have threads of their
+own, so a database that doesn't answer a turn's other writes holds no reply up.
+
+Usage (`add_usage`) is added by one call of the usual client. Its own repeat after a timeout can count
+a reply's usage twice, when the database had taken the first try.
 
 **Connection budget.** The session pooler refuses new clients once the project's pool is full (15
 on the smallest compute), counting every machine and laptop pointed at that project. Each process

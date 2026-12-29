@@ -75,13 +75,25 @@ final class InstructionEditorModel: ObservableObject {
     var toast: (String) -> Void = { _ in }
     /// The part made or learned here, for the store's lists.
     var onPartCreated: (PartResponse) -> Void = { _ in }
+    /// The person's own parts as they are listed now.
+    var listedParts: () -> Set<String> = { [] }
 
     private var carets: [Int: Int] = [:]
     private var lastFocused: Int?
     private var nextId = 0
     private var pushed: InstructionSnapshot?
     private var renameAfterCreate: String?
-    private var creatingNew = Set<Int>()
+    /// The part being made of a New part box: one box makes one part, whatever is typed in it meanwhile.
+    private struct NewPart {
+        /// What the box held when it was last left.
+        var left: PartSnapshot
+        var isBusy = false
+        /// The part as it was sent, with the parts there were before; without `made`, nobody knows whether it was made.
+        var sent: (part: PartSnapshot, listed: Set<String>)?
+        /// The part, with the name and text it was last given from here.
+        var made: PartResponse?
+    }
+    private var newParts: [Int: NewPart] = [:]
     private var fetching = Set<String>()
 
     /// How long a box just placed keeps its ring.
@@ -344,26 +356,61 @@ final class InstructionEditorModel: ObservableObject {
         push()
     }
 
+    private func heldByNewPart(_ itemId: Int) -> PartSnapshot? {
+        guard let at = index(itemId), case .box(.newPart(let name, let text)) = items[at].segment else { return nil }
+        return PartSnapshot(name: name.trimmingCharacters(in: .whitespacesAndNewlines), text: text)
+    }
+
     /// A New part box was left: with a name and text it becomes a part.
     func createNewPart(_ itemId: Int) {
-        guard let at = index(itemId), case .box(.newPart(let name, let text)) = items[at].segment,
-              !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              creatingNew.insert(itemId).inserted else { return }
+        guard let left = heldByNewPart(itemId), !left.name.isEmpty, !left.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        var box = newParts[itemId] ?? NewPart(left: left)
+        let isBusy = box.isBusy
+        box.left = left
+        box.isBusy = true
+        newParts[itemId] = box
+        guard !isBusy else { return }
         Task {
-            defer { creatingNew.remove(itemId) }
+            defer { newParts[itemId]?.isBusy = false }
             do {
-                let created = try await PartService.create(token: try await getToken(), request: CreatePartRequest(name: name.trimmingCharacters(in: .whitespacesAndNewlines), text: text))
-                learn(created)
-                onPartCreated(created)
-                if let now = index(itemId), case .box(.newPart) = items[now].segment {
-                    items[now].segment = .box(.part(partId: created.id, version: nil))
-                    push()
-                }
+                try await makeNewPart(itemId)
             } catch {
                 toast((error as? APIError).map(\.message) ?? L("instructionsPage.sheet.partFailed"))
             }
         }
+    }
+
+    private func makeNewPart(_ itemId: Int) async throws {
+        let token = try await getToken()
+        if let box = newParts[itemId], let sent = box.sent, box.made == nil {
+            newParts[itemId]?.made = try await PartService.findCreated(token: token, sent: sent.part, before: sent.listed, draft: false)
+        } else if let box = newParts[itemId], box.made == nil {
+            newParts[itemId]?.sent = (box.left, listedParts())
+            do {
+                var created = try await PartService.create(token: token, request: CreatePartRequest(name: box.left.name, text: box.left.text))
+                (created.name, created.text) = (box.left.name, box.left.text)
+                newParts[itemId]?.made = created
+            } catch {
+                if !error.isAnswerLost { newParts[itemId]?.sent = nil }
+                throw error
+            }
+        }
+        // Leaving the box again doesn't make a second part: without the first, the commit makes it.
+        guard var made = newParts[itemId]?.made else { return }
+        onPartCreated(made)
+        while let now = heldByNewPart(itemId), now != PartSnapshot(name: made.name, text: made.text) {
+            // Still being typed in: leaving it goes on from here.
+            guard now == newParts[itemId]?.left else { return }
+            made.version = try await VersioningService.commitPart(token: token, partId: made.id, base: made.version, snapshot: now)
+            (made.name, made.text) = (now.name, now.text)
+            newParts[itemId]?.made = made
+            onPartCreated(made)
+        }
+        newParts[itemId] = nil
+        learn(made)
+        guard let at = index(itemId), case .box(.newPart) = items[at].segment else { return }
+        items[at].segment = .box(.part(partId: made.id, version: nil))
+        push()
     }
 
     /// Start from a template, or Copy an instruction: its blocks, and its name when there is none yet.
@@ -456,19 +503,14 @@ final class InstructionEditorModel: ObservableObject {
         let base = known[partId]?.latestVersion ?? 1
         let text = known[partId]?.texts[base] ?? ""
         do {
-            let token = try await getToken()
-            let saved = try await VersioningService.saveDraft(
-                token: token, type: "parts", id: partId,
-                request: SaveDraftRequest(baseVersion: base, rev: nil, snapshot: PartSnapshot(name: name, text: text))
-            )
-            let committed = try await VersioningService.commit(token: token, type: "parts", id: partId, request: CommitDraftRequest(rev: saved.draft?.rev ?? 0, message: nil))
+            let version = try await VersioningService.commitPart(token: try await getToken(), partId: partId, base: base, snapshot: PartSnapshot(name: name, text: text))
             var part = known[partId] ?? KnownPart(name: name)
             part.name = name
-            part.latestVersion = committed.version
-            part.texts[committed.version] = text
+            part.latestVersion = version
+            part.texts[version] = text
             known[partId] = part
         } catch {
-            toast(L("instructionsPage.sheet.renameFailed"))
+            toast(error.changeFailure(L("instructionsPage.sheet.renameFailed")))
         }
     }
 

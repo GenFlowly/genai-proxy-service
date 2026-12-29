@@ -110,15 +110,9 @@ struct MemorySettingsView: View {
         pending[key] = checked
         defer { pending[key] = nil }
         do {
-            let token = try await auth.getAccessTokenSilently()
-            switch key {
-            case .learnFromChats:
-                try await SaveAIConfigService.savePreferences(token: token, memoryLearnFromChats: checked)
-                auth.mergePreferences(memoryLearnFromChats: checked)
-            case .useInReplies:
-                try await SaveAIConfigService.savePreferences(token: token, memoryUseInReplies: checked)
-                auth.mergePreferences(memoryUseInReplies: checked)
-            }
+            let (learn, use) = key == .learnFromChats ? (checked, nil) : (nil, checked)
+            guard try await auth.ask({ try await SaveAIConfigService.savePreferences(token: $0, memoryLearnFromChats: learn, memoryUseInReplies: use) })?.get() != nil else { return }
+            auth.mergePreferences(memoryLearnFromChats: learn, memoryUseInReplies: use)
         } catch {
             let message = error.localizedDescription
             toasts.showToast(message.isEmpty ? L("settingsPage.learnedFacts.saveErrorToast") : message)
@@ -214,8 +208,7 @@ struct SearchIndexSettingsView: View {
         saving = checked
         defer { saving = nil }
         do {
-            let token = try await auth.getAccessTokenSilently()
-            try await SaveAIConfigService.savePreferences(token: token, indexChats: checked)
+            guard try await auth.ask({ try await SaveAIConfigService.savePreferences(token: $0, indexChats: checked) })?.get() != nil else { return }
             auth.mergePreferences(indexChats: checked)
         } catch {
             let message = error.localizedDescription

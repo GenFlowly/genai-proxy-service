@@ -280,8 +280,7 @@ struct ContextSettingsView: View {
         pending = pending.merging(update)
         defer { pending = pending.clearing(update) }
         do {
-            let token = try await auth.getAccessTokenSilently()
-            try await SaveAIConfigService.savePreferences(token: token, context: update)
+            guard try await auth.ask({ try await SaveAIConfigService.savePreferences(token: $0, context: update) })?.get() != nil else { return }
             auth.mergePreferences(context: update)
         } catch {
             let message = error.localizedDescription

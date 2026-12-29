@@ -17,7 +17,7 @@ from tests.test_vectors_routes import MODEL, _Routes, row
 ME, THEM = "CU1", "CU2"
 NEW, OLD = "voyage_4_large", "text_embedding_3_small"
 OTHER_CHUNKING = {**chunker.PARAMS, "overlap": 200}
-FIELDS = {"memory": "memory_key", "instructions": "instruction_key", "notes": "note_key"}
+FIELDS = {"memory": "memory_key", "instructions": "instruction_key", "parts": "part_key", "notes": "note_key"}
 
 
 class CutShort(Exception):
@@ -35,6 +35,8 @@ class _Counted(_Routes):
         super().setUp()
         self.paid = []
         self.fail_at = None
+        # (text, what happens while the vendor embeds it)
+        self.meanwhile = (None, None)
         test = self
 
         class Vendor:
@@ -44,6 +46,8 @@ class _Counted(_Routes):
                 if test.fail_at is not None and len(test.paid) >= test.fail_at:
                     raise CutShort()
                 test.paid.extend(texts)
+                if test.meanwhile[0] in texts:
+                    test.meanwhile[1]()
                 return [[1.0, 0.0] for _ in texts]
 
         run = functools.partial(reembed.start, embedder_for=lambda customer, model: Vendor(), runner=lambda fn: fn(),
@@ -92,9 +96,9 @@ class AnotherModelTest(_Counted):
             self.assertEqual(self.reembed()["state"], "done")
         self.assertEqual(self.paid, [])
 
-    def test_a_run_on_a_platform_cluster_passes_its_tenant_guard(self):
+    def test_a_run_on_a_platform_cluster_passes_its_tenant_guard_and_reads_beyond_the_query_window(self):
         self.vectors._client_for = lambda customer: TenantGuardedClient(self.milvus, customer, "SAKcluster000001")
-        with patch.object(reembed, "READ_BATCH", 2):
+        with patch.object(reembed, "READ_BATCH", 2), patch.object(self.milvus, "QUERY_WINDOW", 3, create=True):
             self.assertEqual(self.reembed()["state"], "done")
         self.assertEqual(sorted(self.paid), sorted([*self.mine, "answer in haiku"]))
         self.assertEqual((self.texts(f"memory_{NEW}", ME), self.texts(f"memory_{OLD}", ME)), (self.mine, []))
@@ -150,6 +154,89 @@ class AnotherModelTest(_Counted):
         self.reembed()
         self.assertEqual(sorted(self.paid), sorted([f"{ME} memory 3", "answer in haiku"]))
         self.assertEqual(self.texts(f"memory_{NEW}", ME), self.mine)
+
+    def test_what_happens_to_an_item_during_the_run_counts_and_its_old_text_does_not(self):
+        """The item is the run's second, or the very one that is being embedded."""
+        memory, new_words = f"MEM#{ME}-2", [f"new words {n}" for n in range(3)]
+
+        def push(*numbers):
+            rows = [row(f"memory:{memory}#{n}", memory, "memory", new_words[n]) for n in numbers]
+            self.assertEqual(self.upsert(rows, customer=ME).status_code, 200)
+
+        def delete():
+            with patch.object(notes_routes, "get_milvus_clients_for_delete", return_value=[self.milvus]):
+                signed_call(notes_routes.delete_memory_vectors, notes_routes.DeleteMemoryVectorsRequest(customer_id=ME, memory_key=memory))
+
+        def delete_from_the_mac():
+            self.assertEqual(self.post("/vectors/delete", {"model": MODEL, "itemIds": [memory]}, customer=ME).status_code, 200)
+
+        for what, happens, after, left in (("a newer text", lambda: push(0, 1, 2), None, new_words),
+                                           ("the end of one", lambda: push(2), lambda: push(0, 1), new_words),
+                                           ("deleted", delete, None, []), ("deleted by the Mac alone", delete_from_the_mac, None, [])):
+            for during, paid in ((self.mine[0], []), (self.mine[1], [self.mine[1]])):
+                with self.subTest(what=what, during=during):
+                    self.setUp()
+                    self.meanwhile = (during, happens)
+                    self.assertEqual(self.reembed()["state"], "done")
+                    if after:
+                        after()
+                    self.assertEqual(self.texts(f"memory_{NEW}", ME), sorted([self.mine[0], self.mine[2], *left]))
+                    self.assertEqual(sorted(self.paid), sorted([self.mine[0], *paid, self.mine[2], "answer in haiku"]))
+                    self.assertEqual(self.texts(f"memory_{OLD}", ME), [])
+
+    def test_what_the_mac_clears_goes_from_every_models_collections_and_no_run_brings_it_back(self):
+        """Nothing but the Mac clears a member's copy of a shared part or instruction whose sharing has ended."""
+        old = ("openai", "text-embedding-3-small")
+        for who in (ME, THEM):
+            self.upsert([row("instruction:S1#0", "S1", "instructions", f"{who} shared"), row("part:S2#0", "S2", "parts", f"{who} shared")], customer=who)
+        self.collection(f"instructions_{OLD}", *[r for who in (ME, THEM) for r in (
+            pipeline_row("instructions", "S1", who, f"{who} shared"),
+            {**pipeline_row("parts", "S2", who, f"{who} shared"), "id": "part:S2_0", "instruction_key": ""},
+            pipeline_row("instructions", "KEPT", who, f"{who} own"))], model=old)
+        self.collection(f"parts_{OLD}", *[pipeline_row("parts", "S2", who, f"{who} shared") for who in (ME, THEM)], model=old)
+        # Emails have no items a Mac could name.
+        self.collection(f"email_{OLD}", {"id": f"{ME}:S1", "customer_id": ME, "note_value": "an email"}, model=old)
+
+        response = self.post("/vectors/delete", {"model": MODEL, "itemIds": ["S1", "S2"]}, customer=ME)
+        self.assertEqual((response.status_code, response.json()), (200, {"deleted": 5}))
+        self.assertEqual(self.reembed()["state"], "done")
+
+        self.assertEqual(self.texts(f"instructions_{NEW}", ME), [f"{ME} own"])
+        self.assertEqual((self.texts(f"instructions_{OLD}", ME), self.texts(f"parts_{OLD}", ME)), ([], []))
+        self.assertEqual(self.texts(f"email_{OLD}", ME), ["an email"])
+        self.assertEqual(self.texts(f"instructions_{NEW}", THEM), [f"{THEM} shared"] * 2)
+        self.assertEqual(self.texts(f"instructions_{OLD}", THEM), [f"{THEM} own"] + [f"{THEM} shared"] * 2)
+        self.assertEqual(self.texts(f"parts_{OLD}", THEM), [f"{THEM} shared"])
+
+    def test_all_of_a_model_goes_from_its_own_collections_alone(self):
+        self.upsert([row("memory:M#0", "M", "memory", "new")], customer=ME)
+        self.assertEqual(self.vectors.delete(MODEL, account_id=ME), 1)
+        self.assertEqual((self.texts(f"memory_{NEW}", ME), self.texts(f"memory_{OLD}", ME)), ([], self.mine))
+
+    def test_a_part_the_pipeline_stored_on_the_new_model_keeps_its_newer_text(self):
+        self.collection(f"parts_{OLD}", pipeline_row("parts", "P1", ME, "the older text"), model=("openai", "text-embedding-3-small"))
+        self.collection(f"parts_{NEW}", pipeline_row("parts", "P1", ME, "the newer text"))
+        self.assertEqual(self.reembed()["state"], "done")
+        self.assertNotIn("the older text", self.paid)
+        self.assertEqual((self.texts(f"parts_{NEW}", ME), self.texts(f"parts_{OLD}", ME)), (["the newer text"], []))
+
+    def test_a_kind_that_fails_does_not_hold_up_the_others(self):
+        self.collection(f"instructions_{OLD}", pipeline_row("instructions", "I1", ME, "answer in haiku"),
+                        {**pipeline_row("parts", "P1", ME, "a part"), "instruction_key": ""}, model=("openai", "text-embedding-3-small"))
+        items = reembed.Reembed._items
+
+        def too_large(run, client, name, type_token, fields=None):
+            if (name, type_token) == (f"instructions_{OLD}", "instructions"):
+                raise RuntimeError("too large")
+            return items(run, client, name, type_token, fields)
+
+        with patch.object(reembed.Reembed, "_items", too_large):
+            status = self.reembed()
+        self.assertEqual((status["state"], status["error"], status["items"], status["collections"]), ("failed", "RuntimeError", 4, 1))
+        self.assertEqual((self.texts(f"memory_{NEW}", ME), self.texts(f"instructions_{NEW}", ME)), (self.mine, ["a part"]))
+        self.assertEqual(self.texts(f"instructions_{OLD}", ME), ["answer in haiku"])
+        self.assertEqual(self.reembed()["state"], "done")
+        self.assertEqual(self.texts(f"instructions_{NEW}", ME), ["a part", "answer in haiku"])
 
     def test_a_database_without_room_for_the_new_collection_costs_nothing(self):
         del self.milvus.collections[f"memory_{NEW}"], self.milvus.collections[f"instructions_{NEW}"]

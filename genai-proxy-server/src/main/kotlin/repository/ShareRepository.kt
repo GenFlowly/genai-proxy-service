@@ -15,6 +15,7 @@ import software.amazon.awssdk.services.dynamodb.model.DeleteItemRequest
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
+import software.amazon.awssdk.services.dynamodb.model.ReturnValue
 
 data class ReceivedShare(val entityId: String, val sharedBy: String?)
 
@@ -56,7 +57,8 @@ class ShareRepository(
         }
     }
 
-    suspend fun unshareEntityWithCustomer(entityId: String, sharedWithCustomerId: String) = withContext(Dispatchers.IO) {
+    /** Ends [sharedWithCustomerId]'s share of [entityId]; false when they had none. */
+    suspend fun unshareEntityWithCustomer(entityId: String, sharedWithCustomerId: String): Boolean = withContext(Dispatchers.IO) {
         try {
             val deleteReq = DeleteItemRequest.builder()
                 .tableName(DynamoDBConstants.SHARED_INSTRUCTIONS_TABLE)
@@ -66,10 +68,12 @@ class ShareRepository(
                         INSTRUCTION_ID_KEY to AttributeValue.builder().s(entityId).build()
                     )
                 )
+                .returnValues(ReturnValue.ALL_OLD)
                 .build()
 
-            dynamoDbClient.deleteItem(deleteReq)
-            logger.info("Unshared entity $entityId with $sharedWithCustomerId")
+            val ended = dynamoDbClient.deleteItem(deleteReq).attributes().isNotEmpty()
+            if (ended) logger.info("Unshared entity $entityId with $sharedWithCustomerId")
+            ended
         } catch (e: Exception) {
             logger.error("Failed to unshare entity", e)
             throw e

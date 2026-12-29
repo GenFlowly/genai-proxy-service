@@ -35,6 +35,24 @@ CustomerCredentialsService.storeToolCredentials:
                       an item that stores no credentials at all (a customer on
                       the platform key tuning limits), and is fetched in the
                       same GetItem as the credentials — no extra round trip.
+  keyAddresses      — JSON {"key", "addresses"}: where the credentials may be
+                      sent (graph_tools/providers/keys.py), and the SHA-256 of the stored
+                      `credentials` it was written for. One that names another
+                      stored value is no list: the key was replaced since.
+
+Where a key may go is decided here and nowhere else. What a caller gets is a
+StoredKey, which gives its values only for an address on the list:
+  * a built-in tool's key (BUILT_IN_ADDRESSES) goes to that tool's provider,
+    whatever its row or a connector says,
+  * a key with a list goes to the addresses on it; a list that can't be read
+    allows none,
+  * a key without one was stored before keys had lists, or by an app that names
+    no address. It goes anywhere until the proxy's KeyAddressMigration has
+    written every key's list and left its marker (MIGRATION_KEY, in this same
+    table, so what can read a key can read it), and nowhere after that.
+From the marker on, a connector's key also goes only where in a request a
+server reads a key and publishes none (keys.misplaced_key); a tool that puts it
+elsewhere works until then. A marker that can't be read counts as there.
 
 The CMK id is embedded in the ciphertext blob, so no key id is passed — the
 same as graph/credentials.py and KMSProvider on the Kotlin side, which caches
@@ -50,6 +68,7 @@ process-wide secrets cache, keyed by the stored value and the row.
 """
 import base64
 import binascii
+import hashlib
 import json
 import logging
 import os
@@ -58,6 +77,7 @@ from typing import Iterable, Optional
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from encoding_library.utils import secrets_cache
 from encoding_library.utils.secrets_cache import kms_decrypt
+from graph_tools.providers.keys import StoredKey
 import ports
 from ports.cloud.lazy import boto3
 
@@ -68,6 +88,13 @@ logger = logging.getLogger(__name__)
 TOOL_CREDS_TABLE_NAME = os.environ.get(
     "CUSTOMER_TOOL_CREDENTIAL_TABLE", "CustomerToolCredentials"
 )
+
+# The names the platform's own tools keep their key under, and the one address
+# each goes to. The proxy's BUILT_IN_TOOL_TYPES has the same names.
+BUILT_IN_ADDRESSES = {"WEB_SEARCH": "https://api.tavily.com"}
+
+# The proxy's KeyAddressMigration writes this item once every key has its list.
+MIGRATION_KEY = {"customerId": "SYSTEM#MIGRATION#KEY_ADDRESSES", "toolType": "DONE"}
 
 SEALED_PREFIX = "sealed:v1:"
 SEALED_AAD_PREFIX = "gfy-tool-credential:v1"
@@ -110,6 +137,40 @@ def _open_sealed(stored: str, customer_id: str, tool_type: str, kms) -> str:
     )
 
 
+def _listed_addresses(item: dict, stored: str) -> Optional[list[str]]:
+    """The addresses the row lists for the key it stores, [] for a list that can't be read; None without one."""
+    raw = item.get("keyAddresses")
+    if not raw:
+        return None
+    try:
+        listed = json.loads(raw)
+        key, addresses = listed["key"], listed["addresses"]
+        if not isinstance(key, str) or not isinstance(addresses, list):
+            raise ValueError("not a key's addresses")
+    except (KeyError, TypeError, ValueError):
+        logger.error("A stored key's addresses can't be read — it goes nowhere")
+        return []
+    if key != hashlib.sha256(stored.encode("utf-8")).hexdigest():
+        return None
+    return [address for address in addresses if isinstance(address, str)]
+
+
+# Read until the marker is there, and never again: taking it away needs a restart (the proxy's development.md).
+_every_key_listed = False
+
+
+def _is_every_key_listed(table) -> bool:
+    """Whether the migration is done; True as well when that can't be read, which allows less."""
+    global _every_key_listed
+    if not _every_key_listed:
+        try:
+            _every_key_listed = bool((table.get_item(Key=MIGRATION_KEY).get("Item") or {}).get("completedAt"))
+        except Exception:
+            logger.exception("Could not read whether every key has its addresses — a key without them goes nowhere")
+            return True
+    return _every_key_listed
+
+
 class ToolCredentialResolver:
     """
     Per-run resolver for a customer's tool credentials.
@@ -129,9 +190,9 @@ class ToolCredentialResolver:
     def __init__(self, dynamodb_resource=None, kms_client=None):
         self._ddb = dynamodb_resource
         self._kms = kms_client
-        # (customer_id, credential_ref) -> (secret values, plain settings)
-        # ({}, {}) for a miss, cached too.
-        self._cache: dict[tuple[str, str], tuple[dict, dict]] = {}
+        # (customer_id, credential_ref) -> (the key, plain settings); a miss,
+        # a key without values, is cached too.
+        self._cache: dict[tuple[str, str], tuple[StoredKey, dict]] = {}
 
     def _clients(self):
         if self._ddb is None or self._kms is None:
@@ -165,13 +226,13 @@ class ToolCredentialResolver:
             return {}
         return {str(k): v for k, v in settings.items()}
 
-    def _fetch(self, customer_id: str, credential_ref: str) -> tuple[dict, dict]:
+    def _fetch(self, customer_id: str, credential_ref: str) -> tuple[StoredKey, dict]:
         """One GetItem per (customer, ref) per resolver lifetime, yielding
-        (decrypted secret values, plain settings). Settings may exist without
+        (the decrypted key, plain settings). Settings may exist without
         credentials (a platform-key customer tuning limits), so they are read
         before the no-credentials early return."""
         if not customer_id or not credential_ref:
-            return {}, {}
+            return StoredKey(credential_ref), {}
         cache_key = (customer_id, credential_ref)
         if cache_key in self._cache:
             return self._cache[cache_key]
@@ -196,8 +257,8 @@ class ToolCredentialResolver:
             logger.info(
                 "No stored tool credentials for customer=%s ref=%s", customer_id, credential_ref
             )
-            self._cache[cache_key] = ({}, settings)
-            return {}, settings
+            self._cache[cache_key] = (StoredKey(credential_ref), settings)
+            return self._cache[cache_key]
 
         sealed = encrypted.startswith(SEALED_PREFIX)
         try:
@@ -222,12 +283,20 @@ class ToolCredentialResolver:
         # Values are strings on the Kotlin side (Map<String,String>); normalize
         # defensively so a tool can rely on .get() returning a string or None.
         values = {str(k): v for k, v in values.items()}
-        self._cache[cache_key] = (values, settings)
-        return values, settings
+        if credential_ref in BUILT_IN_ADDRESSES:
+            key = StoredKey(credential_ref, values, [BUILT_IN_ADDRESSES[credential_ref]])
+        else:
+            bound = _is_every_key_listed(table)
+            addresses = _listed_addresses(item, encrypted)
+            if addresses is None and bound:
+                addresses = []
+            key = StoredKey(credential_ref, values, addresses, any_place=not bound)
+        self._cache[cache_key] = (key, settings)
+        return self._cache[cache_key]
 
-    def credentials(self, customer_id: str, credential_ref: str) -> dict:
-        """The customer's decrypted values for `credential_ref`, or {} when the
-        customer has stored none.
+    def credentials(self, customer_id: str, credential_ref: str) -> StoredKey:
+        """The customer's key for `credential_ref`, falsy when the customer has
+        stored none.
 
         A missing credential is NOT an error: tools degrade to a message the
         model can act on (see WebSearchTool.run), so an unconfigured tool never
@@ -236,18 +305,18 @@ class ToolCredentialResolver:
         """
         return self._fetch(customer_id, credential_ref)[0]
 
-    def resolve(self, customer_id: str, refs: Iterable[str]) -> dict[str, dict]:
-        """{credential_ref: values} for each requested ref. Blocking; call via
+    def resolve(self, customer_id: str, refs: Iterable[str]) -> dict[str, StoredKey]:
+        """{credential_ref: key} for each requested ref. Blocking; call via
         asyncio.to_thread from async code."""
         return {ref: self.credentials(customer_id, ref) for ref in refs if ref}
 
     def resolve_with_settings(
         self, customer_id: str, refs: Iterable[str]
-    ) -> tuple[dict[str, dict], dict[str, dict]]:
-        """({ref: secret values}, {ref: plain settings}) for each requested
+    ) -> tuple[dict[str, StoredKey], dict[str, dict]]:
+        """({ref: key}, {ref: plain settings}) for each requested
         ref, from the same single GetItem per ref. Blocking; call via
         asyncio.to_thread from async code."""
-        creds: dict[str, dict] = {}
+        creds: dict[str, StoredKey] = {}
         settings: dict[str, dict] = {}
         for ref in refs:
             if not ref:
@@ -285,8 +354,8 @@ def make_resolver() -> ToolCredentialResolver:
     return ToolCredentialResolver(dynamodb_resource=ddb, kms_client=kms)
 
 
-def resolve_tool_credentials(customer_id: str, refs: Iterable[str]) -> dict[str, dict]:
-    """Fetch + decrypt `refs` for one customer as {ref: values}. Blocking — call
+def resolve_tool_credentials(customer_id: str, refs: Iterable[str]) -> dict[str, StoredKey]:
+    """Fetch + decrypt `refs` for one customer as {ref: key}. Blocking — call
     it via asyncio.to_thread from the event loop."""
     if (port := ports.installed("credentials")) is not None:
         return port.tools(customer_id, refs)
@@ -295,21 +364,20 @@ def resolve_tool_credentials(customer_id: str, refs: Iterable[str]) -> dict[str,
 
 def resolve_tool_credentials_and_settings(
     customer_id: str, refs: Iterable[str]
-) -> tuple[dict[str, dict], dict[str, dict]]:
-    """Fetch `refs` for one customer as ({ref: secret values}, {ref: plain
-    settings}) in a single pass. Blocking — call via asyncio.to_thread."""
+) -> tuple[dict[str, StoredKey], dict[str, dict]]:
+    """Fetch `refs` for one customer as ({ref: key}, {ref: plain settings})
+    in a single pass. Blocking — call via asyncio.to_thread."""
     if (port := ports.installed("credentials")) is not None:
         return port.tools(customer_id, refs), {}
     return make_resolver().resolve_with_settings(customer_id, refs)
 
 
-def secrets_accessor(resolved: dict[str, dict]):
-    """Wrap an already-resolved {ref: values} map as the callable ToolContext
+def secrets_accessor(resolved: dict[str, StoredKey]):
+    """Wrap an already-resolved {ref: key} map as the callable ToolContext
     expects, so tools never trigger I/O themselves."""
 
-    def secrets(credential_ref: Optional[str]) -> dict:
-        if not credential_ref:
-            return {}
-        return resolved.get(credential_ref) or {}
+    def secrets(credential_ref: Optional[str], url: str, request: dict) -> dict:
+        key = resolved.get(credential_ref) if credential_ref else None
+        return key.values_for(url, request) if key else {}
 
     return secrets

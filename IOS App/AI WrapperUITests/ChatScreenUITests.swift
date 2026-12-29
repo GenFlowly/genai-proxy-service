@@ -113,6 +113,29 @@ final class ChatScreenUITests: XCTestCase {
         XCTAssertLessThanOrEqual(send.frame.maxY, keyboard.frame.minY)
     }
 
+    /// The scene holds the stores without watching them, so each screen has to.
+    @MainActor
+    func testATitleARequestAndTheAnswerShowUpInAnOpenChat() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["--mock-backend", "--mock-late-turn", "--ui-testing"]
+        app.launch()
+        XCTAssertTrue(app.buttons["mobile-header-pill"].waitForExistence(timeout: 20))
+        XCTAssertTrue(element(app.buttons, labelled: "Outline: Fence-painting quote email").waitForExistence(timeout: 20))
+
+        let approve = app.buttons["run-request-approve"]
+        XCTAssertTrue(approve.waitForExistence(timeout: 20))
+        XCTAssertFalse(element(app.textViews, labelled: "Generate").exists)
+        let answer = element(app.textViews, labelled: "The email is on its way to Sam.")
+        XCTAssertFalse(answer.exists)
+        approve.tap()
+
+        XCTAssertTrue(approve.waitForNonExistence(timeout: 20))
+        XCTAssertTrue(answer.waitForExistence(timeout: 20))
+        XCTAssertTrue(element(app.textViews, labelled: "Generate").waitForExistence(timeout: 20))
+        XCTAssertTrue(element(app.buttons, labelled: "Stop").waitForNonExistence(timeout: 20))
+        XCTAssertTrue(element(app.buttons, labelled: "Fork").waitForExistence(timeout: 20))
+    }
+
     @MainActor
     func testTheEditorStaysOnTheBottomWhileAResponseGenerates() throws {
         let app = XCUIApplication()
@@ -142,29 +165,29 @@ final class ChatScreenUITests: XCTestCase {
         app.launch()
         let header = app.buttons["mobile-header-pill"]
         let editor = element(app.textViews, labelled: "Generate")
-        let pendingAnswer = element(app.staticTexts, labelled: "Wrote the answer")
+        let lastSearch = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "See which practice sizes")).firstMatch
         let prompt = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Those three wedges")).firstMatch
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
 
-        // The second search round runs 11-16 s in: the panel is taller than the page by then
-        Thread.sleep(forTimeInterval: 14)
+        // The second search round ends the panel, which is taller than the page by then
+        XCTAssertTrue(lastSearch.waitForExistence(timeout: 30))
+        Thread.sleep(forTimeInterval: 1)
         let thinking = XCTAttachment(screenshot: app.screenshot())
         thinking.name = "following-the-thinking"
         thinking.lifetime = .keepAlways
         add(thinking)
-        XCTAssertTrue(pendingAnswer.exists)
-        XCTAssertGreaterThanOrEqual(pendingAnswer.frame.minY, header.frame.maxY)
-        XCTAssertLessThanOrEqual(pendingAnswer.frame.maxY, editor.frame.minY)
+        XCTAssertGreaterThanOrEqual(lastSearch.frame.minY, header.frame.maxY)
+        XCTAssertLessThanOrEqual(lastSearch.frame.maxY, editor.frame.minY)
         XCTAssertLessThan(prompt.frame.maxY, header.frame.maxY + 1)
 
-        // The answer streams from 21 s: the panel folds and the page goes back to the response
-        Thread.sleep(forTimeInterval: 9)
+        // The answer streams: the panel folds and the page goes back to the response
+        XCTAssertTrue(lastSearch.waitForNonExistence(timeout: 30))
+        Thread.sleep(forTimeInterval: 2)
         let answering = XCTAttachment(screenshot: app.screenshot())
         answering.name = "back-at-the-response"
         answering.lifetime = .keepAlways
         add(answering)
         let model = element(app.staticTexts, labelled: "GPT 5.4 Nano")
-        XCTAssertFalse(pendingAnswer.exists)
         XCTAssertGreaterThanOrEqual(model.frame.minY, header.frame.maxY)
         XCTAssertLessThan(model.frame.minY, header.frame.maxY + 120)
     }

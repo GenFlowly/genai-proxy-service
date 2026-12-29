@@ -2,7 +2,9 @@ package com.genflowly.activity.indexing
 
 import com.genflowly.Routes
 import com.genflowly.messages.SearchMessage
+import com.genflowly.messages.refusal
 import com.genflowly.messages.respondMessage
+import com.genflowly.messages.respondRefusal
 import com.genflowly.models.api.DeleteIndexedChatsResponse
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.service.ConversationIndexingService
@@ -47,6 +49,7 @@ fun Route.registerIndexingRoutes(
                 val deleted = conversationIndexingService.deleteIndexedChats(customerId)
                 call.respond(HttpStatusCode.OK, DeleteIndexedChatsResponse(status = "success", deleted = deleted))
             } catch (e: Exception) {
+                e.refusal()?.let { return@delete call.respondRefusal(it) }
                 logger.error("Error deleting indexed chats", e.redactedForLog())
                 call.respondMessage(HttpStatusCode.InternalServerError, SearchMessage.SEARCH_INDEXED_CHATS_DELETE_FAILED)
             }

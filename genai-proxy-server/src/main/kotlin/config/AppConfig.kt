@@ -60,6 +60,12 @@ data class AppConfig(
     /** CUSTOMER_CLASS_MIGRATION: "apply", "off", or anything else for a dry run (see CustomerClassBackfill). */
     val customerClassMigration: String? = null,
     /**
+     * KEY_ADDRESS_MIGRATION: "apply" refuses a connector's key that names no address and gives every
+     * key stored without one its list; "off" does neither; anything else counts what "apply" would
+     * change (see KeyAddressMigration).
+     */
+    val keyAddressMigration: String? = null,
+    /**
      * PAYGO_ENABLED: whether customer classes are in force (PAYGO on platform
      * keys, the FREE caps). Off unless set to "true": every customer then runs
      * as BYOK, on their own keys with no limits, whatever their profile says.
@@ -110,6 +116,8 @@ data class AppConfig(
 
     /** How the API answers browsers and callers (ServingConfig.fromEnv). */
     val serving: ServingConfig = ServingConfig(),
+    /** How long a database call may wait for an answer; each field names its variable. */
+    val database: DatabaseTimeLimits = DatabaseTimeLimits(),
 ) {
     val isProduction: Boolean get() = environment == "production"
 
@@ -168,6 +176,7 @@ data class AppConfig(
             supportTopicArn = System.getenv("SUPPORT_TOPIC_ARN")?.trim()?.takeIf { it.isNotEmpty() },
             adminPanelOrigins = envList("ADMIN_PANEL_ORIGINS").map { it.trimEnd('/') }.toSet(),
             customerClassMigration = System.getenv("CUSTOMER_CLASS_MIGRATION"),
+            keyAddressMigration = System.getenv("KEY_ADDRESS_MIGRATION"),
             paygoEnabled = System.getenv("PAYGO_ENABLED")?.trim().equals("true", ignoreCase = true),
             vectorDbHostSuffixes = envList("PLATFORM_VECTOR_DB_HOST_SUFFIXES").toList().takeIf { it.isNotEmpty() },
             contextBudgetTokenCap = System.getenv("CONTEXT_BUDGET_TOKEN_CAP")?.trim()?.toIntOrNull()?.takeIf { it > 0 },
@@ -188,6 +197,7 @@ data class AppConfig(
             vectorPurgeEscalationDays = positiveInt("VECTOR_PURGE_ESCALATION_DAYS")?.toLong() ?: DEFAULT_VECTOR_PURGE_ESCALATION_DAYS,
 
             serving = ServingConfig.fromEnv(ServingConfig.environmentOf(System.getenv("APP_ENV"))),
+            database = DatabaseTimeLimits.fromEnv(),
         )
 
         private fun positiveInt(name: String): Int? = System.getenv(name)?.trim()?.toIntOrNull()?.takeIf { it > 0 }

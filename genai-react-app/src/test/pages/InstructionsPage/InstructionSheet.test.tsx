@@ -12,8 +12,8 @@ import { upsertInstruction } from '../../../stores/instructionsStore'
 import { ServerMessageError, serverMessageText } from '../../../utils/serverMessage'
 import { InstructionResponse } from '../../../models/instruction.models'
 import { sheetBlocks } from '../../utils/blockEditorSpy'
-import { editorView, selectInEditor, typeInEditor } from '../../utils/codeMirror'
-import { CITATIONS_TEXT, GPA, SHARED, VC, desktop, mockAuth, mockRefresh, part, renderAt, seedStore } from './instructionsPageHarness'
+import { clearEditor, editorView, selectInEditor, typeInEditor } from '../../utils/codeMirror'
+import { CITATIONS_TEXT, GPA, SHARED, VC, desktop, keepDrafts, mockAuth, mockRefresh, part, renderAt, seedStore } from './instructionsPageHarness'
 
 jest.mock('../../../components/navbar/Navbar', () => () => <div data-testid="navbar" />)
 jest.mock('../../../context/AuthContext', () => ({ useAuth: jest.fn() }))
@@ -60,6 +60,9 @@ beforeEach(() => {
     }))
     jest.spyOn(partService, 'getPart').mockImplementation(async (_t, id) => [CITATIONS, OUTPUT, OPTIONS, CITE_LIB].find(p => p.id === id)!)
     jest.spyOn(partService, 'getPartVersion').mockImplementation(async (_t, id, version) => ({ ...CITATIONS, id, version, text: `Citations as of v${version}` }))
+    jest.spyOn(partService, 'getPartFollowers').mockResolvedValue({ followers: [], hidden: 0, failed: [] })
+    jest.spyOn(partService, 'getPartSharedUsers').mockResolvedValue([])
+    jest.spyOn(partService, 'findCreatedPart').mockResolvedValue(null)
     jest.spyOn(partService, 'createPart').mockImplementation(async (_t, request) => part('PRT-NEW', request.name, { text: request.text }))
     jest.spyOn(instructionService, 'getInstructionUsage').mockResolvedValue({ usageCount: 0, conversations: [] })
     jest.spyOn(instructionService, 'getInstructionSharedUsers').mockResolvedValue([])
@@ -171,6 +174,72 @@ describe('a new instruction, from empty to committed', () => {
     }, 20000)
 })
 
+test('a new instruction emptied after its first save stays, and is saved again; left empty, it goes (UA-861)', async () => {
+    keepDrafts()
+    const saves = () => (versioningService.saveDraft as jest.Mock).mock.calls.map(([, , id, req]) => [id, req.snapshot])
+    renderAt('/instructions/new')
+    await screen.findByTestId('instruction-sheet-title')
+    typeInEditor(editor(), 'You review decks.')
+    await waitFor(() => expect(location()).toBe('/instructions/INS-SEED'), { timeout: 3000 })
+
+    clearEditor(editor())
+    await waitFor(() => expect(saves()).toContainEqual(['INS-SEED', { name: '', blocks: [] }]), { timeout: 3000 })
+    expect(versioningService.discardDraft).not.toHaveBeenCalled()
+    expect(screen.getByTestId('instruction-commit')).toBeDisabled()
+
+    typeInEditor(editor(), 'You grade decks.')
+    await waitFor(() => expect(saves()).toContainEqual(['INS-SEED', { name: '', blocks: [{ type: 'text', text: 'You grade decks.' }] }]), { timeout: 3000 })
+    expect(versioningService.discardDraft).not.toHaveBeenCalled()
+
+    clearEditor(editor())
+    await userEvent.click(screen.getByTestId('instruction-row-INS-VC'))
+    await waitFor(() => expect(versioningService.discardDraft).toHaveBeenCalledWith('tok', 'instructions', 'INS-SEED', expect.any(Number)))
+    await waitFor(() => expect(screen.queryByTestId('instruction-row-INS-SEED')).not.toBeInTheDocument())
+    expect(location()).toBe('/instructions/INS-VC')
+}, 15000)
+
+describe('a new instruction whose first save lost its answer (UA-851)', () => {
+    const lost = () => new ServerMessageError(serverMessageText({ code: 'ANSWER_LOST' }), 502, 'ANSWER_LOST')
+    const draftOf = (id: string, name: string, version = 0): InstructionResponse => ({
+        id, version, name, instruction: 'You review decks.', role: 'OWNER', blocks: [{ type: 'text', text: 'You review decks.' }], draft: { baseVersion: 0, updatedAt: 'now' },
+    })
+    const write = async () => {
+        renderAt('/instructions/new')
+        await userEvent.type(await screen.findByTestId('instruction-sheet-title'), 'Seed')
+        typeInEditor(editor(), 'You review decks.')
+        await waitFor(() => expect(instructionService.createInstructionDraft).toHaveBeenCalledTimes(1), { timeout: 3000 })
+    }
+
+    test('it was made: the page finds it among the instructions, not one that was there before or differs, and opens it', async () => {
+        ;(instructionService.createInstructionDraft as jest.Mock).mockImplementationOnce(async () => { throw lost() })
+        const listed = jest.spyOn(instructionService, 'getCustomerInstructions').mockResolvedValue({
+            instructions: [{ ...draftOf('INS-VC', 'Seed') }, draftOf('INS-V1', 'Seed', 1), draftOf('INS-OTHER', 'Seeds'), draftOf('INS-SEED', 'Seed')],
+        })
+        await write()
+        expect(await screen.findByTestId('instruction-not-made')).toHaveTextContent("This isn't saved yet. What you typed is still here.Try again")
+        await waitFor(() => expect(location()).toBe('/instructions/INS-SEED'), { timeout: 5000 })
+        expect(screen.getByTestId('instruction-row-INS-SEED')).toHaveTextContent('Seed')
+        expect(screen.queryByTestId('instruction-not-made')).not.toBeInTheDocument()
+        expect(listed).toHaveBeenCalledTimes(1)
+        expect(instructionService.createInstructionDraft).toHaveBeenCalledTimes(1)
+    }, 15000)
+
+    test('it was not: Try again makes it, with what was typed meanwhile', async () => {
+        ;(instructionService.createInstructionDraft as jest.Mock).mockImplementationOnce(async () => { throw lost() })
+        jest.spyOn(instructionService, 'getCustomerInstructions').mockResolvedValue({ instructions: [VC] })
+        await write()
+        typeInEditor(editor(), ' Be brief.')
+        await waitFor(() => expect(instructionService.getCustomerInstructions).toHaveBeenCalled(), { timeout: 5000 })
+        await new Promise(resolve => setTimeout(resolve, 1200))
+        expect(instructionService.createInstructionDraft).toHaveBeenCalledTimes(1)
+        expect(sheetBlocks()).toEqual([{ type: 'text', text: 'You review decks. Be brief.' }])
+
+        await userEvent.click(within(screen.getByTestId('instruction-not-made')).getByRole('button', { name: 'Try again' }))
+        await waitFor(() => expect(location()).toBe('/instructions/INS-SEED'))
+        expect(instructionService.createInstructionDraft).toHaveBeenLastCalledWith('tok', { name: 'Seed', blocks: [{ type: 'text', text: 'You review decks. Be brief.' }] })
+    }, 15000)
+})
+
 describe('parts on the sheet', () => {
     test('Add a part places a Library part pinned to the version adopted, with Update to latest one click away', async () => {
         renderAt('/instructions/INS-GPA')
@@ -247,6 +316,139 @@ describe('parts on the sheet', () => {
         expect(mineCount()).toHaveTextContent('Mine3')
     })
 
+    test('New part whose answer never came: leaving the box again finds the part, or makes none, as the commit does', async () => {
+        ;(partService.createPart as jest.Mock).mockRejectedValueOnce(new ServerMessageError(serverMessageText({ code: 'ANSWER_LOST' }), 502, 'ANSWER_LOST'))
+        renderAt('/instructions/INS-GPA')
+        await screen.findByTestId('instruction-sheet-editor')
+        await waitFor(() => expect(mineCount()).toHaveTextContent('Mine2'))
+        typeInEditor(editor(), ' /tone')
+        await userEvent.click(within(await screen.findByTestId('part-picker')).getByTestId('part-picker-new'))
+        const leaveBox = async () => {
+            await userEvent.click(screen.getByTestId('part-box-1-text-input'))
+            await userEvent.click(screen.getByTestId('instruction-sheet-title'))
+        }
+        await userEvent.type(screen.getByTestId('part-box-1-text-input'), 'Be brief.')
+        await userEvent.click(screen.getByTestId('instruction-sheet-title'))
+        await waitFor(() => expect(partService.createPart).toHaveBeenCalledTimes(1))
+        ;(partService.findCreatedPart as jest.Mock).mockResolvedValueOnce(null)
+        await leaveBox()
+        await waitFor(() => expect(partService.findCreatedPart).toHaveBeenCalledTimes(1))
+        expect(partService.findCreatedPart).toHaveBeenCalledWith('tok', { name: 'tone', text: 'Be brief.' }, new Set(['PRT-CIT', 'PRT-OUT', 'PRT-OPT', 'PRT-LIB']), false)
+        expect(sheetBlocks()[1]).toEqual({ type: 'newpart', name: 'tone', text: 'Be brief.' })
+
+        ;(partService.findCreatedPart as jest.Mock).mockResolvedValueOnce(part('PRT-NEW', 'tone', { text: 'Be brief.' }))
+        await leaveBox()
+        await waitFor(() => expect(sheetBlocks()[1]).toEqual({ type: 'part', partId: 'PRT-NEW', version: null }))
+        expect(partService.createPart).toHaveBeenCalledTimes(1)
+    })
+
+    describe('a New part box that is typed in after it was left (UA-861)', () => {
+        const LOST = () => new ServerMessageError(serverMessageText({ code: 'ANSWER_LOST' }), 502, 'ANSWER_LOST')
+        const boxText = () => screen.getByTestId('part-box-1-text-input')
+        const leave = () => userEvent.click(screen.getByTestId('instruction-sheet-title'))
+        const typeAndLeave = async (text: string) => {
+            await userEvent.type(boxText(), text)
+            await leave()
+            // The box says that it was left a moment later.
+            await act(() => new Promise<void>(resolve => { setTimeout(resolve) }))
+        }
+        const openBox = async () => {
+            renderAt('/instructions/INS-GPA')
+            await screen.findByTestId('instruction-sheet-editor')
+            await waitFor(() => expect(mineCount()).toHaveTextContent('Mine2'))
+            typeInEditor(editor(), ' /tone')
+            await userEvent.click(within(await screen.findByTestId('part-picker')).getByTestId('part-picker-new'))
+        }
+        const placed = () => waitFor(() => expect(sheetBlocks()[1]).toEqual({ type: 'part', partId: 'PRT-NEW', version: null }))
+        const partSaves = () => (versioningService.saveDraft as jest.Mock).mock.calls.filter(([, kind]) => kind === 'parts').map(([, , id, req]) => [id, req.baseVersion, req.snapshot])
+
+        test('its first save was lost but made the part: that part gets the newer text, and no second one is made', async () => {
+            ;(partService.createPart as jest.Mock).mockRejectedValueOnce(LOST())
+            ;(partService.findCreatedPart as jest.Mock).mockResolvedValue(part('PRT-NEW', 'tone', { version: 1, text: 'Be brief.' }))
+            ;(versioningService.commitDraft as jest.Mock).mockResolvedValue({ version: 2 })
+            await openBox()
+            await typeAndLeave('Be brief.')
+            await waitFor(() => expect(mockShowToast).toHaveBeenCalled())
+            await typeAndLeave(' And warm.')
+            await placed()
+            expect(partService.findCreatedPart).toHaveBeenCalledWith('tok', { name: 'tone', text: 'Be brief.' }, expect.anything(), false)
+            expect(partService.createPart).toHaveBeenCalledTimes(1)
+            expect(partSaves()).toEqual([['PRT-NEW', 1, { name: 'tone', text: 'Be brief. And warm.' }]])
+            expect(versioningService.commitDraft).toHaveBeenCalledTimes(1)
+            expect(screen.getByTestId('part-box-1-text')).toHaveTextContent('Be brief. And warm.')
+        }, 15000)
+
+        test('typed in and left again while the first save is on its way: one part, with the newer text', async () => {
+            let made = () => { }
+            ;(partService.createPart as jest.Mock).mockImplementationOnce((_t, request) => new Promise(resolve => {
+                made = () => resolve(part('PRT-NEW', request.name, { version: 1, text: request.text }))
+            }))
+            ;(versioningService.commitDraft as jest.Mock).mockResolvedValue({ version: 2 })
+            await openBox()
+            await typeAndLeave('Be brief.')
+            await waitFor(() => expect(partService.createPart).toHaveBeenCalledTimes(1))
+            await typeAndLeave(' And warm.')
+            await act(async () => { made() })
+            await placed()
+            expect(partService.createPart).toHaveBeenCalledTimes(1)
+            expect(partService.findCreatedPart).not.toHaveBeenCalled()
+            expect(partSaves()).toEqual([['PRT-NEW', 1, { name: 'tone', text: 'Be brief. And warm.' }]])
+        }, 15000)
+
+        test('still typed in when the answer comes: the box stays as it is, until it is left', async () => {
+            let made = () => { }
+            ;(partService.createPart as jest.Mock).mockImplementationOnce((_t, request) => new Promise(resolve => {
+                made = () => resolve(part('PRT-NEW', request.name, { version: 1, text: request.text }))
+            }))
+            ;(versioningService.commitDraft as jest.Mock).mockResolvedValue({ version: 2 })
+            await openBox()
+            await typeAndLeave('Be brief.')
+            await waitFor(() => expect(partService.createPart).toHaveBeenCalledTimes(1))
+            await userEvent.type(boxText(), ' And')
+            await act(async () => { made() })
+            expect(sheetBlocks()[1]).toEqual({ type: 'newpart', name: 'tone', text: 'Be brief. And' })
+            expect(partSaves()).toEqual([])
+            await typeAndLeave(' warm.')
+            await placed()
+            expect(partService.createPart).toHaveBeenCalledTimes(1)
+            expect(partSaves()).toEqual([['PRT-NEW', 1, { name: 'tone', text: 'Be brief. And warm.' }]])
+        }, 15000)
+
+        test('refused for a reason: nothing was made, so leaving it again sends what it holds now', async () => {
+            ;(partService.createPart as jest.Mock).mockRejectedValueOnce(new ServerMessageError('Too long.', 400, 'PART_TEXT_TOO_LONG'))
+            await openBox()
+            await typeAndLeave('Be brief.')
+            await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith('Too long.'))
+            await typeAndLeave(' And warm.')
+            await placed()
+            expect(partService.createPart).toHaveBeenLastCalledWith('tok', { name: 'tone', text: 'Be brief. And warm.' })
+            expect(partService.findCreatedPart).not.toHaveBeenCalled()
+        }, 15000)
+
+        test('the newer text could not be saved: it stays in the box, and leaving it again saves it into the same part', async () => {
+            ;(partService.createPart as jest.Mock).mockRejectedValueOnce(LOST())
+            ;(partService.findCreatedPart as jest.Mock).mockResolvedValue(part('PRT-NEW', 'tone', { version: 1, text: 'Be brief.' }))
+            await openBox()
+            await typeAndLeave('Be brief.')
+            await waitFor(() => expect(mockShowToast).toHaveBeenCalled())
+            const save = (versioningService.saveDraft as jest.Mock).getMockImplementation()!
+            ;(versioningService.saveDraft as jest.Mock).mockImplementation(async (...args) => {
+                if (args[1] === 'parts') throw new VersioningError('No.', 500)
+                return save(...args)
+            })
+            await typeAndLeave(' And warm.')
+            await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith('No.'))
+            expect(sheetBlocks()[1]).toEqual({ type: 'newpart', name: 'tone', text: 'Be brief. And warm.' })
+            ;(versioningService.saveDraft as jest.Mock).mockImplementation(save)
+            ;(versioningService.commitDraft as jest.Mock).mockResolvedValue({ version: 2 })
+            await userEvent.click(boxText())
+            await leave()
+            await placed()
+            expect(partService.createPart).toHaveBeenCalledTimes(1)
+            expect(partService.findCreatedPart).toHaveBeenCalledTimes(1)
+        }, 15000)
+    })
+
     test('Make this a part: the selection becomes a part named after its first line, ready to rename', async () => {
         renderAt('/instructions/INS-GPA')
         await screen.findByTestId('instruction-sheet-editor')
@@ -279,6 +481,39 @@ describe('parts on the sheet', () => {
             baseVersion: 1, rev: null, snapshot: { name: 'Thought process', text: 'Your thought process -\n1. Look at anecdotes.' },
         })
         await waitFor(() => expect(screen.getByTestId('part-box-1-name')).toHaveTextContent('Thought process'))
+    })
+
+    test.each([
+        ['this rename, from a try that lost its answer: committed', 'Anecdotes', true],
+        ['something else: refused', 'Their name', false],
+    ])('a rename that finds a draft in its way, holding %s', async (_what, heldName, committed) => {
+        renderAt('/instructions/INS-GPA')
+        await screen.findByTestId('instruction-sheet-editor')
+        const view = editor()
+        const passage = 'Your thought process -\n1. Look at anecdotes.'
+        act(() => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: `Intro.\n\n${passage}` }, userEvent: 'input.type' }))
+        selectInEditor(view, passage)
+        await userEvent.click(await screen.findByTestId('instruction-sheet-make-part'))
+        const name = await screen.findByTestId('part-box-1-name-input')
+        await waitFor(() => expect(sheetBlocks()).toContainEqual({ type: 'part', partId: 'PRT-NEW', version: null }))
+
+        ;(versioningService.saveDraft as jest.Mock).mockImplementation(async (_t, kind) => {
+            if (kind === 'parts') throw new VersioningError('Your draft was saved somewhere else since you opened it. Reload to see it.', 409, 'VERSION_DRAFT_CHANGED')
+            return { publishedVersion: 0, draft: { baseVersion: 0, rev: 2, updatedAt: 'now' } }
+        })
+        ;(versioningService.getDraft as jest.Mock).mockImplementation(async (_t, kind) => (kind === 'parts'
+            ? { publishedVersion: 1, draft: { baseVersion: 1, rev: 1, updatedAt: 'now' }, snapshot: { text: passage, name: heldName } }
+            : { publishedVersion: 1, draft: null }))
+        await userEvent.clear(name)
+        await userEvent.type(name, 'Anecdotes{enter}')
+
+        if (committed) {
+            await waitFor(() => expect(screen.getByTestId('part-box-1-name')).toHaveTextContent('Anecdotes'))
+            expect(versioningService.commitDraft).toHaveBeenCalledWith('tok', 'parts', 'PRT-NEW', { rev: 1 })
+        } else {
+            await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith("Couldn't rename the part."))
+            expect(versioningService.commitDraft).not.toHaveBeenCalled()
+        }
     })
 
     test('a search the account can\'t run filters the lists already loaded, with no error', async () => {
@@ -387,6 +622,30 @@ describe('commits the server answers', () => {
         await waitFor(() => expect(versioningService.discardDraft).toHaveBeenCalledWith('tok', 'instructions', 'INS-VC', 5))
         await waitFor(() => expect(screen.queryByTestId('instruction-confirm')).not.toBeInTheDocument())
     })
+
+    test('Discard after the draft was saved somewhere else opens that one, says so and keeps the instruction (UA-861)', async () => {
+        const changed = () => new VersioningError('Saved somewhere else.', 409, 'VERSION_DRAFT_CHANGED')
+        ;(versioningService.getDraft as jest.Mock).mockResolvedValue({
+            publishedVersion: 0, draft: { baseVersion: 0, rev: 1, updatedAt: 'now' }, snapshot: { name: 'Seed', blocks: [{ type: 'text', text: 'First' }] },
+        })
+        upsertInstruction({ id: 'INS-SEED', version: 0, name: 'Seed', instruction: 'First', role: 'OWNER', draft: { baseVersion: 0, updatedAt: 'now' } })
+        renderAt('/instructions/INS-SEED')
+        await waitFor(() => expect(editor().state.doc.toString()).toBe('First'))
+        ;(versioningService.saveDraft as jest.Mock).mockRejectedValue(changed())
+        ;(versioningService.discardDraft as jest.Mock).mockRejectedValue(changed())
+        ;(versioningService.getDraft as jest.Mock).mockResolvedValue({
+            publishedVersion: 0, draft: { baseVersion: 0, rev: 9, updatedAt: 'now' }, snapshot: { name: 'Seed', blocks: [{ type: 'text', text: 'Theirs' }] },
+        })
+        typeInEditor(editor(), ' and mine')
+        await waitFor(() => expect(versioningService.saveDraft).toHaveBeenCalled(), { timeout: 3000 })
+        await userEvent.click(screen.getByTestId('instruction-more'))
+        await userEvent.click(await screen.findByTestId('instruction-menu-discard'))
+        await userEvent.click(screen.getByTestId('instruction-confirm-confirm'))
+        await waitFor(() => expect(editor().state.doc.toString()).toBe('Theirs'))
+        expect(mockShowToast).toHaveBeenCalledWith('What you typed here is discarded. This is your draft as it was saved somewhere else.')
+        expect(location()).toBe('/instructions/INS-SEED')
+        expect(screen.getByTestId('instruction-row-INS-SEED')).toBeInTheDocument()
+    }, 15000)
 
     test('a 409 at commit says why and reloads the instruction', async () => {
         await editVc()

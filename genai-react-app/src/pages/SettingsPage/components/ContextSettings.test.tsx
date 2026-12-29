@@ -11,6 +11,7 @@ import { getAiPreferences, replaceAiPreferences } from '../../../stores/aiPrefer
 import { renderSettingsPage } from '../settingsTestUtils';
 import { withQueryClient } from '../../../test/utils/queryWrapper';
 import { endpoints } from '../../../config/endpoints';
+import { ChangeReplacedError } from '../../../utils/changeOrder';
 
 jest.mock('../../../context/AuthContext');
 jest.mock('../../../context/ToastContext');
@@ -160,6 +161,21 @@ describe('ContextSettings', () => {
         await waitFor(() => expect(saves()).toHaveLength(2));
         expect(sent(1)).toEqual({ contextSnapshotModel: { aiVendor: '', model: '' } });
         await waitFor(() => expect(screen.queryByTestId('agent-model-select')).not.toBeInTheDocument());
+    });
+
+    test('a newer choice of the same setting takes the place of one that waits, without a word (UA-851)', async () => {
+        let giveUp = () => {};
+        mockFetch.mockReturnValueOnce(new Promise((_resolve, reject) => { giveUp = () => reject(new ChangeReplacedError()); }));
+        renderPage();
+        await userEvent.selectOptions(select('summarize-at'), '85');
+        await waitFor(() => expect(saves()).toHaveLength(1));
+        await userEvent.selectOptions(select('summarize-at'), '50');
+        await waitFor(() => expect(getAiPreferences()?.contextSummarizeAtPercent).toBe(50));
+
+        await act(async () => { giveUp(); });
+        expect(select('summarize-at').value).toBe('50');
+        expect(getAiPreferences()?.contextSummarizeAtPercent).toBe(50);
+        expect(showToast).not.toHaveBeenCalled();
     });
 
     test('a refused value shows the server message in the app\'s words and goes back', async () => {

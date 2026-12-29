@@ -4,7 +4,7 @@ Cloud: nothing installed, every SDK talks HTTPS to its vendor. Mac: every call
 goes to Electron's host socket at /vendor/<vendor>/<vendor-relative path>; the
 gateway adds the key and forwards. Vendors: openai, anthropic, google, xai,
 mistral, groq, deepseek, cohere, perplexity, together_ai, fireworks_ai,
-nvidia_nim, voyage, tavily, and `connector:<connectorId>`.
+nvidia_nim, voyage, tavily.
 """
 from typing import Optional, Protocol
 
@@ -15,7 +15,7 @@ VENDORS = frozenset({
 
 
 def is_vendor(name: str) -> bool:
-    return name in VENDORS or (name.startswith("connector:") and len(name) > len("connector:"))
+    return name in VENDORS
 
 
 class GatewayPort(Protocol):

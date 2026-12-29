@@ -14,13 +14,11 @@ import com.genflowly.models.api.MemorySourceType
 import com.genflowly.models.api.effectivePlacements
 import java.time.Instant
 import java.util.UUID
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
-import mu.KLogger
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException
@@ -130,23 +128,14 @@ data class MemoryOp(
 class MemoryOpLog(
     private val dynamoDbClient: DynamoDbClient,
     private val sequence: BuildSyncSequenceRepository,
-    private val logger: KLogger,
 ) {
 
     /** Writes [items] and [op], numbered, in one transaction; false when one of [items]' conditions failed. */
     suspend fun record(customerId: String, op: MemoryOp, items: List<TransactWriteItem>): Boolean =
         sequence.allocate(customerId) { seq -> items + put(customerId, op, seq) } != null
 
-    /** Records [op] alone, numbered, after a change made elsewhere; a failure is logged, the change stands. */
-    suspend fun recordAlone(customerId: String, op: MemoryOp) {
-        try {
-            record(customerId, op, emptyList())
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            logger.error(e) { "Memory sync: couldn't log ${op.op} of ${op.target} for $customerId; a Mac learns it on its next history pull" }
-        }
-    }
+    /** Records [op] alone, numbered, after a change made elsewhere; the change stands, whatever becomes of it. */
+    suspend fun recordAlone(customerId: String, op: MemoryOp) = sequence.numberStored("memory") { record(customerId, op, emptyList()) }
 
     /** Records [op] as taken without a number: it changed nothing, so no Mac needs it. */
     suspend fun recordNoop(customerId: String, op: MemoryOp): Unit = withContext(Dispatchers.IO) {

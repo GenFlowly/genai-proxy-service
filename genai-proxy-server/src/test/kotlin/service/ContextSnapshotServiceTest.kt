@@ -1,5 +1,6 @@
 package com.genflowly.service
 
+import com.genflowly.config.ConversationReads
 import com.genflowly.di.AppScope
 import com.genflowly.models.AIConfig
 import com.genflowly.models.AIVendor
@@ -12,12 +13,15 @@ import com.genflowly.repository.ContextSnapshot
 import com.genflowly.repository.ContextSnapshotRepository
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.CustomerProfileRepository
+import com.genflowly.repository.MessageHead
 import com.genflowly.repository.PendingSnapshot
 import com.genflowly.repository.TurnIds
 import io.mockk.coEvery
 import io.mockk.coVerify
+import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
+import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -196,6 +200,46 @@ class ContextSnapshotServiceTest {
     }
 
     @Test
+    fun `of a branch longer than a rebuild shows, the older turns are counted and named, not read`() = runTest {
+        branch(700, prefix = "x")
+        branch(1_500)
+        messages["u800"] = messages.getValue("u800").copy(customerId = "cust-2")
+        messages["u100"] = messages.getValue("u100").copy(customerId = "cust-3")
+        every { conversations.reads } returns ConversationReads()
+        every { conversations.messageHeads(conv, any(), any()) } answers { messages.values.map { MessageHead.of(it, usageOf = "") }.asFlow() }
+
+        assertEquals(FoldStatus.OK, service.fold(cust, conv, "a1500", emptyMap()))
+
+        val snapshot = written.captured
+        assertEquals(1_500 to "u1500", snapshot.turn to snapshot.userMessageId)
+        assertEquals((501..1_500).associateWith { TurnIds("u$it", "a$it") }, snapshot.turns, "as many as a row takes")
+        assertEquals(setOf(cust, "cust-2"), snapshot.authors)
+        assertTrue(variables.captured.getValue("turns").trimEnd().contains("T1500\nUser: text of u1500"))
+        assertTrue(variables.captured.getValue("firstTurn").toInt() in 1_100..1_497)
+        coVerify(exactly = 0) { conversations.getThreadMessage(conv, "a${1_500 - FoldInput.mostShown(3) - 1}") }
+        coVerify(atMost = 2 * FoldInput.mostShown(3) + 1) { conversations.getThreadMessage(conv, any()) }
+    }
+
+    @Test
+    fun `a fold into a snapshot that names as many turns as a row takes names the newest`() = runTest {
+        branch(1_006)
+        snapshotAt(1_003)
+        assertEquals(FoldStatus.OK, service.fold(cust, conv, "a1006", emptyMap()))
+        assertEquals("fold", variables.captured["mode"])
+        assertEquals((7..1_006).toSet(), written.captured.turns.keys)
+    }
+
+    @Test
+    fun `what a fold holds of a message is what it may show of it`() = runTest {
+        val long = message("m", "assistant", null).copy(text = "word ".repeat(80_000), activityJson = "[${"0,".repeat(9_000)}0]", toolResultsJson = "[1]", systemPrompt = "s")
+        val shown = FoldInput.shown(long)
+        assertTrue(shown.text.length < 20_000 && shown.activityJson == null && shown.systemPrompt.isEmpty())
+        val turn = listOf(BranchTurn(1, listOf(message("u", "user", null), long.copy(previousMessageId = "u"))))
+        val trimmed = listOf(BranchTurn(1, turn.single().messages.map(FoldInput::shown)))
+        for (rebuild in listOf(true, false)) assertEquals(FoldInput.render(turn, rebuild, 3, 1).text, FoldInput.render(trimmed, rebuild, 3, 1).text)
+    }
+
+    @Test
     fun `each reply is folded once`() = runTest {
         branch(3)
         snapshotAt(3)
@@ -324,12 +368,11 @@ class ContextSnapshotServiceTest {
         branch(6)
         snapshotAt(3)
         snapshotAt(6)
-        coEvery { snapshots.listForConversation(conv) } returns stored.values.toList()
         val copies = mutableListOf<ContextSnapshot>()
         coEvery { snapshots.put(capture(copies)) } returns Unit
         val newIds = (1..3).flatMap { listOf("u$it", "a$it") }.associateWith { "f-$it" }
 
-        val copied = service.copyForFork(conv, "fork-1", "cust-2", newIds)
+        val copied = service.copyForFork(conv, "fork-1", "cust-2", newIds, listOf("a2", "a3", "a6"))
 
         assertEquals(1, copied)
         val copy = copies.single()

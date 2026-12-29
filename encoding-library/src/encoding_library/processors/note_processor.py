@@ -7,6 +7,8 @@ from encoding_library.models.memory_request_internal_state import MemoryRequestI
 from encoding_library.utils.vector_db import (
     CUSTOMER_ID_MAX_LENGTH,
     add_customer_id_field,
+    fit,
+    row_id,
     shared_collection_name,
 )
 
@@ -72,15 +74,15 @@ class NoteProcessor(DataProcessor):
 
         records = []
         for i, chunk_data in enumerate(embeddings):
-            data_id = f"{notes_model.note_key}_{i}"
+            data_id = row_id(state.customer_id, notes_model.note_key, i)
             record = {
                 "id": data_id,
                 "customer_id": state.customer_id[:CUSTOMER_ID_MAX_LENGTH],
                 "vector": chunk_data['vector'],
-                "note_value": chunk_data['text'][:65535],
-                "title": (notes_model.title or "")[:500],
+                "note_value": fit(chunk_data['text'], 65535),
+                "title": fit(notes_model.title, 512),
                 "note_key": (notes_model.note_key or "")[:256],
-                "client": state.client[:100],
+                "client": fit(state.client, 100),
                 "created_at": notes_model.created_at,
                 # Points at the durable per-note document in the customer-documents
                 # bucket ({customerId}/notes/{noteKey}.json). Written by the batch

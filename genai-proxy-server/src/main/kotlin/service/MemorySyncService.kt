@@ -15,6 +15,7 @@ import com.genflowly.repository.MemoryOpLog
 import com.genflowly.repository.MemoryRepository
 import com.genflowly.repository.MemorySnapshot
 import com.genflowly.repository.NumberedRows
+import com.genflowly.repository.isTooLargeForDynamoDb
 import java.time.Instant
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -38,7 +39,8 @@ private val logger = KotlinLogging.logger {}
  * memory apart both see both texts, and the later one stands. A DELETE later than the
  * memory's last change deletes it; one older is beaten by that change and left as taken. An
  * edit of a memory the server doesn't have (deleted, or never created here) is refused with
- * SYNC_BAD_ROW on `target`. A CREATE of a memory that exists is taken as done.
+ * SYNC_BAD_ROW on `target`. A CREATE of a memory that exists is taken as done. An operation
+ * the database can't store for its size is refused alone, with SYNC_ROW_TOO_LARGE.
  */
 class MemorySyncService(
     private val memories: MemoryRepository,
@@ -66,7 +68,12 @@ class MemorySyncService(
             }
         }
         for (op in parsed.sortedWith(compareBy<MemoryOp> { Instant.parse(it.createdAt) }.thenBy { it.id })) {
-            outcomes += if (ops.applied(customerId, op.id)) Skipped(op.id) else applyOne(customerId, op)
+            outcomes += if (ops.applied(customerId, op.id)) Skipped(op.id) else try {
+                applyOne(customerId, op)
+            } catch (e: Exception) {
+                if (!e.isTooLargeForDynamoDb()) throw e
+                Refused(op.id, SyncMessage.SYNC_ROW_TOO_LARGE, mapOf("table" to TABLE, "id" to op.id))
+            }
         }
         return outcomes
     }

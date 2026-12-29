@@ -14,7 +14,7 @@ enum StreamRecoveryService {
         guard !id.isEmpty else { return false }
         do {
             let (data, _) = try await APIClient.request(
-                Endpoints.cancelGeneration(id), method: .post, token: token, retries: 2
+                Endpoints.cancelGeneration(id), method: .post, token: token, retries: 2, safeToRepeat: .stopReply
             )
             let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
             return (body?["cancelled"] as? Bool) == true
@@ -51,17 +51,14 @@ enum StreamRecoveryService {
         return true
     }
 
-    /// Deliver a human reply to a durable run paused on an in-graph interrupt().
+    /// Deliver a human reply to a durable run paused on an in-graph interrupt(). False when the server didn't take it;
+    /// throws `isAnswerLost` when nobody knows.
     @discardableResult
-    static func resumeRun(token: String, runId: String, conversationId: String, answer: [String: String]) async -> Bool {
-        do {
-            let (data, _) = try await APIClient.request(
-                Endpoints.resumeRun(runId, conversationId: conversationId), method: .post, token: token, body: answer, retries: 0
-            )
-            let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-            return (body?["resumed"] as? Bool) ?? true
-        } catch {
-            return false
-        }
+    static func resumeRun(token: String, runId: String, conversationId: String, answer: [String: String]) async throws -> Bool {
+        let (data, _) = try await APIClient.request(
+            Endpoints.resumeRun(runId, conversationId: conversationId), method: .post, token: token, body: answer, retries: 0
+        )
+        let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        return (body?["resumed"] as? Bool) ?? true
     }
 }

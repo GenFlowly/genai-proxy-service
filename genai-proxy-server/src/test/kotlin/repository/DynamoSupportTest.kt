@@ -4,17 +4,23 @@ import com.genflowly.models.AIConfig
 import com.genflowly.models.AIVendor
 import io.mockk.every
 import io.mockk.mockk
+import software.amazon.awssdk.awscore.exception.AwsErrorDetails
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.CancellationReason
+import software.amazon.awssdk.services.dynamodb.model.DynamoDbException
 import software.amazon.awssdk.services.dynamodb.model.ProvisionedThroughputExceededException
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryResponse
 import software.amazon.awssdk.services.dynamodb.model.ReturnConsumedCapacity
 import software.amazon.awssdk.services.dynamodb.model.Select
+import software.amazon.awssdk.services.dynamodb.model.TransactionCanceledException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class DynamoSupportTest {
 
@@ -185,5 +191,48 @@ class DynamoSupportTest {
             ProvisionedThroughputExceededException.builder().message("slow down").build()
 
         assertFailsWith<ProvisionedThroughputExceededException> { client.queryFirst(query, 2) }
+    }
+
+    private fun refusal(code: String, message: String?): DynamoDbException =
+        DynamoDbException.builder().awsErrorDetails(AwsErrorDetails.builder().errorCode(code).errorMessage(message).build()).build() as DynamoDbException
+
+    private fun cancelled(vararg reasons: Pair<String, String?>) = TransactionCanceledException.builder()
+        .cancellationReasons(reasons.map { (code, message) -> CancellationReason.builder().code(code).message(message).build() }).build()
+
+    @Test
+    fun `every way DynamoDB says a write is too large is told from its other refusals`() {
+        listOf(
+            "Item size has exceeded the maximum allowed size",
+            "Item size to update has exceeded the maximum allowed size",
+            "Transaction payload size cannot exceed 4MB. Payload Size: 4500000",
+            "One or more parameter values were invalid: Size limit exceeded",
+            "One or more parameter values were invalid: Size of hashkey has exceeded the maximum size limit of2048 bytes",
+            "Hash primary key values must be under 2048 bytes, and range primary key values must be under 1024 bytes",
+        ).forEach {
+            assertTrue(refusal("ValidationException", it).isTooLargeForDynamoDb(), it)
+            assertTrue(cancelled("None" to null, "ValidationError" to it).isTooLargeForDynamoDb(), it)
+            assertFalse(refusal("ThrottlingException", it).isTooLargeForDynamoDb(), it)
+        }
+        listOf(
+            "The provided key element does not match the schema",
+            "One or more parameter values were invalid: Type mismatch for key id expected: S actual: N",
+            "1 validation error detected: Value at 'transactItems' failed to satisfy constraint: Member must have length less than or equal to 100",
+            "Number overflow. Attempting to store a number with magnitude larger than supported range",
+            null,
+        ).forEach {
+            assertFalse(refusal("ValidationException", it).isTooLargeForDynamoDb(), it)
+            assertFalse(cancelled("ValidationError" to it).isTooLargeForDynamoDb(), it)
+        }
+        assertFalse(cancelled("ConditionalCheckFailed" to "The conditional request failed").isTooLargeForDynamoDb())
+        assertFalse(IllegalStateException("Item size has exceeded the maximum allowed size").isTooLargeForDynamoDb())
+    }
+
+    @Test
+    fun `a number is stored with the digits DynamoDB keeps, and one it can't hold isn't a number`() {
+        assertEquals(listOf("0", "0", "12", "-0.25", "1E+125", "1E-130"), listOf("0", "0e999999999", "12", "-0.25", "1e125", "1e-130").map { dynamoNumber(it).toString() })
+        assertEquals("1.2345678901234567890123456789012345679E+39", dynamoNumber("1234567890123456789012345678901234567890").toString())
+        listOf("1e126", "1e-131", "1e400", "1e999999999", "-1e999999999", "9".repeat(126) + "9", "1" + "0".repeat(5_000_000), "NaN", "Infinity", "0x1p3", "1d", "", "ten").forEach {
+            assertNull(dynamoNumber(it), it.take(20))
+        }
     }
 }

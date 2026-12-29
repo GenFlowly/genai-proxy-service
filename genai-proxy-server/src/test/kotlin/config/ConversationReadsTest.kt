@@ -9,6 +9,7 @@ import io.ktor.http.HttpStatusCode
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
@@ -105,8 +106,8 @@ class ConversationReadsTest {
     @Test
     fun `a generation's thread is held until it is closed, once, and half the budget is the most one customer's take`() = runBlocking<Unit> {
         val reads = reads()
-        val full = assertFailsWith<ConversationRefusedException> { reads.holdThread("a", 501) }
-        assertEquals(ConversationMessage.CONVERSATION_FULL, full.serverMessage, "one larger than the share could never run")
+        val tooLarge = assertFailsWith<ConversationRefusedException> { reads.holdThread("a", 501) }
+        assertEquals(ConversationMessage.CONVERSATION_TOO_LARGE, tooLarge.serverMessage, "one larger than the share could never run")
         val largest = reads.holdThread("a", 500)
         assertEquals(GeneralMessage.SERVER_BUSY, assertFailsWith<ConversationRefusedException> { reads.holdThread("a", 1) }.serverMessage)
         val other = reads.holdThread("b", 400)
@@ -268,6 +269,24 @@ class ConversationReadsTest {
     }
 
     @Test
+    fun `two customers with many small threads leave room for a third`() = runBlocking<Unit> {
+        val reads = ConversationReads(ConversationLimits(wait = 50.milliseconds))
+        val holds = mutableListOf<AutoCloseable>()
+        for (customer in listOf("a", "b")) repeat(24) {
+            try { holds += reads.holdThread(customer, mib) } catch (e: ConversationRefusedException) { assertEquals(GeneralMessage.SERVER_BUSY, e.serverMessage) }
+        }
+        assertEquals(36 * mib, reads.threadsInUse, "all but the last quarter")
+        assertEquals(36, holds.size)
+        val third = reads.holdThread("c", mib / 2)
+        val more = reads.holdThread("c", mib / 2)
+        assertFailsWith<ConversationRefusedException>("the last quarter is for who holds little") { reads.holdThread("c", 1) }
+        reads.holdThread("d", mib).close()
+        (holds + third + more).forEach { it.close() }
+        assertEquals(0L, reads.threadsInUse)
+        List(24) { reads.holdThread("a", mib) }.forEach { it.close() }
+    }
+
+    @Test
     fun `an answer waits for its room, and is 503 when none comes`() = runBlocking<Unit> {
         val reads = ConversationReads(ConversationLimits(readHeapBytes = 40 * mib, budgetBytes = 60 * mib, clientBudgetBytes = 60 * mib, wait = 50.milliseconds))
         val free = CompletableDeferred<Unit>()
@@ -287,9 +306,18 @@ class ConversationReadsTest {
         assertEquals(HttpStatusCode.PayloadTooLarge to ConversationMessage.CONVERSATION_TOO_LARGE, tooLarge.status to tooLarge.serverMessage)
         val full = ConversationRefusedException.full()
         assertEquals(HttpStatusCode.PayloadTooLarge to ConversationMessage.CONVERSATION_FULL, full.status to full.serverMessage)
+        val turnFull = ConversationRefusedException.turnFull()
+        assertEquals(HttpStatusCode.PayloadTooLarge to ConversationMessage.CONVERSATION_TURN_FULL, turnFull.status to turnFull.serverMessage)
         val forks = ConversationRefusedException.forkLimit(61)
         assertEquals(HttpStatusCode.TooManyRequests to mapOf("minutes" to "2"), forks.status to forks.params)
         assertEquals(61L, forks.retryAfterSeconds)
+    }
+
+    @Test
+    fun `a conversation takes messages up to its maximum, 20,000 of them unless the server is told otherwise`() {
+        assertTrue(ConversationLimits().takesAnother(null) && ConversationLimits().takesAnother(19_998))
+        assertFalse(ConversationLimits().takesAnother(19_999), "the 20,000th has the number 19,999")
+        assertEquals(listOf(true, false), listOf(1, 2).map { ConversationLimits(messages = 3).takesAnother(it) })
     }
 
     @Test
@@ -297,7 +325,7 @@ class ConversationReadsTest {
         val set = mapOf(
             "CONVERSATION_READ_HEAP_BYTES" to "1", "CONVERSATION_READ_BUDGET_BYTES" to "2", "CONVERSATION_READ_CLIENT_BUDGET_BYTES" to "3",
             "CONVERSATION_THREAD_BUDGET_BYTES" to "4", "SYNC_PULL_PAGE_HEAP_BYTES" to "5", "CONVERSATION_READ_WAIT_MS" to "6",
-            "CONVERSATION_MAX_STORED_BYTES" to "7", "SYNC_PULL_PAGE_READ_BYTES" to "8", "CONVERSATION_FORK_BYTES_PER_HOUR" to "9",
+            "CONVERSATION_MAX_MESSAGES" to "7", "SYNC_PULL_PAGE_READ_BYTES" to "8", "CONVERSATION_FORK_BYTES_PER_HOUR" to "9",
         )
         assertEquals(
             ConversationLimits(1, 2, 3, 4, 5, 6.milliseconds, 7, 8, 9),

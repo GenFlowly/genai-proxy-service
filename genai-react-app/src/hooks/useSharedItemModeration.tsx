@@ -11,6 +11,8 @@ import { unshareInstruction } from '../services/instructionService'
 import { unsharePart } from '../services/partService'
 import { ReportedEntityType, blockSharedItemOwner, getSharedItemOwner } from '../services/moderationService'
 import { SHARED_ITEM_OWNER_QUERY_KEY } from './queries/queryKeys'
+import { noticeSaid } from '../stores/hostRefusalStore'
+import { isReplaced } from '../utils/changeOrder'
 
 export interface ModerationAction {
     key: string
@@ -60,7 +62,7 @@ export function useSharedItemModeration({ entityType, entityId, enabled, onGone 
         setBlocking(true)
         setBlockError(null)
         try {
-            await blockSharedItemOwner(await getAccessTokenSilently(), entityType, entityId)
+            await blockSharedItemOwner(await getAccessTokenSilently(), entityType, entityId, visibleOwner.ownerCustomerId)
             showToast(t('moderation.block.done', { name: ownerLabel }))
             setBlockOpen(false)
             setReportOpen(false)
@@ -87,7 +89,7 @@ export function useSharedItemModeration({ entityType, entityId, enabled, onGone 
             onGone()
         } catch (error) {
             console.error('Failed to leave the share', error)
-            showToast(t('moderation.report.removeFailed'))
+            if (!noticeSaid(error) && !isReplaced(error)) showToast(t('moderation.report.removeFailed'))
         }
     }, [entityId, customerId, entityType, getAccessTokenSilently, showToast, t, listsChanged, onGone])
 

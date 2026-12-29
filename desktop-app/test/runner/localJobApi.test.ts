@@ -2,7 +2,8 @@ import type { ServerEvent } from '../../src/runner/events';
 import type { Job } from '../../src/runner/job';
 import { DIFF_CHUNK_CHARS, DISCONNECTED_CODE, LocalJobApi, STOPPED_CODE, type JobSignal } from '../../src/runner/localJobApi';
 import { HeldConnectors } from '../../src/connectors/held';
-import { connectorKeys, MemoryVault } from '../../src/runner/secrets';
+import { MemoryVault } from '../../src/runner/secrets';
+import { connectorKeys } from '../helpers/connectorKeys';
 import { LOCAL_PARTITION } from '../../src/store/buildStore';
 import { tempStore } from '../facade/handlers/fakeRequest';
 
@@ -122,7 +123,7 @@ describe('the local job API (UA-452)', () => {
     try {
       temp.store.putConnector(LOCAL_PARTITION, { id: 'wiki', kind: 'mcp', label: 'Wiki', ref: 'https://wiki.example/mcp', credentialRef: 'WIKI', tools: [] });
       temp.store.putConnector(LOCAL_PARTITION, { id: 'open', kind: 'mcp', label: 'Open', ref: 'https://open.example/mcp', credentialRef: '', tools: [] });
-      await connectorKeys(vault).set('WIKI', { token: 'x' });
+      await connectorKeys(vault).set('local', 'WIKI', { token: 'x' });
       temp.store.putConnector(LOCAL_PARTITION, { id: 'nokey', kind: 'mcp', label: 'No key', ref: 'https://n.example/mcp', credentialRef: 'NOKEY', tools: [] });
       api.enqueue(LOCAL_PARTITION, job({ preferences: { level: null, source: 'none', conversationId: 'C1', projectId: null, agentId: null } }));
       await api.nextJob('r', 0);

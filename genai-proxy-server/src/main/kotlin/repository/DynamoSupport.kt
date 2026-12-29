@@ -1,5 +1,7 @@
 package com.genflowly.repository
 
+import java.math.BigDecimal
+import java.math.MathContext
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -11,9 +13,11 @@ import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.BatchGetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.BatchWriteItemRequest
+import software.amazon.awssdk.services.dynamodb.model.DynamoDbException
 import software.amazon.awssdk.services.dynamodb.model.KeysAndAttributes
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryResponse
+import software.amazon.awssdk.services.dynamodb.model.TransactionCanceledException
 import software.amazon.awssdk.services.dynamodb.model.WriteRequest
 import com.genflowly.models.AIVendor
 
@@ -175,3 +179,33 @@ internal fun DynamoDbClient.queryFirst(request: QueryRequest, count: Int): List<
 /** Where the page after this one starts; null when this was the last. */
 internal fun QueryResponse.nextKey(): Map<String, AttributeValue>? =
     lastEvaluatedKey().takeIf { hasLastEvaluatedKey() && it.isNotEmpty() }
+
+/**
+ * Whether DynamoDB refused a write for its size, which the same write always meets again: an item over 400 KB, a key
+ * over its limit, a transaction over 4 MB. There is no error code of its own for it, so its words tell, alone or as
+ * the reason a transaction was cancelled for. How DynamoDB counts an item is its own, so nothing here counts bytes.
+ */
+internal fun Throwable.isTooLargeForDynamoDb(): Boolean = when (this) {
+    is TransactionCanceledException -> cancellationReasons().any { it.code() == "ValidationError" && it.message().saysTooLarge() }
+    is DynamoDbException -> awsErrorDetails()?.errorCode() == "ValidationException" && awsErrorDetails()?.errorMessage().saysTooLarge()
+    else -> false
+}
+
+private val TOO_LARGE = Regex("""\bsize\b.*\b(exceed|exceeds|exceeded|limits?)\b|\bmust be under \d+ bytes""", RegexOption.IGNORE_CASE)
+
+private fun String?.saysTooLarge() = this != null && TOO_LARGE.containsMatchIn(this)
+
+/**
+ * [text] as a number DynamoDB stores, rounded to the 38 digits it keeps; null when it isn't one, or is larger or
+ * smaller than DynamoDB takes. The length is checked before the text is read: reading one of millions of digits takes minutes.
+ */
+internal fun dynamoNumber(text: String): BigDecimal? {
+    if (text.length > MAX_NUMBER_CHARS) return null
+    val number = text.toBigDecimalOrNull()?.round(MathContext(DYNAMO_DIGITS)) ?: return null
+    if (number.signum() == 0) return BigDecimal.ZERO
+    return number.takeIf { it.precision().toLong() - it.scale() - 1 in DYNAMO_EXPONENTS }
+}
+
+private const val MAX_NUMBER_CHARS = 200
+private const val DYNAMO_DIGITS = 38
+private val DYNAMO_EXPONENTS = -130L..125L

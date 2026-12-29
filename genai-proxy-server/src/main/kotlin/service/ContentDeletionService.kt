@@ -19,21 +19,23 @@ import org.slf4j.LoggerFactory
 import software.amazon.awssdk.services.s3.model.S3Exception
 
 /**
- * Permanent deletion of one conversation or note, everywhere we store it, and
- * of the coding records of an agent's deleted test run.
+ * Permanent deletion of one conversation, everywhere we store it, and of the
+ * coding records of an agent's deleted test run.
  *
  * A request removes what makes the item reachable before it returns, so no
  * listing, link or search can show it again: a conversation's row and every
- * share of it (its public link included), or a note's row. A job in
- * PurgeJobs ([PurgeJobWorker] resumes it after a restart or failure) then
- * deletes the rest in stages:
+ * share of it (its public link included). A job in PurgeJobs
+ * ([PurgeJobWorker] resumes it after a restart or failure) then deletes the
+ * rest in stages:
  *
  * - Conversation: the files its messages reference and its replies' step
  *   texts, then the messages and the rows about it (vector-DB queue,
  *   memory-extraction bookkeeping, instruction usage, the coding jobs its
  *   runs made, whoever ran them, the excerpt and title of reports on it),
  *   then its vectors.
- * - Note: its batch-mode document, every version, then its vectors.
+ * - Note: its row, its batch-mode document, every version, then its vectors.
+ *   Nothing starts such a job any more: this finishes the deletions asked for
+ *   while the apps had notes, which stay open until the vectors are gone.
  * - Test run: [AgentTestRunRepository] has deleted its row and record; the
  *   job deletes its coding jobs' audit records and the retrieval server's
  *   copies of them.
@@ -43,9 +45,10 @@ import software.amazon.awssdk.services.s3.model.S3Exception
  * [PurgeEscalation] tells support once it has taken too long; an admin can
  * waive the vectors of a vector DB that is gone for good ([PurgeJob.vectorsWaived]).
  *
- * A reply still generating, or an encoding run still in flight, can write
- * after a stage ran, so [FINAL_SWEEP_DELAY] after the request every stage
- * runs once more. Facts learned from the item stay: they are managed in
+ * A deleted conversation takes no message, but an encoding run still in
+ * flight can write after a stage ran, so [FINAL_SWEEP_DELAY] after the
+ * request every stage runs once more. Deleting the same thing after that
+ * starts the job again. Facts learned from the item stay: they are managed in
  * Settings, and other conversations may have taught them too.
  *
  * Files are shared along the owner's own forks (a fork copies the file
@@ -87,10 +90,6 @@ class ContentDeletionService(
     suspend fun requestConversationDeletion(customerId: String, conversationId: String, parentId: String?) =
         request(PurgeJob(PurgeJobType.CONVERSATION, customerId, conversationId, clock(), parentId = parentId))
 
-    /** Deletes the note [noteKey] of [customerId]. Returns once nothing can show it. */
-    suspend fun requestNoteDeletion(customerId: String, noteKey: String) =
-        request(PurgeJob(PurgeJobType.NOTE, customerId, noteKey, clock()))
-
     /**
      * Deletes the coding records of [customerId]'s test run [runId], whose row and record are being
      * deleted. Returns once the job is recorded, so it is retried until done; throws if it can't be.
@@ -98,10 +97,14 @@ class ContentDeletionService(
     suspend fun requestTestRunDeletion(customerId: String, runId: String) =
         request(PurgeJob(PurgeJobType.TEST_RUN, customerId, runId, clock()))
 
+    /**
+     * Starts [requested], again if an earlier deletion of the same thing has finished. One still to
+     * finish goes on as it is, and what it was asked to delete is hidden once more.
+     */
     private suspend fun request(requested: PurgeJob) {
         require(AccountDeletionService.isDeletableCustomerId(requested.customerId)) { "Not a deletable customer id" }
         require(!requested.itemId.isNullOrBlank()) { "Nothing to delete" }
-        val created = purgeJobs.createIfAbsent(requested, dueAt = requested.requestedAt.plus(PurgeJobRunner.LEASE))
+        val created = purgeJobs.createOrRestart(requested, dueAt = requested.requestedAt.plus(PurgeJobRunner.LEASE))
         val job = purgeJobs.get(requested.type, requested.customerId, requested.itemId) ?: requested
         try {
             hide(job)

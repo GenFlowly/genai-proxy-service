@@ -3,13 +3,12 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { APP_SCHEME_ORIGIN } from '../../src/main/config';
-import { HOST_TOKEN_MARKER } from '../../src/facade/types';
 import { BuildStore } from '../../src/store/buildStore';
 import { FakeServer, RecordedRequest } from '../fake-server/fakeServer';
 import { vendorGuard, VendorGuard } from '../security/vendorGuard';
 import { FakeSyncServer } from '../sync/fakeSyncServer';
 import { closeApp, launchApp, LaunchedApp, LIVE, screenshot, screenshotOnFailure, screenshotsDir } from './app';
-import { fakeCliEnv, hasWebBuild, identityOf, pageReady, rows, splashGone, syncStatus, testSignIn, WEB_BUILD, WEB_BUILD_HELP } from './webBuild';
+import { fakeCliEnv, hasWebBuild, identityOf, pageReady, pageToken, rows, splashGone, syncStatus, testSignIn, WEB_BUILD, WEB_BUILD_HELP } from './webBuild';
 
 /*
  * Instructions and parts in the signed-in sync (UA-549), CI mode: two profiles of the Mac app, one
@@ -24,7 +23,6 @@ import { fakeCliEnv, hasWebBuild, identityOf, pageReady, rows, splashGone, syncS
 const USER = { id: '11111111-1111-4111-8111-111111111111', name: 'Neel K', email: 'n@example.com' };
 const TOKEN = 'e2e-instructions-sync-token';
 const ACCOUNT = `${APP_SCHEME_ORIGIN}/settings/mac-app/account`;
-const AUTH = { Authorization: `Bearer ${HOST_TOKEN_MARKER}` };
 const LIBRARY_PART = 'PRT-5d6e7f80-9a1b-4c2d-8e3f-4a5b6c7d8e9f';
 
 function mountApi(server: FakeServer, sync: FakeSyncServer): void {
@@ -41,12 +39,12 @@ function mountApi(server: FakeServer, sync: FakeSyncServer): void {
 }
 
 /** One call to the facade from the page, as the page makes them. */
-function api(page: Page, method: string, apiPath: string, body?: unknown): Promise<{ status: number; body: Record<string, unknown> | null }> {
+async function api(page: Page, method: string, apiPath: string, body?: unknown): Promise<{ status: number; body: Record<string, unknown> | null }> {
   return page.evaluate(async ({ method, apiPath, body, auth }) => {
     const r = await fetch(`/api/v1${apiPath}`, { method, headers: { 'content-type': 'application/json', ...auth }, ...(body !== undefined && { body: JSON.stringify(body) }) });
     const text = await r.text();
     return { status: r.status, body: text ? JSON.parse(text) : null };
-  }, { method, apiPath, body, auth: AUTH });
+  }, { method, apiPath, body, auth: { Authorization: await pageToken(page) } });
 }
 
 /** Saves a draft over the published version and commits it through the versioning routes. */

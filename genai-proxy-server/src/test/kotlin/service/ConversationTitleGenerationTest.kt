@@ -36,7 +36,9 @@ class ConversationTitleGenerationTest {
     private val prompt = "How do I bake bread?"
 
     private val conversationService = mockk<ConversationService>()
-    private val conversationRepo = mockk<ConversationRepository>(relaxed = true)
+    private val conversationRepo = mockk<ConversationRepository>(relaxed = true).also {
+        coEvery { it.updateConversationTitle(any(), any(), any()) } answers { thirdArg() }
+    }
     private val executor = mockk<GenerationAgentExecutor>()
     private val service = ConversationManagementService(
         conversationService, conversationRepo, mockk<ShareRepository>(relaxed = true),
@@ -168,6 +170,17 @@ class ConversationTitleGenerationTest {
         // The owner's generation went ahead regardless; awaiting it keeps the check off the IO dispatcher's timing.
         generation.await()
         coVerify(exactly = 1) { executor.executeWithCustomerKey(any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `the caller gets the title the conversation has, which one given meanwhile is`() = runBlocking {
+        stubOwnerAccess()
+        stubGeneration()
+        coEvery { conversationRepo.updateConversationTitle(conv, cust, any()) } returns "Grandma's sourdough"
+        assertEquals("Grandma's sourdough", service.launchTitleGenerationAsync(conv, cust, prompt).await())
+
+        coEvery { conversationRepo.updateConversationTitle(conv, cust, any()) } returns null
+        assertNull(service.launchTitleGenerationAsync(conv, cust, prompt).await())
     }
 
     @Test

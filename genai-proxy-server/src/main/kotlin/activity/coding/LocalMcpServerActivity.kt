@@ -4,8 +4,10 @@ import com.genflowly.Routes
 import com.genflowly.messages.CodingMessage
 import com.genflowly.messages.ConflictException
 import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.refusal
 import com.genflowly.messages.respondError
 import com.genflowly.messages.respondMessage
+import com.genflowly.messages.respondRefusal
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.GetLocalMcpServersResponse
 import com.genflowly.models.api.LocalMcpServer
@@ -154,6 +156,7 @@ private suspend fun handle(
     } catch (e: IllegalStateException) {
         call.respondError(HttpStatusCode.NotFound, e, CodingMessage.LOCAL_MCP_SERVER_NOT_FOUND, "id" to call.parameters["serverId"])
     } catch (e: Exception) {
+        e.refusal()?.let { return call.respondRefusal(it) }
         logger.error("Local MCP server request failed for $customerId", e.redactedForLog())
         call.respondMessage(HttpStatusCode.InternalServerError, GeneralMessage.INTERNAL_ERROR)
     }

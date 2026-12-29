@@ -1,0 +1,420 @@
+"""What the engine relies on a vector store for, held by the stand-in its tests use (tests/fake_zilliz.py)
+and by a real Milvus alike: every test here runs on both. A difference between the two is a failure here,
+not a fault that the other tests can't see. For the real one see tests/real_milvus.py."""
+import logging
+import threading
+import unittest
+import uuid
+from unittest import mock
+
+from encoding_library.utils.model_registry import EMBEDDING_MODEL_DIMENSIONS
+from encoding_library.utils.vector_db import TenantGuardedClient, TenantIsolationError
+from graph.fusion import like_filter, query_words
+from ports.cloud import reembed
+from ports.cloud import vectors as cloud_vectors
+from ports.cloud.vectors import customer_filter, keyed_filter, row_id
+from tests import real_milvus
+from tests.fake_zilliz import FakeMilvus, MilvusError, fake_vectors, partition_of
+
+MODEL = "voyage/voyage-4-large"
+MEMORIES, CHATS, INSTRUCTIONS = "memory_voyage_4_large", "conversation_voyage_4_large", "instructions_voyage_4_large"
+OLD_MEMORIES = "memory_text_embedding_3_small"
+ME = "CU1"
+NEIGHBOUR = next(c for c in (f"CU{n}" for n in range(2, 1000)) if partition_of(c) == partition_of(ME))
+STRANGER = next(c for c in (f"CU{n}" for n in range(2, 1000)) if partition_of(c) != partition_of(ME))
+WINDOW = FakeMilvus.QUERY_WINDOW
+
+
+def memory(row_id: str, customer: str = ME, item: str = "", text: str = "", vector=(1.0, 0.0), **more) -> dict:
+    return {"id": row_id, "customer_id": customer, "vector": list(vector), "note_value": text or row_id, "title": "",
+            "memory_key": item or row_id, "client": "web", "created_at": "2026-12-28", **more}
+
+
+class _Contract:
+    """The tests, for a class that has `connect`: a client on a server without collections."""
+
+    # What the client raises for a request the server refuses.
+    refusal: type
+
+    def setUp(self):
+        self.client = self.connect()
+        self.vectors = fake_vectors(self.client)
+        sizes = mock.patch.dict(EMBEDDING_MODEL_DIMENSIONS, {("voyage", "voyage-4-large"): 2})
+        sizes.start()
+        self.addCleanup(sizes.stop)
+
+    def collection(self, data_type: str = "memory", model: str = MODEL) -> str:
+        return self.vectors.ensure_collection(self.client, data_type, model, 2, None, {})
+
+    def put(self, *rows: dict, into: str = MEMORIES) -> None:
+        self.client.insert(collection_name=into, data=list(rows))
+
+    def ids(self, filter: str, name: str = MEMORIES, **how) -> list[str]:
+        found = self.client.query(collection_name=name, filter=filter, output_fields=["id"], consistency_level="Strong", **how)
+        return [row["id"] for row in found]
+
+    def count(self, customer: str = ME, name: str = MEMORIES) -> int:
+        """The rows that are stored, those under one id each for itself."""
+        found = self.client.query(collection_name=name, filter=customer_filter(customer), output_fields=["count(*)"], consistency_level="Strong")
+        return found[0]["count(*)"]
+
+    def guarded(self, customer: str = ME) -> TenantGuardedClient:
+        return TenantGuardedClient(self.client, customer, "SAKcluster000001")
+
+    # --- collections --------------------------------------------------------------
+    def test_a_missing_collection_is_told_as_missing_and_refuses_every_other_call(self):
+        self.assertFalse(self.client.has_collection(MEMORIES))
+        self.assertEqual(self.client.list_collections(), [])
+        for call in (lambda: self.client.describe_collection(MEMORIES),
+                     lambda: self.client.query(collection_name=MEMORIES, filter=customer_filter(ME), output_fields=["id"], limit=1),
+                     lambda: self.client.search(collection_name=MEMORIES, data=[[1.0, 0.0]], filter=customer_filter(ME), limit=1),
+                     lambda: self.client.insert(collection_name=MEMORIES, data=[memory("a")]),
+                     lambda: self.client.delete(collection_name=MEMORIES, filter=customer_filter(ME))):
+            with self.assertRaises(self.refusal):
+                call()
+        self.assertEqual(self.client.list_collections(), [])
+
+    def test_a_collection_made_again_keeps_its_rows_and_its_description(self):
+        """Two writers can find it missing at the same time."""
+        name = self.collection()
+        described = self.client.describe_collection(name)["description"]
+        self.put(memory("a"))
+        schema, index = cloud_vectors.schema_for(self.client, "memory", 2, described)
+        self.client.create_collection(collection_name=name, schema=schema, index_params=index)
+        self.assertEqual((self.ids(customer_filter(ME)), self.client.list_collections()), (["a"], [name]))
+        self.assertEqual(self.client.describe_collection(name)["description"], described)
+
+    # --- writes -------------------------------------------------------------------
+    def test_a_row_the_schema_does_not_take_is_refused_and_nothing_of_its_call_is_written(self):
+        self.collection()
+        for wrong in (memory("b", title="x" * 513), memory("b", title="é" * 257), memory("b", vector=(1.0, 0.0, 0.0)),
+                      memory("b", title=None), {k: v for k, v in memory("b").items() if k != "title"}):
+            with self.assertRaises(self.refusal):
+                self.put(memory("a"), wrong)
+        self.assertEqual(self.count(), 0)
+        self.put(memory("a", title="é" * 256))
+        self.assertEqual(self.count(), 1)
+
+    def test_an_insert_never_replaces_and_a_delete_takes_both_rows_of_an_id(self):
+        self.collection()
+        self.put(memory("a", text="first"))
+        self.put(memory("a", text="second"))
+        self.assertEqual((self.count(), self.ids(customer_filter(ME))), (2, ["a"]))
+        self.client.delete(collection_name=MEMORIES, filter=customer_filter(ME, 'id in ["a"]'))
+        self.assertEqual(self.count(), 0)
+
+    def test_a_delete_takes_every_row_of_the_partition_that_has_the_id_of_a_match(self):
+        self.collection()
+        for customer in (ME, NEIGHBOUR, STRANGER):
+            self.put(memory("shared", customer), memory("own", customer))
+        self.client.delete(collection_name=MEMORIES, filter=customer_filter(ME, 'id == "shared"'))
+        left = {customer: sorted(self.ids(customer_filter(customer))) for customer in (ME, NEIGHBOUR, STRANGER)}
+        self.assertEqual(left, {ME: ["own"], NEIGHBOUR: ["own"], STRANGER: ["own", "shared"]})
+        self.client.delete(collection_name=MEMORIES, filter=customer_filter(ME, 'id == "none"'))
+        self.assertEqual((self.count(), self.count(NEIGHBOUR), self.count(STRANGER)), (1, 1, 2))
+
+    def test_a_delete_counts_the_rows_its_filter_matches(self):
+        self.collection()
+        self.put(memory("a"), memory("b"), memory("a", NEIGHBOUR))
+        for keys, matches in ((["a", "none"], 1), (["none"], 0)):
+            answer = self.client.delete(collection_name=MEMORIES, filter=keyed_filter(ME, "memory_key", keys))
+            self.assertEqual(cloud_vectors.deleted_count(answer), matches)
+
+    def test_a_delete_sees_the_write_before_it_and_leaves_the_one_after(self):
+        self.collection()
+        for n in range(20):
+            self.put(memory("a", text=f"{n}"))
+            self.client.delete(collection_name=MEMORIES, filter=customer_filter(ME, 'memory_key == "a"'))
+            self.put(memory("a", text=f"{n} again"))
+            found = self.client.query(collection_name=MEMORIES, filter=customer_filter(ME), output_fields=["note_value"], consistency_level="Strong")
+            self.assertEqual([row["note_value"] for row in found], [f"{n} again"])
+            self.assertEqual(self.count(), 1)
+            self.client.delete(collection_name=MEMORIES, filter=customer_filter(ME))
+            self.assertEqual(self.count(), 0)
+
+    def test_a_write_and_a_delete_at_once_leave_other_items_alone_and_the_next_write_whole(self):
+        self.collection()
+        self.put(memory("kept"), memory("kept", STRANGER))
+        failed = []
+
+        def at_once(*calls):
+            start = threading.Barrier(len(calls))
+
+            def one(call):
+                start.wait()
+                try:
+                    call()
+                except Exception as error:
+                    failed.append(error)
+            threads = [threading.Thread(target=one, args=(call,)) for call in calls]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+
+        def write():
+            self.client.delete(collection_name=MEMORIES, filter=customer_filter(ME, 'id in ["a_0", "a_1"]'))
+            self.put(memory("a_0", item="a"), memory("a_1", item="a"))
+
+        def delete():
+            self.client.delete(collection_name=MEMORIES, filter=customer_filter(ME, 'memory_key == "a"'))
+
+        for _ in range(5):
+            at_once(write, delete, write, delete)
+            self.assertLessEqual(set(self.ids(customer_filter(ME))), {"a_0", "a_1", "kept"})
+            write()
+            self.assertEqual((sorted(self.ids(customer_filter(ME))), self.count()), (["a_0", "a_1", "kept"], 3))
+        self.assertEqual((failed, self.ids(customer_filter(STRANGER))), ([], ["kept"]))
+
+    # --- reads --------------------------------------------------------------------
+    def test_a_strong_read_sees_the_write_before_it(self):
+        self.collection()
+        for n in range(20):
+            self.put(memory(f"{n:02d}"))
+            self.assertEqual(len(self.ids(customer_filter(ME))), n + 1)
+
+    def test_an_answer_has_the_fields_asked_for_that_the_row_has(self):
+        self.collection()
+        self.put(memory("a", text="tea", written_at=5), memory("b", text="jazz"))
+        found = self.client.query(collection_name=MEMORIES, filter=customer_filter(ME), output_fields=["note_value", "written_at"],
+                                  consistency_level="Strong")
+        self.assertEqual([dict(row) for row in found], [{"id": "a", "note_value": "tea", "written_at": 5}, {"id": "b", "note_value": "jazz"}])
+        [whole] = self.client.query(collection_name=MEMORIES, filter=customer_filter(ME, 'id == "a"'), output_fields=["*"],
+                                    consistency_level="Strong")
+        self.assertEqual({**whole, "vector": [float(x) for x in whole["vector"]]}, memory("a", text="tea", written_at=5))
+
+    def test_a_query_reaches_as_far_as_the_window_and_the_re_embed_reads_beyond_it(self):
+        self.collection()
+        everything = [f"{n:05d}" for n in range(WINDOW + 1000)]
+        for start in range(0, len(everything), 2500):
+            self.put(*(memory(row_id) for row_id in reversed(everything[start:start + 2500])))
+        self.put(memory("theirs", STRANGER), memory("theirs too", NEIGHBOUR))
+        mine = customer_filter(ME)
+        self.assertEqual(self.ids(mine, limit=3), everything[:3])
+        self.assertEqual(self.ids(mine, limit=1000, offset=WINDOW - 1000), everything[WINDOW - 1000:WINDOW])
+        for beyond in ({"limit": 1000, "offset": WINDOW - 999}, {"limit": WINDOW + 1}):
+            with self.assertRaises(self.refusal):
+                self.ids(mine, **beyond)
+        self.assertEqual(sorted(self.ids(mine)), everything)
+        for client in (self.client, self.guarded()):
+            with self.subTest(client=type(client).__name__):
+                run = reembed.Reembed(ME, MODEL, self.vectors, None, lambda customer: True)
+                self.assertEqual(sorted(row["id"] for row in run._rows(client, MEMORIES, None, ["id"])), everything)
+
+    # --- filters ------------------------------------------------------------------
+    def test_a_condition_on_a_field_the_row_does_not_have_is_never_met(self):
+        self.collection("instructions")
+        common = {"vector": [1.0, 0.0], "note_value": "text", "title": "", "client": "web", "created_at": "", "category": "", "customer_id": ME}
+        self.put({**common, "id": "an instruction", "instruction_key": "I", "version": 1},
+                 {**common, "id": "a part", "instruction_key": "", "part_key": "P", "version": 2}, into=INSTRUCTIONS)
+        for condition, found in (('part_key == "P"', ["a part"]), ('part_key != "P"', []), ('part_key != ""', ["a part"]),
+                                 ('part_key == ""', []), ('no_such_field == "x"', []), ("version >= 2", ["a part"]),
+                                 ('instruction_key == "I" or version == 2', ["a part", "an instruction"]),
+                                 (cloud_vectors.rows_of("instructions", "parts"), ["a part"]),
+                                 (cloud_vectors.rows_of("instructions", "instructions"), ["an instruction"])):
+            with self.subTest(condition=condition):
+                self.assertEqual(sorted(self.ids(customer_filter(ME, condition), INSTRUCTIONS)), found)
+
+    def test_a_value_is_found_as_it_is_whatever_it_holds(self):
+        self.collection()
+        keys = ['quo"te', "back\\slash", "back\\\\slash", 'both\\"', "per%cent", "perXcent", "under_score", "underXscore", "__both__", "xbothx",
+                "\\%x", "\\_x", "it's", "(paren)] and", "(a+b)*", "a.b", "axb", "naïve 日本", "end\\", "endless"]
+        self.put(*(memory(str(n), item=key, text=f"say {key} twice") for n, key in enumerate(keys)))
+        for n, key in enumerate(keys):
+            with self.subTest(key=key):
+                self.assertEqual(self.ids(keyed_filter(ME, "memory_key", [key])), [str(n)])
+                self.assertEqual(self.ids(customer_filter(ME, like_filter("note_value", [key]))), [str(n)])
+        self.assertEqual(len(self.ids(keyed_filter(ME, "memory_key", keys))), len(keys))
+
+    def test_a_like_filter_asks_for_words_as_they_are_written(self):
+        self.collection()
+        self.put(memory("a", text="the train\nto Lisbon 100%"), memory("b", text="the train to lisbon, 100 miles"))
+        for words, found in ((["train", "to"], ["a", "b"]), (["Lisbon"], ["a"]), (["train", "Lisbon"], ["a"]), (["rain"], ["a", "b"]),
+                             (["lisbon", "Lisbon"], []), (query_words("100%"), ["a", "b"])):
+            with self.subTest(words=words):
+                self.assertEqual(self.ids(customer_filter(ME, like_filter("note_value", words))), found)
+
+    def test_a_filter_that_is_none_is_refused(self):
+        self.collection()
+        self.put(memory("a"))
+        for broken in ('customer_id == "CU1" and (', 'customer_id == "CU1', "customer_id CU1", 'customer_id == "CU1" and id != "a\nb"',
+                       'customer_id == "CU1" and id != "a\\_b"', 'customer_id == "CU1" and note_value like "%a\\%"'):
+            for call in (lambda: self.ids(broken), lambda: self.client.delete(collection_name=MEMORIES, filter=broken)):
+                with self.subTest(broken=broken), self.assertRaises((self.refusal, AssertionError)):
+                    call()
+        self.assertEqual(self.count(), 1)
+
+    def test_the_longest_filters_the_engine_makes_pass_and_the_guard_refuses_longer_ones(self):
+        self.collection()
+        keys = [f"{n:04d}".ljust(cloud_vectors.MAX_KEY_BYTES, "x") for n in range(2000)]
+        self.put(memory("a", item=keys[0]), memory("b", item=keys[199]), memory("c", item=keys[1999]))
+        longest = keyed_filter(ME, "memory_key", keys[:cloud_vectors.DELETE_KEYS_PER_CALL])
+        too_long = keyed_filter(ME, "memory_key", keys)
+        platform = self.guarded()
+        self.assertEqual(len(platform.query(collection_name=MEMORIES, filter=longest, output_fields=["id"], consistency_level="Strong")), 2)
+        for call in (lambda: platform.query(collection_name=MEMORIES, filter=too_long, output_fields=["id"]),
+                     lambda: platform.search(collection_name=MEMORIES, data=[[1.0, 0.0]], filter=too_long, limit=1),
+                     lambda: platform.delete(collection_name=MEMORIES, filter=too_long)):
+            with self.assertRaises(TenantIsolationError):
+                call()
+        self.assertEqual(self.ids(too_long), ["a", "b", "c"])
+        platform.delete(collection_name=MEMORIES, filter=longest)
+        self.assertEqual(self.ids(customer_filter(ME)), ["c"])
+
+    # --- search -------------------------------------------------------------------
+    def test_a_search_answers_the_customers_nearest_rows_by_cosine_with_the_fields_asked_for(self):
+        self.collection()
+        self.put(memory("far", vector=(0.0, 1.0)), memory("near", vector=(3.0, 0.3)), memory("same", vector=(0.5, 0.0)),
+                 memory("theirs", NEIGHBOUR), memory("theirs too", STRANGER))
+        found = self.client.search(collection_name=MEMORIES, data=[[2.0, 0.0]], filter=customer_filter(ME), limit=2,
+                                   output_fields=["memory_key", "no_such_field"], search_params={"metric_type": "COSINE"}, **self.strong)
+        self.assertEqual([[hit["id"] for hit in hits] for hits in found], [["same", "near"]])
+        self.assertAlmostEqual(found[0][0]["distance"], 1.0, places=4)
+        self.assertEqual(dict(found[0][0]["entity"]), {"memory_key": "same"})
+        for limit in (0, WINDOW + 1):
+            with self.assertRaises(self.refusal):
+                self.client.search(collection_name=MEMORIES, data=[[1.0, 0.0]], filter=customer_filter(ME), limit=limit)
+
+    # --- what the engine makes of it ----------------------------------------------
+    def push(self, item: str, numbers, text: str, customer: str = ME, client=None, kind: str = "conversation", **meta) -> None:
+        port = self.vectors if client is None else fake_vectors(client)
+        port.upsert(MODEL, [{"id": f"{kind}:{item}#{n}", "item_id": item, "chunk": n, "data_type": kind, "text": f"{text} {n}",
+                             "metadata": {"parent": "C", **meta}, "vector": [1.0, 0.0]} for n in numbers], account_id=customer, chunk_params={})
+
+    def texts(self, customer: str = ME, name: str = CHATS) -> list[str]:
+        found = self.client.query(collection_name=name, filter=customer_filter(customer), output_fields=["note_value"], consistency_level="Strong")
+        self.assertEqual(len(found), self.count(customer, name))
+        return sorted(row["note_value"] for row in found)
+
+    def test_customers_who_share_an_item_and_a_partition_keep_their_own_rows(self):
+        for kind in ("instructions", "parts"):
+            with self.subTest(kind=kind):
+                for customer in (ME, NEIGHBOUR, STRANGER):
+                    self.push("S", range(3), f"{kind} of {customer}", customer, kind=kind, version=1)
+                self.push("S", range(3), f"{kind} of {ME}", kind=kind, version=1)
+                self.push("S", [0, 1], "newer", kind=kind, version=2)
+                self.assertEqual(self.texts(ME, INSTRUCTIONS), ["newer 0", "newer 1"])
+                self.vectors.delete(MODEL, account_id=ME, item_ids=["S"])
+                self.assertEqual(self.texts(ME, INSTRUCTIONS), [])
+                for customer in (NEIGHBOUR, STRANGER):
+                    self.assertEqual(self.texts(customer, INSTRUCTIONS), [f"{kind} of {customer} {n}" for n in range(3)])
+                    self.vectors.delete(MODEL, account_id=customer, item_ids=["S"])
+
+    def test_rows_with_the_names_of_now_and_of_before_are_found_replaced_and_deleted(self):
+        self.collection()
+        names = {"the pipeline's": row_id(ME, "K", 0)[:-1] + "{}", "the pipeline's of before": "K_{}", "a re-embed's of before": "K#{}",
+                 "a push's of before": "memory:K#{}"}
+        for whose, name in names.items():
+            for then in ("replaced", "deleted"):
+                with self.subTest(whose=whose, then=then):
+                    self.put(*(memory(name.format(n), item="K", text=f"old {n}") for n in range(3)))
+                    self.assertEqual(self.texts(ME, MEMORIES), ["old 0", "old 1", "old 2"])
+                    if then == "replaced":
+                        self.push("K", [0, 1], "new", kind="memory")
+                        self.assertEqual(self.texts(ME, MEMORIES), ["new 0", "new 1"])
+                    self.vectors.delete(MODEL, account_id=ME, item_ids=["K"])
+                    self.assertEqual(self.texts(ME, MEMORIES), [])
+
+    def test_a_pushed_text_is_whole_and_leaves_nothing_of_the_one_before(self):
+        begin, end, whole = [0, 1], [2], [0, 1, 2]
+        for n, calls in enumerate(([whole], [begin, end], [end, begin], [end, begin, end], [whole, whole])):
+            for client in (self.client, self.guarded()):
+                item = f"{n}{type(client).__name__}"
+                with self.subTest(calls=calls, client=type(client).__name__):
+                    self.push(item, range(5), "old", client=client)
+                    for numbers in calls:
+                        self.push(item, numbers, "new", client=client)
+                    self.assertEqual(self.texts(), ["new 0", "new 1", "new 2"])
+                    self.vectors.delete(MODEL, account_id=ME, item_ids=[item])
+                    self.assertEqual(self.texts(), [])
+
+    def test_a_re_embed_moves_every_text_and_empties_the_old_collection_of_the_customer_alone(self):
+        class Vendor:
+            model_id, model_revision, texts = MODEL, None, []
+
+            def embed(self, texts):
+                self.texts += texts
+                return [[1.0, 0.0] for _ in texts]
+
+        for customer, client in ((ME, self.client), (STRANGER, self.guarded(STRANGER))):
+            with self.subTest(client=type(client).__name__):
+                old = self.collection(model="openai/text-embedding-3-small")
+                self.assertEqual(old, OLD_MEMORIES)
+                self.put(*(memory(f"{who}-{n}_0", who, f"{who}-{n}", f"text {n}") for who in (ME, STRANGER) for n in range(5)), into=old)
+                vendor = Vendor()
+                vendor.texts = []
+                with mock.patch.object(reembed, "READ_BATCH", 2):
+                    run = reembed.Reembed(customer, MODEL, fake_vectors(client), lambda *asked: vendor, lambda who: True)
+                    run.run()
+                texts = [f"text {n}" for n in range(5)]
+                other = STRANGER if customer == ME else ME
+                self.assertEqual((sorted(vendor.texts), self.texts(customer, MEMORIES)), (texts, texts))
+                self.assertEqual((self.texts(customer, old), self.texts(other, old)), ([], texts))
+                self.client.drop_collection(old)
+
+
+class StandInTest(_Contract, unittest.TestCase):
+    refusal = MilvusError
+    strong = {}
+
+    def connect(self):
+        return FakeMilvus(doubles=True)
+
+
+class RealMilvusTest(_Contract, unittest.TestCase):
+    strong = {"consistency_level": "Strong"}
+
+    @classmethod
+    def setUpClass(cls):
+        from pymilvus.exceptions import MilvusException
+
+        cls.refusal = MilvusException
+        cls.uri = real_milvus.uri()
+        # It logs each refusal with its traceback, and these tests ask for many.
+        logs = logging.getLogger("pymilvus")
+        cls.addClassCleanup(logs.setLevel, logs.level)
+        logs.setLevel(logging.CRITICAL + 1)
+
+    def connect(self):
+        """In a database of the test's own, so that a server someone else uses keeps what it has."""
+        from pymilvus import MilvusClient
+
+        database = f"contract_{uuid.uuid4().hex}"
+        server = MilvusClient(uri=self.uri)
+        self.addCleanup(server.close)
+        server.create_database(database)
+        self.addCleanup(server.drop_database, database)
+        client = MilvusClient(uri=self.uri, db_name=database)
+        self.addCleanup(client.close)
+        self.addCleanup(lambda: [client.drop_collection(name) for name in client.list_collections()])
+        return client
+
+
+class ServerTest(unittest.TestCase):
+    """Whether the real one is asked for, skipped or required."""
+
+    def setUp(self):
+        environment = mock.patch.dict("os.environ")
+        environment.start()
+        self.addCleanup(environment.stop)
+        for name in ("CI", real_milvus.URI_ENV):
+            real_milvus.os.environ.pop(name, None)
+
+    def test_without_docker_the_real_tests_are_skipped_with_the_reason_and_in_ci_on_linux_they_fail(self):
+        with mock.patch.object(real_milvus, "_no_docker", return_value="Docker doesn't answer"):
+            with self.assertRaisesRegex(unittest.SkipTest, "Docker doesn't answer.*" + real_milvus.URI_ENV):
+                real_milvus.uri()
+            real_milvus.os.environ["CI"] = "true"
+            with mock.patch.object(real_milvus.sys, "platform", "darwin"), self.assertRaises(unittest.SkipTest):
+                real_milvus.uri()
+            with mock.patch.object(real_milvus.sys, "platform", "linux"), self.assertRaisesRegex(RuntimeError, "have to run"):
+                real_milvus.uri()
+
+    def test_a_server_that_is_named_is_the_one_used(self):
+        real_milvus.os.environ[real_milvus.URI_ENV] = "http://127.0.0.1:1"
+        with mock.patch.object(real_milvus, "_container", side_effect=AssertionError("started one")):
+            self.assertEqual(real_milvus.uri(), "http://127.0.0.1:1")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -62,9 +62,7 @@ struct InstructionsMenuContent: View {
         .task {
             await auth.refreshInstructions()
             await auth.refreshParts()
-            if let token = try? await auth.getAccessTokenSilently() {
-                await ai.fetchAgents(token: token, version: auth.cacheVersions?["agents"])
-            }
+            if auth.isAuthenticated { await ai.fetchAgents(version: auth.cacheVersions?["agents"]) }
         }
     }
 

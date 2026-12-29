@@ -68,7 +68,7 @@ class LongConversationContractTest {
 
         assertEquals((0 until MESSAGES).map { id(it) to it }, messages.map { it.messageId to it.sequence })
         assertEquals((0 until MESSAGES).map(::textOf), messages.map { it.text })
-        assertEquals(id(MESSAGES - 1), service.getLatestMessageId(conv))
+        assertEquals(id(MESSAGES - 1), service.getLatestMessageId(conv, customer))
     }
 
     @Test

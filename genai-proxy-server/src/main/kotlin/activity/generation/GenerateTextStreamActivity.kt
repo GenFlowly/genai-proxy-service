@@ -84,7 +84,7 @@ fun Route.registerGenerateTextStreamRoutes(
                     header<String>(ResponseHeaders.AI_VENDOR) { description = "AI vendor that served the request" }
                 }
                 code(HttpStatusCode.BadRequest) {
-                    description = "Malformed request body"
+                    description = "Malformed request body, or a message that takes more than can be stored (GENERATION_MESSAGE_TOO_LONG)"
                     body<ErrorResponse>()
                 }
                 code(HttpStatusCode.Forbidden) {
@@ -116,13 +116,12 @@ fun Route.registerGenerateTextStreamRoutes(
                     logger.info("GenerateTextStream request payload: {}", request)
                 }
 
-                val onEnginePath = engineRelay != null && enginePath.pathFor(customerId) == GenerationPath.ENGINE
-                if (onEnginePath) {
+                val onEnginePath = engineRelay != null && enginePath.pathFor(customerId) == GenerationPath.ENGINE &&
                     generationOrchestrator.validateCallerInput(
                         customerId, listOf(request.aiConfig), request.prompt.attachments, request.tools,
                         request.toolResults, request.responseSchema, request.agentId, request.conversationId,
+                        request.prompt, request.selectedResponseId, request.regenerateMessageId,
                     )
-                }
 
                 call.response.header(HttpHeaders.CacheControl, "no-cache, no-transform")
                 call.response.header(HttpHeaders.Connection, "keep-alive")

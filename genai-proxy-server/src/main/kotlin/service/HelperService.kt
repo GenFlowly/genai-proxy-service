@@ -138,6 +138,18 @@ class HelperService(
         helperRepository.deleteHelper(customerId, helperId)
     }
 
+    /**
+     * Those of [instructionIds] that an agent of [customerId], or a helper of theirs apart from the
+     * [removed] ones, names. A read that fails fails this: it must not make an instruction look unused.
+     */
+    suspend fun instructionsInUse(customerId: String, instructionIds: Collection<String>, removed: Set<String>): Set<String> {
+        val used = helperRepository.listHelpers(customerId).filterNot { it.id in removed }.mapNotNullTo(mutableSetOf()) { it.instructionId }
+        graphRepository.nodePages(customerId, NODE_CONFIG_KEY).collect { page ->
+            page.forEach { node -> instructionIds.filterTo(used) { it in node[NODE_CONFIG_KEY]?.s().orEmpty() } }
+        }
+        return used
+    }
+
     /** True when [ownerId]'s agents may list [helperId]: its own helper or a built-in. */
     suspend fun isUsableBy(ownerId: String, helperId: String): Boolean =
         builtIns.any { it.id == helperId } || helperRepository.getHelper(ownerId, helperId) != null

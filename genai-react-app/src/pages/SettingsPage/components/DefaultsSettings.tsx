@@ -19,6 +19,7 @@ import {
     agentCategory,
     effectiveDefaultAgentId,
 } from '../../../models/agents.models'
+import { ChangeStep, agentFor, changeEach, preferenceOf } from '../../../utils/changeOrder'
 import { ICONS } from '../../../constants/icons'
 import { SettingsFrame } from './SettingsFrame'
 import { useSettingsShell } from '../SettingsShellContext'
@@ -226,25 +227,33 @@ export function DefaultsSettings(): React.ReactElement {
         setSaving(true)
         try {
             const token = await getAccessTokenSilently()
+            const steps: ChangeStep[] = []
             for (const row of rows) {
                 const after = selected[row.key] ?? PLATFORM_DEFAULT
                 for (const entry of row.entries) {
                     const before = entry.entry?.enabled ? entry.entry.graphId : PLATFORM_DEFAULT
                     if (after === before) continue
-                    if (after === PLATFORM_DEFAULT) {
-                        await deleteRequestAgentMapping(token, entry.requestType)
-                    } else {
-                        await putRequestAgentMapping(token, entry.requestType, after)
-                    }
+                    steps.push({
+                        thing: agentFor(entry.requestType),
+                        make: () => after === PLATFORM_DEFAULT
+                            ? deleteRequestAgentMapping(token, entry.requestType)
+                            : putRequestAgentMapping(token, entry.requestType, after),
+                    })
                 }
             }
             if (conversationAgentId && conversationAgentId !== savedConversationAgentId) {
-                await saveAIConfigPreferences(token, {
-                    aiConfigPreferences: { preferredAgentId: conversationAgentId },
+                steps.push({
+                    thing: preferenceOf('preferredAgentId'),
+                    make: async () => {
+                        await saveAIConfigPreferences(token, {
+                            aiConfigPreferences: { preferredAgentId: conversationAgentId },
+                        })
+                        setSelectedAgentId(conversationAgentId)
+                        setSavedConversationAgentId(conversationAgentId)
+                    },
                 })
-                setSelectedAgentId(conversationAgentId)
-                setSavedConversationAgentId(conversationAgentId)
             }
+            await changeEach(steps)
             showToast(t('settingsPage.defaultAgents.savedToast'))
         } catch (error: any) {
             console.error('Failed to save defaults:', error)

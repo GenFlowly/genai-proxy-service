@@ -53,6 +53,7 @@ import org.junit.jupiter.api.Tag
 import software.amazon.awssdk.core.SdkBytes
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItemsRequest
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Proxy
@@ -60,6 +61,7 @@ import java.util.UUID
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -78,7 +80,7 @@ class CodingJobOwnerContractTest {
     private val sequence = BuildSyncSequenceRepository(ddb, logger)
     private val conversations = ConversationRepository(ddb, logger, mockk(relaxed = true), sequence)
     private val shares = ShareRepository(ddb, logger)
-    private val audit = CodingAuditRepository(ddb, logger)
+    private val audit = CodingAuditRepository(ddb, logger, { conversations.getConversationById(it)?.customerId })
     private val fixture = AgentSpecFixture()
     private val sync = BuildSyncService(
         conversations, ProjectRepository(ddb, logger, sequence), mockk(), mockk(), fixture.graphRepo, fixture.graphService, fixture.specService, sequence, audit,
@@ -263,15 +265,15 @@ class CodingJobOwnerContractTest {
     }
 
     @Test
-    fun `a job whose record starts with a connector call or its end is the account's own too`() = app {
-        writes(VIEWER, "job_call")
-        call(ADA, "job_call")
-        assertEquals(HttpStatusCode.OK, finish(ADA, "job_call"))
-        writes(VIEWER, "job_end")
-        assertEquals(HttpStatusCode.OK, finish(ADA, "job_end"))
-        assertEquals(Read(null, emptyList(), listOf(ADA), "+ $ADA"), read(ADA, "job_call"))
-        assertEquals(Read(null, emptyList(), emptyList(), "+ $ADA"), read(ADA, "job_end"))
-        assertTrue(itemKeys().all { "#" in it })
+    fun `nothing is stored of a job the account has no record of, though another account has one`() = app {
+        writes(VIEWER, "job_1")
+        val theirs = assertNotNull(read(VIEWER, "job_1"))
+        assertNull(audit.reserveMcpCall(ADA, "job_1", 10))
+        assertFalse(audit.putMcpCall(ADA, "job_1", 1, buildJsonObject { put("tool", ADA) }))
+        assertEquals(HttpStatusCode.OK, finish(ADA, "job_1"))
+        assertNull(read(ADA, "job_1"))
+        assertEquals(theirs, read(VIEWER, "job_1"))
+        assertEquals(setOf("$VIEWER#job_1"), itemKeys().toSet())
     }
 
     /** A repository that finds [customerId]'s job deleted when it comes to update the row. */
@@ -283,7 +285,7 @@ class CodingJobOwnerContractTest {
                 runBlocking { audit.deleteJob(customerId, jobId) }
             }
             try { method.invoke(ddb, *args.orEmpty()) } catch (e: InvocationTargetException) { throw e.targetException }
-        } as DynamoDbClient, logger)
+        } as DynamoDbClient, logger, { conversations.getConversationById(it)?.customerId })
     }
 
     @Test
@@ -303,6 +305,28 @@ class CodingJobOwnerContractTest {
             assertEquals(adas, read(ADA, "job_1"), "write $i")
             assertEquals(setOf("job_1"), itemKeys().toSet(), "write $i")
         }
+    }
+
+    /** A repository that finds [customerId]'s job deleted and pushed again when it comes to store something under it. */
+    private fun pushedAgainMidway(customerId: String, jobId: String): CodingAuditRepository {
+        var again = false
+        return CodingAuditRepository(Proxy.newProxyInstance(javaClass.classLoader, arrayOf(DynamoDbClient::class.java)) { _, method, args ->
+            if (args?.firstOrNull() is TransactWriteItemsRequest && !again) {
+                again = true
+                runBlocking {
+                    audit.deleteJob(customerId, jobId)
+                    audit.putLocalJob(customerId, buildJsonObject { put("jobId", jobId) })
+                }
+            }
+            try { method.invoke(ddb, *args.orEmpty()) } catch (e: InvocationTargetException) { throw e.targetException }
+        } as DynamoDbClient, logger, { null })
+    }
+
+    @Test
+    fun `a job without the mark that is pushed again while something of it is stored keeps nothing by its bare id`() = app {
+        unmarked("job_1", mapOf("runnerId" to s(MAC_1)))
+        assertFalse(pushedAgainMidway(ADA, "job_1").putMcpCall(ADA, "job_1", 2, buildJsonObject { put("tool", ADA) }))
+        assertEquals(emptyList(), itemKeys())
     }
 
     @Test

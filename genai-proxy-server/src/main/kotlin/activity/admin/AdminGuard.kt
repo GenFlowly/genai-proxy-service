@@ -12,7 +12,9 @@ import com.genflowly.messages.KeyMessage
 import com.genflowly.messages.NotFoundException
 import com.genflowly.messages.ServerMessage
 import com.genflowly.messages.errorResponse
+import com.genflowly.messages.refusal
 import com.genflowly.messages.respondMessage
+import com.genflowly.messages.respondRefusal
 import com.genflowly.models.api.AdminAuditEntry
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.observability.Metrics
@@ -339,6 +341,7 @@ suspend inline fun ApplicationCall.respondingAdminErrors(
     } catch (e: ForbiddenException) {
         respond(HttpStatusCode.Forbidden, errorResponse(e.serverMessage, e.params))
     } catch (e: Exception) {
+        e.refusal()?.let { return respondRefusal(it) }
         logger.error(failure, e.redactedForLog())
         respondMessage(HttpStatusCode.InternalServerError, GeneralMessage.INTERNAL_ERROR)
     }

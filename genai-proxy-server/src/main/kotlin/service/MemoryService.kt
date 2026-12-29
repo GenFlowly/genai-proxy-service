@@ -223,15 +223,18 @@ class MemoryService(
      * With [projectId] on a memory shared by several projects, removes it from
      * that project only and returns false. Otherwise deletes it everywhere —
      * the memory, its change and usage logs, its vectors — and returns true.
-     * [cause] is set when extraction, not the customer, made the call.
+     * [cause] is set when extraction, not the customer, made the call, and
+     * [seen] is the memory as its model read it: one changed since stays.
+     * @throws MemoryConflictException when it changed since it was read.
      */
     suspend fun deleteMemory(
         customerId: String,
         memoryId: String,
         projectId: String? = null,
         cause: MemoryChangeCause? = null,
+        seen: CustomerMemory? = null,
     ): Boolean {
-        val memory = getMemory(customerId, memoryId)
+        val memory = seen ?: getMemory(customerId, memoryId)
         if (projectId != null) {
             val placement = memory.placements.firstOrNull { it.projectId == projectId }
                 ?: throw MemoryRequestException(MemoryMessage.MEMORY_NOT_IN_PROJECT)
@@ -248,7 +251,7 @@ class MemoryService(
                 return false
             }
         }
-        deleteEverywhere(customerId, memoryId, cause ?: MemoryChangeCause(MemoryChangeType.REMOVED_BY_YOU))
+        deleteEverywhere(customerId, memoryId, cause ?: MemoryChangeCause(MemoryChangeType.REMOVED_BY_YOU), seen = seen)
         if (cause == null) Metrics.count("memory_user_change_total", 1.0, "operation" to "delete")
         return true
     }
@@ -410,6 +413,7 @@ class MemoryService(
         cause: MemoryChangeCause,
         at: String? = null,
         opId: String? = null,
+        seen: CustomerMemory? = null,
     ) {
         // The conversations that learned it and the runs that wrote it, read before its history goes
         val changes = try {
@@ -421,7 +425,9 @@ class MemoryService(
         }
         val conversationIds = changes.mapNotNull { it.conversationId }.distinct()
         val runIds = changes.mapNotNull { it.runId }.distinct()
-        if (!memoryRepository.deleteMemory(customerId, memoryId, cause, at, opId)) throw MemoryNotFoundException()
+        if (!memoryRepository.deleteMemory(customerId, memoryId, cause, at, opId, seen)) {
+            throw if (seen == null) MemoryNotFoundException() else refusal(customerId, memoryId)
+        }
         // Off the request path, like the history purge: the replies that listed
         // it stop showing it
         appScope.launch {

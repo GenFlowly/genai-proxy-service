@@ -15,10 +15,11 @@ class FusionTest(unittest.TestCase):
     def test_query_words_drop_quotes_stars_and_one_letter_words(self):
         self.assertEqual(fusion.query_words('a "tax" return* return'), ["return", "tax"])
         self.assertEqual(fusion.query_words("  "), [])
+        self.assertEqual(fusion.query_words("50%off 100% 5% %%"), ["50%off", "100"])
 
     def test_the_like_filter_requires_every_word_and_escapes_it(self):
         self.assertEqual(fusion.like_filter("note_value", ["home", 'of%fi"ce']),
-                         'note_value like "%home%" and note_value like "%of\\%fi\\"ce%"')
+                         'note_value like "%home%" and note_value like "%of\\\\%fi\\"ce%"')
 
     def test_items_found_both_ways_answer_once_as_the_vector_hit(self):
         vector = [{"type": "notes", "key": "N1", "score": 0.9}, {"type": "notes", "key": "N2", "score": 0.5}]

@@ -31,3 +31,9 @@ export function snapshotBuildStoreOnce(store: SnapshotSource, dataDir: string, l
     return false;
   }
 }
+
+/** Whether the engine has the store's rows: the folder was made, and the copy in it is gone. */
+export function buildStoreImported(dataDir: string): boolean {
+  const dir = path.join(dataDir, BUILD_IMPORT_DIR);
+  return fs.existsSync(dir) && !fs.existsSync(path.join(dir, BUILD_IMPORT_FILE));
+}

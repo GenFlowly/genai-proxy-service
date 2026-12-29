@@ -1,7 +1,8 @@
 import fs from 'fs';
 import path from 'path';
-import { ADDRESS_DENIED, checkServer, ConnectorCallError, MCP_TIMEOUT_MS, type Permit, type RemoteOptions, renderHeaders } from '../connectors/mcpRemote';
 import type { HeldConnectors } from '../connectors/held';
+import { MCP_TIMEOUT_MS, type RemoteOptions } from '../connectors/mcpRemote';
+import type { FetchDeps } from '../connectors/safeClient';
 import type { EngineGate } from '../facade/facade';
 import type { EngineLink } from '../facade/relay';
 import { LogFields, RunnerLog } from '../runner/log';
@@ -12,16 +13,18 @@ import type { LocalServerGate } from '../runner/mcp-bridge/localApproval';
 import { connectLocal } from '../runner/mcp-bridge/localServer';
 import { MemoryVault, Secrets, SecretStore, vendorKeys } from '../runner/secrets';
 import { BuildStore, LOCAL_PARTITION } from '../store/buildStore';
-import { snapshotBuildStoreOnce } from './buildImport';
+import { buildStoreImported, snapshotBuildStoreOnce } from './buildImport';
 import { exportDiagnostics } from './diagnostics';
-import { ConnectorTarget, operationOrigins, VendorGateway, vendorBases } from './gateway';
+import { CloudGateway, type CloudGatewayOptions } from './cloud';
+import { connectorCalls } from './connectorCalls';
+import { VendorGateway, vendorBases } from './gateway';
 import { VendorKeyUploader } from '../sync/vendorKeyUpload';
 import { wrappedKeysPort } from './deviceKeys';
-import { AccountSession, EngineHost } from './hostServer';
-import { EnginePartitions, enginePartitions } from './partitions';
+import { EngineHost } from './hostServer';
+import { EnginePartitions, enginePartitions, vendorKeysInCloud, type VendorKeysInCloudOf } from './partitions';
 import { ENGINE_EMBEDDING_MODEL } from './search';
 import { EnginePackages, EnginePin, readPin } from './package';
-import { EngineItems, ItemSource } from './items';
+import { AfterLoad, EngineItems, type ListedConnector } from './items';
 import { localCodingPort, localMcpPort, vaultKeysPort } from './ports';
 import { sandboxed } from './sandbox';
 import { EngineState, EngineSupervisor, PowerSave } from './supervisor';
@@ -46,10 +49,8 @@ export interface EngineAppDeps {
   store: BuildStore;
   /** The Code agents the sidecar may run that Electron holds: the bundled ones and the Build store's (UA-614). */
   agents?: Pick<AgentCatalog, 'get'>;
-  /** The account's session for the sidecar's own calls to our API (UA-630): a fresh token while signed in to that partition, else null. */
-  account?(partition: string): Promise<AccountSession | null>;
-  /** Our API refused the partition's bearer (the sync client's 401): the identity drops it. */
-  tokenRejected?(partition: string): Promise<void> | void;
+  /** Our API as the signed-in account, for the sidecar's sync (UA-829); it needs this Mac's runner id. */
+  cloud?: Omit<CloudGatewayOptions, 'runnerId' | 'log' | 'allowLoopbackHttp'>;
   /** The sync client's status whenever it changed (`POST /host/sync-status`, UA-630). */
   syncStatus?(status: Record<string, unknown>): void;
   /** This Mac's runner id, the device id the cloud binds pulled keys to (UA-634). */
@@ -59,7 +60,11 @@ export interface EngineAppDeps {
   /** Something the page must hear: a server message code and its params (a key replaced elsewhere). */
   notice?(code: string, params: Record<string, string>): void;
   /** Keys set on this Mac go up (`POST /host/keys/upload`, UA-634): our API as the account, and the token's refusal. */
-  vendorKeyUpload?: Pick<ConstructorParameters<typeof VendorKeyUploader>[0], 'client' | 'tokenRejected'>;
+  vendorKeyUpload?: Pick<ConstructorParameters<typeof VendorKeyUploader>[0], 'client' | 'tokenRejected' | 'held'>;
+  /** Whether a "Sync this Mac" runs, while which no key comes down. */
+  syncing(): boolean;
+  /** Whether the partition is This Mac's own or that of the account in use, at this moment. */
+  inUse(partition: string): boolean;
   /** A sync run moved the settings (`POST /host/sync-keys`): the vault's work, in Electron. */
   syncKeys?(body: Record<string, unknown>): void;
   /** Of the given Mac-run servers, the ids this Mac's vault holds every secret of (`POST /host/mac-keys`). */
@@ -69,12 +74,17 @@ export interface EngineAppDeps {
   stopJob(jobId: string): void;
   mcpSecrets: SecretStore;
   connectors: HeldConnectors;
+  /** Done with a partition's connectors each time they were read, once the engine has the Build store's. */
+  connectorsLoaded?: AfterLoad;
   /** The environment a Mac-run server starts from (the login shell's PATH and the basics). */
   serverEnv(): Promise<Record<string, string>>;
   /** Whether a Mac-run server's command line may start: the person's approval on this Mac (UA-681). */
   localServerGate: Pick<LocalServerGate, 'allow'>;
   /** Whether an MCP connector may reach a server at a private address: the person's approval on this Mac (UA-801). */
   addressGate: Pick<ConnectorAddressGate, 'allow'>;
+  /** How a remote connector is reached, for an MCP server and for an API's operations. */
+  connectorRemote: RemoteOptions;
+  connectorFetch: FetchDeps;
   powerSave: PowerSave;
   /** Whether the Mac is online now (Electron's net.isOnline). */
   online?(): boolean;
@@ -96,8 +106,12 @@ export interface EngineApp {
   link: EngineLink;
   /** Its item layer as the runs on this Mac read it (UA-613, UA-614): Mac-run servers, connectors, saved levels. */
   items: EngineItems;
+  /** The partition's connectors as they are now; null while that can't be told, as before the engine has the Build store's. */
+  connectorsNow(partition: string): Promise<readonly ListedConnector[] | null>;
   /** Its side of a partition's attach, removal and counts, for the sync engine (UA-630). */
   partitions: EnginePartitions;
+  /** The partition's vendor keys the cloud has a copy of. */
+  vendorKeysInCloud: VendorKeysInCloudOf;
   /** Every secret the engine side holds now: the launch's token and the keys the gateway has read. */
   secrets(): string[];
   /** Writes the diagnostics zip to the file given (the save panel's); returns it. */
@@ -172,44 +186,6 @@ function testKeys(deps: Pick<EngineAppDeps, 'isPackaged' | 'env'>): Secrets | nu
   return vault;
 }
 
-/**
- * A connector the partition holds, as the gateway calls it: an MCP server at its address with its
- * headers, or an OpenAPI connector's origins. The connectors are the engine's (`items`, loaded first).
- * An MCP server may be on a private network the person allowed here; an API connector's never is, as
- * in a coding run (httpTool.ts).
- */
-export async function connectorTarget(
-  deps: { connectors: HeldConnectors; items: Pick<ItemSource, 'load'>; addressGate: Pick<ConnectorAddressGate, 'allow'>; remote?: RemoteOptions },
-  partition: string, id: string,
-): Promise<ConnectorTarget | null> {
-  const { connectors, items, addressGate, remote } = deps;
-  await items.load(partition);
-  const held = connectors.held(partition, id);
-  if (!held) return null;
-  const credentials = await connectors.credentials(held);
-  if (credentials === null) return null;
-  const permitFor = (signal?: AbortSignal): Permit | null => (held.kind === 'mcp'
-    ? async (server) => {
-      let until = '';
-      const asked = { ...server, partition, connectorId: held.id, name: held.label, credentialRef: held.credentialRef };
-      const allowed = await addressGate.allow(asked, 'agent', { signal, refused: (refused) => { if (refused.why === 'denied') until = refused.until.toISOString(); } });
-      if (until) throw new ConnectorCallError(ADDRESS_DENIED, { address: server.origin, until });
-      return allowed;
-    }
-    : null);
-  const reach = async (origin: URL, caller?: AbortSignal) => (await checkServer(origin.origin, permitFor(caller), remote)).addresses;
-  try {
-    if (held.kind === 'mcp') {
-      const base = new URL(held.ref);
-      return { base, origins: [base.origin], headers: renderHeaders(held.headers, credentials), credentials, reach };
-    }
-    const origins = operationOrigins(held.operations);
-    return origins.length ? { base: new URL(origins[0]), origins, headers: {}, credentials, reach } : null;
-  } catch {
-    return null;
-  }
-}
-
 /** An agent the catalog holds, as the engine loads one: the record, owned by System for a bundled agent, and its nodes. */
 export function agentRecord(agents: Pick<AgentCatalog, 'get'>, partition: string, graphId: string): { graph: Record<string, unknown>; nodes: unknown[] } | null {
   const spec = agents.get(partition, graphId);
@@ -235,6 +211,9 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
   const items = new EngineItems((request) => {
     if (!holder.supervisor) return Promise.reject(new Error('The engine is not running.'));
     return holder.supervisor.request(request);
+  }, async (partition, connectors) => {
+    // Without the Build store's rows, a partition that lists none may have some.
+    if (connectors.length || buildStoreImported(dataDir)) await deps.connectorsLoaded?.(partition, connectors);
   });
   const packages = new EnginePackages({ dir: path.join(deps.userData, 'engine', 'packages'), feedUrl: deps.feedUrl, log: deps.log, inUse: () => holder.supervisor?.runningRoot ?? null });
   const vault = testKeys(deps) ?? deps.vault;
@@ -244,15 +223,15 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
   const testHttp = !deps.isPackaged && deps.env.GENFLOWLY_TEST_GATEWAY_HTTP === '1';
   const gateway = new VendorGateway({
     key: (namespace, partition, vendor) => keys.get(namespace, partition, vendor),
-    connector: (partition, id) => connectorTarget({ connectors: deps.connectors, items, addressGate: deps.addressGate, remote: { allowLoopbackHttp: testHttp } }, partition, id),
     log: deps.log,
     bases: vendorBases(deps.env, !deps.isPackaged),
     allowLoopbackHttp: testHttp,
   });
+  const connector = connectorCalls({ items, connectors: deps.connectors, addressGate: deps.addressGate, remote: deps.connectorRemote, fetch: deps.connectorFetch, inUse: deps.inUse, kept: (value) => gateway.scrubAlso(value) });
   const host = new EngineHost({
     gateway,
     coding: localCodingPort({ jobs: deps.localJobs, store: deps.store, items, connectors: deps.connectors, stopJob: deps.stopJob }),
-    mcp: localMcpPort({
+    mcp: { connector, ...localMcpPort({
       items,
       secrets: deps.mcpSecrets,
       env: deps.serverEnv,
@@ -270,13 +249,15 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
           await client.close().catch(() => undefined);
         }
       },
-    }),
+    }) },
     keys: vaultKeysPort(vault, (value) => gateway.scrubAlso(value)),
     ...(deps.deviceKey && deps.runnerId && {
       wrappedKeys: wrappedKeysPort({
         vault,
         deviceId: deps.runnerId,
         privateKey: deps.deviceKey,
+        syncing: () => deps.syncing(),
+        inUse: deps.inUse,
         notice: (code, params) => deps.notice?.(code, params),
         kept: (value) => gateway.scrubAlso(value),
         log: deps.log,
@@ -286,8 +267,7 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
       uploadKeys: (partition, items) => new VendorKeyUploader({ ...deps.vendorKeyUpload!, keys, log: deps.log }).upload(partition, items),
     }),
     ...(deps.agents && { agents: { get: (partition, graphId) => agentRecord(deps.agents!, partition, graphId) } }),
-    ...(deps.account && { account: deps.account }),
-    ...(deps.tokenRejected && { tokenRejected: deps.tokenRejected }),
+    ...(deps.cloud && deps.runnerId && { cloud: new CloudGateway({ ...deps.cloud, runnerId: deps.runnerId, log: deps.log, allowLoopbackHttp: testHttp }) }),
     ...(deps.syncStatus && { syncStatus: deps.syncStatus }),
     ...(deps.syncKeys && { syncKeys: deps.syncKeys }),
     ...(deps.macKeys && { macKeys: deps.macKeys }),
@@ -296,8 +276,8 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
     knownPartition: (partition) => partition === LOCAL_PARTITION || deps.store.accounts().some((account) => account.id === partition),
     log: deps.log,
   });
-  // A source tree runs unsandboxed: its interpreter and packages live in a venv the profile doesn't open.
-  const sandboxOff = !deps.isPackaged && (!!source || deps.env.GENFLOWLY_TEST_ENGINE_SANDBOX === '0');
+  // A source tree is sandboxed as a package is: what the profile refuses shows before a release (UA-829).
+  const sandboxOff = !deps.isPackaged && deps.env.GENFLOWLY_TEST_ENGINE_SANDBOX === '0';
   const supervisor = new EngineSupervisor({
     version: pin.version,
     userData: deps.userData,
@@ -337,7 +317,9 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
     gate: () => gateFor(supervisor.state, supervisor.retryAfterMs()),
     link,
     items,
+    connectorsNow: async (partition) => (buildStoreImported(dataDir) ? items.connectorsNow(partition) : null),
     partitions: enginePartitions({ link, request: (request) => supervisor.request(request), log: deps.log }),
+    vendorKeysInCloud: vendorKeysInCloud({ link, request: (request) => supervisor.request(request), log: deps.log }),
     secrets,
     exportDiagnostics: async (file) => exportDiagnostics({
       file,

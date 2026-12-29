@@ -4,11 +4,16 @@ import com.genflowly.messages.InvalidInputException
 import com.genflowly.messages.ToolMessage
 import com.genflowly.models.api.UpsertCustomerToolRequest
 import com.genflowly.utils.HostResolver
+import java.io.File
 import java.net.InetAddress
 import java.net.UnknownHostException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * F-20 (UA-699): a custom tool or MCP server is reached by the engine from inside the platform's
@@ -76,6 +81,22 @@ class CustomerToolsHostRulesTest {
         listOf("Host", "Cookie", "X-Forwarded-For", "X-Customer-Id", "X-Service-Signature", "Transfer-Encoding", "Proxy-Authorization", "X-Client-App")
             .forEach { name -> assertEquals(ToolMessage.TOOL_HEADER_NAME_NOT_ALLOWED, refusal(http(headers = """{"$name":"x"}""")), name) }
         assertEquals(ToolMessage.TOOL_HEADER_NAME_NOT_ALLOWED, refusal(mcp(headers = """{"Host":"evil.example"}""")))
+    }
+
+    @Test
+    fun `refuses the headers the engine drops and no other`() {
+        val cases = Json.parseToJsonElement(File("../genai-engine/tests/fixtures/tool_headers.json").readText()).jsonObject
+        fun names(of: String) = cases.getValue(of).jsonArray.map { it.jsonPrimitive.content }
+        for (name in names("reserved") + names("routing")) {
+            assertFailsWith<InvalidInputException>(name) { CustomerToolValidator.validateHeaderShape(name, "x") }
+            assertFailsWith<InvalidInputException>(name) { CustomerToolValidator.validate(http(headers = """{"$name":"x"}"""), resolver) }
+        }
+        for (name in names("allowed")) CustomerToolValidator.validateHeaderShape(name, "x")
+        // Only the routing ones are sent until every key is held to its addresses, so only they stop then.
+        for (of in listOf("reserved", "routing", "allowed")) for (name in names(of)) {
+            assertEquals(of == "routing", CustomerToolValidator.hasRoutingHeader("""{"url":"https://crm.example.com/mcp","headers":{"X-Team":"a","$name":"x"}}"""), name)
+        }
+        for (none in listOf("", "{", "[]", "{}", """{"headers":["Cookie"]}""")) assertEquals(false, CustomerToolValidator.hasRoutingHeader(none), none)
     }
 
     @Test

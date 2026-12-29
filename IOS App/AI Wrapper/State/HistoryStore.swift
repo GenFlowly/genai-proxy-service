@@ -88,25 +88,32 @@ final class HistoryStore: ObservableObject {
         ensureExpandedProjectsLoaded(activeId: nil)
     }
 
+    /// Asks again for every list shown, the members of the opened projects too.
+    func reload() async {
+        let session = auth?.session
+        await load()
+        for projectId in loadedProjects where session == auth?.session { await fetchProjectConversations(projectId) }
+    }
+
     /// Everything held for the account, at logout.
     func clear() {
         attachedCustomerId = nil
         items = []; pinned = []; projects = []; projectItems = [:]; projectCursors = [:]
-        lastKey = nil; hasMore = false; hasLoaded = false; loadFailed = false
+        lastKey = nil; hasMore = false; hasLoaded = false; loadFailed = false; isLoading = false
         loadedProjects = []; optimisticMembers = [:]
         expandedSections = [:]; expandedProjects = [:]
     }
 
     func fetchPage(startKey: String?) async {
         guard let auth, auth.isAuthenticated else { return }
-        let session = auth.customerId
         isLoading = true
         loadFailed = false
-        defer { isLoading = false }
-        guard let token = try? await auth.getAccessTokenSilently() else { return }
+        guard let answer = await auth.ask({
+            try await ConversationHistoryService.getCustomerConversations(token: $0, pageSize: Self.pageSize, lastEvaluatedKey: startKey)
+        }) else { return }
+        isLoading = false
         do {
-            let response = try await ConversationHistoryService.getCustomerConversations(token: token, pageSize: Self.pageSize, lastEvaluatedKey: startKey)
-            guard session == auth.customerId else { return }
+            let response = try answer.get()
             hasLoaded = true
             if startKey != nil {
                 let existing = Set(items.map(\.conversationId))
@@ -150,21 +157,15 @@ final class HistoryStore: ObservableObject {
 
     private func fetchPinned() async {
         guard let auth, auth.isAuthenticated else { return }
-        let session = auth.customerId
-        guard let token = try? await auth.getAccessTokenSilently() else { return }
         // A failed pinned refresh must not take down the history list.
-        guard let conversations = try? await ConversationHistoryService.getPinnedConversations(token: token),
-              session == auth.customerId else { return }
+        guard case .success(let conversations)? = await auth.ask({ try await ConversationHistoryService.getPinnedConversations(token: $0) }) else { return }
         pinned = conversations
         persist()
     }
 
     private func fetchProjects() async {
         guard let auth, auth.isAuthenticated else { return }
-        let session = auth.customerId
-        guard let token = try? await auth.getAccessTokenSilently() else { return }
-        guard let list = try? await ConversationHistoryService.getProjects(token: token),
-              session == auth.customerId else { return }
+        guard case .success(let list)? = await auth.ask({ try await ConversationHistoryService.getProjects(token: $0) }) else { return }
         projects = list
         persist()
     }
@@ -183,9 +184,9 @@ final class HistoryStore: ObservableObject {
     /// or nil when the fetch failed.
     private func fetchProjectPage(_ projectId: String, startKey: String?) async -> String?? {
         guard let auth, auth.isAuthenticated else { return nil }
-        let session = auth.customerId
-        guard let token = try? await auth.getAccessTokenSilently() else { return nil }
-        guard let response = try? await ConversationHistoryService.getProjectConversations(token: token, projectId: projectId, pageSize: Self.projectPageSize, lastEvaluatedKey: startKey) else { return nil }
+        guard case .success(let response)? = await auth.ask({
+            try await ConversationHistoryService.getProjectConversations(token: $0, projectId: projectId, pageSize: Self.projectPageSize, lastEvaluatedKey: startKey)
+        }) else { return nil }
         hasLoaded = true
         let pending = optimisticMembers[projectId] ?? []
         let confirmed = Set(response.conversations.map(\.conversationId))
@@ -265,9 +266,9 @@ final class HistoryStore: ObservableObject {
 
     /// Deletes the conversation for good. Throws when the delete failed, and the lists keep it.
     func delete(_ conversation: ConversationSummary, activeId: String?, onDeletedActive: () -> Void) async throws {
-        guard let token = try await auth?.getAccessTokenSilently() else { return }
+        guard let answer = await auth?.ask({ try await ConversationHistoryService.deleteConversation(token: $0, conversationId: conversation.conversationId) }) else { return }
         do {
-            try await ConversationHistoryService.deleteConversation(token: token, conversationId: conversation.conversationId)
+            try answer.get()
         } catch {
             AppObservability.capture(error, context: ["where": "deleteConversation"])
             throw error
@@ -285,9 +286,9 @@ final class HistoryStore: ObservableObject {
         updated.pinnedAt = now
         pinned = [updated] + pinned.filter { $0.conversationId != conversation.conversationId }
         patchProjectItems(conversation.conversationId) { $0.pinnedAt = now }
+        guard let answer = await auth?.ask({ try await ConversationHistoryService.pinConversation(token: $0, conversationId: conversation.conversationId) }) else { return }
         do {
-            guard let token = try await auth?.getAccessTokenSilently() else { return }
-            try await ConversationHistoryService.pinConversation(token: token, conversationId: conversation.conversationId)
+            try answer.get()
             toasts?.showToast(L("conversation.conversationHistory.pinnedToast"))
             persist()
         } catch {
@@ -308,9 +309,9 @@ final class HistoryStore: ObservableObject {
             items.sort { ($0.updatedAt ?? $0.createdAt ?? "") > ($1.updatedAt ?? $1.createdAt ?? "") }
         }
         patchProjectItems(conversation.conversationId) { $0.pinnedAt = nil }
+        guard let answer = await auth?.ask({ try await ConversationHistoryService.unpinConversation(token: $0, conversationId: conversation.conversationId) }) else { return }
         do {
-            guard let token = try await auth?.getAccessTokenSilently() else { return }
-            try await ConversationHistoryService.unpinConversation(token: token, conversationId: conversation.conversationId)
+            try answer.get()
             toasts?.showToast(L("conversation.conversationHistory.unpinnedToast"))
             persist()
         } catch {
@@ -321,9 +322,9 @@ final class HistoryStore: ObservableObject {
     }
 
     func createProject(name: String) async -> Bool {
-        guard let token = try? await auth?.getAccessTokenSilently() else { return false }
+        guard let answer = await auth?.ask({ try await ConversationHistoryService.createProject(token: $0, name: name) }) else { return false }
         do {
-            let project = try await ConversationHistoryService.createProject(token: token, name: name)
+            let project = try answer.get()
             // The server lists most-recently-updated first, so prepend.
             projects.insert(project, at: 0)
             expandedProjects[project.projectId] = true
@@ -331,7 +332,7 @@ final class HistoryStore: ObservableObject {
             toasts?.showToast(L("conversation.conversationHistory.projectCreated"))
             return true
         } catch {
-            toasts?.showToast(L("conversation.conversationHistory.createProjectFailed"))
+            toasts?.showToast(error.changeFailure(L("conversation.conversationHistory.createProjectFailed")))
             return false
         }
     }
@@ -339,9 +340,11 @@ final class HistoryStore: ObservableObject {
     /// Renames the project everywhere the menu shows its name. False when the rename failed.
     func renameProject(_ project: Project, to name: String) async -> Bool {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let token = try? await auth?.getAccessTokenSilently() else { return false }
+        guard !trimmed.isEmpty,
+              let answer = await auth?.ask({ try await ConversationHistoryService.renameProject(token: $0, projectId: project.projectId, name: trimmed) })
+        else { return false }
         do {
-            try await ConversationHistoryService.renameProject(token: token, projectId: project.projectId, name: trimmed)
+            try answer.get()
         } catch {
             AppObservability.capture(error, context: ["where": "renameProject"])
             toasts?.showToast(L("conversation.conversationHistory.renameProjectFailed"))
@@ -372,17 +375,18 @@ final class HistoryStore: ObservableObject {
     }
 
     /// Deletes the project; its conversations stay and return to Pinned and Recents. Throws
-    /// when the delete failed, and the menu keeps the project.
-    func deleteProject(_ project: Project) async throws {
-        guard let token = try await auth?.getAccessTokenSilently() else { return }
+    /// when the delete failed, and the menu keeps the project. False when the person has signed out since.
+    func deleteProject(_ project: Project) async throws -> Bool {
+        guard let answer = await auth?.ask({ try await ConversationHistoryService.deleteProject(token: $0, projectId: project.projectId) }) else { return false }
         do {
-            try await ConversationHistoryService.deleteProject(token: token, projectId: project.projectId)
+            try answer.get()
         } catch {
             AppObservability.capture(error, context: ["where": "deleteProject"])
             throw error
         }
         applyProjectDeletion(project.projectId)
         toasts?.showToast(L("conversation.conversationHistory.projectDeleted"))
+        return true
     }
 
     func applyProjectDeletion(_ projectId: String) {
@@ -407,9 +411,11 @@ final class HistoryStore: ObservableObject {
         let previous = (conversation.projectId, conversation.projectName)
         applyProjectLocally(conversation, projectId: project.projectId, projectName: project.name)
         expandedProjects[project.projectId] = true
+        guard let answer = await auth?.ask({
+            try await ConversationHistoryService.assignProject(token: $0, conversationId: conversation.conversationId, projectId: project.projectId)
+        }) else { return }
         do {
-            guard let token = try await auth?.getAccessTokenSilently() else { return }
-            try await ConversationHistoryService.assignProject(token: token, conversationId: conversation.conversationId, projectId: project.projectId)
+            try answer.get()
             // No immediate refetch: the GSI may not have caught up and would clobber the
             // optimistic entry. The real membership loads on the next expand.
             toasts?.showToast(L("conversation.conversationHistory.movedToProject", ["name": project.name]))
@@ -423,9 +429,9 @@ final class HistoryStore: ObservableObject {
     func removeFromProject(_ conversation: ConversationSummary) async {
         let previous = (conversation.projectId, conversation.projectName)
         applyProjectLocally(conversation, projectId: nil, projectName: nil)
+        guard let answer = await auth?.ask({ try await ConversationHistoryService.unassignProject(token: $0, conversationId: conversation.conversationId) }) else { return }
         do {
-            guard let token = try await auth?.getAccessTokenSilently() else { return }
-            try await ConversationHistoryService.unassignProject(token: token, conversationId: conversation.conversationId)
+            try answer.get()
             toasts?.showToast(L("conversation.conversationHistory.removedFromProject"))
             persist()
         } catch {

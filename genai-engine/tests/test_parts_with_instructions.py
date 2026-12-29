@@ -42,7 +42,7 @@ SAME_ID = "X-1"
 
 def made(data_type, item, customer=ME, text="cite every source", vector=(1.0, 0.0), number=0, **meta):
     """A row as the engine writes it."""
-    return cloud_vectors.record_for(data_type, {"id": f"{item}_{number}", "item_id": item, "text": text, "vector": list(vector),
+    return cloud_vectors.record_for(data_type, {"item_id": item, "chunk": number, "text": text, "vector": list(vector),
                                                 "metadata": {"title": f"{data_type} of {customer}", **meta}}, customer)
 
 
@@ -112,9 +112,8 @@ class RowsTest(unittest.TestCase):
 
     def test_the_two_never_share_a_primary_key(self):
         instruction, part = both(ME)
-        self.assertEqual((instruction["id"], part["id"]), ("X-1_0", "part:X-1_0"))
-        again = cloud_vectors.record_for("parts", {"id": "part:X-1#0", "item_id": "X-1", "vector": [1.0]}, ME)
-        self.assertEqual(again["id"], "part:X-1#0")
+        self.assertEqual((instruction["id"], part["id"]), (cloud_vectors.row_id(ME, "X-1", 0), cloud_vectors.row_id(ME, "part:X-1", 0)))
+        self.assertNotEqual(instruction["id"], part["id"])
 
     def test_a_part_row_has_every_field_the_collection_requires(self):
         part = made("parts", SAME_ID, version=3)
@@ -214,8 +213,15 @@ class SearchTest(unittest.TestCase):
                              [("instructions", "INS-2", "instructions of CU2"), ("parts", "PRT-3", "earlier")])
 
     def test_a_guard_that_refuses_the_customers_own_scope_is_a_failed_search_not_an_empty_one(self):
+        for by_meaning in (True, False):
+            with self.subTest(by_meaning=by_meaning), self.assertRaises(HTTPException) as failed:
+                self.find(by_meaning, client=TenantGuardedClient(self.client, THEM, "SAKcluster000001"), allowed_keys={"parts": [SAME_ID]})
+            self.assertEqual(failed.exception.status_code, 500)
+
+    def test_a_list_of_instructions_the_guard_refuses_is_a_failed_search_too(self):
+        too_many = {"instructions": [SAME_ID, *(f"INS-{n:036d}" for n in range(2000))]}
         with self.assertRaises(HTTPException) as failed:
-            self.find(client=TenantGuardedClient(self.client, THEM, "SAKcluster000001"), allowed_keys={"parts": [SAME_ID]})
+            self.find(client=TenantGuardedClient(self.client, ME, "SAKcluster000001"), allowed_keys=too_many)
         self.assertEqual(failed.exception.status_code, 500)
 
 
@@ -270,7 +276,7 @@ class PushTest(_Stored):
         self.assertIn("instruction_key", self.milvus.collections[SHARED]["fields"])
         [stored] = self.milvus.collections[SHARED]["rows"].values()
         self.assertEqual((stored["id"], stored["instruction_key"], stored["part_key"], stored["version"], stored["category"]),
-                         ("part:P1#0", "", "P1", 2, ""))
+                         (cloud_vectors.row_id(ME, "part:P1", 0), "", "P1", 2, ""))
 
     def test_a_part_pushed_again_replaces_only_its_rows_and_loses_those_in_the_parts_collections(self):
         self.fill(**{SHARED: (CURRENT, [*both(ME), *both(THEM)]), EARLIER: (CURRENT, [earlier(SAME_ID), earlier(SAME_ID, THEM), earlier("PRT-3")]),

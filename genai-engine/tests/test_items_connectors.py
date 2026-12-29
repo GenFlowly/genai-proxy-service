@@ -9,6 +9,7 @@ Run with `python -m unittest tests.test_items_connectors`.
 import json
 import unittest
 
+from graph_tools.providers.host_mcp_tool import host_mcp_tools_from_record
 from items import coding_preferences, connectors, conversations, mcp_servers, projects
 from items.common import Refused
 from items.secret_shapes import holds_plain_secret
@@ -101,6 +102,24 @@ class McpServersTest(_Store):
         self.assertEqual((moved["tools"], moved["toolsReportedAt"]), ([], None))
         self.assertEqual(self.refused(mcp_servers.report_tools, self.store, ME, made["id"], {"tools": [{"name": " "}]}).code,
                          "LOCAL_MCP_SERVER_TOOLS_INVALID")
+
+    def test_the_arguments_of_a_reported_tool_are_for_its_agents_and_not_in_the_page_s_list(self):
+        made = self.server()
+        schema = {"type": "object", "properties": {"path": {"type": "string"}}}
+        huge = {"type": "object", "properties": {"x" * mcp_servers.MAX_TOOL_SCHEMA: {}}}
+        reported = mcp_servers.report_tools(self.store, ME, made["id"], {"tools": [
+            {"name": "read_file", "inputSchema": schema}, {"name": "huge", "inputSchema": huge}, {"name": "odd", "inputSchema": "x"}]})
+        self.assertEqual(reported["tools"], [{"name": n, "description": None} for n in ("read_file", "huge", "odd")])
+        record = mcp_servers.tool_record(mcp_servers.get(self.store, ME, made["id"]))
+        self.assertEqual([t.get("inputSchema") for t in record["discoveredTools"]], [schema, None, None])
+
+    def test_an_agent_asks_before_it_uses_a_server_unless_the_person_said_no(self):
+        for row, asks in (({}, True), ({"secretNames": []}, True), ({"askBeforeAgentUse": None}, True), ({"askBeforeAgentUse": 0}, True),
+                          ({"askBeforeAgentUse": "false"}, True), ({"askBeforeAgentUse": True}, True), ({"askBeforeAgentUse": False}, False)):
+            row = {"serverId": "lms_1", "name": "files", "tools": [{"name": "read_file"}], **row}
+            self.assertIs(mcp_servers.server_of(row)["askBeforeAgentUse"], asks, row)
+            [tool] = host_mcp_tools_from_record(mcp_servers.tool_record(row)).values()
+            self.assertIs(tool.asks_before_use, asks, row)
 
     def test_an_argument_that_looks_like_a_key_is_refused_on_add_and_change_and_never_echoed(self):
         for arg in (f"--api-key={TOKEN}", TOKEN, "Authorization: Bearer abcdefghij",

@@ -7,10 +7,14 @@ import com.genflowly.DynamoDBConstants.ENTITY_VERSIONS_GSI
 import com.genflowly.DynamoDBConstants.ENTITY_VERSION_KEY
 import com.genflowly.messages.VersionMessage
 import com.genflowly.messages.requireInput
+import com.genflowly.models.VersionReason
 import com.genflowly.models.VersionedType
 import com.genflowly.models.api.DraftInfo
 import java.time.Instant
+import kotlin.random.Random
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.withContext
 import mu.KLogger
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
@@ -57,6 +61,7 @@ class EntityVersionRepository(
     data class DraftRow(
         val authorId: String,
         val baseVersion: Int,
+        /** Names this save of the draft: a new one each time ([newRev]), not a count. */
         val rev: Long,
         val updatedAt: String,
         val snapshot: String,
@@ -109,6 +114,32 @@ class EntityVersionRepository(
                 limit
             ).map(::versionRow)
         }
+
+    /**
+     * When the newest version of an item made for no reason in [except] was made, from [version] down, read
+     * consistently, [EDIT_PAGE] versions at a time. Null when [version] isn't recorded or there is no such one.
+     */
+    suspend fun changedAt(type: VersionedType, id: String, version: Int, except: Set<VersionReason>): String? {
+        val newestFirst = QueryRequest.builder()
+            .tableName(ENTITY_VERSIONS_TABLE)
+            .keyConditionExpression("#k = :k AND #v BETWEEN :lo AND :hi")
+            .projectionExpression("#n, #t, #r")
+            .expressionAttributeNames(mapOf("#k" to ENTITY_KEY, "#v" to ENTITY_VERSION_KEY, "#n" to VERSION, "#t" to CREATED_AT, "#r" to REASON))
+            .expressionAttributeValues(mapOf(":k" to s(entityKey(type, id)), ":lo" to s(versionKey(0)), ":hi" to s(versionKey(version))))
+            .scanIndexForward(false)
+            .consistentRead(true)
+            .limit(EDIT_PAGE)
+            .build()
+        val skipped = except.mapTo(HashSet()) { it.name }
+        var recorded = false
+        val found = dynamoDbClient.queryPages(newestFirst)
+            .transform { page -> page.items().forEach { emit(versionRow(it)) } }
+            .firstOrNull { row ->
+                recorded = recorded || row.version == version
+                !recorded || row.reason !in skipped
+            }
+        return found?.createdAt?.takeIf { recorded }
+    }
 
     /** Every version of an item with its snapshot, oldest first, read consistently. */
     suspend fun allVersions(type: VersionedType, id: String): List<VersionRow> = withContext(Dispatchers.IO) {
@@ -170,7 +201,7 @@ class EntityVersionRepository(
         expectedRev: Long?,
         restoredFrom: Int? = null,
     ): DraftRow? = withContext(Dispatchers.IO) {
-        val draft = DraftRow(customerId, baseVersion, (expectedRev ?: 0) + 1, Instant.now().toString(), snapshot, restoredFrom)
+        val draft = DraftRow(customerId, baseVersion, newRev(), Instant.now().toString(), snapshot, restoredFrom)
         val item = key(type, id, draftKey(customerId)) + buildMap {
             put(CUSTOMER_ID_KEY, s(customerId))
             put(BASE_VERSION, n(draft.baseVersion))
@@ -269,15 +300,14 @@ class EntityVersionRepository(
         baseline: VersionRow? = null,
     ): Boolean {
         val items = publish + versionPut(type, id, row) + extra
-        requireInput(items.size <= MAX_TRANSACTION_ITEMS, VersionMessage.VERSION_TOO_LARGE,
-            "count" to items.size, "max" to MAX_TRANSACTION_ITEMS)
+        requireFits(items)
         if (baseline != null && baseline.version != row.version && !hasVersion(type, id, baseline.version)) {
             putVersionIfAbsent(type, id, baseline)
         }
         return transact(items, "commit ${entityKey(type, id)} v${row.version}")
     }
 
-    /** Deletes every version and draft of one item. Returns how many rows it deleted. */
+    /** Deletes every version and draft of one item, one just stored too. Returns how many rows it deleted. */
     suspend fun deleteItem(type: VersionedType, id: String): Int {
         val keys = withContext(Dispatchers.IO) {
             dynamoDbClient.queryPaginator(
@@ -287,6 +317,7 @@ class EntityVersionRepository(
                     .expressionAttributeNames(mapOf("#k" to ENTITY_KEY, "#v" to ENTITY_VERSION_KEY))
                     .expressionAttributeValues(mapOf(":k" to s(entityKey(type, id))))
                     .projectionExpression("#k, #v")
+                    .consistentRead(true)
                     .build()
             ).items().toList()
         }
@@ -329,8 +360,16 @@ class EntityVersionRepository(
         keys.distinct().size
     }
 
-    /** Writes [items] together; false when one's condition failed (something changed since it was read). */
+    private fun requireFits(items: List<TransactWriteItem>) = requireInput(
+        items.size <= MAX_TRANSACTION_ITEMS, VersionMessage.VERSION_TOO_LARGE, "count" to items.size, "max" to MAX_TRANSACTION_ITEMS,
+    )
+
+    /**
+     * Writes [items] together; false when one's condition failed (something changed since it was read).
+     * More than one transaction holds are refused with VERSION_TOO_LARGE.
+     */
     suspend fun transact(items: List<TransactWriteItem>, what: String): Boolean = withContext(Dispatchers.IO) {
+        requireFits(items)
         try {
             dynamoDbClient.transactWriteItems(TransactWriteItemsRequest.builder().transactItems(items).build())
             true
@@ -394,8 +433,16 @@ class EntityVersionRepository(
         const val REV = "rev"
         const val UPDATED_AT = "updatedAt"
         const val RESTORED_FROM = "restoredFrom"
+        private const val EDIT_PAGE = 25
         /** DynamoDB's limit on one transaction. */
         const val MAX_TRANSACTION_ITEMS = 100
+
+        /**
+         * Drawn, not counted: a page can hold the number of a draft that was published or discarded elsewhere since, and no later
+         * draft of the item may get that number again. Above the numbers that drafts used to count from 1, and below 2^53,
+         * which the web and admin apps read exactly.
+         */
+        private fun newRev() = Random.nextLong(1L shl 32, 1L shl 53)
 
         fun entityKey(type: VersionedType, id: String) = "${type.name}#$id"
         fun versionKey(version: Int) = "V#%010d".format(version)

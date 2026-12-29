@@ -13,8 +13,9 @@ fun interface InstructionAccess {
 /**
  * Instructions read by an id a request or a stored item names: the one rule for what a customer's agents and
  * helpers may name, and for what an export or a step shows of it. Their own, a System one, or one [access] lets
- * them read; without [access] only the first two. One they may not read is answered as one that doesn't exist,
- * after the same reads, so nobody can find out whether an id exists.
+ * them read; without [access] only the first two. One they may not read is answered as one that doesn't exist.
+ * Here that takes the same reads too; other lookups by id answer alike but may read less for a missing one, which
+ * is accepted: ids are random, so the time taken only says something about an id the caller already has.
  */
 class ReadableInstructions(private val instructions: InstructionRepository, private val access: InstructionAccess? = null) {
 

@@ -6,6 +6,7 @@ import * as generateTextStreamModule from '../../services/generateTextStreamServ
 import * as createConversationTitleServiceModule from '../../services/createConversationTitleService';
 import { Message } from '../../models/conversation.models';
 import { usageByModelOf } from '../../utils/replyUsage';
+import { answerCalls } from '../utils/answerCalls';
 
 // Mock contexts
 jest.mock('../../context/AuthContext', () => ({
@@ -80,6 +81,7 @@ const TestComponent: FC = () => {
 
 describe('ConversationContext - Usage Metrics Coverage', () => {
     beforeEach(() => {
+        answerCalls({ 'POST /api/v1/conversation/read': {} });
         jest.clearAllMocks();
         mockCreateConversationTitle.mockResolvedValue({ title: 'Async Title' } as any);
     });

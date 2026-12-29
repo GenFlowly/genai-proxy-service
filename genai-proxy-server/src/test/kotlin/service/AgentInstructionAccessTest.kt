@@ -82,6 +82,27 @@ class AgentInstructionAccessTest {
     }
 
     @Test
+    fun `once sharing ended a step saves with the version it has, and can't find out which others there are`() = runTest {
+        f.addInstruction(stranger, "INS-shared", "Shared", "shared persona, again", version = 2)
+        fun pinned(version: Int) = """{"instruction_id":"INS-shared","instruction_version":$version,"output_key":"generated_response"}"""
+        shared += owner to "INS-shared"
+        val agent = create(f.graphService, "INS-shared")
+        val nodeId = agent.nodes.single().nodeId
+        suspend fun save(config: String) =
+            f.graphService.updateAgent(owner, agent.graphId, UpdateAgentRequest(nodes = listOf(UpdateAgentNodePatch(nodeId, config = config))))
+        save(pinned(1))
+        shared.clear()
+
+        save(pinned(1))
+        val answers = listOf(2, 9).map { version ->
+            assertFailsWith<InvalidInputException> { save(pinned(version)) }.let { it.serverMessage.name to (it.params - "version") }
+        }
+        assertEquals("AGENT_NODE_INSTRUCTION_VERSION_NOT_FOUND", answers[0].first)
+        assertEquals(answers[1], answers[0])
+        assertEquals("AGENT_NODE_INSTRUCTION_NOT_FOUND", assertFailsWith<InvalidInputException> { save(step("INS-shared")) }.serverMessage.name)
+    }
+
+    @Test
     fun `a generation agent can't be created on someone else's private instruction`() = runTest {
         val e = assertFailsWith<InvalidInputException> {
             f.graphService.createGenerationAgent(owner, CreateAgentRequest(name = "Gen", instructionId = "INS-private"))

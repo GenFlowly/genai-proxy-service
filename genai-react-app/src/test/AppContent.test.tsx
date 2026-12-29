@@ -23,6 +23,7 @@ jest.mock('../context/LayoutContext', () => ({
 jest.mock('../context/ToastContext', () => ({
     useToast: jest.fn(() => ({ showToast: jest.fn() })),
     ToastProvider: ({ children }: any) => <>{children}</>,
+    PageToasts: ({ children }: any) => <>{children}</>,
 }))
 jest.mock('../components/common/ServiceWorkerUpdateNotifier/ServiceWorkerUpdateNotifier', () => () => null)
 jest.mock('../components/common/CodingAgentModelGuard/CodingAgentModelGuard', () => () => null)
@@ -68,6 +69,7 @@ import { useToast } from '../context/ToastContext'
 import { installMacBridge, removeMacBridge } from '../pages/SettingsPage/settingsTestUtils'
 import { useResponsiveBreakpoints } from '../hooks/useResponsiveBreakpoints'
 import AppContent from '../AppContent'
+import { TAKEN_OVER_KEY } from '../utils/signOut'
 import { withQueryClient } from './utils/queryWrapper'
 
 const mockUseAuth = useAuth as jest.Mock
@@ -114,6 +116,14 @@ describe('AppContent', () => {
         expect(container).toBeEmptyDOMElement()
     })
 
+    test.each([true, false])('a page opened in place of another person\'s says so until it is closed, signed in or not (%s)', (signedIn) => {
+        mockUseAuth.mockReturnValue({ isLoading: false, isAuthenticated: signedIn, isSessionAuthenticated: signedIn, onboardingCompleted: true })
+        sessionStorage.setItem(TAKEN_OVER_KEY, '1')
+        renderAt('/')
+        expect(mockShowToast.mock.calls).toEqual([[expect.stringContaining('Anything not sent or saved in it is gone.'), { sticky: true }]])
+        expect(sessionStorage.getItem(TAKEN_OVER_KEY)).toBeNull()
+    })
+
     describe('the root', () => {
         const MAC_APP = 'Mozilla/5.0 (Macintosh) GenflowlyDesktop/0.1.0 runner/abc'
         let userAgent: jest.SpyInstance | undefined
@@ -154,6 +164,27 @@ describe('AppContent', () => {
             expect(screen.getByTestId('chat-page')).toBeInTheDocument()
             expect(screen.getByTestId('location')).toHaveTextContent('/chat')
         })
+    })
+
+    describe('an account switch in the Mac app (UA-846)', () => {
+        const ACCOUNT = { isLoading: false, isAuthenticated: true, isSessionAuthenticated: true, onboardingCompleted: true, loginWithRedirect: mockLoginWithRedirect, isSwitchingAccount: false, hostIdentity: { mode: 'signedIn', user: { id: 'cust-2', name: 'Ben' } } }
+        const app = (at: string) => withQueryClient(
+            <MemoryRouter initialEntries={[at]}>
+                <AppContent />
+                <LocationProbe />
+            </MemoryRouter>
+        )
+
+        test.each([['/chat/c-1', '/chat', 'chat-page'], ['/build/c-1', '/build', 'chat-page'], ['/memory/m-1', '/memory', 'memory-page'], ['/chat', '/chat', 'chat-page'], ['/settings/mac', '/settings/mac', 'settings-page']])(
+            'takes everything of the account before off the page, then %s starts afresh at %s', async (at, then, page) => {
+                mockUseAuth.mockReturnValue({ ...ACCOUNT, isAuthenticated: false, isSwitchingAccount: true })
+                const { rerender } = render(app(at))
+                for (const shown of ['chat-page', 'memory-page', 'settings-page']) expect(screen.queryByTestId(shown)).not.toBeInTheDocument()
+                await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(new RegExp(`^${then} `)))
+                mockUseAuth.mockReturnValue(ACCOUNT)
+                rerender(app(at))
+                expect(screen.getByTestId(page)).toBeInTheDocument()
+            })
     })
 
     test('/chat renders ChatPage', () => {

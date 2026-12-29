@@ -29,6 +29,7 @@ class PlaintextToolCredentialsTest {
 
     init {
         coEvery { kms.encrypt(any(), any()) } answers { "enc-${firstArg<String>()}" }
+        coEvery { repository.saveCustomerToolCredentials(any(), any(), any(), any(), any()) } returns true
     }
 
     private fun service(refuse: Boolean) = CustomerCredentialsService(
@@ -57,6 +58,24 @@ class PlaintextToolCredentialsTest {
         assertEquals(1.0, counted("refused"))
         coVerify(exactly = 0) { kms.encrypt(any(), any()) }
         coVerify(exactly = 0) { repository.saveCustomerToolCredentials(any(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `a connector's key without addresses is counted by what became of it, and only the Mac app's gives way`() = runTest {
+        fun unlisted(result: String) = registry.find("connector_key_without_addresses_total").tags("result", result).counter()?.count() ?: 0.0
+        suspend fun store(toolType: String, fromMac: Boolean) =
+            service(refuse = false).storeToolCredentials("CU1", toolType, "api_key", mapOf("token" to "k"), fromMac = fromMac)
+        coEvery { repository.saveCustomerToolCredentials(any(), "CRM", any(), any(), any(), unlessListed = true) } returnsMany listOf(true, false)
+
+        store("CRM", fromMac = false)
+        store("CRM", fromMac = true)
+        store("WEB_SEARCH", fromMac = true)
+        assertEquals(2.0, unlisted("accepted"))
+        assertEquals(0.0, unlisted("refused"))
+
+        assertEquals(KeyMessage.KEY_TYPE_ON_WEBSITE, assertFailsWith<InvalidInputException> { store("CRM", fromMac = true) }.serverMessage)
+        assertEquals(2.0, unlisted("accepted"))
+        assertEquals(1.0, unlisted("refused"))
     }
 
     @Test

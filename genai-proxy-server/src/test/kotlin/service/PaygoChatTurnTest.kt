@@ -99,7 +99,7 @@ class PaygoChatTurnTest {
         coEvery { profiles.getAccount(FREE) } returns CustomerAccount(AccountClass.PAYGO, AccountTier.FREE)
         coEvery { profiles.getAccount(BYOK) } returns CustomerAccount(AccountClass.BYOK, null)
         coEvery { conversationService.resolveWritableConversationId(any(), any(), any(), any(), any()) } returns "conv-1"
-        coEvery { conversationService.findActiveTurnUserMessage(any(), any(), any(), any()) } returns null
+        coEvery { conversationService.findActiveTurnUserMessage(any(), any(), any(), any(), any()) } returns null
         coEvery {
             runsClient.startRun(
                 customerId = any(), client = any(), query = any(), llmProvider = any(), llmModel = capture(startedModels),

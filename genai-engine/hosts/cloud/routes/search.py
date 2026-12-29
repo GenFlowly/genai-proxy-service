@@ -40,19 +40,22 @@ _CHUNK_SEARCH_LIMIT = 50
 # which is always safe; add an entry here when a new chunked type ships.
 _GROUP_FIELD_BY_TYPE = {
     "conversation": "conversation_key",
-    "notes": "note_key",
     "memory": "memory_key",
     "instructions": "instruction_key",
     "parts": "part_key",
     # "email": rows are one-per-email already (id = message_id)
 }
 
+# No app has notes, but vectors made from old ones can still be in a vector DB
+# until they are deleted: their collections are never searched.
+_NOT_SEARCHED = {"notes"}
+
 # Requested across all collections; schemas have enable_dynamic_field=True so
 # fields a given schema lacks are tolerated (same convention as the RAG
 # retrieval node's fixed output_fields list).
 _OUTPUT_FIELDS = [
     "note_value", "title", "subject", "client", "created_at", "date",
-    "conversation_key", "message_key", "note_key", "memory_key",
+    "conversation_key", "message_key", "memory_key",
     "instruction_key", "part_key", "version", "category",
     "from_email", "folder",
 ]
@@ -62,7 +65,7 @@ class SearchRequest(BaseModel):
     customer_id: str
     query: str
     top_n: int = 10
-    # Data types to search (e.g. ["conversation", "notes"]); None = everything
+    # Data types to search (e.g. ["conversation", "memory"]); None = everything
     types: list[str] | None = None
     similarity_threshold: float = 0.0
     # Per-type allow-list of group-key values, e.g.
@@ -154,7 +157,8 @@ def _keyword_hits(client, req: SearchRequest, collection_name: str, collection_t
     """The chunks holding every query word, through Milvus's `like` over the
     chunk text (the same chunks the vectors are over): the keyword leg. A
     platform cluster refuses a filter that isn't the customer's own
-    (allow-listed instructions and parts), which leaves that type to vectors."""
+    (allow-listed instructions and parts), which leaves that type to vectors;
+    a refusal of the customer's own scope fails the search."""
     if not words:
         return
     try:
@@ -165,6 +169,8 @@ def _keyword_hits(client, req: SearchRequest, collection_name: str, collection_t
             limit=_CHUNK_SEARCH_LIMIT,
         )
     except TenantIsolationError:
+        if data_type not in (req.allowed_keys or {}):
+            raise
         return
     except Exception as e:
         logger.warning("Keyword search over '%s' failed: %s", collection_name, e)
@@ -181,18 +187,18 @@ def _keyword_hits(client, req: SearchRequest, collection_name: str, collection_t
 @track("vector_retrieval", source="search")
 async def search(req: SearchRequest, request: Request):
     """
-    Hybrid search over all of a customer's vector collections — conversations,
-    notes, memories, emails and any future data type (I-9 rule 31). Two legs
+    Hybrid search over a customer's vector collections — conversations,
+    memories, emails and any future data type, never notes (I-9 rule 31). Two legs
     over the same chunks: the nearest by vector, and those holding every query
     word (Milvus `like` over the chunk text), fused by reciprocal rank; an item
     found both ways answers once, with its vector score and `match: semantic`,
     a keyword-only one with `match: keyword` and no score. Chunk hits are
-    grouped per source item (conversation, note, ...); each item returns once
+    grouped per source item (conversation, memory, ...); each item returns once
     with its best-matching snippet. Without an embedding key the vector leg is
     skipped and the answer is keyword-only over whatever chunks the account's
     vector DB holds (a web-only account without a key holds none). Callers own
-    enrichment and visibility filtering (archived conversations, soft-deleted
-    notes) — the index knows only chunk text and keys.
+    enrichment and visibility filtering (archived conversations, forgotten
+    memories) — the index knows only chunk text and keys.
     """
     req.customer_id = service_auth.require_customer(request, req.customer_id)
     if not req.customer_id or not req.query.strip():
@@ -216,7 +222,7 @@ async def search(req: SearchRequest, request: Request):
         grouped: dict[tuple[str, str], list[tuple[str, str, str]]] = {}
         for name in client.list_collections():
             collection_type = collection_data_type(name)
-            if collection_type is None:
+            if collection_type is None or collection_type in _NOT_SEARCHED:
                 continue
             data_types = [t for t in cloud_vectors.data_types_in(collection_type)
                           if (wanted_types is None or t in wanted_types)
@@ -271,11 +277,12 @@ async def search(req: SearchRequest, request: Request):
                         output_fields=_OUTPUT_FIELDS,
                     )
                 except TenantIsolationError:
-                    # The guard of an earlier library takes no list of parts on an instructions
-                    # collection. A refusal of the customer's own scope is a fault, never an empty answer.
-                    if data_type not in (req.allowed_keys or {}):
-                        raise
-                    continue
+                    # Library 0.1.53's guard takes no list of parts on an instructions collection. Any
+                    # other refusal is a fault, never an empty answer.
+                    if (collection_type, data_type) == (cloud_vectors.INSTRUCTIONS, cloud_vectors.PARTS) and req.allowed_keys \
+                            and data_type in req.allowed_keys:
+                        continue
+                    raise
                 for hits in search_res:
                     for hit in hits:
                         distance = hit.get("distance", 0.0)

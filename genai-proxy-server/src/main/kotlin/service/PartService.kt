@@ -537,7 +537,8 @@ class PartService(
      * Takes [targetCustomerId] off [partId]'s shares, as [SharePolicy.mayRevoke]
      * allows [by]. Their instructions that place it keep the text they
      * rendered with. Either way the target's parts and their instructions'
-     * part boxes read again.
+     * part boxes read again. Anyone may leave any id, so leaving one they
+     * had no share of has nobody read again.
      */
     suspend fun unsharePart(partId: String, targetCustomerId: String, by: String) {
         if (targetCustomerId != by) {
@@ -548,7 +549,8 @@ class PartService(
             val existing = shared.find { it.sharedWith == targetCustomerId }
             if (!SharePolicy.mayRevoke(by, isOwner, isCollaborator, targetCustomerId, existing)) forbidden(PartMessage.PART_SHARE_FORBIDDEN)
         }
-        shares.unshareEntityWithCustomer(partId, targetCustomerId)
+        val ended = shares.unshareEntityWithCustomer(partId, targetCustomerId)
+        if (!ended && targetCustomerId == by) return
         logger.info { "Unshared part $partId from $targetCustomerId by $by" }
         changed(partId, also = listOf(targetCustomerId))
         cacheVersions?.bumpFor(CacheVersionRepository.Resource.INSTRUCTIONS, null, listOf(targetCustomerId))

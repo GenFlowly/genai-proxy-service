@@ -2,7 +2,7 @@ import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import '@testing-library/jest-dom';
-import GraphAgentEditorPage from '../../../pages/AgentsPage/GraphAgentEditorPage/GraphAgentEditorPage';
+import GraphAgentEditorPage, { AgentSnapshot, sameAgent } from '../../../pages/AgentsPage/GraphAgentEditorPage/GraphAgentEditorPage';
 import { useAuth } from '../../../context/AuthContext';
 import * as agentsService from '../../../services/agentsService';
 import * as versioningService from '../../../services/versioningService';
@@ -116,6 +116,7 @@ jest.mock('../../../services/agentsService', () => ({
 }));
 
 jest.mock('../../../services/versioningService', () => ({
+    ...jest.requireActual('../../../services/versioningService'),
     getDraft: jest.fn(() => Promise.resolve({ publishedVersion: 1, draft: null })),
     saveDraft: jest.fn(),
     discardDraft: jest.fn(),
@@ -885,6 +886,43 @@ describe('GraphAgentEditorPage', () => {
             },
         });
         await waitFor(() => expect(mockEditorProps.draftStatus).toBe('saved'));
+    });
+
+    test('a save refused for the revision goes on from the draft its own lost save left, in the form the server keeps it (UA-851)', async () => {
+        const refusal = Object.assign(new Error('Your draft was saved somewhere else since you opened it. Reload to see it.'), { code: 'VERSION_DRAFT_CHANGED', status: 409 });
+        (versioningService.saveDraft as jest.Mock).mockClear();
+        (versioningService.saveDraft as jest.Mock)
+            .mockRejectedValueOnce(refusal)
+            .mockResolvedValueOnce({ publishedVersion: 1, draft: { baseVersion: 1, rev: 5, updatedAt: 'now' } });
+        await renderLoadedEditor();
+        const renamed = { ...emittedFrom(baseAgent), name: 'Renamed' };
+        (versioningService.getDraft as jest.Mock).mockResolvedValue({
+            publishedVersion: 1, draft: { baseVersion: 1, rev: 4, updatedAt: 'now' },
+            snapshot: {
+                nodes: renamed.nodes.map(n => ({ config: n.config, name: n.name, nodeType: n.nodeType, nodeId: n.nodeId })),
+                edges: renamed.edges, entryPoint: renamed.entryPoint, layout: baseAgent.layout ?? null, maxIterations: renamed.maxIterations,
+                category: 'CONVERSATION', name: 'Renamed',
+            },
+        });
+        act(() => mockEditorProps.onDirtyChange(true));
+        act(() => mockEditorProps.onDraftChange(renamed));
+        await waitFor(() => expect(mockEditorProps.draftStatus).toBe('saved'), { timeout: 3000 });
+        expect(mockEditorProps.errorMessage).toBeNull();
+
+        act(() => mockEditorProps.onDraftChange({ ...renamed, name: 'Renamed twice' }));
+        await waitFor(() => expect(versioningService.saveDraft).toHaveBeenCalledTimes(2), { timeout: 3000 });
+        expect((versioningService.saveDraft as jest.Mock).mock.calls[1][3]).toMatchObject({ rev: 4, snapshot: { name: 'Renamed twice' } });
+    });
+
+    test('two agents are the same when every part of them is', () => {
+        const agent: AgentSnapshot = { name: 'A', category: 'MEMORY', maxIterations: 3, inputName: 'Ask', entryPoint: 'n', edges: '[]', layout: '{}', nodes: [{ nodeId: 'n', nodeType: 'llm', name: 'Step', config: '{}' }] };
+        expect(sameAgent(agent, { ...agent, nodes: [{ ...agent.nodes[0] }] })).toBe(true);
+        expect(sameAgent({ ...agent, inputName: undefined, layout: undefined }, { ...agent, inputName: null, layout: null })).toBe(true);
+        const others: Partial<AgentSnapshot>[] = [
+            { name: 'B' }, { category: 'CODE' }, { maxIterations: 4 }, { inputName: null }, { entryPoint: 'm' }, { edges: '[1]' }, { layout: null }, { nodes: [] },
+            ...(['nodeId', 'nodeType', 'name', 'config'] as const).map(key => ({ nodes: [{ ...agent.nodes[0], [key]: 'other' }] })),
+        ];
+        others.forEach(other => expect(sameAgent(agent, { ...agent, ...other })).toBe(false));
     });
 
     test('an edit back to the published agent drops the draft', async () => {

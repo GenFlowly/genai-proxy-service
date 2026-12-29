@@ -24,7 +24,7 @@ export const memoriesCache = createCustomerCache<CustomerMemory[]>(
 
 /** A memory request the server refused; [status] 404 = gone, 409 = changed meanwhile. */
 export class MemoryApiError extends Error {
-    constructor(public readonly status: number, message: string) {
+    constructor(public readonly status: number, message: string, public readonly code?: string) {
         super(message)
         this.name = 'MemoryApiError'
     }
@@ -41,13 +41,15 @@ async function request<T>(token: string, url: string, method: HttpMethod, body?:
     })
     if (!response.ok) {
         let message = `${response.status} ${response.statusText}`
+        let code: string | undefined
         try {
             const data = await response.json()
             message = serverMessageText(data, message)
+            code = data?.code
         } catch {
             // No JSON body: keep the status line
         }
-        throw new MemoryApiError(response.status, message)
+        throw new MemoryApiError(response.status, message, code)
     }
     return (await response.json()) as T
 }

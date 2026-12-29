@@ -61,7 +61,7 @@ class ContextSnapshotContractTest {
         assertEquals("CU1", pending.single().customerId)
         assertEquals(1, repo.startPendingAttempt("C1", "a6", 60))
         assertEquals(emptyList(), repo.duePending(Instant.now(), 10), "the attempt pushed it out")
-        assertEquals(listOf("a3"), repo.listForConversation("C1").map { it.replyId }, "pending rows are not snapshots")
+        assertNull(repo.get("C1", "a6"), "a pending row is no snapshot")
 
         repo.deletePending("C1", "a6")
         assertNull(repo.startPendingAttempt("C1", "a6", 60))
@@ -77,7 +77,7 @@ class ContextSnapshotContractTest {
         val deleted = PurgeRepository(DynamoDbLocal.client, logger).deleteContextSnapshots("C1")
 
         assertEquals(3, deleted)
-        assertEquals(emptyList(), repo.listForConversation("C1"))
-        assertEquals(listOf("a3"), repo.listForConversation("C2").map { it.replyId })
+        assertEquals(listOf(null, null), listOf("a3", "a6").map { repo.get("C1", it) })
+        assertEquals("a3", repo.get("C2", "a3")?.replyId)
     }
 }

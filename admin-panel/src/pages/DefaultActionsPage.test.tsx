@@ -36,7 +36,15 @@ const mapEntries = {
             effectiveSource: 'UNRESOLVED',
             ddbEntry: { scope: 'SYSTEM', requestType: 'MEMORY_EXTRACTION', mapKey: 'memory', graphId: 'GRPMEMORY', enabled: false, updatedBy: 'alex@genflowly.com', updatedAt: '2026-12-12T09:00:00Z' },
         },
-        { requestType: 'NOTE_TITLE', displayName: 'Note Title Generation', templateVariables: ['{{content}}'], effectiveSource: 'UNRESOLVED' },
+        { requestType: 'INSTRUCTION_PERSONA', displayName: 'Instruction Persona Creation', templateVariables: ['{{instructionText}}'], effectiveSource: 'UNRESOLVED' },
+        // What the server still lists though no app has notes.
+        {
+            requestType: 'NOTE_TITLE',
+            displayName: 'Note Title Generation',
+            templateVariables: ['{{content}}'],
+            effectiveSource: 'DDB',
+            ddbEntry: { scope: 'SYSTEM', requestType: 'NOTE_TITLE', mapKey: 'title', graphId: 'GRPTITLE', enabled: true },
+        },
     ],
 }
 
@@ -72,10 +80,11 @@ describe('the Default actions page', () => {
         expect(card('MEMORY_EXTRACTION')).toHaveTextContent('Memory extractor')
         expect(within(card('MEMORY_EXTRACTION')).getByTestId('action-remap-MEMORY_EXTRACTION')).toHaveTextContent('Map agent')
         expect(within(card('MEMORY_EXTRACTION')).queryByTestId('action-disable-MEMORY_EXTRACTION')).not.toBeInTheDocument()
-        expect(card('NOTE_TITLE')).toHaveTextContent('No agent · action off')
+        expect(card('INSTRUCTION_PERSONA')).toHaveTextContent('No agent · action off')
 
         const page = screen.getByTestId('default-actions-page')
         expect(page).toHaveTextContent('1 of 3 mapped')
+        expect(page).not.toHaveTextContent(/note/i)
         expect(page).toHaveTextContent('2 off')
         expect(screen.getByTestId('action-card-conversation-default')).toHaveTextContent('Agent Loop v3')
     })
@@ -113,33 +122,33 @@ describe('the Default actions page', () => {
     })
 
     it('keeps Save off until an agent is picked, and shows a refused save with its request id', async () => {
-        mockApi(routes({ 'PUT /api/v1/admin/request-agent-map/NOTE_TITLE': failure('req-map-400', 400, 'ADMIN_REQUEST_TYPE_UNKNOWN', 'Unknown') }))
+        mockApi(routes({ 'PUT /api/v1/admin/request-agent-map/INSTRUCTION_PERSONA': failure('req-map-400', 400, 'ADMIN_REQUEST_TYPE_UNKNOWN', 'Unknown') }))
         const { user } = renderApp('/mappings')
 
-        await user.click(await screen.findByTestId('action-remap-NOTE_TITLE'))
-        expect(screen.getByTestId('action-save-NOTE_TITLE')).toBeDisabled()
-        await user.selectOptions(screen.getByTestId('action-agent-NOTE_TITLE'), 'GRPTITLE')
-        await user.click(screen.getByTestId('action-save-NOTE_TITLE'))
+        await user.click(await screen.findByTestId('action-remap-INSTRUCTION_PERSONA'))
+        expect(screen.getByTestId('action-save-INSTRUCTION_PERSONA')).toBeDisabled()
+        await user.selectOptions(screen.getByTestId('action-agent-INSTRUCTION_PERSONA'), 'GRPTITLE')
+        await user.click(screen.getByTestId('action-save-INSTRUCTION_PERSONA'))
         expect(await screen.findByText(/Request ID req-map-400$/)).toBeInTheDocument()
-        expect(screen.getByTestId('action-form-NOTE_TITLE')).toBeInTheDocument()
+        expect(screen.getByTestId('action-form-INSTRUCTION_PERSONA')).toBeInTheDocument()
     })
 
     it('shows the server’s refusal when a Code agent is picked for an action', async () => {
         const refusal = "A Code agent can't do this job. Pick an agent without a Coding agent step."
         const fetchMock = mockApi(routes({
             'GET /api/v1/agents': { body: { agents: [titleAgent, codingAgent] } },
-            'PUT /api/v1/admin/request-agent-map/NOTE_TITLE': failure('req-code-400', 400, 'AGENT_CATEGORY_CODE_NOT_MAPPABLE', refusal),
+            'PUT /api/v1/admin/request-agent-map/INSTRUCTION_PERSONA': failure('req-code-400', 400, 'AGENT_CATEGORY_CODE_NOT_MAPPABLE', refusal),
         }))
         const { user } = renderApp('/mappings')
 
-        await user.click(await screen.findByTestId('action-remap-NOTE_TITLE'))
-        await user.selectOptions(screen.getByTestId('action-agent-NOTE_TITLE'), 'GRPCODE')
-        await user.click(screen.getByTestId('action-save-NOTE_TITLE'))
+        await user.click(await screen.findByTestId('action-remap-INSTRUCTION_PERSONA'))
+        await user.selectOptions(screen.getByTestId('action-agent-INSTRUCTION_PERSONA'), 'GRPCODE')
+        await user.click(screen.getByTestId('action-save-INSTRUCTION_PERSONA'))
 
-        await waitFor(() => expect(callsTo(fetchMock, 'PUT', '/api/v1/admin/request-agent-map/NOTE_TITLE')).toHaveLength(1))
+        await waitFor(() => expect(callsTo(fetchMock, 'PUT', '/api/v1/admin/request-agent-map/INSTRUCTION_PERSONA')).toHaveLength(1))
         expect(await screen.findByText(`${refusal} · Request ID req-code-400`)).toBeInTheDocument()
-        expect(screen.getByTestId('action-form-NOTE_TITLE')).toBeInTheDocument()
-        expect(card('NOTE_TITLE')).toHaveTextContent('No agent · action off')
+        expect(screen.getByTestId('action-form-INSTRUCTION_PERSONA')).toBeInTheDocument()
+        expect(card('INSTRUCTION_PERSONA')).toHaveTextContent('No agent · action off')
     })
 
     it('disables an action only after DISABLE is typed', async () => {

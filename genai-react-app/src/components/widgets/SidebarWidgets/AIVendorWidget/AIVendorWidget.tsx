@@ -11,6 +11,7 @@ import styles from './AIVendorWidget.module.scss'
 import { ICONS } from '../../../../constants/icons'
 import { useSidebarWidget } from '../../../../hooks/useSidebarWidget'
 import { getThinkingLevelInfo } from '../../../../utils/thinkingLevels'
+import { ModelsGaveWayError, isReplaced } from '../../../../utils/changeOrder'
 import { useCodingAgentSelected } from '../../../../hooks/useCodingAgentSelected'
 import { useLocalCodeAgent } from '../../../../hooks/useLocalCodeAgent'
 
@@ -84,6 +85,12 @@ export default function AIVendorWidget({ 'data-testid': testId }: { 'data-testid
             })
             showToast(t('sidebar.aiVendorWidget.preferencesSavedSuccessfully'))
         } catch (err: any) {
+            if (err instanceof ModelsGaveWayError) {
+                showToast(t('sidebar.aiVendorWidget.modelsGaveWay', { provider: vendorName(err.vendor) }))
+                return
+            }
+            // A newer save of the models says how it went.
+            if (isReplaced(err)) return
             console.error('Failed to save preferences:', err)
             showToast(t('sidebar.aiVendorWidget.failedToSavePreferences', { message: err.message }))
         } finally {

@@ -10,6 +10,7 @@ import com.genflowly.DynamoDBConstants.INSTRUCTION_NAME_KEY
 import com.genflowly.DynamoDBConstants.INSTRUCTION_TABLE
 import com.genflowly.DynamoDBConstants.INSTRUCTION_VERSION_KEY
 import com.genflowly.config.ItemLimits
+import com.genflowly.models.FrozenPart
 import com.genflowly.models.GeneratedPersona
 import com.genflowly.models.InstructionBlocksJson
 import com.genflowly.models.TextBlock
@@ -17,18 +18,24 @@ import com.genflowly.utils.HeapWeight
 import com.genflowly.utils.TextCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.withContext
 import mu.KLogger
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.ConditionCheck
 import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException
+import software.amazon.awssdk.services.dynamodb.model.Delete
 import software.amazon.awssdk.services.dynamodb.model.DeleteItemRequest
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.Put
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
 import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItemsRequest
+import software.amazon.awssdk.services.dynamodb.model.TransactionCanceledException
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
 
 /**
@@ -141,6 +148,32 @@ class InstructionRepository(
             ).items().mapNotNull(::itemToInstruction)
         }
 
+    /**
+     * Each of [partIds] as the newest version of [id] that places it rendered it, without those none places.
+     * However many they are, the versions are read once, about 1 MB of rows at a time.
+     */
+    suspend fun lastShown(id: String, partIds: Set<String>): Map<String, FrozenPart> {
+        if (id.isBlank() || partIds.isEmpty()) return emptyMap()
+        val newestFirst = QueryRequest.builder()
+            .tableName(INSTRUCTION_TABLE)
+            .keyConditionExpression("$INSTRUCTION_ID_KEY = :id")
+            .projectionExpression("#frozen")
+            .expressionAttributeNames(mapOf("#frozen" to DynamoDBConstants.INSTRUCTION_FROZEN_KEY))
+            .expressionAttributeValues(mapOf(":id" to AttributeValue.builder().s(id).build()))
+            .scanIndexForward(false)
+            .consistentRead(true)
+            .build()
+        val shown = mutableMapOf<String, FrozenPart>()
+        dynamoDbClient.queryPages(newestFirst).takeWhile { page ->
+            page.items().forEach { row ->
+                val frozen = row[DynamoDBConstants.INSTRUCTION_FROZEN_KEY]?.s()?.let(InstructionBlocksJson::decodeFrozen).orEmpty()
+                frozen.forEach { (partId, part) -> if (partId in partIds) shown.putIfAbsent(partId, part) }
+            }
+            shown.size < partIds.size
+        }.collect()
+        return shown
+    }
+
     /** The write that adds [instruction] as a new version; refused when that version exists. */
     fun instructionPut(instruction: com.genflowly.models.Instruction): TransactWriteItem =
         TransactWriteItem.builder().put(
@@ -247,6 +280,34 @@ class InstructionRepository(
                 .distinct()
                 .take(limit)
         }
+
+    /**
+     * Deletes [creator]'s instruction while its first version is its only one, in one write. False, and
+     * nothing is deleted, once it has another or isn't theirs.
+     */
+    suspend fun deleteUnchanged(creator: String, instructionId: String): Boolean = withContext(Dispatchers.IO) {
+        fun version(number: Int) = mapOf(
+            INSTRUCTION_ID_KEY to AttributeValue.builder().s(instructionId).build(),
+            INSTRUCTION_VERSION_KEY to AttributeValue.builder().n(number.toString()).build(),
+        )
+        val first = Delete.builder().tableName(INSTRUCTION_TABLE).key(version(1))
+            .conditionExpression("#c = :c").expressionAttributeNames(mapOf("#c" to INSTRUCTION_CREATOR_KEY))
+            .expressionAttributeValues(mapOf(":c" to AttributeValue.builder().s(creator).build())).build()
+        val noSecond = ConditionCheck.builder().tableName(INSTRUCTION_TABLE).key(version(2))
+            .conditionExpression("attribute_not_exists(#id)").expressionAttributeNames(mapOf("#id" to INSTRUCTION_ID_KEY)).build()
+        try {
+            dynamoDbClient.transactWriteItems(
+                TransactWriteItemsRequest.builder().transactItems(
+                    TransactWriteItem.builder().delete(first).build(), TransactWriteItem.builder().conditionCheck(noSecond).build(),
+                ).build()
+            )
+            instructionCache.removeAll("$instructionId#")
+            true
+        } catch (e: TransactionCanceledException) {
+            if (e.cancellationReasons().none { it.code() == "ConditionalCheckFailed" }) throw e
+            false
+        }
+    }
 
     /** Deletes every version of the instruction, read by a Query on the table key (PK instructionId) before the first delete. */
     suspend fun deleteInstruction(instructionId: String) = withContext(Dispatchers.IO) {

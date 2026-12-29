@@ -28,6 +28,6 @@ export async function reattachRun(
         if (response.status === 404) return false;
         throw await serverMessageErrorFrom(response, 'Reattach failed');
     }
-    await readNdjsonStream(response, callbacks);
+    await readNdjsonStream(response, callbacks, token);
     return true;
 }

@@ -215,6 +215,44 @@ class LearnTest(_Memory):
         self.learn("R2", deferred=True)
         self.assertEqual(len(self.calls), 2)
 
+    def test_a_removal_of_the_account_ends_what_is_being_learned_and_nothing_of_it_is_written_afterwards(self):
+        self.conversation()
+        self.message("U1", "I am a chef.")
+        self.message("R1", "Cool.", role="assistant", prev="U1")
+        self.answer = {"operations": [{"op": "ADD", "text": "Is a chef.", "kind": "CORE"}]}
+        os.environ["MEMORY_FLUSH_DELAY_SEC"] = "0.05"
+        self.addCleanup(os.environ.pop, "MEMORY_FLUSH_DELAY_SEC", None)
+        config = {"aiVendor": "OPENAI", "model": "gpt-test"}
+
+        async def removed():
+            asked, answered = asyncio.Event(), asyncio.Event()
+            complete = self.learner.complete
+
+            async def slow(*args):
+                asked.set()
+                await answered.wait()
+                return await complete(*args)
+
+            self.learner.complete = slow
+            self.learner.after_turn("local", "C1", "R1", config, None)
+            await asked.wait()
+            # A turn that waits to be learned from, too.
+            self.learner._defer("local", "C2", "R1", config, None)
+            def going_on():
+                return [len(self.learner._tasks), len([t for t in self.learner._flushes.values() if not t.done()])]
+
+            await self.learner.leave("another")
+            self.assertEqual(going_on(), [1, 1])
+            await self.learner.leave("local")
+            self.assertEqual(going_on(), [0, 0])
+            self.store.remove_partition("local", delete_workflows=lambda ids: None)
+            answered.set()
+            await asyncio.sleep(0.2)
+
+        asyncio.run(removed())
+        self.assertEqual(self.database.conn().execute("SELECT tbl, pk FROM items WHERE account_id = 'local'").fetchall(), [])
+        self.assertEqual(self.calls, [])
+
     def test_without_a_model_or_with_learning_off_nothing_is_learned(self):
         self.conversation()
         self.message("U1", "I am a chef.")
