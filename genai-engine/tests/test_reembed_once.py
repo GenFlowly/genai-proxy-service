@@ -104,6 +104,22 @@ class AnotherModelTest(_Counted):
         self.assertEqual((self.texts(f"memory_{NEW}", ME), self.texts(f"memory_{OLD}", ME)), (self.mine, []))
         self.assertEqual(self.texts(f"memory_{OLD}", THEM), [f"{THEM} memory {n}" for n in (1, 2, 3)])
 
+    def test_a_text_written_just_before_the_run_moves_too(self):
+        self.milvus.lagging = True
+        self.milvus.last_insert = {self.milvus._key(pipeline_row("memory", f"MEM#{ME}-3", ME, ""))}
+        self.assertEqual(self.reembed()["state"], "done")
+        self.assertEqual((self.texts(f"memory_{NEW}", ME), self.texts(f"memory_{OLD}", ME)), (self.mine, []))
+
+    def test_no_batch_of_a_reading_may_pass_over_a_smaller_id(self):
+        """Milvus may do so over several segments, unless asked not to; the next batch starts after it, and
+        the text passed over would be deleted with the old collection."""
+        with patch.object(self.milvus, "query", wraps=self.milvus.query) as query:
+            self.assertEqual(self.reembed()["state"], "done")
+        batches = [c.kwargs for c in query.call_args_list if "id > " in c.kwargs["filter"]]
+        self.assertTrue(batches)
+        for batch in batches:
+            self.assertEqual((batch.get("consistency_level"), batch.get("reduce_stop_for_best")), ("Strong", True))
+
     def test_notes_stay_where_they_are_until_the_account_is_deleted(self):
         """No app has notes; in a full database a collection for them would hold up everything else."""
         self.collection(f"notes_{OLD}", *[pipeline_row("notes", f"NOTE-{who}", who, f"{who} note") for who in (ME, THEM)],
@@ -167,9 +183,12 @@ class AnotherModelTest(_Counted):
             with patch.object(notes_routes, "get_milvus_clients_for_delete", return_value=[self.milvus]):
                 signed_call(notes_routes.delete_memory_vectors, notes_routes.DeleteMemoryVectorsRequest(customer_id=ME, memory_key=memory))
 
+        def delete_from_the_mac():
+            self.assertEqual(self.post("/vectors/delete", {"model": MODEL, "itemIds": [memory]}, customer=ME).status_code, 200)
+
         for what, happens, after, left in (("a newer text", lambda: push(0, 1, 2), None, new_words),
                                            ("the end of one", lambda: push(2), lambda: push(0, 1), new_words),
-                                           ("deleted", delete, None, [])):
+                                           ("deleted", delete, None, []), ("deleted by the Mac alone", delete_from_the_mac, None, [])):
             for during, paid in ((self.mine[0], []), (self.mine[1], [self.mine[1]])):
                 with self.subTest(what=what, during=during):
                     self.setUp()
@@ -180,6 +199,35 @@ class AnotherModelTest(_Counted):
                     self.assertEqual(self.texts(f"memory_{NEW}", ME), sorted([self.mine[0], self.mine[2], *left]))
                     self.assertEqual(sorted(self.paid), sorted([self.mine[0], *paid, self.mine[2], "answer in haiku"]))
                     self.assertEqual(self.texts(f"memory_{OLD}", ME), [])
+
+    def test_what_the_mac_clears_goes_from_every_models_collections_and_no_run_brings_it_back(self):
+        """Nothing but the Mac clears a member's copy of a shared part or instruction whose sharing has ended."""
+        old = ("openai", "text-embedding-3-small")
+        for who in (ME, THEM):
+            self.upsert([row("instruction:S1#0", "S1", "instructions", f"{who} shared"), row("part:S2#0", "S2", "parts", f"{who} shared")], customer=who)
+        self.collection(f"instructions_{OLD}", *[r for who in (ME, THEM) for r in (
+            pipeline_row("instructions", "S1", who, f"{who} shared"),
+            {**pipeline_row("parts", "S2", who, f"{who} shared"), "id": "part:S2_0", "instruction_key": ""},
+            pipeline_row("instructions", "KEPT", who, f"{who} own"))], model=old)
+        self.collection(f"parts_{OLD}", *[pipeline_row("parts", "S2", who, f"{who} shared") for who in (ME, THEM)], model=old)
+        # Emails have no items a Mac could name.
+        self.collection(f"email_{OLD}", {"id": f"{ME}:S1", "customer_id": ME, "note_value": "an email"}, model=old)
+
+        response = self.post("/vectors/delete", {"model": MODEL, "itemIds": ["S1", "S2"]}, customer=ME)
+        self.assertEqual((response.status_code, response.json()), (200, {"deleted": 5}))
+        self.assertEqual(self.reembed()["state"], "done")
+
+        self.assertEqual(self.texts(f"instructions_{NEW}", ME), [f"{ME} own"])
+        self.assertEqual((self.texts(f"instructions_{OLD}", ME), self.texts(f"parts_{OLD}", ME)), ([], []))
+        self.assertEqual(self.texts(f"email_{OLD}", ME), ["an email"])
+        self.assertEqual(self.texts(f"instructions_{NEW}", THEM), [f"{THEM} shared"] * 2)
+        self.assertEqual(self.texts(f"instructions_{OLD}", THEM), [f"{THEM} own"] + [f"{THEM} shared"] * 2)
+        self.assertEqual(self.texts(f"parts_{OLD}", THEM), [f"{THEM} shared"])
+
+    def test_all_of_a_model_goes_from_its_own_collections_alone(self):
+        self.upsert([row("memory:M#0", "M", "memory", "new")], customer=ME)
+        self.assertEqual(self.vectors.delete(MODEL, account_id=ME), 1)
+        self.assertEqual((self.texts(f"memory_{NEW}", ME), self.texts(f"memory_{OLD}", ME)), ([], self.mine))
 
     def test_a_part_the_pipeline_stored_on_the_new_model_keeps_its_newer_text(self):
         self.collection(f"parts_{OLD}", pipeline_row("parts", "P1", ME, "the older text"), model=("openai", "text-embedding-3-small"))

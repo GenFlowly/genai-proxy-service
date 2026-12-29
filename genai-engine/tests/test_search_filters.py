@@ -84,6 +84,9 @@ class _FakeMilvus:
     def describe_collection(self, name):
         return {"description": None}
 
+    def query(self, collection_name, filter, output_fields, limit):
+        return []
+
     def search(self, collection_name, data, filter, limit, output_fields):
         self.searches.append((collection_name, filter, tuple(output_fields)))
         return [self.hits.get(collection_name, [])]

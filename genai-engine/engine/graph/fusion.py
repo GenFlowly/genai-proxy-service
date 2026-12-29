@@ -11,15 +11,18 @@ _QUOTE_OR_STAR = re.compile(r'["*]')
 # Words shorter than this match too much to be worth a keyword filter.
 MIN_KEYWORD_CHARS = 2
 MAX_KEYWORDS = 8
+# A longer word is asked for by its beginning, so that a filter's length has a bound.
+MAX_KEYWORD_CHARS = 100
 
 
 def query_words(query: str, *, limit: int = MAX_KEYWORDS) -> list[str]:
-    """The query's words for a keyword leg, quotes and stars dropped, longest first, deduplicated."""
-    seen: dict[str, None] = {}
-    for word in (_QUOTE_OR_STAR.sub("", w).strip() for w in query.split()):
-        if len(word) >= MIN_KEYWORD_CHARS and word.lower() not in seen:
-            seen[word.lower()] = None
-    return sorted(seen, key=len, reverse=True)[:limit]
+    """The query's words for a keyword leg as they are written, longest first, each once whatever its case,
+    without quotes, stars and a percent sign at the end, which a `like` pattern can't ask for (escape_like)."""
+    seen: dict[str, str] = {}
+    for word in (_QUOTE_OR_STAR.sub("", w).strip()[:MAX_KEYWORD_CHARS].rstrip("%") for w in query.split()):
+        if len(word) >= MIN_KEYWORD_CHARS:
+            seen.setdefault(word.lower(), word)
+    return sorted(seen.values(), key=len, reverse=True)[:limit]
 
 
 def reciprocal_rank_fusion(lists: list[list], k: int = RRF_K) -> list[tuple]:
@@ -35,13 +38,22 @@ def reciprocal_rank_fusion(lists: list[list], k: int = RRF_K) -> list[tuple]:
 
 
 def escape_like(value: str) -> str:
-    """A literal for a Milvus `like` pattern: its own wildcards and quotes escaped."""
-    return value.replace("\\", "\\\\").replace('"', '\\"').replace("%", "\\%").replace("_", "\\_")
+    """A literal for a Milvus `like` pattern in a filter. In the pattern a backslash escapes a wildcard and is
+    itself anywhere else; the string the pattern is in then escapes every backslash and quote. Percent signs
+    at a pattern's end are a wildcard, escaped or not: the value must not end with one."""
+    pattern = value.replace("%", "\\%").replace("_", "\\_")
+    return pattern.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def spellings(word: str) -> list[str]:
+    """What a `like` asks for to find a word in a text's case, for it compares letter by letter: the word as
+    written, small, capitalised and in capitals, each once."""
+    return list(dict.fromkeys((word, word.lower(), word.capitalize(), word.upper())))
 
 
 def like_filter(field: str, words: Iterable[str]) -> str:
-    """A Milvus expression matching rows whose `field` holds every word (an infix match, case as written)."""
-    return " and ".join(f'{field} like "%{escape_like(w)}%"' for w in words)
+    """A Milvus expression matching rows whose `field` holds every word in one of its spellings (an infix match)."""
+    return " and ".join("(" + " or ".join(f'{field} like "%{escape_like(s)}%"' for s in spellings(w)) + ")" for w in words)
 
 
 def fuse_items(vector_items: list[dict], keyword_items: list[dict], *, key, top_n: int) -> list[dict]:

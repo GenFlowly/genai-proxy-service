@@ -90,15 +90,6 @@ def stitch(chunks: list[str]) -> str:
     return text
 
 
-def _chunk_number(chunk_id: str) -> int:
-    for sep in ("#", "_"):
-        if sep in chunk_id:
-            tail = chunk_id.rsplit(sep, 1)[1]
-            if tail.isdigit():
-                return int(tail)
-    return 0
-
-
 def account_embedder(account_id: str, model: str):
     """The account's model on its own key; NoEmbeddingKey without one."""
     from encoding_library.utils.vendor_keys import resolve_embedding_key
@@ -239,7 +230,7 @@ class Reembed:
                 return False
             if not self._still_to_move(client, collection["name"], homes, type_token, item):
                 continue
-            text = stitch([c["note_value"] for c in sorted(chunks, key=lambda c: _chunk_number(c["id"]))])
+            text = stitch([c["note_value"] for c in sorted(chunks, key=lambda c: cloud_vectors.chunk_number(c["id"], item))])
             first = chunks[0]
             meta = {"title": first.get("title"), "client": first.get("client"), "createdAt": first.get("created_at"),
                     "version": first.get("version"), "category": first.get("category"),
@@ -280,20 +271,10 @@ class Reembed:
         return out
 
     def _rows(self, client, name: str, kind: Optional[str], fields: list[str]):
-        from encoding_library.utils.vector_db import is_platform_client
-
-        # The tenant guard of a platform cluster has no iterator: it refuses what it can't scope.
-        iterator = None if is_platform_client(client) else getattr(client, "query_iterator", None)
-        if iterator is not None:
-            it = iterator(collection_name=name, filter=customer_filter(self.account_id, kind), output_fields=fields, batch_size=READ_BATCH)
-            while True:
-                batch = it.next()
-                if not batch:
-                    it.close()
-                    return
-                yield from batch
-        # From id to id, as that iterator reads: Milvus takes no offset beyond 16,384 rows. The flag keeps
-        # a batch from passing over a smaller id, so one can be short before the last.
+        # From id to id: Milvus takes no offset beyond 16,384 rows, the tenant guard of a platform cluster has no
+        # iterator, and pymilvus's never asks for a strong read, without which the newest rows could be missed
+        # and then deleted. The flag keeps a batch from passing over a smaller id, so one can be short before
+        # the last.
         after = ""
         while True:
             conditions = [c for c in (kind, f'id > "{escape_filter_value(after)}"') if c]

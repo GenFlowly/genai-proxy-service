@@ -27,6 +27,11 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
+# pymilvus prints a failed request with its whole filter, which here holds the words of a search. The error
+# it raises comes to the caller all the same. A filter, for pymilvus sets its loggers' levels when it is
+# imported, which can be later than this.
+logging.getLogger("pymilvus.decorators").addFilter(lambda record: record.levelno < logging.ERROR)
+
 # Chunk-level fan-out per collection; several chunks usually collapse into one
 # source item, so this is deliberately larger than the result limit.
 _CHUNK_SEARCH_LIMIT = 50
@@ -153,14 +158,15 @@ def _group(by_item: dict, item: dict) -> None:
 
 
 def _keyword_hits(client, req: SearchRequest, collection_name: str, collection_type: str, data_type: str,
-                  words: list[str], by_item: dict) -> None:
+                  words: list[str], by_item: dict) -> bool:
     """The chunks holding every query word, through Milvus's `like` over the
     chunk text (the same chunks the vectors are over): the keyword leg. A
     platform cluster refuses a filter that isn't the customer's own
     (allow-listed instructions and parts), which leaves that type to vectors;
-    a refusal of the customer's own scope fails the search."""
+    a refusal of the customer's own scope fails the search. False when the
+    vector DB did not answer, which is never the same as no hit."""
     if not words:
-        return
+        return True
     try:
         rows = client.query(
             collection_name=collection_name,
@@ -171,16 +177,19 @@ def _keyword_hits(client, req: SearchRequest, collection_name: str, collection_t
     except TenantIsolationError:
         if data_type not in (req.allowed_keys or {}):
             raise
-        return
+        return True
     except Exception as e:
-        logger.warning("Keyword search over '%s' failed: %s", collection_name, e)
-        return
+        # Its text can quote the filter, and that the words of the search.
+        count("keyword_search_failure_total", source="search")
+        logger.error("Keyword search over '%s' failed: %s (code %s)", collection_name, type(e).__name__, getattr(e, "code", None))
+        return False
     for row in rows:
         if cloud_vectors.row_data_type(collection_type, row) != data_type:
             continue
         item = _item_of(data_type, collection_name, row.get("id"), row, 0.0)
         if item is not None:
             _group(by_item, item)
+    return True
 
 
 @router.post("/search")
@@ -196,7 +205,9 @@ async def search(req: SearchRequest, request: Request):
     grouped per source item (conversation, memory, ...); each item returns once
     with its best-matching snippet. Without an embedding key the vector leg is
     skipped and the answer is keyword-only over whatever chunks the account's
-    vector DB holds (a web-only account without a key holds none). Callers own
+    vector DB holds (a web-only account without a key holds none). A leg that
+    failed leaves the answer to the other; when that found nothing either, the
+    search fails: an empty answer always means no match. Callers own
     enrichment and visibility filtering (archived conversations, forgotten
     memories) — the index knows only chunk text and keys.
     """
@@ -247,9 +258,11 @@ async def search(req: SearchRequest, request: Request):
         by_keyword: dict[tuple[str, str], dict] = {}
         words = query_words(req.query)
         keyless = False
+        failed = False
         for (model_type, model_name), collections in grouped.items():
             for collection_name, collection_type, data_type in collections:
-                _keyword_hits(client, req, collection_name, collection_type, data_type, words, by_keyword)
+                if not _keyword_hits(client, req, collection_name, collection_type, data_type, words, by_keyword):
+                    failed = True
             try:
                 encoder = customer_embedding_model(req.customer_id, model_type, model_name)
                 query_embeddings = create_embeddings([req.query], encoder, customer_id=req.customer_id)
@@ -262,6 +275,7 @@ async def search(req: SearchRequest, request: Request):
             if not query_embeddings:
                 count("embedding_failure_total", source="search", model=model_name)
                 logger.error("Query embedding failed for model %s/%s", model_type, model_name)
+                failed = True
                 continue
             query_vector = query_embeddings[0].get("vector")
 
@@ -298,6 +312,8 @@ async def search(req: SearchRequest, request: Request):
         vector_items = sorted(by_vector.values(), key=lambda r: r["score"], reverse=True)
         keyword_items = sorted(by_keyword.values(), key=lambda r: r["created_at"], reverse=True)
         results = fuse_items(vector_items, keyword_items, key=lambda r: (r["type"], r["key"]), top_n=req.top_n)
+        if failed and not results:
+            raise RuntimeError("one leg failed and the other found nothing")
         for result in results:
             if result["match"] == "keyword":
                 result["score"] = None
