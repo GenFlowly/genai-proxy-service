@@ -163,6 +163,14 @@ def user_facing_llm_error(e: Exception, provider: str) -> tuple[str, dict]:
     return kind, messages.payload(code, {"provider": provider}, detail or None)
 
 
+def model_is_gone(e: Exception, provider: str, model: str | None) -> bool:
+    """Whether the vendor refused the run because it has no `model` for this account. Every vendor
+    names the model in that answer; another 404 (a file, a collection, an agent) doesn't."""
+    if not model or user_facing_llm_error(e, provider)[0] != "model_not_found":
+        return False
+    return re.search(rf"(?<![\w.-]){re.escape(model)}(?![\w-]|\.\w)", str(e), re.IGNORECASE) is not None
+
+
 async def stream_events_dicts(
     state: RetrievalState,
     graph: Any = None,

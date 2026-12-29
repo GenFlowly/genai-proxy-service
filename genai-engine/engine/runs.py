@@ -75,7 +75,7 @@ from turn_setup import (
 from activity import ActivityRecorder
 from activity.schema import TURN_COMPLETED, TURN_ERROR
 from ports import partition
-from streaming import stream_events_dicts, user_facing_llm_error
+from streaming import model_is_gone, stream_events_dicts, user_facing_llm_error
 
 logger = logging.getLogger(__name__)
 
@@ -521,6 +521,7 @@ async def _request_agent_run(run_id: str, run_input: dict) -> dict:
             "error": payload["error"],
             "error_type": kind,
             **{key: payload[key] for key in ("code", "params", "detail") if key in payload},
+            "model_gone": model_is_gone(e, req.llm_provider, req.llm_model),
             "usage": on_other_keys.add_to({}),
         }
     status = "error" if summary["error"] else "completed"

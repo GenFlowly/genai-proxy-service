@@ -15,6 +15,7 @@ from fastapi.encoders import jsonable_encoder
 import run_events
 import runs
 from routes import runs as runs_routes
+from streaming import model_is_gone
 from tests.service_auth_support import guarded_app, signed_client
 
 KEY = "sk-" + "proj-TEST0123456789abcdefghijklmnopqrstuvwxyz"  # joined at run time: no key-shaped literal in the source
@@ -59,6 +60,27 @@ class GetRunRouteTest(unittest.TestCase):
         self.assertEqual(response.json()["last_seq"], 7)
 
 
+class ModelIsGoneTest(unittest.TestCase):
+    """`model_gone` makes the proxy go on with another model, so only the vendor's word about this model sets it."""
+
+    def test_each_vendors_answer_about_the_model(self):
+        for model, answer in (
+            ("gpt-4", "Error code: 404 - {'error': {'message': 'The model `gpt-4` does not exist or you do not have access to it.', "
+                      "'code': 'model_not_found'}}"),
+            ("claude-2", "Error code: 404 - {'type': 'error', 'error': {'type': 'not_found_error', 'message': 'model: claude-2'}}"),
+            ("gemini-1.0-pro", "404 models/gemini-1.0-pro is not found for API version v1beta"),
+        ):
+            with self.subTest(model=model):
+                self.assertTrue(model_is_gone(RuntimeError(answer), "openai", model))
+
+    def test_another_404_and_another_failure_of_the_model(self):
+        for answer in ("404 collection c_1 not found", "The model `gpt-4.1` does not exist", "The model `gpt-4-turbo` does not exist",
+                       "Rate limit reached for gpt-4", "Error code: 400 - gpt-4 has no json_schema"):
+            with self.subTest(answer=answer):
+                self.assertFalse(model_is_gone(RuntimeError(answer), "openai", "gpt-4"))
+        self.assertFalse(model_is_gone(RuntimeError("404 not found"), "openai", None))
+
+
 class _FailingGraph:
     async def ainvoke(self, state, config=None):
         raise _vendor_error()
@@ -78,6 +100,7 @@ class RequestAgentRunTest(unittest.IsolatedAsyncioTestCase):
             summary = await runs._request_agent_run("ra-1", run_input)
         self.assertEqual((summary["error_type"], summary["code"]), ("rate_limit", "TURN_RATE_LIMIT"))
         self.assertIsNone(summary["generated_response"])
+        self.assertIs(summary["model_gone"], False)
         self.assertNotIn(KEY, repr(summary))
         self.assertNotIn(KEY.encode(), pickle.dumps(summary))
 

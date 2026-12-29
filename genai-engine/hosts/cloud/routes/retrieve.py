@@ -18,7 +18,7 @@ from graph.other_keys import OtherKeyUsage
 from models import ExecuteAgentGraphRequest, RetrieveRequest
 from routes import attachment_keys
 from routes.body_keys import refuse_body_key
-from streaming import stream_response
+from streaming import model_is_gone, stream_response
 from turn_setup import (  # noqa: F401  (the durable workflows and tests import them from here)
     _FALLBACK_CONFIG,
     _FALLBACK_MEMORY_NODE_ID,
@@ -194,4 +194,7 @@ async def execute_agent_graph(req: ExecuteAgentGraphRequest, request: Request):
         })
     except Exception as e:
         logger.error("Agent graph %s execution failed: %s", req.graph_id, e, exc_info=True)
-        raise HTTPException(status_code=500, detail=messages.safe_detail(e, "ENGINE_GRAPH_FAILED"))
+        raise HTTPException(status_code=500, detail={
+            **messages.safe_detail(e, "ENGINE_GRAPH_FAILED"),
+            "model_gone": model_is_gone(e, req.llm_provider, req.llm_model),
+        })

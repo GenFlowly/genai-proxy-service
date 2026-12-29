@@ -186,6 +186,79 @@ class GenerationAgentExecutorTest {
         assertEquals("ok", out.text)
     }
 
+    /** The vendor has none of [gone]; every other model answers. Gives the models asked for, in order. */
+    private fun vendorWithout(vararg gone: String): List<String> {
+        val asked = mutableListOf<String>()
+        coEvery { graphCalls() } coAnswers {
+            val model = arg<String>(4).also(asked::add)
+            if (model in gone) RetrievalResult(null, null, null, null, null, failure = "404", modelGone = true) else graphResult(model)
+        }
+        return asked
+    }
+
+    private suspend fun run(agent: ResolvedAgent, customerId: String = "CU1") = executor.executeWithCustomerKey(
+        agent = agent, variables = emptyMap(), customerId = customerId, conversationId = "conv"
+    ).text
+
+    @Test
+    fun `an own agent whose model the vendor retired runs on that vendor's default, and the retired one is asked for once`() = runTest {
+        primary(AIVendor.OPENAI)
+        val asked = vendorWithout("gpt-4")
+        val forked = agent(AIConfig(AIVendor.OPENAI, "gpt-4"), customerOverride = true)
+
+        assertEquals("gpt-5.6-sol", run(forked))
+        assertEquals("gpt-5.6-sol", run(forked))
+
+        assertEquals(listOf("gpt-4", "gpt-5.6-sol", "gpt-5.6-sol"), asked)
+    }
+
+    @Test
+    fun `when the default is gone too the customer's chat model answers, and with none left no vendor is asked again`() = runTest {
+        primary(AIVendor.OPENAI, chatModel = "gpt-6-sol")
+        assertEquals("gpt-6-sol", vendorWithout("gpt-5.6-sol").let { run(agent()) })
+
+        val asked = vendorWithout("gpt-5.6-sol", "gpt-6-sol")
+        assertEquals("", run(agent()))
+        assertEquals("", run(agent()))
+        assertEquals(listOf("gpt-6-sol"), asked)
+    }
+
+    @Test
+    fun `a model one account doesn't have is still asked for by another`() = runTest {
+        primary(AIVendor.OPENAI)
+        coEvery { credentials.getPrimaryProvider("CU2") } returns PrimaryAIProvider(AIVendor.OPENAI, null)
+        val forked = agent(AIConfig(AIVendor.OPENAI, "gpt-4"), customerOverride = true)
+        vendorWithout("gpt-4")
+        run(forked)
+
+        vendorWithout()
+        assertEquals("gpt-4", run(forked, "CU2"))
+        assertEquals("gpt-5.6-sol", run(forked))
+    }
+
+    @Test
+    fun `an own agent's model that fails for another reason isn't replaced`() = runTest {
+        primary(AIVendor.OPENAI)
+        coEvery { graphCalls() } returns RetrievalResult(null, null, null, null, null, failure = "429 rate limit")
+
+        assertEquals("", run(agent(AIConfig(AIVendor.OPENAI, "gpt-4"), customerOverride = true)))
+        coVerify(exactly = 1) { graphCalls() }
+    }
+
+    @Test
+    fun `a chosen model that is gone gives way to its own vendor's low-cost model, never to another vendor`() = runTest {
+        coEvery { credentials.hasCustomerApiKey(AIVendor.OPENAI, "CU1") } returns true
+        val asked = vendorWithout("gpt-4")
+
+        val out = executor.executeDetailedOnModel(
+            agent = agent(), variables = emptyMap(), customerId = "CU1", operationName = "op", responseSchema = null,
+            model = AIConfig(AIVendor.OPENAI, "gpt-4"), maxTokens = 100,
+        ) { it }
+
+        assertEquals(AIVendor.OPENAI to "gpt-5.4-nano", out.vendor to out.model)
+        assertEquals(listOf("gpt-4", "gpt-5.4-nano"), asked)
+    }
+
     @Test
     fun `a vendor without a small default runs on the customer's chat model`() = runTest {
         primary(AIVendor.of("groq"), chatModel = "llama-3.3-70b-versatile")

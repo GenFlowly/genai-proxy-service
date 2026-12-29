@@ -21,10 +21,13 @@ import com.genflowly.repository.InstructionRepository
 import com.genflowly.repository.ShareRepository
 import com.genflowly.service.BlockService
 import com.genflowly.service.ContentFilter
+import com.genflowly.service.CustomerAIFailoverException
 import com.genflowly.service.GenerationAgentExecutor
 import com.genflowly.service.InstructionService
+import com.genflowly.service.NoCustomerAIKeyException
 import com.genflowly.service.SharedUsersResolver
 import com.genflowly.service.entitlementServiceWith
+import com.genflowly.utils.TtlCache
 import io.mockk.coEvery
 import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
@@ -34,6 +37,7 @@ import kotlinx.coroutines.runBlocking
 import mu.KotlinLogging
 import org.junit.jupiter.api.Tag
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import java.time.Duration
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -75,7 +79,9 @@ class InstructionPersonaBackfillContractTest {
     private val service = InstructionService(
         instructions, shares, mockk(relaxed = true), SharedUsersResolver(shares, mockk(relaxed = true)), mockk(relaxed = true), executor,
         mockk(relaxed = true), mockk(relaxed = true), scope, entitlementServiceWith(), blocks, ContentFilter(emptyList()), versions,
+        backfillPaused = TtlCache(Duration.ofHours(1), 10) { now },
     )
+    private var now = 0L
 
     @BeforeTest
     fun setUp() = DynamoDbLocal.recreate(INSTRUCTION_TABLE, SHARED_INSTRUCTIONS_TABLE, ENTITY_VERSIONS_TABLE)
@@ -145,6 +151,62 @@ class InstructionPersonaBackfillContractTest {
 
         assertEquals(1 to before, before.size to stored())
         assertEquals(emptyList(), asked.toList())
+    }
+
+    private fun generationFailsWith(e: Exception) {
+        coEvery { executor.executeWithCustomerFailover<GeneratedPersona>(any(), any(), any(), any(), any(), any(), any()) } answers {
+            asked += "failed"
+            throw e
+        }
+    }
+
+    @Test
+    fun `a failed generation isn't tried again by the next sign-ins, until an hour later`() = runBlocking {
+        seed("INS-own", owner)
+        seed("INS-other", reader)
+        generationFailsWith(CustomerAIFailoverException("no provider answered", listOf("OPENAI/m: refused")))
+
+        repeat(3) {
+            signIn(owner)
+            backgroundWorkDone()
+        }
+        assertEquals(1, asked.size)
+
+        signIn(reader)
+        backgroundWorkDone()
+        assertEquals(2, asked.size, "another customer's backfill doesn't wait")
+
+        now = Duration.ofHours(1).toNanos()
+        signIn(owner)
+        backgroundWorkDone()
+        assertEquals(3, asked.size)
+    }
+
+    @Test
+    fun `without a key nothing waits, so the sign-in after one is added generates`() = runBlocking {
+        seed("INS-own", owner)
+        generationFailsWith(NoCustomerAIKeyException("no key"))
+        signIn(owner)
+        backgroundWorkDone()
+
+        signIn(owner)
+        backgroundWorkDone()
+
+        assertEquals(2, asked.size)
+    }
+
+    @Test
+    fun `sign-ins during a backfill don't start another`() = runBlocking {
+        seed("INS-own", owner)
+        signIn(owner)
+        generating.await()
+
+        signIn(owner)
+        signIn(owner)
+        answer.complete(Unit)
+        backgroundWorkDone()
+
+        assertEquals(1, asked.size)
     }
 
     @Test
