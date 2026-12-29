@@ -12,13 +12,14 @@ workflow, an action or a script:
 * pip installs a lock with --require-hashes and --only-binary=:all: (a source distribution's
   build would fetch its backend unchecked), or asks no index at all (--no-index);
 * npm packages come from `npm ci` and run from node_modules/.bin. npx, a global or a plain
-  npm install, uvx, pipx, brew, gem and cargo check nothing the repository holds;
-* a released file is fetched with its checksum tested in one of the next commands, and no
-  download goes into a shell or an interpreter;
+  npm install, uvx, pipx, brew, gem, cargo and go install check nothing the repository holds;
+* a released file is fetched with its checksum tested in one of the next commands, in a way
+  that stops the build, and no download goes into a shell or an interpreter;
 * an image is named by digest, and an action that downloads a tool is told which version;
 
-and in the locks themselves every Python pin has a sha256, every npm package an integrity,
-and the Gradle wrapper its distribution's sha256.
+and in the locks themselves every Python pin has a sha256 and comes from PyPI, every npm
+package an integrity and the registry it belongs to, and the Gradle wrapper its distribution's
+sha256.
 
 encoding-library has two rules of its own:
 
@@ -97,6 +98,11 @@ PENDING = [
     (re.compile(r"^\.github/workflows/mac-engine-tests\.yml$"), _NO_REQUIRE_HASHES,
      re.compile(rf"^\s*(?:{_PROBE}|python -m pip install --upgrade pip$|pip install --no-deps -r hosts/mac/requirements\.lock\.txt$)"),
      "the Mac lock gets hashes"),
+    (re.compile(r"^\.github/workflows/mac-app-tests\.yml$"), re.compile(r"^`npm install` installs"),
+     re.compile(r"npm install -g --no-fund --no-audit @openai/codex@[\d.]+ @anthropic-ai/sandbox-runtime@[\d.]+$"),
+     "the Mac tests take the sandbox tools from a lock"),
+    (re.compile(r"^\.github/workflows/mac-(app|engine)-tests\.yml$"), re.compile(r"^`npx jest` installs"),
+     re.compile(r"\bnpx jest test/security/\w+\.test\.ts\b"), "the Mac tests run jest from node_modules/.bin"),
     (re.compile(r"^desktop-app/scripts/engine/build\.js$"), _NO_REQUIRE_HASHES, re.compile(r"\['-m', 'pip', 'install', '--no-deps', '--only-binary=:all:', "), "the Mac lock gets hashes"),
     (re.compile(r"^genai-engine/hosts/mac/requirements\.lock\.txt$"), _NO_HASH, None, "the Mac lock gets hashes"),
     (re.compile(r"^\.github/workflows/publish-encoding-library\.yml$"), _NO_REQUIRE_HASHES, None,
@@ -108,7 +114,7 @@ _LEFT_OUT = re.compile(r"--no-emit-package[= ]genflowly-encoding-library(?![\w\[
 
 # Prose may say the name; a command in it that installs it may not.
 _PROSE = re.compile(r"\.mdx?$", re.IGNORECASE)
-_COMMENT = re.compile(r"^\s*(#|//|/\*|\*)")
+_COMMENT = re.compile(r"^\s*(#|//|/\*|\*(?!\)))")
 _FETCH = re.compile(r"\b(?:pip3?|uv|pipx|poetry|twine)\b.*\b(?:install|download|wheel|compile|add|sync|run|upload)\b")
 
 _PIP_INSTALL = re.compile(r"\bpip3?['\"]?,?\s+['\"]?install\b")
@@ -122,15 +128,28 @@ _OFFLINE = ("--no-index", "--no-build-isolation", "--no-deps")
 _SHELL = re.compile(r"(^|/)Dockerfile[^/]*$|^\.github/.*\.ya?ml$|\.(?:sh|bash)$|(^|/)Makefile$")
 _DOCKERFILE = re.compile(r"(^|/)Dockerfile[^/]*$")
 _TRAILING_COMMENT = re.compile(r"\s#.*$")
+# YAML's `key: |`, whose bar is no pipe, and `key: >-`, whose lines of one indent are one line.
+_BLOCK = re.compile(r"^(\s*(?:-\s+)?)[\w.-]+:\s*([|>])[-+\d]*\s*$")
+_PIPES_ON = re.compile(r"(?<!\|)\|&?\s*$")
 
-_PIP_FETCH = re.compile(r"""\bpip(?:3(?:\.\d+)?)?['"]?,?(?:\s+['"]?--?[\w=:./-]+['"]?,?)*\s+\[?['"]?(?:install|download|wheel)\b""")
+# Options before a program's verb, each with its value or without.
+_OPTIONS = r"(?:\s+--?[\w-]+(?:=\S+|\s+(?!-)\S+)?)*?"
+_PIP_FETCH = re.compile(
+    r"""\bpip(?:3(?:\.\d+)?)?['"]?,?(?:(?:\s+['"]?--?[\w=:./-]+['"]?,?)*|""" + _OPTIONS
+    + r""")\s+\[?['"]?(?:install|download|wheel)\b""")
+# Another index than PyPI: what a lock is compiled from it, its hashes repeat.
+_OTHER_INDEX = re.compile(r"""(?<![\w-])--(?:(?:extra-)?index-url|trusted-host|(?:default-)?index|find-links['",\s=]+https?:)(?![\w-])"""
+                          r"|\b(?:PIP|UV)_(?:EXTRA_|DEFAULT_)?INDEX(?:_URL)?\s*[:=]")
+# Its short spellings, which other programs have too.
+_OTHER_INDEX_SHORT = re.compile(r"""(?<![\w-])-[if][\s=]*['"]?https?:""")
 _REQUIRE_HASHES = re.compile(r"--require-hashes\b")
 _ONLY_WHEELS = re.compile(r"""--only-binary[=\s'",]+:all:""")
 _NO_INDEX = re.compile(r"--no-index\b")
 _UNCHECKED_TOOL = re.compile(
-    r"(?<![\w./@-])(?:(?:npx|pnpx|bunx|uvx)(?=\s)|(?:npm|pnpm|yarn|bun)\s+(?:install|i|add|exec|x|dlx|create|init)\b"
-    r"|uv\s+tool\s+(?:run|install)\b|pipx\s+(?:run|install)\b|(?:brew|gem|cargo)\s+install\b"
-    r"|go\s+(?:install|run|get)\s[^\n]*@(?:latest|main|master)\b)")
+    r"(?<![\w./@-])(?:(?:npx|pnpx|bunx|uvx)(?=\s)|(?P<npm>npm|pnpm|yarn|bun)" + _OPTIONS
+    + r"\s+(?P<verb>install|i|add|exec|x|dlx|create|init)\b"
+    r"|uv" + _OPTIONS + r"\s+tool\s+(?:run|install)\b|pipx" + _OPTIONS + r"\s+(?:run|install)\b|(?:brew|gem|cargo)\s+install\b"
+    r"|go\s+(?:install|run|get)\s[^\n]*@)")
 _INTO_A_SHELL = re.compile(
     r"\b(?:curl|wget)\b[^\n]*\|\s*(?:sudo\s+(?:-\S+\s+)*)?(?:(?:ba|z|da)?sh\b|python3?\s*(?:-(?:\s|$)|$))"
     r"""|\b(?:ba|z|da)?sh\s+(?:-c\s+)?["']?(?:<\(|\$\()\s*(?:curl|wget)\b""")
@@ -138,6 +157,8 @@ _RELEASED_FILE = re.compile(
     r"\b(?:curl|wget)\b.*https?://\S*(?:/releases/download/|\.(?:tar\.\w+|tgz|zip|gz|deb|rpm|pkg|dmg|whl|jar|sh|exe)\b)")
 _CHECKSUM = re.compile(r"\b(?:sha(?:256|512)sum|shasum)\b.*(?:\s-c\b|\s--check\b)")
 _CHECKSUM_WITHIN = 3
+# What may follow a checksum's `||`: a command that ends the build all the same.
+_STOPS = re.compile(r"^[\s({]*(?:(?:exit|return)\s+[1-9]|false\b)")
 _FROM = re.compile(r"^FROM\s+(?:--platform=\S+\s+)?(\S+)(?:\s+AS\s+(\S+))?", re.IGNORECASE)
 _DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
 _ADD_URL = re.compile(r"^ADD\s+(?!.*--checksum=).*https?://", re.IGNORECASE)
@@ -149,6 +170,7 @@ _TOOL_ACTIONS = {"superfly/flyctl-actions": None, "aquasecurity/trivy-action": "
 _PYTHON_LOCK = re.compile(r"(^|/)requirements[^/]*\.lock(\.txt)?$")
 _PIN = re.compile(r"^[A-Za-z0-9][\w.-]*(?:\[[^\]]*\])?\s*(?:==|@)")
 _NPM_LOCK = re.compile(r"(^|/)(package-lock|npm-shrinkwrap)\.json$")
+_NPM_REGISTRIES = {"registry.npmjs.org": re.compile(r"^(?!@genflowly/)"), "npm.pkg.github.com": re.compile(r"^@genflowly/")}
 _GRADLE_WRAPPER = re.compile(r"(^|/)gradle-wrapper\.properties$")
 
 
@@ -172,21 +194,55 @@ def skipped(path):
     return any(part in SKIPPED_DIRS for part in path.split("/")[:-1])
 
 
-def _commands(text):
-    """(line number, command) for each line, a line that ends in a backslash joined to the next,
-    then split at the shell's separators."""
+def _unfolded(lines):
+    """(line number, line, whether the next line goes on with it): YAML folds the lines of a `key: >-` that
+    have the first one's indent into one."""
+    outside, inside = None, None
+    for at, line in enumerate(lines):
+        indent = len(line) - len(line.lstrip())
+        if line.strip() and outside is not None and indent <= outside:
+            outside = None
+        if outside is not None and inside is None and line.strip():
+            inside = indent
+        following = lines[at + 1] if at + 1 < len(lines) else ""
+        folds = (outside is not None and bool(line.strip()) and indent == inside
+                 and bool(following.strip()) and len(following) - len(following.lstrip()) == inside)
+        yield at + 1, line, folds
+        block = _BLOCK.match(line)
+        if block and outside is None:
+            outside, inside = (len(block.group(1)), None) if block.group(2) == ">" else (None, None)
+
+
+def _split(number, line):
+    pieces = re.split(r"(&&|\|\||;)", line)
+    for at in range(0, len(pieces), 2):
+        yield number, pieces[at], pieces[at + 1] if at + 1 < len(pieces) else ""
+
+
+def _command_list(text):
+    """(line number, command, the separator behind it) for each line, joined to the next when it ends in a
+    backslash or a pipe or YAML folds the two, then split at the shell's separators."""
     start, joined = None, ""
-    for number, line in enumerate(text.splitlines(), 1):
-        if start is None and _COMMENT.match(line):
+    for number, line, folds in _unfolded(text.splitlines()):
+        if _COMMENT.match(line):
             continue
         start = number if start is None else start
-        line = _TRAILING_COMMENT.sub("", line)
-        if line.rstrip().endswith("\\"):
-            joined += line.rstrip()[:-1] + " "
+        line = _TRAILING_COMMENT.sub("", line).rstrip()
+        if line.endswith("\\"):
+            joined += line[:-1] + " "
             continue
-        for command in re.split(r"&&|\|\||;", joined + line):
-            yield start, command
+        if folds or _PIPES_ON.search(line) and not _BLOCK.match(line):
+            joined += line + " "
+            continue
+        yield from _split(start, joined + line)
         start, joined = None, ""
+    if joined:
+        yield from _split(start, joined)
+
+
+def _commands(text):
+    """(line number, command) of _command_list."""
+    return [(number, command) for number, command, _ in _command_list(text)]
 
 
 def _named(path, text):
@@ -249,6 +305,8 @@ def _pip_fetches(path, text):
 
 def _unhashed_pip(path, text):
     for number, command in _pip_fetches(path, text):
+        if _OTHER_INDEX_SHORT.search(command):
+            yield f"{path}:{number}: names another index than PyPI"
         if _NO_INDEX.search(command) or _listed(UNHASHED, path, command) or _FOLDER.search(command):
             continue
         if not _REQUIRE_HASHES.search(command):
@@ -258,20 +316,32 @@ def _unhashed_pip(path, text):
                    "would fetch its backend unchecked")
 
 
+def _tested(commands):
+    """Whether one of the commands tests a checksum and ends the build when it is wrong."""
+    for at, (_, command, separator) in enumerate(commands[:_CHECKSUM_WITHIN]):
+        test = _CHECKSUM.search(command)
+        if test:
+            stops = separator != "||" or any(_STOPS.search(after) for _, after, _ in commands[at + 1:at + 3])
+            return stops and "|" not in command[test.end():]
+    return False
+
+
 def _unhashed_tools(path, text):
-    commands = list(_commands(text))
-    for at, (number, command) in enumerate(commands):
+    commands = list(_command_list(text))
+    for at, (number, command, _) in enumerate(commands):
         if _listed(UNHASHED, path, command.strip()):
             continue
         tool = _UNCHECKED_TOOL.search(command)
         if tool:
-            yield (f"{path}:{number}: `{' '.join(tool.group(0).split()[:2])}` installs what no lock of ours covers: "
+            named = [tool.group("npm"), tool.group("verb")] if tool.group("npm") else command[tool.start():].split()[:2]
+            yield (f"{path}:{number}: `{' '.join(named)}` installs what no lock of ours covers: "
                    "npm ci from a lock, then node_modules/.bin/<tool> (tools/ci/npm)")
         if _INTO_A_SHELL.search(command):
             yield f"{path}:{number}: runs a download as it comes: fetch a release and test its sha256 first"
         elif _RELEASED_FILE.search(command):
-            if not any(_CHECKSUM.search(later) for _, later in commands[at + 1:at + 1 + _CHECKSUM_WITHIN]):
-                yield f"{path}:{number}: fetches a released file and tests no sha256 in the next {_CHECKSUM_WITHIN} commands"
+            if not _tested(commands[at + 1:at + 3 + _CHECKSUM_WITHIN]):
+                yield (f"{path}:{number}: fetches a released file and tests no sha256 in the next {_CHECKSUM_WITHIN} commands, "
+                       "or goes on when it is wrong")
 
 
 def _unhashed_images(path, text):
@@ -313,6 +383,8 @@ def _python_lock(path, text):
             if not hashed:
                 yield f"{path}:{pin[0]}: {pin[1]} has no --hash: compile the lock with --generate-hashes"
             pin, hashed = (number, line.split()[0]), False
+            if re.match(r"[^#]*?@\s*\S+://", line):
+                yield f"{path}:{number}: {line.split()[0]} comes from an address, not from PyPI"
         hashed = hashed or bool(re.search(r"--hash=sha256:[0-9a-f]{64}\b", line))
 
 
@@ -323,8 +395,16 @@ def _npm_lock(path, text):
         yield f"{path}:1: not JSON"
         return
     for name, package in packages.items():
-        if package.get("resolved") and not package.get("link") and not package.get("integrity"):
-            yield f"{path}:{text.count(chr(10), 0, text.find(json.dumps(name))) + 1}: {name} has no integrity"
+        if not package.get("resolved") or package.get("link"):
+            continue
+        number = text.count("\n", 0, text.find(json.dumps(name))) + 1
+        if not package.get("integrity"):
+            yield f"{path}:{number}: {name} has no integrity"
+            continue
+        host = re.match(r"https://([^/]+)/", package["resolved"])
+        owns = _NPM_REGISTRIES.get(host.group(1) if host else None)
+        if not owns or not owns.search(package.get("name") or name.split("node_modules/")[-1]):
+            yield f"{path}:{number}: {name} comes from {host.group(1) if host else 'no registry'}"
 
 
 def _unhashed(path, text):
@@ -338,6 +418,13 @@ def _unhashed(path, text):
         yield from _tool_actions(path, text)
     if _PYTHON_LOCK.search(path):
         yield from _python_lock(path, text)
+    requirements = bool(_REQUIREMENTS.search(path) or _PYTHON_LOCK.search(path))
+    if requirements or _BUILDS.search(path):
+        for number, line in enumerate(text.splitlines(), 1):
+            if _COMMENT.match(line) or _listed(UNHASHED, path, line):
+                continue
+            if _OTHER_INDEX.search(line) or requirements and _OTHER_INDEX_SHORT.search(line):
+                yield f"{path}:{number}: names another index than PyPI"
     if _NPM_LOCK.search(path):
         yield from _npm_lock(path, text)
     if _GRADLE_WRAPPER.search(path) and not re.search(r"^distributionSha256Sum=[0-9a-f]{64}\s*$", text, re.MULTILINE):

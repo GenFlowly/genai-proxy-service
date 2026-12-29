@@ -1,7 +1,8 @@
 # Dependabot version updates (UA-733). Security updates stay on in the repository
 # settings. Pull requests go to development, the branch every change lands on
 # first. Minor and patch bumps come grouped, one pull request per directory and
-# week; majors come one by one.
+# week; majors come one by one. The tools the workflows run come once a month,
+# all in one group.
 version: 2
 
 registries:
@@ -85,8 +86,7 @@ updates:
       - /tools/ci/npm/*
     target-branch: development
     schedule:
-      interval: weekly
-      day: monday
+      interval: monthly
     # A release must be a week old before an update proposes it, so a hijacked
     # version is usually caught and pulled before it reaches a pull request.
     cooldown:
@@ -99,8 +99,25 @@ updates:
       - dependency-name: wrangler
         update-types: ["version-update:semver-major"]
     groups:
-      npm-minor-and-patch:
-        update-types: [minor, patch]
+      ci-npm-tools:
+        patterns: ["*"]
+
+  # The Python tools the workflows run.
+  - package-ecosystem: pip
+    directory: /tools/ci
+    target-branch: development
+    schedule:
+      interval: monthly
+    # A release must be a week old before an update proposes it, so a hijacked
+    # version is usually caught and pulled before it reaches a pull request.
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: ci(deps)
+    groups:
+      ci-python-tools:
+        patterns: ["*"]
 
   - package-ecosystem: pip
     directories:
@@ -108,7 +125,6 @@ updates:
       - /genai-engine/hosts/mac
       - /encoding-server
       - /encoding-library
-      - /tools/ci
     target-branch: development
     schedule:
       interval: weekly

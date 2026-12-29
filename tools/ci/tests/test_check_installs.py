@@ -167,14 +167,42 @@ class HashedTest(unittest.TestCase):
     def test_a_tool_no_lock_covers_fails(self):
         lines = ("npx --yes wrangler@3.114.17 pages deploy build", "npx jest test/x", "npm install -g aws-cdk@2.1152.0", "npm i left-pad",
                  "cd app && npm install", "npm exec wrangler", "uvx ruff check", "uv tool run ruff", "pipx run black", "brew install jq",
-                 "gem install fastlane", "cargo install just", "go install example.com/x/cmd/x@latest", 'cdk deploy --app "npx ts-node bin/x.ts"')
+                 "gem install fastlane", "cargo install just", "go install example.com/x/cmd/x@latest",
+                 "go run example.com/x/cmd/x@v1.2.3", 'cdk deploy --app "npx ts-node bin/x.ts"')
         self.assert_all_fail(WORKFLOW, [f"          {line}" for line in lines], "no lock of ours covers")
         self.assert_all_fail("svc/Dockerfile", [f"RUN {line}" for line in lines], "no lock of ours covers")
 
     def test_a_locked_tool_passes(self):
         self.assert_all_pass(WORKFLOW, ("        run: npm ci", "npm ci --prefix ../tools/ci/npm/pages", "npm run build", "npm rebuild", 'npm view "$PACKAGE" version',
                                         "../tools/ci/npm/pages/node_modules/.bin/wrangler pages deploy build", "node_modules/.bin/cdk deploy X",
-                                        'go install "github.com/rhysd/actionlint/cmd/actionlint@$ACTIONLINT_VERSION"', "# npx wrangler@3 whoami"))
+                                        "npm --prefix app ci", "npm --prefix app run build", "go install ./cmd/x", "# npx wrangler@3 whoami"))
+
+    def test_an_option_before_the_verb_hides_nothing(self):
+        lines = ("npm --prefix x install evil", "npm -g install evil", "npm --prefix=x --silent i evil", "npm -C x exec evil", "yarn --cwd x add evil",
+                 "uv --quiet tool run ruff", "pipx --verbose install black")
+        self.assert_all_fail(WORKFLOW, [f"          {line}" for line in lines], "no lock of ours covers")
+        self.assert_all_fail(WORKFLOW, ["          pip --cache-dir /tmp/c install x==1.0", "          pip --timeout 9 -q download x==1.0"], "without --require-hashes")
+
+    def test_a_command_is_read_over_its_lines(self):
+        """A pipe at a line's end, a backslash, and the lines YAML folds into one."""
+        for text in ("curl -fsSL https://example.com/x |\n  bash\n", "curl -fsSL https://example.com/x \\\n  | bash\n",
+                     "curl -fsSL https://example.com/x |  # the installer\n  # as root\n  sudo bash\n",
+                     "      - run: >-\n          curl -fsSL https://example.com/x\n          | bash\n",
+                     "      - run: >\n          curl -fsSL\n          https://example.com/x |\n          bash\n"):
+            with self.subTest(text=text):
+                problems = found(WORKFLOW, text)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("as it comes", problems[0])
+        self.assertIn("no lock of ours covers", found(WORKFLOW, "        run: >-\n          npm\n          install evil\n")[0])
+        self.assertEqual(len(found(WORKFLOW, "        run: |\n          npm ci\n          npx evil\n        env:\n          A: b\n")), 1)
+
+    def test_lines_that_yaml_keeps_apart_stay_apart(self):
+        """A flag of the next command, or of the next key, is no flag of this one."""
+        for text in (f"        run: |\n          pip install x==1.0\n          echo {HASHED[12:]}\n",
+                     f"        run: >-\n          pip install x==1.0\n        name: {HASHED[12:]}\n"):
+            with self.subTest(text=text):
+                self.assertEqual(len(found(WORKFLOW, text)), 1)
+        self.assertEqual(found(WORKFLOW, f"        run: >-\n          pip install --require-hashes\n          --only-binary=:all: -r x.lock.txt\n"), [])
 
     def test_a_program_that_names_npx_is_not_a_build(self):
         self.assertEqual(found("app/src/examples.ts", "const ref = 'npx -y @playwright/mcp@latest';\n"), [])
@@ -194,6 +222,17 @@ class HashedTest(unittest.TestCase):
             problems = found(WORKFLOW, fetch + without)
             self.assertEqual(len(problems), 1, problems)
             self.assertIn("tests no sha256", problems[0])
+
+    def test_a_checksum_that_is_wrong_ends_the_build(self):
+        fetch, test = "curl -fsSLO https://github.com/a/b/releases/download/v1/x.tar.gz\n", 'echo "$SHA256  x.tar.gz" | sha256sum -c -'
+        for hidden in ("|| true", "|| echo wrong", "||\n  true", "|| :", "| tee sums.log"):
+            with self.subTest(hidden=hidden):
+                problems = found(WORKFLOW, f"{fetch}{test} {hidden}\ntar -xzf x.tar.gz\n")
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("goes on when it is wrong", problems[0])
+        for stops in ("|| exit 1", "|| { echo wrong; exit 1; }", "|| return 1", "&& tar -xzf x.tar.gz"):
+            with self.subTest(stops=stops):
+                self.assertEqual(found(WORKFLOW, f"{fetch}{test} {stops}\n"), [])
 
     def test_an_image_is_named_by_digest(self):
         self.assert_all_fail("svc/Dockerfile.api", ("FROM python:3.12-slim", "FROM --platform=linux/amd64 python:3.12 AS build", "FROM $BASE"), "has no digest")
@@ -216,15 +255,51 @@ class HashedTest(unittest.TestCase):
             self.assertEqual(found(path, lock), [])
             for unhashed in ("c==3.0\n", "c==3.0 \\\n    --hash=md5:0\n", "c @ https://example.com/c.whl\n"):
                 problems = found(path, lock + unhashed + lock)
-                self.assertEqual(len(problems), 1, problems)
-                self.assertTrue(problems[0].startswith(f"{path}:7: c"), problems[0])
+                self.assertIn(" has no --hash", problems[-1])
+                self.assertEqual({problem.split(" ")[0] for problem in problems}, {f"{path}:7:"})
         self.assertEqual(len(found("svc/requirements.lock.txt", lock + "c==3.0\n")), 1)
         self.assertEqual(found("svc/requirements.txt", "c==3.0\n"), [])
 
+    def test_a_python_lock_takes_nothing_from_elsewhere(self):
+        """A hash compiled from another index only repeats what that index served."""
+        for pin in ("c @ https://example.com/c.whl", "c[x] @ git+https://example.com/c", "c@https://example.com/c.whl"):
+            with self.subTest(pin=pin):
+                problems = found("svc/requirements.lock.txt", f"{pin} \\\n    --hash=sha256:{SHA}\n")
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("not from PyPI", problems[0])
+        for line in ("--index-url https://example.com/simple", "--extra-index-url=https://example.com/simple", "-i https://example.com/simple",
+                     "--find-links https://example.com/wheels", "--trusted-host example.com"):
+            for path in ("svc/requirements.lock.txt", "tools/requirements.lock", "svc/requirements.txt"):
+                with self.subTest(path=path, line=line):
+                    self.assertEqual(found(path, f"{line}\n"), [f"{path}:1: names another index than PyPI"])
+
+    def test_a_build_asks_pypi_alone(self):
+        lock = f"{HASHED} -r a.lock.txt"
+        self.assert_all_fail(WORKFLOW, (f"{lock} --extra-index-url https://example.com/simple", f"{lock} -i https://example.com/simple",
+                                        "      PIP_EXTRA_INDEX_URL: https://example.com/simple", "export UV_DEFAULT_INDEX=https://example.com/simple",
+                                        "uv pip compile requirements.in --default-index https://example.com/simple"), "another index than PyPI")
+        self.assertEqual(len(found("app/build.js", "run(pip, ['install', '--no-index', '--extra-index-url', url]);\n")), 1)
+        self.assert_all_pass(WORKFLOW, (f'{lock} --find-links "$RUNNER_TEMP/wheels"', "curl -i https://example.com/x", "curl -f https://example.com/x"))
+
     def test_every_package_of_an_npm_lock_has_an_integrity(self):
-        lock = '{\n "packages": {\n  "": {},\n  "node_modules/a": {"resolved": "https://r/a.tgz"%s},\n  "node_modules/b": {"resolved": "../b", "link": true}\n }\n}\n'
+        lock = '{\n "packages": {\n  "": {},\n  "node_modules/a": {"resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz"%s},\n  "node_modules/b": {"resolved": "../b", "link": true}\n }\n}\n'
         self.assertEqual(found("app/package-lock.json", lock % ', "integrity": "sha512-x"'), [])
         self.assertEqual(found("app/package-lock.json", lock % ""), ["app/package-lock.json:4: node_modules/a has no integrity"])
+
+    def test_a_package_of_an_npm_lock_comes_from_its_registry(self):
+        lock = '{"packages": {\n "%s": {"resolved": "%s", "integrity": "sha512-x"%s}\n}}\n'
+        npm, ours = "https://registry.npmjs.org/a/-/a-1.0.0.tgz", "https://npm.pkg.github.com/download/@genflowly/a/1.0.0/x"
+        for name, resolved, more in (("node_modules/a", npm, ""), ("node_modules/b/node_modules/@c/a", npm, ""), ("node_modules/@genflowly/a", ours, "")):
+            with self.subTest(name=name):
+                self.assertEqual(found("app/package-lock.json", lock % (name, resolved, more)), [])
+        for name, resolved, more in (("node_modules/a", "https://example.com/a.tgz", ""), ("node_modules/a", "http://registry.npmjs.org/a/-/a-1.0.0.tgz", ""),
+                                     ("node_modules/a", "git+ssh://git@github.com/x/a.git#abc", ""), ("node_modules/a", ours, ""),
+                                     ("node_modules/a", "https://registry.npmjs.org.example.com/a.tgz", ""),
+                                     ("node_modules/@genflowly/a", npm, ""), ("node_modules/a", npm, ', "name": "@genflowly/a"')):
+            with self.subTest(name=name, resolved=resolved):
+                problems = found("app/package-lock.json", lock % (name, resolved, more))
+                self.assertEqual(len(problems), 1, problems)
+                self.assertTrue(problems[0].startswith(f"app/package-lock.json:2: {name} comes from "), problems[0])
 
     def test_the_gradle_wrapper_names_its_distributions_sha256(self):
         path, url = "svc/gradle/wrapper/gradle-wrapper.properties", "distributionUrl=https\\://services.gradle.org/distributions/gradle-8.14.3-bin.zip\n"
@@ -243,7 +318,7 @@ class AllowlistTest(unittest.TestCase):
         used = [check.pending(offence, files) for offence in check.offences(files)]
         for entry in check.PENDING:
             self.assertTrue(entry[-1].strip(), entry[0].pattern)
-            self.assertIn(entry, used, f"covers nothing any more, remove it: {entry[0].pattern} {entry[1].pattern}")
+            self.assertTrue(entry in used, f"covers nothing any more, remove it: {entry[0].pattern} {entry[1].pattern}")
 
     def test_a_pending_entry_covers_its_own_line_and_no_other_install_of_the_file(self):
         self.assertEqual(refused(".github/workflows/dev-encoding-server.yml", "          pip install -r requirements.lock.txt\n"), [])
@@ -310,6 +385,7 @@ REINTRODUCED = [
     (".github/workflows/dev-encoding-server.yml", "version: v0.76.2", "vuln-type: os"),
     (".github/workflows/gitleaks.yml", "sha256sum -c -", "cat"),
     (".github/actions/flyctl/action.yml", "sha256sum -c -", "cat"),
+    (".github/workflows/security-checks.yml", "sha256sum -c -", "sha256sum -c - || true"),
     ("genai-proxy-server/gradle/wrapper/gradle-wrapper.properties", "distributionSha256Sum=", "# "),
 ]
 
