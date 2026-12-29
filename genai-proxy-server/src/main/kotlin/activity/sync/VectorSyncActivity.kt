@@ -12,7 +12,7 @@ import com.genflowly.providers.EngineVectorsClient
 import com.genflowly.service.AccountEmbeddingModelService
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.DesktopReleaseService
-import com.genflowly.service.OwnItems
+import com.genflowly.service.ReadableItems
 import com.genflowly.utils.requireAuthenticatedCustomerId
 import io.github.smiley4.ktoropenapi.get
 import io.github.smiley4.ktoropenapi.post
@@ -46,15 +46,15 @@ data class SyncEmbeddingModelResponse(val model: String?, val vendor: String?, v
  * runner's routes and gated on the Mac app's minimum version like them. A push whose model isn't the
  * account's is refused (409 SYNC_EMBEDDING_MODEL_MISMATCH): the Mac resolves the model again and re-embeds.
  * Chat rows go no further than here unless the customer turned chat indexing on (UA-793), and an instruction's
- * or a part's only when the account made the item: whoever shares one can change it or end the share, which a copy
- * in the account's own vector DB wouldn't follow. An installed Mac app checks neither itself. It marks every row
- * of a push as sent on a 200, whatever it says was stored, and sends them all again on anything else.
+ * or a part's only while the account may read the item ([ReadableItems]). An installed Mac app checks neither
+ * itself. It marks every row of a push as sent on a 200, whatever it says was stored, and sends them all again on
+ * anything else.
  */
 fun Route.registerVectorSyncRoutes(
     vectors: EngineVectorsClient,
     accountModel: AccountEmbeddingModelService,
     customerProfileService: CustomerProfileService,
-    ownItems: OwnItems,
+    readableItems: ReadableItems,
     maxRows: Int,
     releases: DesktopReleaseService? = null,
 ) {
@@ -77,7 +77,7 @@ fun Route.registerVectorSyncRoutes(
             description = "Body { model, modelRevision, chunkParams, rows[{ id, itemId, chunk, dataType, text, metadata, vector }] }, " +
                 "at most $maxRows rows (413 SYNC_VECTORS_TOO_MANY). model must be the account's (409 " +
                 "SYNC_EMBEDDING_MODEL_MISMATCH). Conversation rows are left out unless the account's indexChats preference " +
-                "is on, instruction and part rows unless the account created the item (503 when either can't be read: push again). Relayed to the engine, which writes them into the account's vector DB: { upserted }, 409 VECTOR_DB_NOT_CONFIGURED without one, 409 VECTORS_COLLECTION_STALE when " +
+                "is on, instruction and part rows unless the account may read the item (503 when either can't be read: push again). Relayed to the engine, which writes them into the account's vector DB: { upserted }, 409 VECTOR_DB_NOT_CONFIGURED without one, 409 VECTORS_COLLECTION_STALE when " +
                 "the collection there holds vectors of another revision or size of the model, which these can't be compared with."
         }) {
             val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
@@ -89,7 +89,7 @@ fun Route.registerVectorSyncRoutes(
             }
             if (!call.modelIsTheAccounts(body, accountModel, customerId)) return@post
             val allowed = try {
-                rows.withoutChatsUnlessIndexed(customerId, customerProfileService).withoutItemsOfOthers(customerId, ownItems)
+                rows.withoutChatsUnlessIndexed(customerId, customerProfileService).withoutUnreadableItems(customerId, readableItems)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -131,14 +131,14 @@ private suspend fun JsonArray.withoutChatsUnlessIndexed(customerId: String, prof
     return if (profiles.indexesChats(customerId)) this else free
 }
 
-private val KINDS_WITHOUT_OPT_IN = OwnItems.KINDS + "memory"
+private val KINDS_WITHOUT_OPT_IN = ReadableItems.KINDS + "memory"
 
-/** Without the rows of instructions and parts that [customerId] didn't create. Throws when who did can't be read. */
-private suspend fun List<JsonElement>.withoutItemsOfOthers(customerId: String, ownItems: OwnItems): List<JsonElement> {
-    val items = mapNotNull { row -> row.text("dataType")?.takeIf { it in OwnItems.KINDS }?.let { it to row.text("itemId") } }.distinct()
+/** Without the rows of instructions and parts that [customerId] may not read now. Throws when that can't be read. */
+private suspend fun List<JsonElement>.withoutUnreadableItems(customerId: String, readableItems: ReadableItems): List<JsonElement> {
+    val items = mapNotNull { row -> row.text("dataType")?.takeIf { it in ReadableItems.KINDS }?.let { it to row.text("itemId") } }.distinct()
     if (items.isEmpty()) return this
-    val own = items.groupBy({ it.first }, { it.second }).flatMap { (kind, ids) -> ownItems.of(customerId, kind, ids.filterNotNull()).map { kind to it } }.toSet()
-    return filter { row -> row.text("dataType") !in OwnItems.KINDS || (row.text("dataType") to row.text("itemId")) in own }
+    val readable = items.groupBy({ it.first }, { it.second }).flatMap { (kind, ids) -> readableItems.of(customerId, kind, ids.filterNotNull()).map { kind to it } }.toSet()
+    return filter { row -> row.text("dataType") !in ReadableItems.KINDS || (row.text("dataType") to row.text("itemId")) in readable }
 }
 
 private fun JsonElement.text(field: String): String? = ((this as? JsonObject)?.get(field) as? JsonPrimitive)?.contentOrNull
