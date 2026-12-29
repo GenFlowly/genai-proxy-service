@@ -130,8 +130,18 @@ class FormatterTests(unittest.TestCase):
         self.assertEqual(entry["request"], {"headers": {"x-api-key": REDACTED}})
         self.assertEqual(entry["customer"], "CU92726CAF17F6")
         self.assertIn("RuntimeError", entry["exc_info"])
-        self.assertIn(REDACTED, entry["exc_info"])
         self.assertEqual(entry["service"], "test-service")
+
+    def test_with_its_text_an_exception_is_still_redacted(self):
+        self.formatter = JsonFormatter("test-service", error_text=True)
+        try:
+            raise RuntimeError(f"no zebra for {KEY}")
+        except RuntimeError as e:
+            entry = self.record("failed: %s", e, exc_info=sys.exc_info())
+        self.assertNotIn(KEY, json.dumps(entry))
+        for told in (entry["message"], entry["exc_info"]):
+            self.assertIn("no zebra", told)
+            self.assertIn(REDACTED, told)
 
     def test_a_plain_line_is_unchanged(self):
         entry = self.record("agent_run END run_id=%s status=%s", "run_b549ca72bc46d79f590b090f4fc3d8", "completed")

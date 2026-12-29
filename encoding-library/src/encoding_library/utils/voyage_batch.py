@@ -178,12 +178,12 @@ def parse_batch_results_itemized(
         try:
             record = json.loads(line)
         except json.JSONDecodeError:
-            logger.warning(f"Skipping unparseable batch result line: {line[:200]}")
+            logger.warning("Skipping an unparseable batch result line of %d characters", len(line))
             continue
         custom_id = record.get("custom_id")
         response = record.get("response") or {}
         if record.get("error") or response.get("status_code") != 200:
-            logger.warning(f"Batch request {custom_id} failed: {record.get('error') or response.get('status_code')}")
+            logger.warning("Batch request %s failed (status %s)", custom_id, response.get("status_code"))
             continue
         body = response.get("body") or {}
         data = body.get("data") or []
