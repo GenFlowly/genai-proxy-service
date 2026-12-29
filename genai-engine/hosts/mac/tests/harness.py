@@ -657,10 +657,10 @@ def frames_of(text: str) -> list[dict]:
     return [json.loads(line) for line in text.splitlines() if line.strip()]
 
 
-def stream_turn(sidecar: Sidecar, body: dict, timeout: float = 60.0) -> tuple[httpx.Response, list[dict]]:
+def stream_turn(sidecar: Sidecar, body: dict, timeout: float = 60.0, identity: str = IDENTITY) -> tuple[httpx.Response, list[dict]]:
     with sidecar.client(timeout=timeout) as c:
         with c.stream("POST", "/api/v1/generate-text-stream", json=body,
-                      headers={"X-Identity": IDENTITY}) as response:
+                      headers={"X-Identity": identity}) as response:
             text = "".join(response.iter_text())
     if response.status_code >= 500:
         raise AssertionError(f"the turn answered {response.status_code}: {text[:500]}\n{sidecar.logs()[-4000:]}")
