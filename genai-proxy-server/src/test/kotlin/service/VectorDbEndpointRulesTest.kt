@@ -5,6 +5,7 @@ import com.genflowly.messages.InvalidInputException
 import com.genflowly.messages.KeyMessage
 import com.genflowly.providers.KMSProvider
 import com.genflowly.repository.CustomerCredentialsRepository
+import com.genflowly.repository.KeySave
 import com.genflowly.utils.HostResolver
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -34,6 +35,7 @@ class VectorDbEndpointRulesTest {
 
     init {
         coEvery { kms.encrypt(any(), any()) } answers { "enc-${firstArg<String>()}" }
+        coEvery { repository.saveCustomerVectorDBConfig(any(), any(), any(), any(), any()) } returns KeySave.Saved(emptyMap())
     }
 
     @Test

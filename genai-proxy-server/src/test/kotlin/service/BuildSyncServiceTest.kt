@@ -1,5 +1,7 @@
 package com.genflowly.service
 
+import software.amazon.awssdk.services.dynamodb.model.DynamoDbException
+import software.amazon.awssdk.awscore.exception.AwsErrorDetails
 import com.genflowly.DynamoDBConstants.ARCHIVED_AT_KEY
 import com.genflowly.DynamoDBConstants.BUILD_CUSTOMER_ID_KEY
 import com.genflowly.DynamoDBConstants.CODING_JOBS_TABLE
@@ -782,6 +784,34 @@ class BuildSyncServiceTest {
         f.versionStore.refuseCommits = { false }
         assertEquals(emptyList(), service.push(cid, body("agents" to listOf(edit))).rejected)
         assertEquals("Fixer, newer", f.graphs[graphId]!!["name"]?.s())
+    }
+
+    @Test
+    fun `an agent's change whose read fails is never answered as taken, so the Mac sends it again`() = runBlocking<Unit> {
+        val graphId = service.push(cid, body("agents" to listOf(agent(a1, at(1))))).agentIds.getValue(a1)
+        val edit = agent(a1, Instant.now().plusSeconds(60).toString(), codingSpec("Fixer, newer"))
+        coEvery { f.graphRepo.getCustomerGraph(graphId) } throws DynamoDbException.builder().message("internal").statusCode(500).build()
+        assertFailsWith<DynamoDbException> { service.push(cid, body("agents" to listOf(edit))) }
+
+        coEvery { f.graphRepo.getCustomerGraph(graphId) } answers { f.graphs[graphId] }
+        assertEquals(emptyList(), service.push(cid, body("agents" to listOf(edit))).rejected)
+        assertEquals("Fixer, newer", f.graphs[graphId]!!["name"]?.s())
+    }
+
+    @Test
+    fun `an agent whose stored copy can never be read is refused alone, and the rest of the push applies`() = runBlocking<Unit> {
+        val graphId = service.push(cid, body("agents" to listOf(agent(a1, at(1))))).agentIds.getValue(a1)
+        coEvery { f.graphRepo.getCustomerGraph(graphId) } throws DynamoDbException.builder().statusCode(400)
+            .awsErrorDetails(AwsErrorDetails.builder().errorCode("ValidationException").errorMessage("One or more parameter values are not valid").build()).build()
+
+        val result = service.push(cid, body(
+            "agents" to listOf(agent(a1, Instant.now().plusSeconds(60).toString(), codingSpec("Fixer, newer"))),
+            "conversations" to listOf(conversation(c1, "Goes on", at(1))),
+        ))
+
+        val detail = mapOf("detail" to "it is not an agent this server can read")
+        assertEquals(listOf(BuildSyncService.Rejected("agents", a1, SyncMessage.SYNC_AGENT_INVALID, detail)), result.rejected)
+        assertNotNull(conversations.getConversationRow(cid, c1))
     }
 
     @Test

@@ -76,7 +76,8 @@ fun Route.registerEmbeddingKeyRoutes(
             description = "Validates the key against the provider and stores it encrypted if " +
                     "valid. Invalid keys are not stored; the response reports the validation " +
                     "status either way. Takes the key as typed (apiKey) or sealed on the device " +
-                    "(sealed, see GET tool-credentials/sealing-key; AAD gfy-vendor-key:v1\\n{customerId}\\n{vendor}), never both."
+                    "(sealed, see GET tool-credentials/sealing-key; AAD gfy-vendor-key:v1\\n{customerId}\\n{vendor}), never both. " +
+                    "knownSavedAt as in POST tool-credentials."
             request {
                 body<StoreCustomerEmbeddingKeyRequest> {
                     description = "Embedding provider and the API key to store"
@@ -87,6 +88,9 @@ fun Route.registerEmbeddingKeyRoutes(
                 code(HttpStatusCode.OK) {
                     description = "Validation and storage status of the key"
                     body<StoreCustomerEmbeddingKeyResponse>()
+                }
+                code(HttpStatusCode.Conflict) {
+                    description = "KEY_CHANGED_MEANWHILE: another key than the one knownSavedAt names is stored; KEY_SEALING_KEY_CHANGED"
                 }
             }
         }) {
@@ -101,6 +105,7 @@ fun Route.registerEmbeddingKeyRoutes(
                     vendor = request.vendor,
                     apiKey = request.apiKey,
                     sealed = request.sealed,
+                    knownSavedAt = request.knownSavedAt,
                     setOn = customerCredentialsService.setOnFor(customerId, call.request.headers[HttpHeaders.UserAgent]),
                 )
             } catch (e: IllegalArgumentException) {

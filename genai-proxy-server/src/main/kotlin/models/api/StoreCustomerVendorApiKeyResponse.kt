@@ -41,5 +41,7 @@ data class AIVendorAPIKeyStatus(
      * the provider's own words: they can quote the key.
      */
     val code: String? = null,
-    val params: Map<String, String>? = null
+    val params: Map<String, String>? = null,
+    /** When the stored key was saved, as in [com.genflowly.models.api.ToolCredentialStatus]. Null without a key and in a refusal. */
+    val savedAt: String? = null,
 )

@@ -1,5 +1,6 @@
 package com.genflowly.service
 
+import software.amazon.awssdk.services.dynamodb.model.DynamoDbException
 import com.genflowly.config.ConversationReads
 import com.genflowly.repository.SharedItem
 import kotlinx.coroutines.flow.flowOf
@@ -73,6 +74,18 @@ class SharingModerationTest {
         assertFailsWith<ContentBlockedException> { management.shareConversation(conv, "PUBLIC", owner, ShareRole.VIEW) }
         stubConversation(title = "badword title")
         assertFailsWith<ContentBlockedException> { management.shareConversation(conv, target, owner, ShareRole.VIEW) }
+        coVerify(exactly = 0) { shareRepo.shareConversationWithCustomer(any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `a conversation whose title or deletion can't be read is not shared`() = runTest {
+        val failed = DynamoDbException.builder().message("internal").build()
+        stubConversation()
+        coEvery { conversationRepo.getConversationTitle(conv, owner) } throws failed
+        assertFailsWith<DynamoDbException> { management.shareConversation(conv, target, owner, ShareRole.VIEW) }
+        stubConversation()
+        coEvery { conversationRepo.isConversationArchived(conv, owner) } throws failed
+        assertFailsWith<DynamoDbException> { management.shareConversation(conv, target, owner, ShareRole.VIEW) }
         coVerify(exactly = 0) { shareRepo.shareConversationWithCustomer(any(), any(), any(), any()) }
     }
 

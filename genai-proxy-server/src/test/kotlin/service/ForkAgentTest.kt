@@ -1,5 +1,8 @@
 package com.genflowly.service
 
+import software.amazon.awssdk.services.dynamodb.model.DynamoDbException
+import com.genflowly.models.api.CreateGraphAgentRequest
+import com.genflowly.models.api.NewAgentNode
 import com.genflowly.DynamoDBConstants.SYSTEM_GRAPH_OWNER
 import com.genflowly.GENERATION_NODE_TYPE
 import com.genflowly.SYSTEM_SCOPE
@@ -96,6 +99,18 @@ class ForkAgentTest {
         val version = store.versionsOf(fork.graphId).single()
         assertEquals(1 to "FORKED", version.version to version.reason)
         assertEquals(mapOf("forkedFrom" to "GRP-TC", "forkedFromVersion" to "7"), version.details)
+    }
+
+    @Test
+    fun `no second System default agent is published when the first one can't be read`() = runTest {
+        coEvery { graphRepo.getDefaultCustomerGraph(SYSTEM_GRAPH_OWNER) } throws DynamoDbException.builder().message("internal").build()
+        val req = CreateGraphAgentRequest(
+            name = "Default", entryPoint = "gen", edges = """{"edges":[{"from":"gen","to":"__end__"}]}""",
+            nodes = listOf(NewAgentNode("gen", GENERATION_NODE_TYPE, "gen", "{}")),
+        )
+
+        assertFailsWith<DynamoDbException> { service.publishSystemDefaultGraph(req) }
+        assertEquals(emptyMap(), graphs)
     }
 
     @Test
