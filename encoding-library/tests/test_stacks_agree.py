@@ -427,7 +427,8 @@ class HashedStacksTest(_BothStacks):
 
     def test_an_edit_shows_the_new_text_at_once_and_nothing_of_the_old_one(self):
         who = self.person()
-        old = "walrus tuba " + "the plain words of a long first draft go on and on. " * 30
+        # Each sentence its own: chunks of the same words are equally near, and the stores may order those either way.
+        old = "walrus tuba " + "".join(f"the plain words of a long first draft go on and on, line {n}. " for n in range(30))
         self.each(lambda s: s.save(library.memory(who, "MEM#1", old), mode=MODE_SYNC))
         self.each(lambda s: s.save(library.memory(who, "MEM#2", "another memory entirely"), mode=MODE_SYNC))
         self.assertEqual(self.found(who, "walrus tuba"), {"MEM#1"})
