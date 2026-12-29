@@ -58,7 +58,7 @@ object HeapWeight {
 
     /** A message a chat's map keeps, without its content. */
     fun ofHead(head: MessageHead): Long = MAP_ENTRY_BYTES + (head.usage?.shares?.size ?: 0) * BLOCK_BYTES +
-        listOfNotNull(head.previousMessageId, head.instructionId, head.instructionVersion).sumOf { it.length.toLong() }
+        listOfNotNull(head.previousMessageId, head.instructionId, head.instructionVersion, head.vendor).sumOf { it.length.toLong() }
 
     /** A turn of an outline while it is answered, without the start of its prompt: the ids of it and its [replies]. */
     fun ofOutlineTurn(replies: Int): Long = OUTLINE_TURN_BYTES + replies * VALUE_BYTES

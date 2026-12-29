@@ -347,8 +347,9 @@ class StartupHousekeepingTest(unittest.IsolatedAsyncioTestCase):
             await run_cleanup.sweep(3600, 300)
         streamed = conn.sql[-1]
         self.assertIn("DELETE FROM run_events e WHERE NOT e.terminal", streamed)
-        self.assertIn("w.completed_at <= %s", streamed)
-        statuses, cutoff_ms = conn.params[-1]
+        self.assertIn("w.completed_at <= %s AND w.attributes->>'reply' IS DISTINCT FROM %s", streamed)
+        statuses, cutoff_ms, kept = conn.params[-1]
+        self.assertEqual(kept, "due", "the reply is still made of them: test_run_cleanup.StreamedEventsTest")
         self.assertIn("SUCCESS", statuses)
         self.assertAlmostEqual(cutoff_ms / 1000, datetime.datetime.now().timestamp() - 300, delta=5)
 

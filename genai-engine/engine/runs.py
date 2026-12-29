@@ -39,10 +39,14 @@ start_run raises — routes/runs.py surfaces that as 503.
 """
 import asyncio
 import contextlib
+import contextvars
+import functools
 import logging
 import os
 import threading
 import time
+from collections import Counter
+from typing import Optional
 
 from dbos._error import DBOSWorkflowCancelledError
 
@@ -74,15 +78,26 @@ from turn_setup import (
 )
 from activity import ActivityRecorder
 from activity.schema import TURN_COMPLETED, TURN_ERROR
-from ports import partition
+from ports import durability, partition
 from streaming import stream_events_dicts, user_facing_llm_error
 
 logger = logging.getLogger(__name__)
 
 # In-graph HITL (interrupt/resume) config.
 _RESUME_TOPIC = "resume"
+_WITHDRAWN = "withdrawn_run"
+# What the row of a run says of its reply when the run was given up before it had that row: no model was called.
+NEVER_RAN = "never_ran"
+# In the row of a run whose start had a limit: its caller may have been told that the engine doesn't run it.
+_LIMITED = "start_limited"
+# How long a start waits for the run's row where the caller runs the turn itself otherwise (the cloud's proxy).
+START_WAIT_SEC = float(os.getenv("RUN_START_WAIT_SEC", "10"))
+_DATABASE_ASK_SEC = 2.0
+_starting: Counter = Counter()  # this process's starts with a limit, by run, until the run begins
+_given_up: set[str] = set()  # the runs whose start was over without a row: one that comes later is of no run
+_row_missed = False  # the last start had no row in time
 # How long a run durably waits on POST /runs/{id}/resume before giving up.
-_RESUME_TIMEOUT_SEC = int(os.getenv("RUN_RESUME_TIMEOUT_SEC", "3600"))
+_RESUME_TIMEOUT_SEC = durability.RESUME_TIMEOUT_SEC
 # Safety cap on interrupt→resume cycles per run (runaway guard).
 _MAX_RESUME_CYCLES = int(os.getenv("RUN_MAX_RESUME_CYCLES", "50"))
 # How many recovered runs execute at once. After a crash DBOS hands back every
@@ -94,6 +109,12 @@ _RECOVERY_CONCURRENCY = max(1, int(os.getenv("RUN_RECOVERY_CONCURRENCY", "2")))
 # whose stream shows no progress for 3 minutes.
 _RECOVERY_HEARTBEAT_SEC = 30.0
 _RECOVERY_POLL_SEC = 0.5
+# In the row of a recovered run: how many engines broke down while it worked, whether it works now (it holds a slot),
+# and how many steps it had recorded when it was last recovered.
+_CRASHES, _AT_WORK, _STEPS = "crashes", "at_work", "steps"
+_working: set[str] = set()  # the recovered runs that hold a slot in this process
+# How long a stop of the engine waits until its runs' rows say so.
+_STOP_NOTE_SEC = 2.0
 _recovery_lock = threading.Lock()
 _recovering = 0
 
@@ -226,15 +247,16 @@ _local_runs: dict[str, asyncio.Event] = {}
 
 
 @contextlib.asynccontextmanager
-async def _recovery_slot(run_id: str, stop: asyncio.Event):
-    """Hold one of the _RECOVERY_CONCURRENCY slots for a recovered run."""
+async def _recovery_slot(run_id: str, stop: asyncio.Event, alone: bool = False):
+    """Hold one of the _RECOVERY_CONCURRENCY slots for a recovered run, or all of them for one that goes `alone`."""
     global _recovering
+    slots = _RECOVERY_CONCURRENCY if alone else 1
     queued_at = time.monotonic()
     last_heartbeat = None
     while True:
         with _recovery_lock:
-            if _recovering < _RECOVERY_CONCURRENCY:
-                _recovering += 1
+            if _recovering + slots <= _RECOVERY_CONCURRENCY:
+                _recovering += slots
                 break
         if stop.is_set():
             raise DBOSWorkflowCancelledError(f"Workflow {run_id} is cancelled.")
@@ -248,7 +270,104 @@ async def _recovery_slot(run_id: str, stop: asyncio.Event):
         yield
     finally:
         with _recovery_lock:
-            _recovering -= 1
+            _recovering -= slots
+
+
+async def _outside(coroutine):
+    """What `coroutine` returns, run outside the workflow, whose recorded steps must be the same in every process."""
+    return await asyncio.create_task(coroutine, context=contextvars.Context())
+
+
+@contextlib.asynccontextmanager
+async def _recovered_work(run_id: str, stop: asyncio.Event, crashes: int, steps: int):
+    """A slot for a recovered run, whose row says for as long as the run holds it that it works: an engine that breaks
+    down then counts against it (_crashes). One that an engine broke down under goes alone, so that it takes no other
+    recovered run along any more."""
+    async with _recovery_slot(run_id, stop, alone=crashes > 0):
+        await _outside(_note(run_id, {_CRASHES: crashes, _AT_WORK: True, _STEPS: steps}))
+        _working.add(run_id)
+        try:
+            yield
+        finally:
+            _working.discard(run_id)
+        await _outside(_note(run_id, {_AT_WORK: False}))
+
+
+async def _crashes(run_id: str) -> tuple[int, int]:
+    """How many engines broke down while the recovered run worked, since it last recorded a new step, and how many steps
+    it has. A run that waited, for a slot, a person or a coding job, or whose engine was stopped in order, has no part in it."""
+    row, steps = await _outside(_attributes(run_id)), await asyncio.to_thread(_steps, run_id)
+    if steps > int(row.get(_STEPS) or 0):
+        return 0, steps
+    return int(row.get(_CRASHES) or 0) + bool(row.get(_AT_WORK)), steps
+
+
+def _steps(run_id: str) -> int:
+    """How many steps DBOS has recorded of a run, whose results stay unread."""
+    import sqlalchemy as sa
+    from dbos._dbos import _get_dbos_instance
+    from dbos._sys_db import db_retry
+
+    db = _get_dbos_instance()._sys_db
+    recorded = db.tables.operation_outputs
+
+    @db_retry(sys_db=db)  # a run waits for its database, as everywhere else
+    def read() -> int:
+        with db.engine.connect() as connection:
+            return connection.execute(sa.select(sa.func.count()).where(recorded.c.workflow_uuid == run_id)).scalar_one()
+
+    return read()
+
+
+async def _give_up(run_id: str) -> None:
+    """Ends a run under which too many engines broke down: whoever follows it sees it end as interrupted, and what it
+    started ends with it."""
+    from dbos import DBOS
+
+    async def end_children() -> None:
+        for child in await DBOS.list_workflows_async(parent_workflow_id=run_id, status=["PENDING", "ENQUEUED"],
+                                                     load_input=False, load_output=False):
+            await DBOS.cancel_workflow_async(child.workflow_id)
+
+    count("agent_run_recovery_given_up_total")
+    logger.error("Run %s is not run again: its engine broke down %d times while it was recovered", run_id, durability.RECOVERY_ATTEMPTS)
+    for ending in (end_children, functools.partial(coding_jobs.stop_run_jobs, run_id)):
+        try:
+            await _outside(ending())
+        except Exception:
+            logger.exception("Run %s: what it started may go on", run_id)
+    raise RuntimeError(f"The engine broke down {durability.RECOVERY_ATTEMPTS} times while this run was recovered")
+
+
+async def engine_stops() -> None:
+    """Notes in the rows of the recovered runs that work in this process that it is stopped in order. Called before it
+    stops. DBOS writes again and again while its database is away: a daemon thread, which holds up no process's end."""
+    working = list(_working)
+    if not working:
+        return
+    loop, noted = asyncio.get_running_loop(), asyncio.Event()
+
+    def write() -> None:
+        try:
+            for run_id in working:
+                _note_now(run_id, {_AT_WORK: False})
+        except Exception:
+            logger.exception("Runs can't be told that this engine is stopped in order")
+        else:
+            with contextlib.suppress(RuntimeError):  # the loop is closed
+                loop.call_soon_threadsafe(noted.set)
+
+    threading.Thread(target=write, name="engine-stops", daemon=True).start()
+    try:
+        await asyncio.wait_for(noted.wait(), _STOP_NOTE_SEC)
+    except asyncio.TimeoutError:
+        logger.warning("%d run(s) may not know that this engine was stopped in order", len(working))
+
+
+def _note_now(run_id: str, what: dict) -> None:
+    from dbos import DBOS
+
+    DBOS.update_workflow_attributes(run_id, what, merge=True)
 
 
 async def _cancelled(run_id: str, stop: asyncio.Event) -> bool:
@@ -287,33 +406,16 @@ async def _run_agent_graph(run_id: str, run_input: dict) -> dict:
     req = RetrieveRequest.model_validate({**run_input, "stream": True})
     partition.set(req.customer_id)
 
-    (graph, node_type_map, node_name_map, node_configs, streaming_nodes,
-     max_iterations) = await asyncio.to_thread(
-         _resolve_durable_graph, req.customer_id, req.graph_id, checkpointer, req.graph_snapshot)
-    builtin_tools = _enabled_builtin_tools(node_type_map, node_configs)
-    state = _build_state(req, node_configs, builtin_tools, _tools_step_tools(node_type_map, node_configs))
-
     logger.info("agent_run START run_id=%s customer=%s graph_id=%s", run_id, req.customer_id, req.graph_id)
+    restarted = await run_events.latest_seq(run_id) > 0
+    crashes, steps = await _crashes(run_id) if restarted else (0, 0)
+    if crashes >= durability.RECOVERY_ATTEMPTS:
+        await _give_up(run_id)
     count("agent_run_started_total", source=req.request_source or "conversation")
     run_start = time.perf_counter()
 
     usage: dict = {}
     error: dict = {}
-    cfg = {"configurable": {"thread_id": run_id}}
-    graph_input = state  # dict on a fresh run; Command(resume=...) after an interrupt
-    # One activity log for the whole run, across every human-input resume.
-    hidden_types, hidden_names = for_each.hidden_steps(node_configs, node_type_map)
-    recorder = ActivityRecorder(
-        node_type_map={**node_type_map, **hidden_types},
-        node_name_map={**node_name_map, **hidden_names},
-        streaming_nodes=streaming_nodes,
-        structured_output=bool(req.response_schema),
-        started_at=request_start,
-        branches=parallel.branch_map(node_configs, node_type_map),
-        routes=routes_of(node_configs),
-        test_run=req.test_run,
-        node_configs=node_configs,
-    )
     stop = _local_runs[run_id] = asyncio.Event()
     try:
         # DBOS recovery reruns this body from the top after a crash, appending
@@ -321,7 +423,6 @@ async def _run_agent_graph(run_id: str, run_input: dict) -> dict:
         # a reattaching consumer to drop what it accumulated; LLM steps that
         # completed replay memoized without streaming tokens, so the answer may
         # then arrive only as the terminal event's generated_response.
-        restarted = await run_events.latest_seq(run_id) > 0
         if restarted:
             # LangGraph merges the input into the state a thread holds. Left there, the first
             # attempt's state would start a finished Coding agent step again, send the model
@@ -329,6 +430,35 @@ async def _run_agent_graph(run_id: str, run_input: dict) -> dict:
             await run_cleanup.delete_checkpoints(run_id)
             await run_events.publish(run_id, {"run_restarted": True})
             count("agent_run_restarted_total", source=req.request_source or "conversation")
+        else:
+            # Before anything is loaded: a run that a crash cuts off is run again only when it has published
+            # (_may_be_given_up). No reader of the events makes anything of this one.
+            await run_events.publish(run_id, {"run_began": True})
+
+        def paced():
+            return _recovered_work(run_id, stop, crashes, steps) if restarted else contextlib.nullcontext()
+
+        async with paced():
+            (graph, node_type_map, node_name_map, node_configs, streaming_nodes,
+             max_iterations) = await asyncio.to_thread(
+                 _resolve_durable_graph, req.customer_id, req.graph_id, checkpointer, req.graph_snapshot)
+            builtin_tools = _enabled_builtin_tools(node_type_map, node_configs)
+            state = _build_state(req, node_configs, builtin_tools, _tools_step_tools(node_type_map, node_configs))
+        cfg = {"configurable": {"thread_id": run_id}}
+        graph_input = state  # dict on a fresh run; Command(resume=...) after an interrupt
+        # One activity log for the whole run, across every human-input resume.
+        hidden_types, hidden_names = for_each.hidden_steps(node_configs, node_type_map)
+        recorder = ActivityRecorder(
+            node_type_map={**node_type_map, **hidden_types},
+            node_name_map={**node_name_map, **hidden_names},
+            streaming_nodes=streaming_nodes,
+            structured_output=bool(req.response_schema),
+            started_at=request_start,
+            branches=parallel.branch_map(node_configs, node_type_map),
+            routes=routes_of(node_configs),
+            test_run=req.test_run,
+            node_configs=node_configs,
+        )
         # A For each step that needs more vendors with keys than the account
         # has stops the run here, before any call.
         problem = await asyncio.to_thread(
@@ -342,8 +472,7 @@ async def _run_agent_graph(run_id: str, run_input: dict) -> dict:
             await run_events.publish(run_id, error)
         resume_cycles = 0
         while not error:
-            slot = _recovery_slot(run_id, stop) if restarted else contextlib.nullcontext()
-            async with slot, contextlib.aclosing(stream_events_dicts(
+            async with paced(), contextlib.aclosing(stream_events_dicts(
                 graph_input,
                 graph=graph,
                 node_type_map=node_type_map,
@@ -540,13 +669,21 @@ if durable_runtime.dbos_constructed():
 
     @DBOS.workflow(name="agent_run")
     async def agent_run(run_id: str, run_input: dict) -> dict:
+        started_here = _starting.pop(run_id, 0) > 0
+        if given_up(run_id) or not started_here and await _may_be_given_up(run_id):
+            await note_reply(run_id, NEVER_RAN)
+            return {}
         async with run_cleanup.checkpoints_dropped_at_end(run_id):
             return await _run_agent_graph(run_id, run_input)
 
-    @DBOS.workflow(name="request_agent_run")
+    @DBOS.workflow(name="request_agent_run", max_recovery_attempts=durability.RESTARTS)
     async def request_agent_run(run_id: str, run_input: dict) -> dict:
         async with run_cleanup.checkpoints_dropped_at_end(run_id):
             return await _request_agent_run(run_id, run_input)
+
+    @DBOS.workflow(name=_WITHDRAWN)
+    async def withdrawn_run() -> None:
+        """Nothing: it only has the id (withdraw)."""
 else:
     async def agent_run(run_id: str, run_input: dict) -> dict:  # type: ignore[misc]
         raise RuntimeError("durable runs not configured (DATABASE_URL unset)")
@@ -555,17 +692,147 @@ else:
         raise RuntimeError("durable runs not configured (DATABASE_URL unset)")
 
 
-async def start_run(run_id: str, run_input: dict):
-    """Start a run in the background under workflow-id=run_id (idempotent: a
-    duplicate run_id returns the existing workflow's handle). Started directly,
-    not through a DBOS queue: a queue costs a worker polling Postgres every
-    second and up to a poll interval of start latency. Returns the DBOS handle."""
+class RunIdTaken(Exception):
+    """A run has this id already, whose row says `record` of its reply, or it was `withdrawn`: nothing was started."""
+
+    def __init__(self, run_id: str, withdrawn: bool, record: Optional[dict] = None):
+        super().__init__(f"Run id {run_id} is {'withdrawn' if withdrawn else 'taken'}")
+        self.withdrawn, self.record = withdrawn, record or {}
+
+
+class StartGivenUp(Exception):
+    """The run has no row yet, and calls no model if it gets one: the caller may run the turn itself."""
+
+
+async def can_start(writes_first: bool = False) -> bool:
+    """Whether a run would get its row now. The database is asked after a start that got none in time, so that while
+    it is away no turn waits, and always for a caller that `writes_first`, so that a turn it is away for leaves nothing."""
+    global _row_missed
+    if writes_first or _row_missed:
+        _row_missed = not await durable_runtime.answers(_DATABASE_ASK_SEC if _row_missed else START_WAIT_SEC)
+    return not _row_missed
+
+
+async def start_run(run_id: str, run_input: dict, reply: Optional[dict] = None, *, within: Optional[float] = None):
+    """Start a run in the background under workflow-id=run_id. Its row, which DBOS
+    writes before the run begins, is the record of who has the turn: of all who
+    start or withdraw an id one gets it, the others raise RunIdTaken. `reply` names
+    the reply that this engine saves of the run (Turn.record), by ids only; without
+    one the caller saves it. Started directly, not through a DBOS queue: a queue
+    costs a worker polling Postgres every second and up to a poll interval of start
+    latency. Returns the DBOS handle.
+
+    DBOS writes the row again and again while its database is away. `within` seconds later the start raises
+    StartGivenUp, and a row that comes after that ends without a model call, in this process or, after a restart,
+    in another (_may_be_given_up)."""
+    global _row_missed
     if not durable_runtime.is_ready():
         raise RuntimeError("durable runs not ready")
-    from dbos import DBOS, SetWorkflowID
+    if given_up(run_id):
+        raise StartGivenUp(run_id)
+    if within is None:
+        return await _claim(run_id, reply, agent_run, run_id, run_input)
+    begun = asyncio.create_task(_claim_limited(run_id, reply, run_input), name=f"start-{run_id}")
+    if not (await asyncio.wait({begun}, timeout=within))[0]:
+        _given_up.add(run_id)
+        _row_missed = True
+        begun.add_done_callback(functools.partial(_started_late, run_id))
+        count("agent_run_start_given_up_total")
+        logger.error("Run %s has no row after %s s: it is given up", run_id, within)
+        raise StartGivenUp(run_id)
+    return begun.result()
 
-    with SetWorkflowID(run_id):
-        return await DBOS.start_workflow_async(agent_run, run_id, run_input)
+
+async def _claim_limited(run_id: str, reply: Optional[dict], run_input: dict):
+    _starting[run_id] += 1
+    try:
+        return await _claim(run_id, {**(reply or {}), _LIMITED: True}, agent_run, run_id, run_input)
+    except RunIdTaken:  # after any other failure the row may be there, and its run begin
+        if _starting[run_id] > 0:
+            _starting[run_id] -= 1
+        raise
+
+
+def _started_late(run_id: str, begun: asyncio.Task) -> None:
+    if begun.cancelled() or begun.exception() is not None:  # it gets no row any more
+        _given_up.discard(run_id)
+
+
+def given_up(run_id: str) -> bool:
+    """Whether this process answered that it doesn't run `run_id`, whatever its row says by now."""
+    return run_id in _given_up
+
+
+async def _may_be_given_up(run_id: str) -> bool:
+    """For a run that another process started: whether that may have answered that it doesn't run it. It published
+    nothing, as a run does before anything else, and only that process knew what it had answered."""
+    if await run_events.latest_seq(run_id):
+        return False
+    return bool((await _outside(record_of(run_id))).get(_LIMITED))
+
+
+async def withdraw(run_id: str) -> Optional[dict]:
+    """After this no run starts under `run_id` any more: None. Or one has: what its row
+    says of its reply, {} when the engine doesn't save that."""
+    if not durable_runtime.is_ready():
+        raise RuntimeError("durable runs not ready")
+    try:
+        if not given_up(run_id):
+            await _claim(run_id, None, withdrawn_run)
+        return None
+    except RunIdTaken as e:
+        return None if e.withdrawn else e.record
+
+
+async def take(name: str) -> bool:
+    """Whether the caller is the one who gets `name`, which is given once."""
+    try:
+        await _claim(name, None, withdrawn_run)
+        return True
+    except RunIdTaken:
+        return False
+
+
+async def taken_at(name: str) -> float:
+    """When `name` was given (take), in seconds since 1970; now when that isn't known any more."""
+    from dbos import DBOS
+
+    found = await DBOS.list_workflows_async(workflow_ids=[name], load_input=False, load_output=False)
+    return found[0].created_at / 1000 if found else time.time()
+
+
+async def record_of(run_id: str) -> dict:
+    """What the run's row says of its reply; {} when the engine doesn't save it, or has no such run."""
+    return await _attributes(run_id) if durable_runtime.is_ready() else {}
+
+
+async def _attributes(run_id: str) -> dict:
+    from dbos import DBOS
+
+    found = await DBOS.list_workflows_async(workflow_ids=[run_id], load_input=False, load_output=False)
+    return (found[0].attributes if found else None) or {}
+
+
+async def note_reply(run_id: str, reply: str) -> None:
+    """Notes in the run's row what became of its reply."""
+    await _note(run_id, {"reply": reply})
+
+
+async def _note(run_id: str, what: dict) -> None:
+    from dbos import DBOS
+
+    await DBOS.update_workflow_attributes_async(run_id, what, merge=True)
+
+
+async def _claim(run_id: str, reply: Optional[dict], workflow, *args):
+    from dbos import DBOS, SetWorkflowAttributes, SetWorkflowID, error
+
+    try:
+        with SetWorkflowID(run_id, workflow_id_reuse_policy="reject"), SetWorkflowAttributes(reply):
+            return await DBOS.start_workflow_async(workflow, *args)
+    except error.DBOSWorkflowIDInUseError as e:
+        record = {} if e.workflow_name == _WITHDRAWN else await record_of(run_id)
+        raise RunIdTaken(run_id, e.workflow_name == _WITHDRAWN or record.get("reply") == NEVER_RAN, record) from None
 
 
 async def run_request_agent(run_id: str, run_input: dict) -> dict:

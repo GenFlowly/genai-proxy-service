@@ -13,13 +13,25 @@ For every legacy collection this script:
      ({backup_dir}/{collection}.json) BEFORE touching anything,
   2. creates the shared target (schema from the type's processor, so it always
      matches what the services create),
-  3. re-inserts the rows stamped with customer_id (email row ids get the
-     'customerId:' prefix the new write path uses),
+  3. re-inserts the rows stamped with customer_id, under the ids the write
+     path uses (they name the customer),
   4. verifies the target's customer-scoped row count equals the source count,
   5. with --drop, drops the verified source collection.
 
 Collections whose name doesn't parse as '{CU...}_{type}_{model}' are reported
 and left untouched.
+
+It can lose texts, so it runs only with --confirm-cluster and the host name of
+the cluster in ZILLIZ_ENDPOINT, a dry run too (that one reads and writes out
+every text):
+  --force       deletes the customer's rows in the target, also those written
+                there since an earlier run, and puts back only the source's.
+  --drop-first  stopped half way leaves no source to migrate: the next run
+                says "Nothing to migrate", and only the backups have the rest.
+  --drop        goes by the number of rows, not by what is in them.
+The backups are people's texts, not encrypted: write them to an encrypted
+folder that only you can read, never to a shared or temporary one, and delete
+them after the check.
 
 Order strategies:
   default      create target -> copy -> verify (-> drop). Needs quota headroom
@@ -33,7 +45,8 @@ Order strategies:
 Usage:
     python scripts/migrate_to_shared_collections.py \
         --env-file ../genai-proxy-server/.env \
-        --backup-dir /tmp/zilliz-migration-backups \
+        --backup-dir <an encrypted folder of your own> \
+        --confirm-cluster <the cluster's host name> \
         [--dry-run] [--drop] [--drop-first] [--force]
 
 Credentials come from --env-file (reads ZILLIZ_ENDPOINT / ZILLIZ_TOKEN) or
@@ -45,6 +58,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 # Run from the encoding-server directory; the library ships the processors the
 # target schemas come from. Prefer a sibling source checkout when present so
@@ -55,7 +69,7 @@ if _LIB_SRC.is_dir():
 
 from encoding_library.models.memory_request_internal_state import MemoryRequestInternalState  # noqa: E402
 from encoding_library.processors.processor_factory import ProcessorFactory  # noqa: E402
-from encoding_library.utils.vector_db import customer_filter  # noqa: E402
+from encoding_library.utils.vector_db import customer_filter, row_id  # noqa: E402
 
 LEGACY_NAME = re.compile(
     r"^(?P<cid>CU[0-9A-Fa-f]+)_(?P<type>email|notes|memory|conversation|instructions)_(?P<model>.+)$"
@@ -142,6 +156,10 @@ def transform_rows(rows: list[dict], customer_id: str, type_token: str) -> list[
             # Message-IDs are externally sourced; the shared collection
             # customer-prefixes them (see EmailProcessor.prepare_for_vector_db).
             row["id"] = f"{customer_id}:{row['id']}"[:256]
+        elif type_token != "email":
+            key, _, number = str(row.get("id", "")).rpartition("_")
+            if key and number.isdigit():
+                row["id"] = row_id(customer_id, key, int(number))
         transformed.append(row)
     return transformed
 
@@ -178,10 +196,19 @@ def insert_rows(client, collection: str, rows: list[dict]) -> None:
     client.flush(collection_name=collection)
 
 
+def require_confirmation(endpoint: str, confirmed: str | None) -> None:
+    """Ends the run unless the person named the cluster it is about to change."""
+    host = urlsplit(endpoint if "://" in endpoint else f"//{endpoint}").hostname
+    if not host or confirmed != host:
+        sys.exit("Not started, nothing was read or changed: this can lose texts (see --help). "
+                 "To run it, name the host of ZILLIZ_ENDPOINT with --confirm-cluster")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--env-file", help="dotenv file holding ZILLIZ_ENDPOINT / ZILLIZ_TOKEN")
     parser.add_argument("--backup-dir", required=True)
+    parser.add_argument("--confirm-cluster", help="host name of the cluster in ZILLIZ_ENDPOINT; without it nothing runs")
     parser.add_argument("--dry-run", action="store_true", help="plan only; touch nothing")
     parser.add_argument("--drop", action="store_true", help="drop each source after its rows verify")
     parser.add_argument("--drop-first", action="store_true",
@@ -195,6 +222,7 @@ def main() -> None:
     endpoint, token = os.environ.get("ZILLIZ_ENDPOINT"), os.environ.get("ZILLIZ_TOKEN")
     if not endpoint or not token:
         sys.exit("ZILLIZ_ENDPOINT / ZILLIZ_TOKEN not set (use --env-file or env vars)")
+    require_confirmation(endpoint, args.confirm_cluster)
 
     backup_dir = Path(args.backup_dir)
     backup_dir.mkdir(parents=True, exist_ok=True)

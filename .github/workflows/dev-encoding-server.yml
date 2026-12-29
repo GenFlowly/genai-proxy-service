@@ -1,12 +1,15 @@
 name: Development Encoding Server
 
 # Deploys the encoding server images + CDK stacks.
-# Self-triggered: runs only when the encoding service (or this workflow) changes.
+# Self-triggered: runs only when the encoding service, the library its images install
+# from this checkout (encoding-library/) or this workflow changes.
 on:
   push:
     branches: [development]
     paths:
       - 'encoding-server/**'
+      - 'encoding-library/**'
+      - '.dockerignore'
       - 'encoding-server-cdk/**'
       - '.github/workflows/dev-encoding-server.yml'
       - '.github/actions/github-packages-token/**'
@@ -73,35 +76,16 @@ jobs:
           cache: 'pip'
           cache-dependency-path: |
             encoding-server/requirements.lock.txt
+            encoding-library/requirements-build.lock.txt
             tools/ci/requirements-lint.lock.txt
-
-      # The same push that bumps the encoding-library pin also publishes it
-      # (publish-encoding-library.yml) — pip here can race the PyPI upload
-      # and its CDN propagation. Wait for the pinned version to be servable,
-      # probing with pip itself: the JSON API lists a new version before the
-      # /simple/ index pip reads, which the CDN caches for up to 10 minutes.
-      - name: Wait for the pinned encoding-library on PyPI
-        working-directory: encoding-server
-        run: |
-          VERSION=$(sed -n 's/^genflowly-encoding-library==\(.*\)$/\1/p' requirements.lock.txt | head -1)
-          if [ -z "$VERSION" ]; then echo "::error::no encoding-library pin found in requirements.lock.txt"; exit 1; fi
-          for i in $(seq 1 60); do
-            if pip download -q --no-deps --no-cache-dir --only-binary :all: -d "$RUNNER_TEMP/encoding-library-probe" \
-                "genflowly-encoding-library==${VERSION}" > /dev/null 2>&1; then
-              echo "genflowly-encoding-library ${VERSION} is installable from PyPI"; exit 0
-            fi
-            echo "waiting for genflowly-encoding-library ${VERSION} on PyPI (${i}/60)"; sleep 10
-          done
-          echo "::error::genflowly-encoding-library ${VERSION} never became installable from PyPI"; exit 1
 
       - name: Test encoding server
         working-directory: encoding-server
         run: |
-          # The pinned library from the wheel the wait step downloaded: a fresh
-          # index lookup can land on a PyPI CDN edge that hasn't seen the publish
-          # yet. The lock install below then finds the pin already satisfied.
-          pip install --no-deps "$RUNNER_TEMP"/encoding-library-probe/genflowly_encoding_library-*.whl
-          pip install -r requirements.lock.txt
+          pip install --require-hashes --no-deps --only-binary=:all: -r requirements.lock.txt
+          # The library from this checkout, built with its hash-pinned backend: nothing of it from an index.
+          pip install --require-hashes --no-deps --only-binary=:all: -r ../encoding-library/requirements-build.lock.txt
+          pip install --no-index --no-build-isolation --no-deps ../encoding-library
           # The lint's packages in an environment of their own, away from the ones the tests run with.
           python -m venv "$RUNNER_TEMP/lint"
           "$RUNNER_TEMP/lint/bin/pip" install -q --require-hashes --no-deps --only-binary=:all: -r ../tools/ci/requirements-lint.lock.txt
@@ -154,6 +138,7 @@ jobs:
           STORE_EMBEDDINGS_IMAGE_TAG: "placeholder"
           CREATE_AND_STORE_IMAGE_TAG: "placeholder"
           CREATE_COLLECTIONS_IMAGE_TAG: "placeholder"
+          INDEX_IMAGE_TAG: "placeholder"
 
       - name: Get ECR Repository URIs
         id: get-ecr-uri
@@ -198,18 +183,26 @@ jobs:
           echo "CREATE_COLLECTIONS_ECR_REPO=$(basename $CREATE_COLLECTIONS_ECR_URI)" >> $GITHUB_ENV
           echo "Using Create Collections Lambda ECR: $CREATE_COLLECTIONS_ECR_URI"
 
+          INDEX_ECR_URI=$(aws cloudformation describe-stacks \
+            --stack-name encoding-service-EcrStack \
+            --query "Stacks[0].Outputs[?OutputKey=='IndexRepoUri'].OutputValue" \
+            --output text)
+          echo "INDEX_ECR_URI=$INDEX_ECR_URI" >> $GITHUB_ENV
+          echo "INDEX_ECR_REPO=$(basename $INDEX_ECR_URI)" >> $GITHUB_ENV
+          echo "Using Index Lambda ECR: $INDEX_ECR_URI"
+
 
       - name: Login to Amazon ECR
         id: login-ecr
         uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2.2.1
 
+      # The images build from the repository's root (.dockerignore there names what they may copy).
       - name: Build ingestion Lambda Docker image
-        working-directory: encoding-server
         env:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
         run: |
           IMAGE_TAG=${GITHUB_SHA::7}
-          docker build -f Dockerfile.ingestion -t ingestion-lambda:$IMAGE_TAG .
+          docker build -f encoding-server/Dockerfile.ingestion -t ingestion-lambda:$IMAGE_TAG .
           docker tag ingestion-lambda:$IMAGE_TAG $ECR_REGISTRY/$INGESTION_ECR_REPO:ingestion-$IMAGE_TAG
           docker tag ingestion-lambda:$IMAGE_TAG $ECR_REGISTRY/$INGESTION_ECR_REPO:ingestion-latest
           echo "INGESTION_IMAGE_URI=$ECR_REGISTRY/$INGESTION_ECR_REPO:ingestion-$IMAGE_TAG" >> $GITHUB_ENV
@@ -243,12 +236,11 @@ jobs:
           docker system prune -f
 
       - name: Build Parse And Chunk Lambda Docker image
-        working-directory: encoding-server
         env:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
         run: |
           IMAGE_TAG=${GITHUB_SHA::7}
-          docker build -f Dockerfile.parse_and_chunk -t parse-and-chunk-lambda:$IMAGE_TAG .
+          docker build -f encoding-server/Dockerfile.parse_and_chunk -t parse-and-chunk-lambda:$IMAGE_TAG .
           docker tag parse-and-chunk-lambda:$IMAGE_TAG $ECR_REGISTRY/$PARSE_AND_CHUNK_ECR_REPO:parse-and-chunk-$IMAGE_TAG
           docker tag parse-and-chunk-lambda:$IMAGE_TAG $ECR_REGISTRY/$PARSE_AND_CHUNK_ECR_REPO:parse-and-chunk-latest
           echo "PARSE_AND_CHUNK_IMAGE_URI=$ECR_REGISTRY/$PARSE_AND_CHUNK_ECR_REPO:parse-and-chunk-$IMAGE_TAG" >> $GITHUB_ENV
@@ -282,17 +274,15 @@ jobs:
           docker system prune -f
 
       - name: Build Zilliz Base Docker image
-        working-directory: encoding-server
         run: |
-          docker build -f Dockerfile.milvus_base -t milvus-base:latest .
+          docker build -f encoding-server/Dockerfile.milvus_base -t milvus-base:latest .
 
       - name: Build Store Embeddings Lambda Docker image
-        working-directory: encoding-server
         env:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
         run: |
           IMAGE_TAG=${GITHUB_SHA::7}
-          docker build -f Dockerfile.store_embeddings -t store-embeddings-lambda:$IMAGE_TAG .
+          docker build -f encoding-server/Dockerfile.store_embeddings -t store-embeddings-lambda:$IMAGE_TAG .
           docker tag store-embeddings-lambda:$IMAGE_TAG $ECR_REGISTRY/$STORE_EMBEDDINGS_ECR_REPO:store-embeddings-$IMAGE_TAG
           docker tag store-embeddings-lambda:$IMAGE_TAG $ECR_REGISTRY/$STORE_EMBEDDINGS_ECR_REPO:store-embeddings-latest
           echo "STORE_EMBEDDINGS_IMAGE_URI=$ECR_REGISTRY/$STORE_EMBEDDINGS_ECR_REPO:store-embeddings-$IMAGE_TAG" >> $GITHUB_ENV
@@ -326,12 +316,11 @@ jobs:
           docker system prune -f
 
       - name: Build Create And Store Lambda Docker image
-        working-directory: encoding-server
         env:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
         run: |
           IMAGE_TAG=${GITHUB_SHA::7}
-          docker build -f Dockerfile.create_and_store -t create-and-store-lambda:$IMAGE_TAG .
+          docker build -f encoding-server/Dockerfile.create_and_store -t create-and-store-lambda:$IMAGE_TAG .
           docker tag create-and-store-lambda:$IMAGE_TAG $ECR_REGISTRY/$CREATE_AND_STORE_ECR_REPO:create-and-store-$IMAGE_TAG
           docker tag create-and-store-lambda:$IMAGE_TAG $ECR_REGISTRY/$CREATE_AND_STORE_ECR_REPO:create-and-store-latest
           echo "CREATE_AND_STORE_IMAGE_URI=$ECR_REGISTRY/$CREATE_AND_STORE_ECR_REPO:create-and-store-$IMAGE_TAG" >> $GITHUB_ENV
@@ -365,12 +354,11 @@ jobs:
           docker system prune -f
 
       - name: Build Create Collections Lambda Docker image
-        working-directory: encoding-server
         env:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
         run: |
           IMAGE_TAG=${GITHUB_SHA::7}
-          docker build -f Dockerfile.create_collections -t create-collections-lambda:$IMAGE_TAG .
+          docker build -f encoding-server/Dockerfile.create_collections -t create-collections-lambda:$IMAGE_TAG .
           docker tag create-collections-lambda:$IMAGE_TAG $ECR_REGISTRY/$CREATE_COLLECTIONS_ECR_REPO:create-collections-$IMAGE_TAG
           docker tag create-collections-lambda:$IMAGE_TAG $ECR_REGISTRY/$CREATE_COLLECTIONS_ECR_REPO:create-collections-latest
           echo "CREATE_COLLECTIONS_IMAGE_URI=$ECR_REGISTRY/$CREATE_COLLECTIONS_ECR_REPO:create-collections-$IMAGE_TAG" >> $GITHUB_ENV
@@ -420,6 +408,64 @@ jobs:
           AUTH0_ADMIN_PANEL_CLIENT_IDS: ${{ secrets.AUTH0_ADMIN_PANEL_CLIENT_IDS }}
           CUSTOMER_PROFILE_TABLE_NAME: "CustomerProfile"
         run: node_modules/.bin/cdk deploy encoding-service-S3Stack encoding-service-SqsStack encoding-service-LambdaStack encoding-service-StepFunctionsV2Stack encoding-service-ApiGatewayStack --require-approval never
+
+      # The unified index's write path (UA-757 to UA-764), its image too, after everything that serves
+      # today: a failure from here on leaves that as it was deployed. The stage's owner switches it on
+      # with the variable INDEX_EVENTS_OPERATOR_ARN (encoding-server/postgres/README.md); without it
+      # these steps are skipped and none of its stacks is deployed.
+      - name: Build Index Lambda Docker image
+        if: vars.INDEX_EVENTS_OPERATOR_ARN != ''
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+        run: |
+          IMAGE_TAG=${GITHUB_SHA::7}
+          docker build -f encoding-server/Dockerfile.index -t index-lambda:$IMAGE_TAG .
+          docker tag index-lambda:$IMAGE_TAG $ECR_REGISTRY/$INDEX_ECR_REPO:index-$IMAGE_TAG
+          docker tag index-lambda:$IMAGE_TAG $ECR_REGISTRY/$INDEX_ECR_REPO:index-latest
+          echo "INDEX_IMAGE_URI=$ECR_REGISTRY/$INDEX_ECR_REPO:index-$IMAGE_TAG" >> $GITHUB_ENV
+          echo "INDEX_IMAGE_TAG=index-$IMAGE_TAG" >> $GITHUB_ENV
+
+      # Report only: the scan never holds the deploy (UA-717).
+      - name: Scan Index Lambda image
+        if: vars.INDEX_EVENTS_OPERATOR_ARN != ''
+        continue-on-error: true
+        timeout-minutes: 10
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.INDEX_IMAGE_URI }}
+          version: v0.76.2
+          scanners: vuln
+          severity: CRITICAL,HIGH
+          format: json
+          output: ${{ runner.temp }}/trivy-index.json
+          exit-code: '0'
+          timeout: 8m
+
+      - name: Push Index Lambda Docker image to ECR
+        if: vars.INDEX_EVENTS_OPERATOR_ARN != ''
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+        run: |
+          docker push $INDEX_IMAGE_URI
+          docker push $ECR_REGISTRY/$INDEX_ECR_REPO:index-latest
+          echo "Pushed Index Lambda: $INDEX_IMAGE_URI and index-latest"
+          docker rmi $INDEX_IMAGE_URI
+          docker rmi $ECR_REGISTRY/$INDEX_ECR_REPO:index-latest
+          docker rmi index-lambda:${GITHUB_SHA::7}
+          docker system prune -f
+
+      # Without a value in the Postgres secrets this succeeds, and the index stays off
+      # (encoding-server/postgres/README.md).
+      - name: Deploy IndexDataStack, IndexLambdaStack
+        if: vars.INDEX_EVENTS_OPERATOR_ARN != ''
+        working-directory: ${{ env.ENCODING_CDK_PATH }}
+        env:
+          INDEX_IMAGE_TAG: ${{ env.INDEX_IMAGE_TAG }}
+          # The person who may move messages back from the dead letter queue.
+          INDEX_EVENTS_OPERATOR_ARN: ${{ vars.INDEX_EVENTS_OPERATOR_ARN }}
+          # As the proxy has it; unset, both use the same defaults.
+          EMBEDDING_DEFAULT_MODELS: ${{ vars.EMBEDDING_DEFAULT_MODELS }}
+        run: node_modules/.bin/cdk deploy encoding-service-IndexDataStack encoding-service-IndexLambdaStack --require-approval never
 
       # How many CRITICAL and HIGH findings each image has, on the run's summary. The run is public, so
       # the findings themselves stay off it; scan an image locally with trivy to see them.

@@ -30,6 +30,9 @@ class TimeLimitTest(unittest.TestCase):
                       mock.patch.object(retry.random, "uniform", lambda low, high: high),
                       mock.patch.object(embedding_utils, "_attach_voyage_tokenizer"),
                       mock.patch("voyageai.Client.tokenize", lambda client, texts, model: [[1] for _ in texts]),
+                      # Its word list is downloaded on first use.
+                      mock.patch("tiktoken.encoding_for_model", lambda name: SimpleNamespace(
+                          encode=lambda text, **options: [1], encode_ordinary=lambda text: [1])),
                       mock.patch("voyageai.Embedding.create", self.voyage),
                       mock.patch("requests.post", self.contextual)):
             patch.start()

@@ -115,7 +115,7 @@ every 10 min: poll_voyage_batches_lambda
 
 Why it's cheaper: a note save costs one DynamoDB update; the background sweep
 cost is flat regardless of volume (50 notes or 2,000 notes = one Voyage job),
-and the Voyage Batch API prices tokens at ~50% of the synchronous rate. The
+and the Voyage Batch API prices tokens at 67% of the synchronous rate. The
 trade-off is latency — a note becomes searchable minutes-to-hours after
 saving (sweep interval + Voyage batch turnaround + poll interval).
 
@@ -142,7 +142,11 @@ run in the Lambda), gets 400 `EMBEDDING_MODEL_NOT_ALLOWED`.
 
 ### POST /create-collections
 
-Creates the customer's collections for the given model (skips existing ones).
+Creates the customer's collections for the given model (skips existing ones):
+one for memories, one for conversations and one for instructions, which holds
+the parts too (a part's rows have an empty `instruction_key` and a `part_key`).
+A database without room for all of them keeps and gets those that fit; the
+answer is then 409 `VECTOR_DB_FULL` with the kinds in `no_room`.
 
 ```json
 { "modelType": "voyage", "modelName": "voyage-4-large" }
@@ -215,15 +219,16 @@ Dockerfile.*                       # one image per pipeline step (see below)
 
 Shared chunking/embedding/model logic lives in the sibling `encoding-library`
 package (`encoding_library.utils.embedding_utils`, `model_registry`,
-`voyage_batch`, `processors/*`).
+`voyage_batch`, `processors/*`), installed from this repository and never from
+an index (`development.md`, "The shared library").
 
 ## Local development
 
 ```bash
-python3 -m venv .venv
+python3.12 -m venv .venv                     # the repository's .python-version
 source .venv/bin/activate
-pip install -r requirements.txt              # plus per-image requirements as needed
-pip install -e ../encoding-library
+pip install --require-hashes --no-deps -r requirements.lock.txt   # what CI tests with
+pip install --no-deps -e ../encoding-library                      # edits to it apply at once
 ```
 
 Handlers can be invoked directly with a synthesized API Gateway v2 event:
@@ -253,8 +258,7 @@ Requires AWS credentials (DynamoDB for auth) and `QUEUE_URL` pointing at a
 queue you can write to.
 
 Tests need no AWS access or network (the vector store is faked). From this
-directory, with a venv that has the requirements and `encoding-library`
-installed (the retrieval-server venv works too):
+directory, with the venv above (the engine's works too):
 
 ```bash
 python -m unittest discover -s tests -t .
@@ -263,16 +267,19 @@ python -m unittest discover -s tests -t .
 ## Build and deploy
 
 Each pipeline step is a Docker image (separate ECR repos, built from the
-matching `Dockerfile.*`):
+matching `Dockerfile.*`, from the repository's root because each installs
+`encoding-library/`: `docker build -f encoding-server/Dockerfile.ingestion .`;
+milvus-base first, tagged `milvus-base`, for the two images on it):
 
 | Image | Dockerfile | Backs |
 |---|---|---|
 | milvus-base | `Dockerfile.milvus_base` | base layer (pymilvus etc.) |
 | ingestion | `Dockerfile.ingestion` | ingest-notes lambda |
 | parse-and-chunk | `Dockerfile.parse_and_chunk` | parse_and_chunk, trigger lambda |
-| create-embeddings | `Dockerfile.create_embeddings` | realtime embed step |
+| create-and-store | `Dockerfile.create_and_store` | realtime embed and store step |
 | store-embeddings | `Dockerfile.store_embeddings` | store step + batch accumulator + poller |
 | create-collections | `Dockerfile.create_collections` | /create-collections + Zilliz heartbeat (CMD override) |
+| index | `Dockerfile.index` | the unified index's write path: indexer, sweep, poll, embed, schema (CMD override); see [development.md](development.md#the-unified-index-the-write-path) |
 
 Infrastructure (lambdas, SQS, Step Function, API Gateway, EventBridge
 schedules, `VoyageBatchJobs` table) is defined in `../encoding-server-cdk`:

@@ -118,6 +118,9 @@ setup_logging("retrieval-server", level=LOG_LEVEL)
 content_logging.guard_error_texts()
 logger = logging.getLogger(__name__)
 PRICE_MAP = price_map.assert_local()
+# How long a stop leaves the open streams; whoever watched one comes back to it. After that the replies of ended runs
+# are waited for, as long as they are tried for (lifespan). kill_timeout in fly*.toml is longer than the two together.
+STOP_STREAMS_SEC = 5
 
 
 def _purge_expired_caches() -> int:
@@ -147,9 +150,18 @@ async def lifespan(app: FastAPI):
         await durable_runtime.startup()
     threading.Thread(target=_warm_platform_keys, name="platform-key-warmup", daemon=True).start()
     threading.Thread(target=unified_search.check, name="unified-search-check", daemon=True).start()
-    memory_release = asyncio.create_task(allocator.release_periodically(_purge_expired_caches))
+    tasks = [asyncio.create_task(allocator.release_periodically(_purge_expired_caches))]
+    if turns_router is not None and durable_runtime is not None and durable_runtime.dbos_constructed():
+        import replies_due
+
+        tasks.append(asyncio.create_task(replies_due.loop()))
     yield
-    memory_release.cancel()
+    for task in tasks:
+        task.cancel()
+    if turns_router is not None:
+        from turn_semantics import turn as turns
+
+        await turns.replies_stored(turns.REPLY_SAVE_SEC + turns.SAVE_WAIT_SEC)
     if durable_runtime is not None:
         await durable_runtime.shutdown()
 
@@ -212,7 +224,7 @@ async def health():
     return {"status": "healthy", "price_map": PRICE_MAP}
 
 
-if __name__ == "__main__":
+def serve() -> None:
     import socket
 
     import uvicorn
@@ -227,5 +239,8 @@ if __name__ == "__main__":
     # Same level for uvicorn's own loggers — silences per-request access lines
     # (incl. /health polling) in production.
     # log_config=None: its lines go through this app's handler, as JSON, not through plain-text ones of its own.
-    uvicorn.run(app, fd=sock.fileno(), log_level=LOG_LEVEL, log_config=None)
+    uvicorn.run(app, fd=sock.fileno(), log_level=LOG_LEVEL, log_config=None, timeout_graceful_shutdown=STOP_STREAMS_SEC)
 
+
+if __name__ == "__main__":
+    serve()
