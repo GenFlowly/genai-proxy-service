@@ -358,7 +358,13 @@ jobs:
           # --local-only: the image is built on this runner. Fly's shared builder
           # froze on the proxy's Kotlin compile or dropped it, and it reuses
           # layers of an older package index; the runner starts without a cache.
-          flyctl deploy --config fly.production.toml --app $APP_NAME --local-only --yes
+          # The registry can refuse a push for a moment. A release that fails is not tried again.
+          set -o pipefail
+          for try in 1 2 3; do
+            flyctl deploy --config fly.production.toml --app $APP_NAME --local-only --yes 2>&1 | tee "$RUNNER_TEMP/deploy.log" && break
+            if [ "$try" = 3 ] || ! grep -q "failed to fetch an image or build from source" "$RUNNER_TEMP/deploy.log"; then exit 1; fi
+            sleep 20
+          done
 
       # A rolling deploy updates a crash-stopped machine without starting it and
       # still reports success (2026-10-10 outage): start anything stopped, then
@@ -429,7 +435,13 @@ jobs:
             flyctl secrets set --app "$APP_NAME" --stage AUTH0_MGMT_DOMAIN="$AUTH0_MGMT_DOMAIN" AUTH0_MGMT_CLIENT_ID="$AUTH0_MGMT_CLIENT_ID" AUTH0_MGMT_CLIENT_SECRET="$AUTH0_MGMT_CLIENT_SECRET"
           fi
 
-          flyctl deploy --config fly.production.toml --app $APP_NAME --local-only --yes
+          # The registry can refuse a push for a moment. A release that fails is not tried again.
+          set -o pipefail
+          for try in 1 2 3; do
+            flyctl deploy --config fly.production.toml --app $APP_NAME --local-only --yes 2>&1 | tee "$RUNNER_TEMP/deploy.log" && break
+            if [ "$try" = 3 ] || ! grep -q "failed to fetch an image or build from source" "$RUNNER_TEMP/deploy.log"; then exit 1; fi
+            sleep 20
+          done
 
       # After the proxy deploy, even when a step above failed: the configured mode goes back on the
       # engine once the new proxy is live and signs, the replaced key comes off it once the proxy
