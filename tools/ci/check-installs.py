@@ -76,18 +76,11 @@ UNHASHED = [
 
 # (path pattern, pattern of the offence's text, pattern of its line or None, what ends it): installs that
 # don't meet the rules yet.
-_NAMED_YET = re.compile(r"^names genflowly[-_]encoding[-_]library,")
 _NO_REQUIRE_HASHES = re.compile(r"^pip installs without --require-hashes")
 _NO_HASH = re.compile(r" has no --hash:")
-_WAITS_FOR_A_RELEASE = re.compile(r'^\s*if pip download -q --no-deps --no-cache-dir --only-binary :all: -d "\$RUNNER_TEMP/encoding-library-probe" \\$')
-_PROBE = r'pip install --no-deps "\$RUNNER_TEMP"/encoding-library-probe/genflowly_encoding_library-\*\.whl$'
 PENDING = [
-    (re.compile(r"^\.github/workflows/mac-engine-tests\.yml$"),
-     _NO_REQUIRE_HASHES, _WAITS_FOR_A_RELEASE, "no job waits for a release of the library: each installs it from the checkout"),
-    (re.compile(r"^\.github/workflows/mac-engine-tests\.yml$|^genai-engine/hosts/mac/requirements(\.lock)?\.txt$"),
-     _NAMED_YET, None, "the Mac's engine is built with the library from this checkout"),
     (re.compile(r"^\.github/workflows/mac-engine-tests\.yml$"), _NO_REQUIRE_HASHES,
-     re.compile(rf"^\s*(?:{_PROBE}|python -m pip install --upgrade pip$|pip install --no-deps -r hosts/mac/requirements\.lock\.txt$)"),
+     re.compile(r"^\s*(?:python -m pip install --upgrade pip$|pip install --no-deps -r hosts/mac/requirements\.lock\.txt$)"),
      "the Mac lock gets hashes"),
     (re.compile(r"^\.github/workflows/mac-app-tests\.yml$"), re.compile(r"^`npm install` installs"),
      re.compile(r"npm install -g --no-fund --no-audit @openai/codex@[\d.]+ @anthropic-ai/sandbox-runtime@[\d.]+$"),
