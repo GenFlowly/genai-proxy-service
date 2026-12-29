@@ -295,6 +295,10 @@ class CustomerCredentialsRepository(
             }
         }
 
+    /** Removes the row [name] of a key that nobody checks first, unless it holds another key than the one of version [known] ([StoredKeys.remove]). */
+    suspend fun removeKnownKey(place: KeyPlace, customerId: String, name: String, known: String): Boolean =
+        storedKeys.remove(place, customerId, name, known).also { logger.info("Key of $name for $customerId: ${if (it) "removed" else "another one is stored"}") }
+
     /**
      * Deletes every key row of the customer: AI vendors and the embedding
      * rows (VOYAGE, HUGGINGFACE), and every key that is being checked.

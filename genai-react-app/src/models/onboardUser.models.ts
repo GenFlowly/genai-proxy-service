@@ -39,6 +39,7 @@ export interface OnboardCustomerResponse {
         isConfigValid: boolean
         status: VectorDBConfigStatusValue
         updateSuccessful: boolean
+        savedAt?: string | null
     }[]
     /** False only for an account that has never dismissed the first-time setup wizard */
     onboardingCompleted: boolean

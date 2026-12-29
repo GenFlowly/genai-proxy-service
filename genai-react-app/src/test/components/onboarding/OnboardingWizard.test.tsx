@@ -1,5 +1,5 @@
 import React from 'react'
-import { render, screen, waitFor, fireEvent } from '@testing-library/react'
+import { act, render, screen, waitFor, fireEvent } from '@testing-library/react'
 import '@testing-library/jest-dom'
 import { OnboardingWizard } from '../../../components/onboarding/OnboardingWizard'
 
@@ -42,6 +42,7 @@ import { withQueryClient } from '../../utils/queryWrapper'
 import { storeCustomerVendorApiKey } from '../../../services/storeCustomerVendorApiKeysService'
 import { storeCustomerVectorDBConfig } from '../../../services/storeCustomerVectorDBConfigService'
 import { getEmbeddingKeys, storeEmbeddingKey } from '../../../services/embeddingKeysService'
+import { ServerMessageError } from '../../../utils/serverMessage'
 import { getToolCredentialStatuses, storeToolCredentials } from '../../../services/customerToolsService'
 
 const mockUseAuth = useAuth as jest.Mock
@@ -57,6 +58,7 @@ function baseAuth(overrides: Partial<ReturnType<typeof useAuth>> = {}) {
         vectorDBConfigStatusList: [],
         updateVendorApiKeyStatus: jest.fn(),
         updateVectorDBConfigStatus: jest.fn(),
+        reloadKeys: jest.fn(),
         ...overrides,
     } as any
 }
@@ -424,5 +426,39 @@ describe('OnboardingWizard', () => {
     it('on the website says nothing about a Mac', () => {
         render(withQueryClient(<OnboardingWizard onDone={jest.fn()} />))
         expect(screen.queryByTestId('onboarding-mac-hint')).not.toBeInTheDocument()
+    })
+
+    test('a key that was changed elsewhere stays, and each step says so and loads its list again', async () => {
+        const reloadKeys = jest.fn()
+        mockUseAuth.mockReturnValue(baseAuth({ reloadKeys }))
+        const refused = new ServerMessageError('Another key for RAW_ID', 409, 'KEY_CHANGED_MEANWHILE', { name: 'RAW_ID' })
+        ;[storeCustomerVectorDBConfig, storeEmbeddingKey, storeToolCredentials].forEach(store => (store as jest.Mock).mockRejectedValueOnce(refused))
+        render(withQueryClient(<OnboardingWizard onDone={jest.fn()} />))
+        const type = (field: string, value: string) => fireEvent.change(screen.getByTestId(field), { target: { value } })
+        // The lists come back with the key that is there now
+        const refusedFor = async (name: string) => {
+            ;(getEmbeddingKeys as jest.Mock).mockResolvedValue({ statuses: [{ vendor: 'VOYAGE', isAPIKeyValid: true, status: 'API key is valid' }] })
+            ;(getToolCredentialStatuses as jest.Mock).mockResolvedValue({ toolCredentialStatuses: [{ toolType: 'WEB_SEARCH', connected: true }] })
+            fireEvent.click(screen.getByTestId('onboarding-continue'))
+            await act(async () => {})
+            expect(screen.getByTestId('onboarding-step-message')).toHaveTextContent(`The key for ${name} was changed on another device`)
+            fireEvent.click(screen.getByTestId('onboarding-skip-step'))
+        }
+        fireEvent.click(screen.getByTestId('onboarding-skip-step'))
+        await screen.findByTestId('onboarding-zilliz-endpoint-input')
+        type('onboarding-zilliz-endpoint-input', VALID_ZILLIZ_ENDPOINT)
+        type('onboarding-zilliz-token-input', VALID_ZILLIZ_TOKEN)
+        await refusedFor('Milvus Cloud')
+        expect(reloadKeys).toHaveBeenCalledTimes(1)
+
+        await screen.findByTestId('onboarding-hf-token-input')
+        type('onboarding-hf-token-input', 'hf-token')
+        await refusedFor('Hugging Face token')
+        expect(getEmbeddingKeys).toHaveBeenCalledTimes(2)
+
+        await screen.findByTestId('onboarding-tavily-key-input')
+        type('onboarding-tavily-key-input', 'tvly')
+        await refusedFor('Web Search (Tavily)')
+        expect(getToolCredentialStatuses).toHaveBeenCalledTimes(2)
     })
 })

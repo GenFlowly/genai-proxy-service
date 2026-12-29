@@ -4,6 +4,7 @@ import ConfigureAIVendorSettingsWidget from '../../../../components/widgets/Conf
 import { AIVendor } from '../../../../constants/vendors';
 import { storeCustomerVendorApiKey } from '../../../../services/storeCustomerVendorApiKeysService';
 import { useAuth } from '../../../../context/AuthContext';
+import { ServerMessageError } from '../../../../utils/serverMessage';
 import { useToast } from '../../../../context/ToastContext';
 
 // Mocks
@@ -25,6 +26,7 @@ describe('ConfigureAIVendorSettingsWidget', () => {
     const mockUpdateVendorApiKeyStatus = jest.fn();
     const mockGetAccessTokenSilently = jest.fn();
     const mockShowToast = jest.fn();
+    const mockReloadKeys = jest.fn();
 
     beforeEach(() => {
         jest.clearAllMocks();
@@ -32,7 +34,8 @@ describe('ConfigureAIVendorSettingsWidget', () => {
             customerId: '123',
             isAuthenticated: true,
             getAccessTokenSilently: mockGetAccessTokenSilently,
-            updateVendorApiKeyStatus: mockUpdateVendorApiKeyStatus
+            updateVendorApiKeyStatus: mockUpdateVendorApiKeyStatus,
+            reloadKeys: mockReloadKeys
         });
         (useToast as jest.Mock).mockReturnValue({
             showToast: mockShowToast
@@ -111,5 +114,16 @@ describe('ConfigureAIVendorSettingsWidget', () => {
         await waitFor(() => {
             expect(mockShowToast).toHaveBeenCalledWith('Network Error');
         });
+    });
+
+    test('a key that was changed elsewhere stays, and the list is loaded again', async () => {
+        (storeCustomerVendorApiKey as jest.Mock).mockRejectedValue(new ServerMessageError('Another key for RAW_ID', 409, 'KEY_CHANGED_MEANWHILE', { name: 'RAW_ID' }));
+        jest.spyOn(console, 'error').mockImplementation(() => {});
+        const { container } = render(<ConfigureAIVendorSettingsWidget />);
+        fireEvent.change(container.querySelector('input')!, { target: { value: 'sk-new' } });
+        fireEvent.click(screen.getAllByText('Save')[0]);
+        await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith(expect.stringMatching(/^The key for OpenAI was changed on another device/i)));
+        expect(mockReloadKeys).toHaveBeenCalledTimes(1);
+        expect(container.querySelector('input')).toHaveValue('sk-new');
     });
 });

@@ -194,7 +194,7 @@ class SearchAccessContractTest {
     fun `what an account may read is asked with every write before it, and no name is looked up`(): Unit = runBlocking {
         store("theirs", "CU-else", "Theirs")
         share("theirs", "CU-owner")
-        val reads = mutableListOf<Triple<String, String?, Boolean?>>()
+        val reads = java.util.Collections.synchronizedList(mutableListOf<Triple<String, String?, Boolean?>>())
         val watched = object : DynamoDbClient by ddb {
             override fun getItem(request: GetItemRequest) = ddb.getItem(request.also { reads += Triple(it.tableName(), null, it.consistentRead()) })
             override fun query(request: QueryRequest) = ddb.query(request.also { reads += Triple(it.tableName(), it.indexName(), it.consistentRead()) })
@@ -218,6 +218,14 @@ class SearchAccessContractTest {
             assertEquals(setOf(table, SHARED_INSTRUCTIONS_TABLE, CUSTOMER_BLOCKS_TABLE), reads.map { it.first }.toSet(), kind)
             assertTrue(reads.all { it.second == null && it.third == true }, "$kind: $reads")
         }
+
+        val more = (1..20).map { "PRT-more$it" }.onEach { id ->
+            versions.transact(listOf(partRows.versionPut(Part(id, "CU-else", "More", "text", 1))), id)
+            this@SearchAccessContractTest.shares.shareEntityWithCustomer(id, "CU-owner", "CU-else", ShareRole.VIEW)
+        }
+        reads.clear()
+        assertEquals(more.toSet(), items.of("CU-owner", ReadableItems.PARTS, more))
+        assertEquals(1, reads.count { it.first == CUSTOMER_BLOCKS_TABLE }, "one read for all of a creator's parts")
     }
 
     @Test

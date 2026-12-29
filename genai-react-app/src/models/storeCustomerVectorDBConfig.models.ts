@@ -15,5 +15,7 @@ export interface StoreCustomerVectorDBConfigResponse {
         isConfigValid: boolean;
         status: VectorDBConfigStatusValue;
         updateSuccessful: boolean;
+        /** The version of the stored connection; none without one, and from an older server */
+        savedAt?: string | null;
     };
 }

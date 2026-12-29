@@ -38,9 +38,11 @@ import com.genflowly.repository.PartRepository
 import com.genflowly.repository.ShareRepository
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import com.genflowly.utils.HeapWeight
 import com.genflowly.utils.PARALLEL_READS
 import com.genflowly.utils.mapConcurrently
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
@@ -638,11 +640,18 @@ class PartService(
 
     /** Those of [partIds] that [customerId] can see, one made or shared a moment ago included: the shares' index lags, their table doesn't. */
     suspend fun readable(customerId: String, partIds: Collection<String>): Set<String> =
-        parts.heads(partIds, consistent = true).mapConcurrently(PARALLEL_READS) { part ->
-            val shared = if (part.creator == customerId) emptyList()
-            else listOf(customerId, PUBLIC_CUSTOMER_ID).mapNotNull { with -> shares.getEntityShare(part.id, with)?.let { with to it } }
-            part.id.takeIf { accessFrom(customerId, part.creator, shared) { blocks.isBlockedEitherWay(customerId, part.creator) } != null }
-        }.filterNotNull().toSet()
+        coroutineScope {
+            val blocked = ConcurrentHashMap<String, Deferred<Boolean>>()
+            parts.heads(partIds, consistent = true).mapConcurrently(PARALLEL_READS) { part ->
+                val shared = if (part.creator == customerId) emptyList()
+                else listOf(customerId, PUBLIC_CUSTOMER_ID).mapNotNull { with -> shares.getEntityShare(part.id, with)?.let { with to it } }
+                part.id.takeIf {
+                    accessFrom(customerId, part.creator, shared) {
+                        blocked.computeIfAbsent(part.creator) { creator -> async { blocks.isBlockedEitherWay(customerId, creator) } }.await()
+                    } != null
+                }
+            }.filterNotNull().toSet()
+        }
 
     /** One reader's view of parts within a request (see [Reader]). */
     fun readerFor(readerId: String) = Reader(readerId)

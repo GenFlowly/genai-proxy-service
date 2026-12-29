@@ -13,6 +13,7 @@ import {
     parseJsonField,
     storeToolCredentials,
 } from '../../../services/customerToolsService'
+import { isKeyChangedMeanwhile, keyChangeErrorText } from '../../../services/keyChanges'
 import {
     Connector,
     ConnectorKind,
@@ -196,10 +197,13 @@ export function ConnectorsSettings(): React.ReactElement {
             const token = await getAccessTokenSilently()
             const response = await listConnectors(token)
             setConnectors(response.connectors)
-            if (response.connectors.some(connector => connector.kind !== 'local' && connector.cloud === undefined)) {
-                const { toolCredentialStatuses } = await getToolCredentialStatuses(token)
-                setCloudRefs(toolCredentialStatuses.filter(status => status.connected).map(status => status.toolType))
-            }
+            const needsRefs = response.connectors.some(connector => connector.kind !== 'local' && connector.cloud === undefined)
+            // Also for the versions of the keys, which a change made here names (keyChanges)
+            const keys = await getToolCredentialStatuses(token).catch(error => {
+                if (needsRefs) throw error
+                console.error(error)
+            })
+            if (keys) setCloudRefs(keys.toolCredentialStatuses.filter(status => status.connected).map(status => status.toolType))
         } catch (error: any) {
             console.error(error)
             showToast(error.message || t('settingsPage.connectorsSettings.loadErrorToast'))
@@ -365,6 +369,11 @@ export function ConnectorsSettings(): React.ReactElement {
         credentialRef.trim() || freeCredentialRef(url.trim(), address, connectors)
     )
 
+    /** What the page calls the key saved as [ref]: the connector it is for, the name typed for it, or where it goes. */
+    const keyNameOf = (ref: string, address: string): string => (
+        connectors.find(connector => connector.credentialRef === ref)?.label || credentialRef.trim() || hostOf(address)
+    )
+
     const handlePreview = async () => {
         if (!requireAuth() || !validateUrl()) return
         try {
@@ -433,7 +442,8 @@ export function ConnectorsSettings(): React.ReactElement {
             await loadConnectors()
         } catch (error: any) {
             console.error(error)
-            showToast(error.message || t('settingsPage.connectorsSettings.importErrorToast'))
+            showToast(keyChangeErrorText(error, keyNameOf(ref, preview.server_url), t('settingsPage.connectorsSettings.importErrorToast')))
+            if (isKeyChangedMeanwhile(error)) await loadConnectors()
         } finally {
             setImporting(false)
         }
@@ -484,7 +494,8 @@ export function ConnectorsSettings(): React.ReactElement {
             setLabel(previous => previous.trim() || result.server_name || hostOf(url))
         } catch (error: any) {
             console.error(error)
-            setDiscoverError(error.message || t('settingsPage.connectorsSettings.discoverErrorToast'))
+            setDiscoverError(keyChangeErrorText(error, keyNameOf(ref, url), t('settingsPage.connectorsSettings.discoverErrorToast')))
+            if (isKeyChangedMeanwhile(error)) await loadConnectors()
         } finally {
             setDiscovering(false)
         }
@@ -648,7 +659,8 @@ export function ConnectorsSettings(): React.ReactElement {
             await loadConnectors()
         } catch (error: any) {
             console.error(error)
-            showToast(error.message || t('settingsPage.toolsSettings.credentialErrorToast'))
+            showToast(keyChangeErrorText(error, connector.label, t('settingsPage.toolsSettings.credentialErrorToast')))
+            if (isKeyChangedMeanwhile(error)) await loadConnectors()
         } finally {
             setSavingKey(false)
         }

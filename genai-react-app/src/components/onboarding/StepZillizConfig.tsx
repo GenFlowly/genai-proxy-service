@@ -4,6 +4,7 @@ import { InputTextWithHint } from '@genflowly/component-library'
 import { useAuth } from '../../context/AuthContext'
 import { VectorDBConfigStatusValue } from '../../models/storeCustomerVectorDBConfig.models'
 import { storeCustomerVectorDBConfig } from '../../services/storeCustomerVectorDBConfigService'
+import { keyChangeErrorText } from '../../services/keyChanges'
 import { OnboardingStepShell } from './OnboardingStepShell'
 import { OnboardingStepProps } from './OnboardingStep.types'
 
@@ -13,7 +14,7 @@ const TOKEN_REGEX = /^[a-fA-F0-9]{64,}$/
 
 export function StepZillizConfig({ onBack, onNext, isLastStep, finishing }: OnboardingStepProps): React.ReactElement {
     const { t } = useTranslation()
-    const { getAccessTokenSilently, vectorDBConfigStatusList, updateVectorDBConfigStatus } = useAuth()
+    const { getAccessTokenSilently, vectorDBConfigStatusList, updateVectorDBConfigStatus, reloadKeys } = useAuth()
 
     const [endpoint, setEndpoint] = useState('')
     const [token, setToken] = useState('')
@@ -59,7 +60,8 @@ export function StepZillizConfig({ onBack, onNext, isLastStep, finishing }: Onbo
                 setMessageKind('error')
             }
         } catch (err) {
-            setMessage(err instanceof Error ? err.message : t('onboarding.genericSaveError'))
+            void reloadKeys()
+            setMessage(keyChangeErrorText(err, t('dbSettings.databaseConnectionsSettingsWidget.milvusCloud'), t('onboarding.genericSaveError')))
             setMessageKind('error')
         } finally {
             setBusy(false)
@@ -77,8 +79,8 @@ export function StepZillizConfig({ onBack, onNext, isLastStep, finishing }: Onbo
             onContinue={() => void handleContinue()}
             continueLabel={isLastStep ? t('onboarding.finish') : t('onboarding.saveAndContinue')}
             busy={busy || finishing}
-            message={alreadyConfigured ? t('onboarding.alreadyConfigured') : message}
-            messageKind={alreadyConfigured ? 'success' : messageKind}
+            message={message ?? (alreadyConfigured ? t('onboarding.alreadyConfigured') : null)}
+            messageKind={message === null && alreadyConfigured ? 'success' : messageKind}
         >
             <InputTextWithHint
                 hint={t('dbSettings.databaseConnectionsSettingsWidget.endpointHint')}
