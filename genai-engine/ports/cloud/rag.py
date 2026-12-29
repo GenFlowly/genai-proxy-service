@@ -345,18 +345,19 @@ def _vector_db():
 
 
 def _client_for(customer_id: str):
-    return _vector_db().get_milvus_client(customer_id, assign=False)
+    """The customer's own cluster, the only one the index writes to: get_milvus_client would go on to a platform cluster."""
+    vector_db = _vector_db()
+    return vector_db._own_client(customer_id, *vector_db.get_zilliz_credentials(customer_id), record_usage=True)
 
 
 def _has_cluster(customer_id: str) -> bool:
+    """Whether they have a cluster of their own."""
     vector_db = _vector_db()
-    if cloud_module("encoding_library.utils.platform_vector_db", "the unified search").cached_cluster(customer_id) is not None:
-        return True
     try:
         vector_db.get_zilliz_credentials(customer_id)
         return True
-    except vector_db.VectorDBNotConfigured as missing:
-        return bool(missing.platform_cluster_id)
+    except vector_db.VectorDBNotConfigured:
+        return False
 
 
 def _preferences(customer_id: str) -> Mapping[str, Any]:
@@ -388,7 +389,7 @@ def _embed_target(customer_id: str, vendor: str, model: str):
 
 def _target(customer_id: str):
     """The model the customer's items are embedded with now, and their own key
-    for it; None without a key of their own, or without a cluster."""
+    for it; None without a key or a cluster of their own."""
     if not _has_cluster(customer_id):
         return None
     for vendor, model in _models(customer_id):

@@ -249,16 +249,47 @@ class TargetTest(_Environment):
                 self.assertEqual(unified_search._earlier(ME, SMALL), target)
             own.assert_called_once_with(ME, "openai")
 
-    def test_a_cluster_is_their_own_or_the_platforms_they_were_given_and_none_is_assigned(self):
-        with patch("encoding_library.utils.platform_vector_db.cached_cluster", return_value=None), \
-                patch("graph.vector_db_endpoints.install"):
-            for answer, has in (({"return_value": ("https://x", "t")}, True), ({"side_effect": VectorDBNotConfigured(ME)}, False),
-                                ({"side_effect": VectorDBNotConfigured(ME, "cluster-1")}, True)):
-                with patch("encoding_library.utils.vector_db.get_zilliz_credentials", **answer):
-                    self.assertEqual(unified_search._has_cluster(ME), has)
-            with patch("encoding_library.utils.vector_db.get_milvus_client") as client:
-                unified_search._client_for(ME)
-        client.assert_called_once_with(ME, assign=False)
+    def test_only_a_cluster_of_their_own_counts_and_is_opened(self):
+        platforms = patch.multiple("encoding_library.utils.platform_vector_db", cached_cluster=self.never, assigned_cluster=self.never)
+        with platforms, patch("graph.vector_db_endpoints.install") as checks, \
+                patch("encoding_library.utils.vector_db._own_client") as opened:
+            for missing in (VectorDBNotConfigured(ME), VectorDBNotConfigured(ME, "cluster-1")):
+                with patch("encoding_library.utils.vector_db.get_zilliz_credentials", side_effect=missing):
+                    self.assertIs(unified_search._has_cluster(ME), False)
+                    with self.assertRaises(VectorDBNotConfigured):
+                        unified_search._client_for(ME)
+            opened.assert_not_called()
+            with patch("encoding_library.utils.vector_db.get_zilliz_credentials", return_value=("https://x", "t")) as read:
+                self.assertIs(unified_search._has_cluster(ME), True)
+                self.assertIs(unified_search._client_for(ME), opened.return_value)
+        self.assertEqual({call.args for call in read.call_args_list}, {(ME,)})
+        opened.assert_called_once_with(ME, "https://x", "t", record_usage=True)
+        checks.assert_called()
+
+    def never(self, *args, **kwargs):
+        raise AssertionError("a platform cluster was asked for")
+
+
+class VendorsTimeTest(unittest.IsolatedAsyncioTestCase):
+    async def test_a_vendor_gets_no_more_than_the_searchs_time(self):
+        from encoding_library.adapters.voyage import VoyageVendor
+        from encoding_library.core.embed.protocol import EmbeddingError
+        from graph import off_loop
+
+        given = []
+
+        class Transport:
+            def request(self, *args, timeout, **kwargs):
+                given.append(timeout)
+                raise EmbeddingError("bad_response", "voyage: no answer")
+
+        def embed():
+            return VoyageVendor(Transport()).embed(["a question"], spec=LARGE, key="k", input_type="query")
+
+        with self.assertRaises(EmbeddingError):
+            await off_loop.search(ME, 20, embed)
+        self.assertEqual(len(given), 1)
+        self.assertTrue(0 < given[0] <= 20, given)
 
 
 class UsageTest(unittest.TestCase):
@@ -405,6 +436,7 @@ class OwnKeysOnlyTest(unittest.TestCase):
 
     def setUp(self):
         real = {name: getattr(unified_search, name) for name in ("_target", "_earlier")}
+        self.has_cluster = unified_search._has_cluster
         self.index = Index().installed(self, answers="search,tool,recall")
         self.index.add(ME, "memory", "MEM#1", "blood pressure plan", cosine=0.9)
         self.index.add(ME, "memory", "MEM#2", "marble lantern", cosine=0.9, spec=SMALL)
@@ -435,6 +467,16 @@ class OwnKeysOnlyTest(unittest.TestCase):
                 self.assertEqual(self.find("slate", use).found, [])
         self.assertEqual((self.index.vendor.asked, self.pool.mock_calls), ([], []))
         self.assertEqual(self.counts.of("rag_target_unreadable_total"), [])
+
+    def test_with_only_a_platform_cluster_no_question_is_embedded(self):
+        self.stored[(ME, "VOYAGE")] = "own"
+        missing = VectorDBNotConfigured(ME, "cluster-1")
+        with patch.object(unified_search, "_has_cluster", self.has_cluster), patch("graph.vector_db_endpoints.install"), \
+                patch("encoding_library.utils.vector_db.get_zilliz_credentials", side_effect=missing):
+            answer = self.find("blood pressure plan")
+        self.assertEqual(([(f.key, f.match) for f in answer.found], answer.mode, answer.part_failed),
+                         ([("MEM#1", "keyword")], "keyword_only", False))
+        self.assertEqual(self.index.vendor.asked, [])
 
     def test_with_a_key_of_the_second_vendor_only_that_vendors_model_is_asked(self):
         self.stored[(ME, "OPENAI")] = "own"
