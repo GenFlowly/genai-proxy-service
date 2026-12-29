@@ -155,7 +155,7 @@ class SwallowedFailuresTest {
             "ItemReaders.changed" to Kept("the change is stored; who has the item is read again until they are told (later)"),
             "MemoryCleanup.begin" to Kept("the job is stored; the sweep runs it"),
             "MemoryCleanup.allOf" to Kept("the first failure goes through once the rest was tried"),
-            "MemoryCleanup.deleteVectors" to Kept("goes through, from the escalation"),
+            "MemoryCleanup.deleteVectors" to Kept("they are left to the account's job; a failure to store that goes through"),
             "MessageSequenceIndex.isFilled" to Kept("answers that the index isn't filled, and the messages are read without it"),
             "MessageSequenceIndex.heads" to Kept("reads the same messages without the index, and that failure goes through"),
             "MessageSequenceIndex.newest" to Kept("reads the same messages without the index, and that failure goes through"),

@@ -515,7 +515,7 @@ class AccountDeletionServiceTest {
     @Test
     fun `the sweep claims due jobs and completes those past their final sweep`() = runTest {
         val due = job(stage = STAGE_LOGIN, requestedAt = now.minus(Duration.ofHours(1)))
-        coEvery { jobs.dueJobs(now, any()) } returns listOf(due)
+        coEvery { jobs.dueJobs(now, any(), any()) } returns listOf(due)
         coEvery { jobs.claim(due, any()) } returns due.copy(attempts = 2)
 
         worker.processDueJobs()
@@ -526,7 +526,7 @@ class AccountDeletionServiceTest {
     @Test
     fun `a job another instance claimed first is left alone`() = runTest {
         val due = job(stage = STAGE_LOGIN, requestedAt = now.minus(Duration.ofHours(1)))
-        coEvery { jobs.dueJobs(now, any()) } returns listOf(due)
+        coEvery { jobs.dueJobs(now, any(), any()) } returns listOf(due)
         coEvery { jobs.claim(due, any()) } returns null
 
         worker.processDueJobs()
@@ -538,7 +538,7 @@ class AccountDeletionServiceTest {
     @Test
     fun `a failed attempt records the error and backs off`() = runTest {
         val due = job(stage = STAGE_DISCONNECTED, attempts = 0)
-        coEvery { jobs.dueJobs(now, any()) } returns listOf(due)
+        coEvery { jobs.dueJobs(now, any(), any()) } returns listOf(due)
         coEvery { jobs.claim(due, any()) } returns due.copy(attempts = 2)
         coEvery { purge.ownedConversationIds("CU1") } throws IllegalStateException("throttled")
 

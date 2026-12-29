@@ -427,7 +427,8 @@ fun appModule(): Module = module {
                     com.genflowly.repository.PurgeJobType.NOTE,
                     com.genflowly.repository.PurgeJobType.TEST_RUN -> get<com.genflowly.service.ContentDeletionService>()
                     com.genflowly.repository.PurgeJobType.MEMORY,
-                    com.genflowly.repository.PurgeJobType.MEMORY_RUNS -> get<com.genflowly.service.MemoryCleanup>()
+                    com.genflowly.repository.PurgeJobType.MEMORY_RUNS,
+                    com.genflowly.repository.PurgeJobType.MEMORY_VECTORS -> get<com.genflowly.service.MemoryCleanup>()
                     com.genflowly.repository.PurgeJobType.READERS -> get<com.genflowly.service.ItemReaders>()
                 }
             },

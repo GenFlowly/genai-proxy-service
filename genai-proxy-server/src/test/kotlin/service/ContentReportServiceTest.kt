@@ -285,7 +285,7 @@ class ContentReportServiceTest {
 
         coVerifyOrder {
             shares.getSharesForEntity("INS-1")
-            feed.tellAgain(listOf(owner, reporter), "INS-1")
+            feed.tellAgain(listOf(owner, reporter, "PUBLIC"), "INS-1")
             purge.deleteEntityShares("INS-1")
             cacheVersions.bumpFor(CacheVersionRepository.Resource.INSTRUCTIONS, null, listOf(owner, reporter, "PUBLIC"))
             feed.mark(listOf(owner, reporter), "instructions", "INS-1", any())

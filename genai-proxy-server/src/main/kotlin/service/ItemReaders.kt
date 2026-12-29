@@ -67,7 +67,7 @@ class ItemReaders(
         takingAway(listOf(itemId), listOfNotNull(owner) + sharedWith(itemId), remove)
 
     suspend fun <T> takingAway(itemIds: Collection<String>, customerIds: Collection<String>, remove: suspend () -> T): T {
-        itemIds.forEach { syncChanges?.tellAgain(withAMac(customerIds), it) }
+        itemIds.forEach { syncChanges?.tellAgain(customerIds.map { id -> if (id == SYSTEM_GRAPH_OWNER) PUBLIC else id }, it) }
         return removed(itemIds, customerIds, remove)
     }
 
@@ -88,8 +88,9 @@ class ItemReaders(
         val itemId = job.itemId?.substringBeforeLast('#') ?: return PurgeOutcome.Done
         val everyone = job.customerId == SYSTEM_GRAPH_OWNER
         val readers = if (everyone) (listOfNotNull(ownerOf(itemId)) + sharedWith(itemId)).distinct() else listOf(job.customerId)
-        if (everyone) cacheVersions?.bumpFor(resourceOf(itemId), null, readers)
-        withAMac(readers).forEach { if (!changes.isGoing(it)) changes.note(listOf(it), tableOf(itemId), itemId) }
+        val there = readers.filterNot { changes.isGoing(it) }
+        cacheVersions?.bumpFor(resourceOf(itemId), null, there)
+        withAMac(there).forEach { changes.note(listOf(it), tableOf(itemId), itemId) }
         return PurgeOutcome.Done
     }
 

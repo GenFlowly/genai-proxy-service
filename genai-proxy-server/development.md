@@ -346,7 +346,7 @@ Deleting a conversation is permanent and reaches everywhere it is stored; so doe
 
 - `service/ContentDeletionService.kt` deletes one conversation. No app has notes any more, but it still finishes a note's deletion that is open in `PurgeJobs`, and deleting an account still covers the notes that are left (`CustomerNotes`, their vectors and batch documents).
 - `service/AccountDeletionService.kt` deletes an account.
-- Each deletion is a job in the `PurgeJobs` table, with one row per account or conversation. `PurgeJobWorker` resumes a job a restart or failure interrupted, with backoff, and runs its final sweep 15 minutes later. Deleting the same conversation or test run again starts a finished job again (`PurgeJobRepository.createOrRestart`); one still to finish goes on as it is.
+- Each deletion is a job in the `PurgeJobs` table, with one row per account or conversation. `PurgeJobWorker` resumes a job a restart or failure interrupted, with backoff, and runs its final sweep 15 minutes later. Deleting the same conversation or test run again starts a finished job again (`PurgeJobRepository.createOrRestart`); one still to finish goes on as it is. What an attempt records is conditional on the request it runs (`requestedAt`): one that was asked for again meanwhile ends that attempt. A memory's job (`service/MemoryCleanup.kt`) leaves vectors it can't delete to one `MEMORY_VECTORS` job per account, so support hears of an unreachable vector DB once. In a sweep, an account whose jobs took a minute leaves its others to the next sweep. Finished jobs stay in the table.
 
 Rules for new code:
 
