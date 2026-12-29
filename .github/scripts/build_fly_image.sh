@@ -4,6 +4,8 @@
 #
 #   build_fly_image.sh <app> <config> [build options of flyctl deploy]
 #
+# BUILD_MINUTES is what one try may take: a builder can freeze without an error, and without an end.
+#
 # A build releases nothing, so it is tried again when the builder drops it. A release never is: a
 # second try could hide a health check that failed.
 set -euo pipefail
@@ -13,8 +15,10 @@ config=${2:?usage: build_fly_image.sh <app> <config> [build options]}
 shift 2
 label="$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 
-for pause in 15 45 0; do
-  if timeout 20m flyctl deploy --build-only --push --app "$app" --config "$config" --image-label "$label" "$@" >&2; then
+# Random, because development and production share a builder: two builds that froze together must not
+# begin again together.
+for pause in $((30 + RANDOM % 91)) $((60 + RANDOM % 181)) 0; do
+  if timeout --kill-after=30s "${BUILD_MINUTES:-10}m" flyctl deploy --build-only --push --app "$app" --config "$config" --image-label "$label" "$@" >&2; then
     echo "registry.fly.io/$app:$label"
     exit 0
   fi
