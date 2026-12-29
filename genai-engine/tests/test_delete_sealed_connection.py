@@ -73,7 +73,7 @@ class SealedConnectionDeleteTests(unittest.TestCase):
                 patch.object(vector_db, "kms_client", None), \
                 patch.object(vector_db, "_cached_milvus_client",
                              side_effect=lambda endpoint, token: ours if endpoint.startswith(PLATFORM) else own), \
-                patch.object(vector_db, "_record_vector_db_op"), \
+                patch.object(vector_db, "_record_vector_db_op"), patch.object(vector_db, "_record_cluster_op"), \
                 patch.object(retry.time, "sleep"), \
                 patch.object(platform_vector_db, "deletable_cluster", return_value=cluster), \
                 patch.object(socket, "getaddrinfo", **effect(resolves)):

@@ -12,6 +12,7 @@ from unittest.mock import patch
 from langchain_core.messages import AIMessage, ToolMessage
 
 import graph.nodes.llm_node as llm_node_module
+import graph.nodes.tool_executor as tool_executor_module
 from activity.recorder import ActivityRecorder
 from graph import for_each, loop
 from graph.dynamic_graph import _build_workflow
@@ -103,6 +104,7 @@ class LoopTest(unittest.IsolatedAsyncioTestCase):
         events = []
         with patch.object(llm_node_module, "_build_llm_and_structured", side_effect=vendor.build), \
                 patch.object(llm_node_module, "credentials_for", return_value={}), \
+                patch.object(tool_executor_module, "resolve_tool_credentials_and_settings", return_value=({}, {})), \
                 patch.object(WebSearchTool, "run", _fake_search):
             graph = workflow.compile()
             if recorder is None:

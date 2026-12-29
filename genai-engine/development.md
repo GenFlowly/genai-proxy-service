@@ -229,7 +229,8 @@ multi-hop retrieval a feed-forward pipeline cannot express. It is
 (`_EXPLICIT_ONLY_TOOLS` in `graph/tools_runtime.py`) so an existing pipeline
 graph with an unscoped TOOL_EXECUTOR node never starts retrieving twice; a
 TOOL_EXECUTOR config must name it in `"tools"`. `generate_pdf` is explicit-only
-too, and in production it exists only while `PDF_TOOL_ENABLED=true`: it renders
+too, and in production it exists only while `PDF_TOOL_ENABLED=true`
+(`fly.production.toml` sets it): it renders
 model-written markdown, with raw HTML escaped and every resource the document
 asks for refused except inline `data:` images.
 

@@ -50,7 +50,7 @@ class ConversationTitleGenerationTest {
 
     private fun stubOwnerAccess() {
         coEvery { conversationService.getConversationRole(conv, cust) } returns ShareRole.OWNER
-        coEvery { conversationRepo.getConversationById(conv) } returns Conversation(conv, cust, "REACT_APP")
+        coEvery { conversationRepo.getConversationById(conv, any()) } returns Conversation(conv, cust, "REACT_APP")
     }
 
     private fun stubGeneration(text: String = "\"Baking Bread\"") {
@@ -143,7 +143,7 @@ class ConversationTitleGenerationTest {
         val gate = CompletableDeferred<Unit>()
         gateGeneration(gate)
         coEvery { conversationService.getConversationRole(conv, cust) } returns ShareRole.OWNER
-        coEvery { conversationRepo.getConversationById(conv) } returns Conversation(conv, cust, "REACT_APP")
+        coEvery { conversationRepo.getConversationById(conv, any()) } returns Conversation(conv, cust, "REACT_APP")
 
         service.launchTitleGenerationAsync(conv, cust, prompt)
         val pending = async { service.createConversationTitle(conv, cust, prompt) }

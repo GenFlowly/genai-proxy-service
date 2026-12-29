@@ -14,6 +14,7 @@ from unittest.mock import patch
 from langchain_core.messages import AIMessage, ToolMessage
 
 import graph.nodes.llm_node as llm_node_module
+import graph.nodes.tool_executor as tool_executor_module
 from activity.recorder import ActivityRecorder
 from graph import for_each, parallel
 from graph.dynamic_graph import _build_workflow
@@ -115,7 +116,8 @@ def _state(configs, scratch=None, builtin=(), answer_tools=None):
 
 def _patches(vendors):
     return [patch.object(llm_node_module, "_build_llm_and_structured", side_effect=vendors.build),
-            patch.object(llm_node_module, "credentials_for", return_value={})]
+            patch.object(llm_node_module, "credentials_for", return_value={}),
+            patch.object(tool_executor_module, "resolve_tool_credentials_and_settings", return_value=({}, {}))]
 
 
 async def _run(fe, vendors, inner=(("Ans", _ANS),), scratch=None, builtin=(), answer_tools=None):

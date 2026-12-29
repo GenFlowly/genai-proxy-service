@@ -765,10 +765,12 @@ class ConversationRepository(
 
     /**
      * The conversation [conversationId] on the row of the account it belongs to, by its id alone: an
-     * account it is shared with doesn't know the owner's customerId.
+     * account it is shared with doesn't know the owner's customerId. Finding whose it is can take a
+     * read of all of it, on the share of [askedBy] in the readers' budget: everyone without an account
+     * asks as [ConversationReads.PUBLIC_CLIENT], and so can't keep anyone with one from their conversations.
      */
-    suspend fun getConversationById(conversationId: String): Conversation? = withContext(Dispatchers.IO) {
-        val item = ownersRow(conversationId, rowsOf(conversationId)) ?: return@withContext null
+    suspend fun getConversationById(conversationId: String, askedBy: String): Conversation? = withContext(Dispatchers.IO) {
+        val item = ownersRow(conversationId, rowsOf(conversationId), askedBy) ?: return@withContext null
         val ownerCustomerId = item[CUSTOMER_ID_KEY]?.s() ?: return@withContext null
         val client = item["client"]?.s() ?: return@withContext null
         Conversation(
@@ -787,7 +789,7 @@ class ConversationRepository(
      */
     suspend fun isAnotherAccounts(customerId: String, conversationId: String): Boolean = withContext(Dispatchers.IO) {
         val rows = rowsOf(conversationId)
-        if (rows.isNotEmpty()) return@withContext ownersRow(conversationId, rows)?.get(CUSTOMER_ID_KEY)?.s() != customerId
+        if (rows.isNotEmpty()) return@withContext ownersRow(conversationId, rows, askedBy = customerId)?.get(CUSTOMER_ID_KEY)?.s() != customerId
         getConversationRow(customerId, conversationId) == null && hasMessages(conversationId)
     }
 
@@ -818,24 +820,24 @@ class ConversationRepository(
      * other conversation is the account's whose message the server received first. Null when neither
      * names one.
      */
-    private suspend fun ownersRow(conversationId: String, rows: List<Map<String, AttributeValue>>): Map<String, AttributeValue>? {
+    private suspend fun ownersRow(conversationId: String, rows: List<Map<String, AttributeValue>>, askedBy: String): Map<String, AttributeValue>? {
         if (rows.size <= 1) return rows.firstOrNull()
         rows.firstOrNull { it.containsKey(PARENT_CONVERSATION_ID_KEY) }?.let { return it }
         // While one of the accounts deletes the conversation, its first message is another one at every moment.
-        val author = firstAuthor(conversationId, remember = rows.none { it.containsKey(ARCHIVED_AT_KEY) }) ?: return null
+        val author = firstAuthor(conversationId, askedBy, remember = rows.none { it.containsKey(ARCHIVED_AT_KEY) }) ?: return null
         return rows.firstOrNull { it[CUSTOMER_ID_KEY]?.s() == author }
     }
 
     /**
      * The author of the message of [conversationId] that the server received first; null when it has none. Only the whole conversation
      * tells: the index can miss the first message for a moment, and messages pushed at once get equal numbers. A link is enough to ask, so
-     * the answer is remembered for a while unless [remember] is false, and the read takes room in the readers' budget: outside a lease, in the share of everyone
-     * without an account.
+     * the answer is remembered for a while unless [remember] is false, and the read takes room in the readers' budget: outside a lease, in
+     * the share of [askedBy].
      */
-    private suspend fun firstAuthor(conversationId: String, remember: Boolean): String? {
+    private suspend fun firstAuthor(conversationId: String, askedBy: String, remember: Boolean): String? {
         val first = firstMessages.getOrLoad(conversationId) {
             var first: FirstMessage? = null
-            forEachRow(conversationId, listOf(CUSTOMER_ID_KEY, "updatedAt"), contentFor = ConversationReads.PUBLIC_CLIENT) { message ->
+            forEachRow(conversationId, listOf(CUSTOMER_ID_KEY, "updatedAt"), contentFor = askedBy) { message ->
                 val receivedAt = message["updatedAt"]?.s().orEmpty()
                 if (first.let { it == null || receivedAt < it.receivedAt }) first = FirstMessage(message[CUSTOMER_ID_KEY]?.s().orEmpty(), receivedAt)
             }
@@ -1878,7 +1880,7 @@ class ConversationRepository(
 
     /** Who owns [message]'s conversation when its author doesn't; null when they do or nobody does. */
     private suspend fun otherOwnerOf(message: Message): String? =
-        getConversationById(message.conversationId)?.customerId?.takeIf { it != message.customerId }
+        getConversationById(message.conversationId, askedBy = message.customerId)?.customerId?.takeIf { it != message.customerId }
 
     private fun itemToMessage(item: Map<String, AttributeValue>): Message? {
         // The message index has neither: were a row without one no message, its turn would be in the outline and on no page.
