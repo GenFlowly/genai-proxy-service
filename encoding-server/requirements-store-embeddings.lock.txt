@@ -47,6 +47,8 @@ cryptography==50.0.2
     # via genflowly-encoding-library
 distro==1.9.0
     # via langsmith
+dnspython==2.9.2
+    # via pymilvus
 filelock==4.2.4
     # via huggingface-hub
 frozenlist==1.8.0
@@ -122,11 +124,14 @@ langchain-text-splitters==1.1.3
     #   voyageai
 langchain-voyageai==0.4.1
     # via genflowly-encoding-library
-langsmith==0.14.16
+langsmith==0.16.12
     # via
+    #   -r requirements.txt
     #   langchain-classic
     #   langchain-community
     #   langchain-core
+meteorjson==3.13.0
+    # via langsmith
 multidict==7.2.1
     # via
     #   aiohttp
@@ -138,10 +143,6 @@ numpy==2.2.6
     #   voyageai
 openai==3.41.0
     # via langchain-openai
-orjson==3.13.0
-    # via
-    #   langsmith
-    #   pymilvus
 packaging==26.3
     # via
     #   huggingface-hub
@@ -174,7 +175,7 @@ pydantic-core==2.50.2
     # via pydantic
 pydantic-settings==2.16.2
     # via langchain-community
-pymilvus==3.0.2
+pymilvus==3.0.5
     # via -r requirements-store-embeddings.txt
 python-dateutil==2.9.0.post0
     # via

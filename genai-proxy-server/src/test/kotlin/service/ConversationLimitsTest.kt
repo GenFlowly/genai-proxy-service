@@ -401,22 +401,31 @@ class ConversationLimitsTest {
         suspend fun chat() = UUID.randomUUID().toString().also {
             unlimited.conversations.createConversation(Conversation(conversationId = it, customerId = ada, client = "MAC_APP", space = Space.BUILD))
         }
-        suspend fun insert(conversationId: String, sequence: Int, size: Int): String = UUID.randomUUID().toString().also { id ->
+        suspend fun insert(conversationId: String, sequence: Int): String = UUID.randomUUID().toString().also { id ->
             assertTrue(unlimited.conversations.insertSyncedMessage(ada, Message(
-                messageId = id, conversationId = conversationId, text = "x".repeat(size), client = "MAC_APP", role = "user", customerId = ada, sequence = sequence,
+                messageId = id, conversationId = conversationId, text = "", client = "MAC_APP", role = "user", customerId = ada, sequence = sequence,
                 systemPrompt = "", aiConfig = emptyList(), previousMessageId = "", createdAt = "2026-01-01T00:00:00Z",
             )))
         }
+        /** Two rows with texts of the same length are equally long: the time a row was saved at, which has from 20 to 30 characters, gets all of them. */
+        fun fill(conversationId: String, id: String, size: Int) {
+            ddb.updateItem {
+                it.tableName(MESSAGE_TABLE).key(mapOf("conversationId" to AttributeValue.fromS(conversationId), "messageId" to AttributeValue.fromS(id)))
+                    .updateExpression("SET #text = :text, #saved = :saved").expressionAttributeNames(mapOf("#text" to "text", "#saved" to "updatedAt"))
+                    .expressionAttributeValues(mapOf(":text" to AttributeValue.fromS("x".repeat(size)), ":saved" to AttributeValue.fromS("2026-01-01T00:00:00.123456789Z")))
+            }
+        }
         val probes = chat()
+        val probe = insert(probes, 0)
         var longest = 409_000
         var tooLong = LARGEST_ROW_BYTES.toInt()
         while (tooLong - longest > 1) {
             val size = (longest + tooLong) / 2
-            try { insert(probes, 0, size); longest = size } catch (e: DynamoDbException) { tooLong = size }
+            try { fill(probes, probe, size); longest = size } catch (e: DynamoDbException) { tooLong = size }
         }
         // A copy that names its source is 55 bytes longer, and a number of ten digits 5 bytes longer than one of one digit.
         val chat = chat()
-        val ids = listOf(0, 54, 55, 56, 57, 58, 60, 200).mapIndexed { i, shorter -> insert(chat, i, longest - shorter) }
+        val ids = listOf(0, 54, 55, 56, 57, 58, 60, 200).mapIndexed { i, shorter -> insert(chat, i).also { fill(chat, it, longest - shorter) } }
         val number = 9_000_000_000
         ddb.updateItem {
             it.tableName(CUSTOMER_PREFERENCES_TABLE).key(mapOf("customerId" to AttributeValue.fromS(ada))).updateExpression("SET $BUILD_SYNC_SEQ_KEY = :n")
