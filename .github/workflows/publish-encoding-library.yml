@@ -50,6 +50,14 @@ jobs:
         run: |
           flake8 . --count --select=E9,F63,F7,F82,B019 --show-source --statistics
           flake8 . --count --exit-zero --max-complexity=10 --max-line-length=127 --statistics
+      # The chunker counts tokens with it, and a test may not ask for it (tools/testing/offline.py).
+      - name: Fetch the chunker's vocabulary
+        run: |
+          for attempt in 1 2 3 4 5; do
+            if python -c "import tiktoken; tiktoken.get_encoding('gpt2')"; then exit 0; fi
+            echo "attempt ${attempt} failed"; sleep $((attempt * 5))
+          done
+          echo "::error::tiktoken's gpt2 vocabulary could not be downloaded"; exit 1
       - name: Test with pytest
         run: |
           mkdir -p tests

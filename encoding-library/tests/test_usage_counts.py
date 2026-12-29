@@ -134,6 +134,24 @@ class VectorDbWriteTests(unittest.TestCase):
             usage_tracking._write_vector_db_ops("CU1", "2026-12-16", "get", 1)
 
 
+class FailedWriteLogTests(unittest.TestCase):
+    def test_a_failed_write_is_logged_by_its_code_without_the_customer(self):
+        from botocore.exceptions import ClientError
+
+        table = mock.Mock()
+        quoting = {"Error": {"Code": "ValidationException", "Message": "The row of CU-secret"}}
+        table.update_item.side_effect = ClientError(quoting, "UpdateItem")
+        with mock.patch.object(usage_tracking, "customer_api_usage_table", table), \
+                self.assertLogs(usage_tracking.logger, "WARNING") as logs:
+            usage_tracking.record_embedding_usage("CU-secret", "VOYAGE", "voyage-4", 3, 0.1)
+            usage_tracking._add_cap_usage("CU-secret", "2026-12-27", 1, None)
+            usage_tracking._write_vector_db_ops("CU-secret", "2026-12-27", "search", 1)
+            usage_tracking.record_web_search_usage("CU-secret", "basic", 1)
+        written = "\n".join(logs.output)
+        self.assertEqual(5, written.count("code=ValidationException"))
+        self.assertNotIn("CU-secret", written)
+
+
 class EmbeddingCallTests(unittest.TestCase):
     def setUp(self):
         patch = mock.patch.object(usage_tracking, "_IN_LAMBDA", True)
