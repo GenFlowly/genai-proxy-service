@@ -441,7 +441,8 @@ class EveryKeyKindContractTest {
 
             assertEquals(gone, remove(kind, second), "$kind")
             assertVersion(kind, null, "it is removed")
-            for (known in listOf(second, NONE)) assertEquals(gone, remove(kind, known), "$kind, sent again")
+            for (known in listOf(second, NONE, theirs)) assertEquals(gone, remove(kind, known), "$kind, nothing of mine is left, $known")
+            assertVersion(kind, theirs, "their version removes nothing of theirs", OTHER)
 
             save(kind, "third")
             assertEquals(gone, remove(kind), "$kind, an app without the field")
