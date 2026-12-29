@@ -142,7 +142,8 @@ jobs:
       # they are. The releases below take these two.
       - name: Build the Fly images
         id: images
-        timeout-minutes: 75
+        # Every try of both images, with the pauses between them.
+        timeout-minutes: 105
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
         run: |
@@ -153,7 +154,7 @@ jobs:
           # resolved against a now-stale PyPI snapshot (2026-10-25 outage: a
           # crash-looping image shipped with an old library wheel). Always
           # rebuild from scratch so this class of staleness can't recur.
-          engine=$(cd genai-engine && bash ../.github/scripts/build_fly_image.sh "genai-retrieval-server-$STAGE" fly.production.toml --no-cache)
+          engine=$(cd genai-engine && BUILD_MINUTES=20 bash ../.github/scripts/build_fly_image.sh "genai-retrieval-server-$STAGE" fly.production.toml --no-cache)
           proxy=$(cd genai-proxy-server && bash ../.github/scripts/build_fly_image.sh "genai-proxy-server-$STAGE" fly.production.toml)
           { echo "engine=$engine"; echo "proxy=$proxy"; } >> "$GITHUB_OUTPUT"
 

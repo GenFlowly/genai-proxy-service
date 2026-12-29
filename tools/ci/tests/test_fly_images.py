@@ -24,18 +24,30 @@ echo "a line of the build"
 
 
 class BuildTest(unittest.TestCase):
-    def build(self, fails, *options):
+    @staticmethod
+    def lines(folder, name):
+        path = os.path.join(folder, name)
+        if not os.path.exists(path):
+            return []
+        with open(path, encoding="utf-8") as handle:
+            return handle.read().splitlines()
+
+    def build(self, fails, *options, minutes=None):
         """(exit code, stdout, the arguments of each flyctl call) of a build whose first tries fail."""
         folder = tempfile.mkdtemp(prefix="fly-image-")
         self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
-        for name, body in (("flyctl", FAKE_FLYCTL), ("sleep", "#!/bin/sh\n"), ("timeout", '#!/bin/sh\nshift\nexec "$@"\n')):
+        for name, body in (("flyctl", FAKE_FLYCTL), ("sleep", '#!/bin/sh\necho "$1" >> "$FAKE/pauses"\n'),
+                           ("timeout", '#!/bin/sh\necho "$1 $2" >> "$FAKE/limits"\nshift 2\nexec "$@"\n')):
             path = os.path.join(folder, name)
             with open(path, "w", encoding="utf-8") as handle:
                 handle.write(body)
             os.chmod(path, 0o755)
         env = {"PATH": f"{folder}:{os.environ['PATH']}", "FAKE": folder, "FAILS": str(fails),
                "GITHUB_SHA": "abc", "GITHUB_RUN_ID": "7", "GITHUB_RUN_ATTEMPT": "2"}
+        if minutes:
+            env["BUILD_MINUTES"] = minutes
         ran = subprocess.run(["bash", SCRIPT, "an-app", "fly.toml", *options], cwd=folder, env=env, capture_output=True, text=True)
+        self.limits, self.pauses = (self.lines(folder, name) for name in ("limits", "pauses"))
         with open(os.path.join(folder, "calls"), encoding="utf-8") as handle:
             return ran.returncode, ran.stdout, [line.split(": ", 1)[1].split() for line in handle]
 
@@ -48,6 +60,19 @@ class BuildTest(unittest.TestCase):
     def test_a_build_that_keeps_failing_gives_no_reference(self):
         status, out, calls = self.build(9)
         self.assertEqual((status, out, len(calls)), (1, "", 3))
+
+    def test_a_frozen_build_is_ended_and_the_next_try_waits_a_random_time(self):
+        self.build(9)
+        self.assertEqual(self.limits, ["--kill-after=30s 10m"] * 3)
+        seen = set()
+        for _ in range(8):
+            self.build(2)
+            first, second = map(int, self.pauses)
+            self.assertTrue(30 <= first <= 120 and 60 <= second <= 240, self.pauses)
+            seen.add((first, second))
+        self.assertGreater(len(seen), 1)
+        self.build(0, minutes="20")
+        self.assertEqual((self.limits, self.pauses), (["--kill-after=30s 20m"], []))
 
     def test_no_call_releases(self):
         for call in self.build(2, "--no-cache")[2]:
