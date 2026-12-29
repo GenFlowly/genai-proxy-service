@@ -34,6 +34,15 @@ struct LaunchAccountTests {
         func delete(_ key: String) {}
     }
 
+    /// The first unlock comes right after the first question.
+    private final class OpeningVault: TokenVault {
+        private var isOpen = false
+        func get(_ key: String) -> String? { defer { isOpen = true }; return isOpen ? "stored" : nil }
+        func isLocked(_ key: String) -> Bool { defer { isOpen = true }; return !isOpen }
+        func set(_ value: String, for key: String) {}
+        func delete(_ key: String) {}
+    }
+
     /// Runs `body` with the cache naming `cached` as the account. No suspension inside, so no other
     /// main-actor test sees the value.
     private func withCachedAccount(_ cached: String?, _ body: () -> Void) {
@@ -132,6 +141,10 @@ struct LaunchAccountTests {
             auth.restoreCachedAccount()
             #expect(auth.customerId == "CU-LAUNCH")
         }
+    }
+
+    @Test func aSessionThatOpensWhileTheAppLooksForItIsFound() {
+        withCachedAccount(nil) { #expect(store(OpeningVault()).isAuth0Authenticated) }
     }
 
     @Test func nobodyIsSignedInWhenThereIsNoSessionAfterAll() {

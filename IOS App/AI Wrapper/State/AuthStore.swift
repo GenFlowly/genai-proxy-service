@@ -99,10 +99,12 @@ final class AuthStore: ObservableObject {
         if CommandLine.arguments.contains("--debug-expire-access-token") { auth0.debugExpireAccessToken() }
         if CommandLine.arguments.contains("--debug-break-refresh-token") { auth0.debugBreakRefreshToken() }
         #endif
+        // Asked first: opened between the two, the Keychain has given the session.
+        let isLocked = auth0.isSessionLocked
         let isSignedIn = debugAuthed || auth0.hasSession
         launchSession = isSignedIn ? auth0.sessionGeneration : nil
         isAuth0Authenticated = isSignedIn
-        isSessionUnread = !isSignedIn && auth0.isSessionLocked
+        isSessionUnread = !isSignedIn && isLocked
         APIClient.transport.changes.signedIn(as: customerId)
         if let customerId {
             loadCaches(customerId: customerId)
@@ -233,7 +235,7 @@ final class AuthStore: ObservableObject {
         do {
             return try await auth0.getAccessTokenSilently()
         } catch Auth0Service.AuthError.loginRequired {
-            if !auth0.hasSession, !auth0.isSessionLocked, isAuth0Authenticated || customerId != nil {
+            if !auth0.isSessionLocked, !auth0.hasSession, isAuth0Authenticated || customerId != nil {
                 logout()
                 expiredSession = session
             }
