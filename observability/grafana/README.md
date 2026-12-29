@@ -47,6 +47,16 @@ It stamps the scheme's rules into every timeseries panel as `byRegexp` field ove
 
 **Do not hand-edit colors in the dashboard JSONs** — change `color-scheme.json` and re-apply.
 
+## Unified RAG write path (generated)
+
+`index-write-path-*.json` charts the Lambdas that keep the search index (`encoding-server/development.md`): their events, runs, waiting items, embeddings and what they write. Written, not hand-edited, by:
+
+```
+python3 generate_index_dashboards.py
+```
+
+Its charts are CloudWatch Metrics Insights queries, which add up the labels a chart does not name. `encoding-server/tests/test_index_dashboards.py` fails when a chart asks for a metric or label that no code counts, and when the files are not what the script writes.
+
 ## Per-API dashboards (generated)
 
 The dedicated `proxy-apis-*.json` and `retrieval-apis-*.json` dashboards hold a chart pair (requests by status + latency percentiles) for every API of the proxy and retrieval servers, grouped into collapsed rows by subresource (Agents, Conversation, Instruction, ...). They are regenerated — not hand-edited — by:

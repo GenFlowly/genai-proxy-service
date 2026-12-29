@@ -279,6 +279,7 @@ milvus-base first, tagged `milvus-base`, for the two images on it):
 | create-and-store | `Dockerfile.create_and_store` | realtime embed and store step |
 | store-embeddings | `Dockerfile.store_embeddings` | store step + batch accumulator + poller |
 | create-collections | `Dockerfile.create_collections` | /create-collections + Zilliz heartbeat (CMD override) |
+| index | `Dockerfile.index` | the unified index's write path: indexer, sweep, poll, embed, schema (CMD override); see [development.md](development.md#the-unified-index-the-write-path) |
 
 Infrastructure (lambdas, SQS, Step Function, API Gateway, EventBridge
 schedules, `VoyageBatchJobs` table) is defined in `../encoding-server-cdk`:

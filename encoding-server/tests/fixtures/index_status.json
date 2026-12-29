@@ -1,0 +1,25 @@
+{
+  "about": "What the proxy asks the index-status Lambda and what it is told (encoding-server/services/index_status.py). The proxy's tests and the Lambda's read this file. Times are in UTC. `refused`: a request the Lambda does not take, and its answer. An answer with a FunctionError is a failure of the Lambda's own.",
+  "request": {"customerId": "CU-1a2b3c"},
+  "answer": {
+    "v": 1,
+    "at": "2026-12-27T17:00:00Z",
+    "kinds": {
+      "conversation": {"mode": "batch", "pending": 12, "submitted": 340, "overdue": 0, "parked": 1, "oldestAt": "2026-12-27T09:12:44Z"},
+      "memory": {"mode": "batch", "pending": 0, "submitted": 0, "overdue": 0, "parked": 0, "oldestAt": null},
+      "instruction": {"mode": "sync", "pending": 2, "submitted": 0, "overdue": 2, "parked": 0, "oldestAt": "2026-12-27T14:30:00Z"},
+      "part": {"mode": "sync", "pending": 0, "submitted": 0, "overdue": 0, "parked": 0, "oldestAt": null}
+    },
+    "holds": [{"code": "key_rejected", "waits": 3, "until": "2026-12-27T17:21:00Z"}],
+    "workers": {
+      "sweep": {"at": "2026-12-27T16:48:02Z", "result": "done"},
+      "poll": {"at": "2026-12-27T16:55:01Z", "result": "failed", "code": "postgres_unavailable"},
+      "embed_pending": null
+    }
+  },
+  "refused": [
+    {"request": {}, "answer": {"v": 1, "refused": "bad_request"}},
+    {"request": {"customerId": "CU-1a2b3c", "kind": "memory"}, "answer": {"v": 1, "refused": "bad_request"}},
+    {"request": {"customerId": "deletion#CU-1a2b3c"}, "answer": {"v": 1, "refused": "bad_customerId"}}
+  ]
+}

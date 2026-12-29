@@ -1,0 +1,53 @@
+# Built from the repository's root: docker build -f encoding-server/Dockerfile.index .
+# (.dockerignore there keeps the context to what these images copy.)
+# The unified index's Lambdas: the indexer, the scheduled workers and the one that makes the tables.
+# Build stage
+# The base is pinned by its multi-arch index digest, in both stages; bump it with
+# docker buildx imagetools inspect public.ecr.aws/lambda/python:3.12.
+FROM public.ecr.aws/lambda/python:3.12@sha256:ac81fb445707cc12a7779355c6665683dbe1b52df528b67d87965cce11726fc1 AS builder
+
+# Third-party packages, from the hash-pinned lock (its header has the command that compiles it).
+COPY encoding-server/requirements-index.lock.txt /tmp/
+RUN pip install --require-hashes --no-deps --only-binary=:all: --no-cache-dir -r /tmp/requirements-index.lock.txt --target /tmp/python
+
+# The repository's library, built from the checkout with its own hash-pinned
+# backend: nothing here comes from an index unchecked.
+COPY encoding-library/ /tmp/encoding-library/
+RUN pip install --require-hashes --no-deps --only-binary=:all: --no-cache-dir -r /tmp/encoding-library/requirements-build.lock.txt \
+    && pip install --no-index --no-build-isolation --no-deps --no-cache-dir /tmp/encoding-library --target /tmp/python
+
+# Runtime stage
+FROM public.ecr.aws/lambda/python:3.12@sha256:ac81fb445707cc12a7779355c6665683dbe1b52df528b67d87965cce11726fc1
+
+COPY --from=builder /tmp/python ${LAMBDA_TASK_ROOT}
+
+# The encoding the library's chunker counts tokens with, for RAG_TIKTOKEN_CACHE_DIR.
+# It must load here, checked against its manifest, with no network.
+COPY encoding-library/tiktoken_cache/ /opt/tiktoken_cache/
+RUN --network=none PYTHONDONTWRITEBYTECODE=1 python -c "from encoding_library.core.chunk.recursive import encoding; assert encoding(cache_dir='/opt/tiktoken_cache').encode_ordinary('hello world') == [31373, 995]"
+
+# Copy application code
+COPY encoding-server/handlers/index_events_lambda.py ${LAMBDA_TASK_ROOT}/handlers/index_events_lambda.py
+COPY encoding-server/handlers/index_schema_lambda.py ${LAMBDA_TASK_ROOT}/handlers/index_schema_lambda.py
+COPY encoding-server/handlers/index_status_lambda.py ${LAMBDA_TASK_ROOT}/handlers/index_status_lambda.py
+COPY encoding-server/handlers/index_workers_lambda.py ${LAMBDA_TASK_ROOT}/handlers/index_workers_lambda.py
+COPY encoding-server/services/content_logging.py ${LAMBDA_TASK_ROOT}/services/content_logging.py
+COPY encoding-server/services/index_actions.py ${LAMBDA_TASK_ROOT}/services/index_actions.py
+COPY encoding-server/services/index_aws.py ${LAMBDA_TASK_ROOT}/services/index_aws.py
+COPY encoding-server/services/index_codes.py ${LAMBDA_TASK_ROOT}/services/index_codes.py
+COPY encoding-server/services/index_customers.py ${LAMBDA_TASK_ROOT}/services/index_customers.py
+COPY encoding-server/services/index_deletes.py ${LAMBDA_TASK_ROOT}/services/index_deletes.py
+COPY encoding-server/services/index_events.py ${LAMBDA_TASK_ROOT}/services/index_events.py
+COPY encoding-server/services/index_progress.py ${LAMBDA_TASK_ROOT}/services/index_progress.py
+COPY encoding-server/services/index_rag.py ${LAMBDA_TASK_ROOT}/services/index_rag.py
+COPY encoding-server/services/index_reindex.py ${LAMBDA_TASK_ROOT}/services/index_reindex.py
+COPY encoding-server/services/index_status.py ${LAMBDA_TASK_ROOT}/services/index_status.py
+COPY encoding-server/services/index_text.py ${LAMBDA_TASK_ROOT}/services/index_text.py
+COPY encoding-server/services/vector_db_endpoints.py ${LAMBDA_TASK_ROOT}/services/vector_db_endpoints.py
+COPY encoding-server/postgres/grants.sql ${LAMBDA_TASK_ROOT}/postgres/grants.sql
+
+# What a Lambda imports late, found here and not in its first run.
+RUN --network=none AWS_DEFAULT_REGION=us-east-1 PYTHONDONTWRITEBYTECODE=1 python -c "import psycopg, pymilvus, handlers.index_events_lambda, handlers.index_workers_lambda, handlers.index_status_lambda, handlers.index_schema_lambda as schema; assert schema.GRANTS.is_file()"
+
+# The other Lambdas of this image name their handler in the CDK `cmd` field.
+CMD [ "handlers.index_events_lambda.handler" ]

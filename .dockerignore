@@ -5,6 +5,7 @@
 *
 !encoding-library
 !encoding-server/handlers
+!encoding-server/postgres/grants.sql
 !encoding-server/services
 !encoding-server/requirements*.lock.txt
 !genai-engine/engine

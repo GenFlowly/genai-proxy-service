@@ -24,6 +24,7 @@ export class EcrStack extends cdk.Stack {
     public readonly storeEmbeddingsRepo: IRepository;
     public readonly createAndStoreRepo: IRepository;
     public readonly createCollectionsRepo: IRepository;
+    public readonly indexRepo: IRepository;
 
     constructor(scope: Construct, id: string, props: EcrStackProps) {
         super(scope, id, props);
@@ -69,6 +70,12 @@ export class EcrStack extends cdk.Stack {
             ...repositoryOptions,
         });
 
+        // Unified index Lambdas (indexer, workers, schema): one image
+        this.indexRepo = new Repository(this, 'IndexLambdaRepo', {
+            repositoryName: `${RESOURCE_NAMES.ENCODING_SERVICE}-${props.stage}-index-repo`,
+            ...repositoryOptions,
+        });
+
         if (props.deployPrincipalArn) {
             const deployer = new ArnPrincipal(props.deployPrincipalArn);
             for (const repo of [
@@ -77,6 +84,7 @@ export class EcrStack extends cdk.Stack {
                 this.storeEmbeddingsRepo,
                 this.createAndStoreRepo,
                 this.createCollectionsRepo,
+                this.indexRepo,
             ]) {
                 repo.grantPullPush(deployer);
             }
@@ -101,6 +109,10 @@ export class EcrStack extends cdk.Stack {
 
         new CfnOutput(this, 'CreateCollectionsRepoUri', {
             value: this.createCollectionsRepo.repositoryUri,
+        });
+
+        new CfnOutput(this, 'IndexRepoUri', {
+            value: this.indexRepo.repositoryUri,
         });
 
     }
