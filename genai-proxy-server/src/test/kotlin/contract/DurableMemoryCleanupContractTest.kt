@@ -343,6 +343,23 @@ class DurableMemoryCleanupContractTest {
     }
 
     @Test
+    fun `a memory made again before the job's last look stays in the replies and runs that show it`() = runBlocking<Unit> {
+        learned("MEM#1", "Eats no meat.")
+        val first = Server()
+        first.service.deleteMemory(ada, "MEM#1")
+        first.backgroundWorkDone()
+        learned("MEM#1", "Eats fish.")
+        named("MEM#1" to "Eats fish.")
+        fun shown() = holding("Eats fish.").count { (table, keys) -> table == MESSAGE_TABLE || "runJson" in keys }
+        assertEquals(4, shown())
+
+        Server(Instant.now().plusSeconds(3_600)).sweep()
+
+        assertEquals(4, shown())
+        assertTrue(rows(PURGE_JOBS_TABLE).none { "pendingShard" in it })
+    }
+
+    @Test
     fun `a memory made again just as its vectors go gets them back`() = runBlocking<Unit> {
         learned("MEM#1", "Eats no meat.")
         assertTrue(Server().memories.deleteMemory(ada, "MEM#1"))
