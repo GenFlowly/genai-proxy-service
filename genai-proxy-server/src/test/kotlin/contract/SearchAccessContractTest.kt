@@ -45,13 +45,18 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import mu.KotlinLogging
 import org.junit.jupiter.api.Tag
+import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.BatchGetItemRequest
+import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
+import software.amazon.awssdk.services.dynamodb.model.QueryRequest
 import java.time.Instant
 import java.util.UUID
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
 
 /**
@@ -181,6 +186,38 @@ class SearchAccessContractTest {
         partRows.delete("PRT-theirs")
         assertEquals(each("mine"), readable("CU-owner"))
         assertEquals(emptySet(), readableItems.of("CU-owner", ReadableItems.PARTS, listOf("INS-mine")))
+        // Longer than a key of the database can be.
+        for (kind in ReadableItems.KINDS) assertEquals(emptySet(), readableItems.of("CU-owner", kind, listOf("x".repeat(5_000))), kind)
+    }
+
+    @Test
+    fun `what an account may read is asked with every write before it, and no name is looked up`(): Unit = runBlocking {
+        store("theirs", "CU-else", "Theirs")
+        share("theirs", "CU-owner")
+        val reads = mutableListOf<Triple<String, String?, Boolean?>>()
+        val watched = object : DynamoDbClient by ddb {
+            override fun getItem(request: GetItemRequest) = ddb.getItem(request.also { reads += Triple(it.tableName(), null, it.consistentRead()) })
+            override fun query(request: QueryRequest) = ddb.query(request.also { reads += Triple(it.tableName(), it.indexName(), it.consistentRead()) })
+            override fun batchGetItem(request: BatchGetItemRequest) =
+                ddb.batchGetItem(request.also { asked -> asked.requestItems().forEach { (table, keys) -> reads += Triple(table, null, keys.consistentRead()) } })
+        }
+        val shares = ShareRepository(watched, logger)
+        val blocks = BlockService(CustomerBlockRepository(watched, logger), shares, mockk(), mockk(), instructionRows, mockk())
+        val rows = InstructionRepository(watched, logger)
+        val service = InstructionService(
+            rows, shares, mockk(), SharedUsersResolver(shares, mockk()), mockk(), mockk(), mockk(), mockk(), mockk(), mockk(), blocks, ContentFilter(emptyList()),
+        )
+        val items = ReadableItems.by(
+            ReadableInstructions(rows) { reader, id, creator -> service.canRead(reader, id, creator) },
+            PartService(PartRepository(watched, logger), shares, blocks, ContentFilter(emptyList()), null, versions),
+        )
+
+        for ((kind, id, table) in listOf(Triple(ReadableItems.INSTRUCTIONS, "INS-theirs", INSTRUCTION_TABLE), Triple(ReadableItems.PARTS, "PRT-theirs", PART_TABLE))) {
+            reads.clear()
+            assertEquals(setOf(id), items.of("CU-owner", kind, listOf(id)), kind)
+            assertEquals(setOf(table, SHARED_INSTRUCTIONS_TABLE, CUSTOMER_BLOCKS_TABLE), reads.map { it.first }.toSet(), kind)
+            assertTrue(reads.all { it.second == null && it.third == true }, "$kind: $reads")
+        }
     }
 
     @Test

@@ -141,6 +141,9 @@ class UnifiedSearchServiceTest {
         assertEquals((1..10).map { "C$it" }, service.search("CU1", "taxes", 10, listOf("conversation")).map { it.key })
         coVerify(exactly = 0) { conversations.getConversationById("C11", any()) }
 
+        assertEquals(listOf("C1", "C2"), service.search("CU1", "taxes", 2, listOf("conversation")).map { it.key })
+        coVerify(exactly = 0) { conversations.getConversationById("C11", any()) }
+
         (1..12).forEach { ownConversation("C$it", "Gone", archived = true) }
         assertEquals((13..22).map { "C$it" }, service.search("CU1", "taxes", 10, listOf("conversation")).map { it.key })
     }

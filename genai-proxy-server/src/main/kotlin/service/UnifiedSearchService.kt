@@ -58,8 +58,7 @@ class UnifiedSearchService(
         "instructions" to Rule { asked, hits ->
             val hitOf = hits.associateBy { it.key }
             instructions.newest(asked.customerId, hitOf.keys) { row ->
-                val labels = listOfNotNull(row.category, row.tags?.joinToString(" ")) + row.tags.orEmpty()
-                CurrentText(row.name, row.instructions, labels).shownFor(asked, hitOf.getValue(row.id), row.name.take(MAX_TITLE_CHARS))
+                CurrentText(row.name, row.instructions, row.category, row.tags.orEmpty()).shownFor(asked, hitOf.getValue(row.id), row.name.take(MAX_TITLE_CHARS))
             }
         },
         "parts" to Rule { asked, hits ->
@@ -100,7 +99,7 @@ class UnifiedSearchService(
         return reads.leased(customerId) {
             val results = mutableListOf<SearchResultItem>()
             // The spare hits are looked up only when others before them can't be shown.
-            for (next in hits.chunked(limit)) {
+            for (next in hits.chunked(maxOf(limit, LOOKED_UP_AT_ONCE))) {
                 if (results.size >= limit) break
                 val shown = next.groupBy { it.type }.mapValues { (kind, found) -> rules[kind]?.shown(asked, found).orEmpty() }
                 next.mapNotNullTo(results) { hit -> shown.getValue(hit.type)[hit.key]?.let { toResult(hit, it) } }
@@ -145,6 +144,7 @@ class UnifiedSearchService(
     private companion object {
         /** As many hits as one kind's index gives at once (_CHUNK_SEARCH_LIMIT in genai-engine/hosts/cloud/routes/search.py). */
         const val SPARE_HITS = 50
+        const val LOOKED_UP_AT_ONCE = 10
         /** An instruction's name can be as long as its text; the index keeps this much of a title. */
         const val MAX_TITLE_CHARS = 512
     }
