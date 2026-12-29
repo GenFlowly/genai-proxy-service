@@ -201,16 +201,17 @@ class Rag:
     # The second pass of a deletion, for when no process that was writing at the time of the first can still run.
     # What was saved again since then stays.
     def remove_leftovers(self, partition: str, kind: str, *, key: Optional[str] = None, parent: Optional[str] = None,
-                         target: Optional[EmbedTarget] = None, after: Optional[str] = None, limit: int = 500,
-                         now: Optional[float] = None):
+                         target: Optional[EmbedTarget] = None,
+                         targets: Optional[Callable[[str], Optional[EmbedTarget]]] = None, after: Optional[str] = None,
+                         limit: int = 500, now: Optional[float] = None):
         """After `delete` (with `key`, and `parent` for the item's own),
         `delete_parent` (with `parent`) or `delete_partition` (for each kind),
         a page at a time: call it with `after` = the last report's `next`
-        until that is None."""
+        until that is None. `target` and `targets`: as in `ingest`."""
         from encoding_library.core.pipeline import leftovers
 
-        return leftovers.remove_leftovers(self, partition, kind, key=key, parent=parent, target=target, after=after,
-                                          limit=limit, now=now)
+        return leftovers.remove_leftovers(self, partition, kind, key=key, parent=parent, target=target, targets=targets,
+                                          after=after, limit=limit, now=now)
 
     def remove_leftover_vectors(self, partition: str, kind: str, *, target: Optional[EmbedTarget] = None,
                                 now: Optional[float] = None):

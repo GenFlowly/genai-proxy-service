@@ -192,6 +192,23 @@ class VectorsTest(CustomerCase):
                                  set(self.module.CustomerVectors(10.0).keys(CUSTOMER, "memory")))
         self.assertTrue(all(read["ConsistentRead"] and read["Key"] == {"customerId": {"S": CUSTOMER}} for read in self.reads))
 
+    def test_rows_of_an_earlier_text_go_from_the_customers_own_cluster_and_from_no_shared_one(self):
+        from encoding_library.core.index.vectors import CurrentText
+
+        cluster = mock.Mock()
+        cluster.list_collections.return_value = ["memory_text_embedding_3_small", "memory_voyage_4_large"]
+        cluster.query.return_value = [{"id": "n_0", "memory_key": "n", "note_value": "before"}]
+        cluster.delete.return_value = {"delete_count": 1}
+        self.stored = self.BOTH
+        platform = mock.Mock(side_effect=AssertionError("the platform's cluster"))
+        with mock.patch.object(self.module, "get_milvus_client", lambda customer_id, assign: cluster), \
+                mock.patch.object(self.module.vector_db, "_platform_client", platform):
+            self.assertEqual(1, self.module.CustomerVectors(10.0).delete_outdated(
+                CUSTOMER, "memory", {"n": CurrentText(2, ["now"])}, besides="voyage/voyage-4-large", sure=lambda: True))
+        (sent,), = [cluster.delete.call_args_list]
+        self.assertEqual(("memory_text_embedding_3_small", f'customer_id == "{CUSTOMER}" and (id in ["n_0"])'),
+                         (sent.kwargs["collection_name"], sent.kwargs["filter"]))
+
     def test_one_that_is_away_keeps_no_other_from_being_cleared_and_then_raises(self):
         for away, other in (("own", "platform-1"), ("platform-1", "own")):
             for step in ("connect", "ask"):

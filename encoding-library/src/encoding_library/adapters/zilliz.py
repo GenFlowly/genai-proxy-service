@@ -81,7 +81,7 @@ from typing import Any, Callable, Iterator, Mapping, NamedTuple, Optional, Seque
 
 from encoding_library.core import metrics
 from encoding_library.core.config import RagConfig
-from encoding_library.core.index.vectors import nearness
+from encoding_library.core.index.vectors import CurrentText, nearness
 from encoding_library.core.net.time_limit import seconds_for, time_limit
 from encoding_library.core.registry import ModelSpec, split_model_id
 from encoding_library.core.types import ChunkRef, CollectionInfo, VectorHit, VectorRow
@@ -419,6 +419,10 @@ class ZillizVectors:
     may take, and what `client_for` may; making a collection has
     `load_wait_seconds` when that is more.
 
+    `own_cluster`: whoever `client_for` answers for has the cluster alone.
+    Without it `delete_outdated` leaves the rows whose ids do not name their
+    customer: deleting one can take another customer's.
+
     `undescribed_model`: the model of the collections that carry its name and
     say of no model that they were made with it."""
 
@@ -426,7 +430,8 @@ class ZillizVectors:
                  default_client: str = "", consistency_level: Optional[str] = None,
                  search_params: Optional[Mapping[str, Any]] = None, insert_batch: int = DEFAULT_INSERT_BATCH,
                  max_filter_chars: int = DEFAULT_MAX_FILTER_CHARS, load_wait_seconds: float = DEFAULT_LOAD_WAIT_SECONDS,
-                 timeout_seconds: float = RagConfig.vector_timeout_seconds, undescribed_model: Optional[str] = None):
+                 timeout_seconds: float = RagConfig.vector_timeout_seconds, undescribed_model: Optional[str] = None,
+                 own_cluster: bool = False):
         self._client_for = client_for
         self._kinds = dict(kinds)
         self._default_client = default_client
@@ -437,6 +442,7 @@ class ZillizVectors:
         self._load_wait_seconds = float(load_wait_seconds)
         self._timeout_seconds = float(timeout_seconds)
         self._undescribed_model = undescribed_model
+        self._own_cluster = own_cluster
         if self._timeout_seconds <= 0:
             raise ValueError("a request needs some time")
 
@@ -657,6 +663,33 @@ class ZillizVectors:
                 for expression in self._filters(partition, *conditions, rows=theirs):
                     removed += self._delete(client, name, expression)
             return removed
+
+    def delete_outdated(self, partition: str, kind: str, items: Mapping[str, CurrentText], *, besides: str,
+                        sure: Callable[[], bool]) -> int:
+        with metrics.adapter_call(ADAPTER, "delete_outdated"):
+            _partition(partition)
+            shape = self._kinds.get(kind)
+            if shape is None or not items:
+                return 0
+            client = self._client(partition, writes=True)
+            ours = {_named(place.token, split_model_id(besides)[1]) for place in _places(shape)}
+            fields = [shape.key_field, TEXT_FIELD, *([VERSION_FIELD] if shape.versioned else [])]
+            gone: list[tuple[str, str]] = []
+            for name, theirs in self._collections(client, {kind: shape}, None):
+                if name in ours:
+                    continue
+                rows = [row for group in _groups(list(items), self._max_filter_chars // 2)
+                        for row in self._every_row(client, name, partition, " and ".join(
+                            [*([theirs] if theirs else []), in_filter(shape.key_field, group)]), fields)]
+                old = {row[shape.key_field] for row in rows
+                       if not items[row[shape.key_field]].has(row.get(VERSION_FIELD), row.get(TEXT_FIELD))}
+                ids = [str(row[ID_FIELD]) for row in rows if row[shape.key_field] in old
+                       and (self._own_cluster or str(row[ID_FIELD]).startswith(_owner(partition)))]
+                if ids:
+                    gone += [(name, expression) for expression in self._filters(partition, (ID_FIELD, ids), rows=theirs)]
+            if not gone or not sure():
+                return 0
+            return sum(self._delete(client, name, expression) for name, expression in gone)
 
     def search(self, partition: str, spec: ModelSpec, vector: Sequence[float], *,
                kinds: Optional[Sequence[str]] = None, scopes: Optional[Sequence[str]] = None,

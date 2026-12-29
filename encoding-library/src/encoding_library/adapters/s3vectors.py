@@ -30,10 +30,10 @@ import itertools
 import json
 import logging
 import re
-from typing import Any, Iterator, Optional, Sequence
+from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 
 from encoding_library.core import metrics
-from encoding_library.core.index.vectors import nearness
+from encoding_library.core.index.vectors import CurrentText, nearness
 from encoding_library.core.registry import ModelSpec
 from encoding_library.core.types import ChunkRef, CollectionInfo, VectorHit, VectorRow
 
@@ -208,6 +208,19 @@ class S3Vectors:
             client.delete_vectors(vectorBucketName=self._bucket, indexName=name, keys=list(keys[start:start + MAX_DELETE]))
         return len(keys)
 
+    def _versions(self, client, name: str, partition: str, keys: Sequence[str]) -> dict[str, Optional[int]]:
+        """By each item's first chunk: an item is written whole."""
+        found: dict[str, Optional[int]] = {}
+        for start in range(0, len(keys), MAX_GET):
+            answer = client.get_vectors(vectorBucketName=self._bucket, indexName=name, returnMetadata=True,
+                                        keys=[vector_key(partition, key, 0) for key in keys[start:start + MAX_GET]])
+            for vector in answer.get("vectors") or ():
+                parsed = parse_vector_key(vector["key"])
+                version = (vector.get("metadata") or {}).get("version")
+                if parsed is not None:
+                    found[parsed[1]] = None if version is None else int(version)
+        return found
+
     # --- the port --------------------------------------------------------------
     def upsert(self, partition: str, kind: str, spec: ModelSpec, rows: Sequence[VectorRow]) -> int:
         with metrics.adapter_call(ADAPTER, "upsert"):
@@ -253,6 +266,22 @@ class S3Vectors:
                         if owner == partition and (wanted is None or item in wanted)]
                 removed += self._remove(client, name, gone)
             return removed
+
+    def delete_outdated(self, partition: str, kind: str, items: Mapping[str, CurrentText], *, besides: str,
+                        sure: Callable[[], bool]) -> int:
+        """By their version: an index's metadata is not given the text."""
+        with metrics.adapter_call(ADAPTER, "delete_outdated"):
+            client = self._require()
+            ours, gone = self.index_name(kind, besides), {}
+            for name in self._indexes(client, kind, None):
+                if name != ours:
+                    held = self._versions(client, name, partition, list(items))
+                    if old := {key for key, version in held.items() if not items[key].has(version, None)}:
+                        gone[name] = old
+            if not gone or not sure():
+                return 0
+            return sum(self._remove(client, name, [key for key, (owner, item, _) in self._walk(client, name)
+                                                   if owner == partition and item in old]) for name, old in gone.items())
 
     def search(self, partition: str, spec: ModelSpec, vector: Sequence[float], *,
                kinds: Optional[Sequence[str]] = None, scopes: Optional[Sequence[str]] = None,
@@ -313,20 +342,12 @@ class S3Vectors:
                        for _, (owner, _, _) in self._walk(client, name) if owner == partition)
 
     def versions(self, partition: str, spec: ModelSpec, kind: str, keys: Sequence[str]) -> dict[str, Optional[int]]:
-        """By each item's first chunk: an item is written whole."""
         with metrics.adapter_call(ADAPTER, "versions"):
             client = self._require()
             wanted = list(dict.fromkeys(keys))
             found: dict[str, Optional[int]] = {}
             for name in self._indexes(client, kind, spec.id):
-                for start in range(0, len(wanted), MAX_GET):
-                    answer = client.get_vectors(vectorBucketName=self._bucket, indexName=name, returnMetadata=True,
-                                                keys=[vector_key(partition, key, 0) for key in wanted[start:start + MAX_GET]])
-                    for vector in answer.get("vectors") or ():
-                        parsed = parse_vector_key(vector["key"])
-                        version = (vector.get("metadata") or {}).get("version")
-                        if parsed is not None:
-                            found[parsed[1]] = None if version is None else int(version)
+                found.update(self._versions(client, name, partition, wanted))
             return found
 
     def holds(self, partition: str, spec: ModelSpec, kind: str, key: str, made_from: str, chunks: int) -> bool:

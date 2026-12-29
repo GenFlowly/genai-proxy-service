@@ -64,7 +64,8 @@ def remove_item(rag: Rag, event: IndexEvent) -> None:
     if parent is not None and rag.text.version(customer_id, kind, key) is None \
             and key not in rag.vectors.keys(customer_id, kind, parent=parent):
         return
-    rag.remove_leftovers(customer_id, kind, key=key, parent=parent, target=index_customers.target_to_save(customer_id))
+    rag.remove_leftovers(customer_id, kind, key=key, parent=parent, target=index_customers.target_to_save(customer_id),
+                         targets=index_customers.target)
 
 
 def _again_later(event: IndexEvent, send, **change) -> None:
@@ -77,8 +78,8 @@ def _remove_leftovers(rag: Rag, event: IndexEvent, send, deadline: float) -> boo
     deadline cuts goes into an event of its own."""
     target, after, unknown = index_customers.target_to_save(event.customer_id), event.after, 0
     while True:
-        page = rag.remove_leftovers(event.customer_id, event.kind, parent=event.parent_key, target=target, after=after,
-                                    limit=PAGE)
+        page = rag.remove_leftovers(event.customer_id, event.kind, parent=event.parent_key, target=target,
+                                    targets=index_customers.target, after=after, limit=PAGE)
         after = page.next
         unknown += page.unknown
         if after is None or time.time() > deadline - PAGE_SECONDS:

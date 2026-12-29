@@ -24,11 +24,11 @@ import logging
 import re
 import secrets
 import threading
-from typing import Optional, Sequence
+from typing import Callable, Mapping, Optional, Sequence
 
 from encoding_library.adapters.sqlite_db import SqliteDatabase, overwriting
 from encoding_library.core import metrics
-from encoding_library.core.index.vectors import COSINE_STEPS
+from encoding_library.core.index.vectors import COSINE_STEPS, CurrentText
 from encoding_library.core.registry import ModelSpec
 from encoding_library.core.types import ChunkRef, CollectionInfo, VectorHit, VectorRow
 
@@ -262,6 +262,20 @@ class SqliteVectors:
             for name in tables:
                 self._forget(name, partition)
             return removed
+
+    def delete_outdated(self, partition: str, kind: str, items: Mapping[str, CurrentText], *, besides: str,
+                        sure: Callable[[], bool]) -> int:
+        """By their version: this store keeps no text."""
+        with metrics.adapter_call(ADAPTER, "delete_outdated"):
+            asked, gone = (partition, kind, json.dumps(list(items))), {}
+            for model, table in self._tables(None).items():
+                if model != besides:
+                    rows = self._db.conn().execute(self._sql(table)["versions"], asked).fetchall()
+                    if old := [key for key, version in rows if not items[key].has(int(version), None)]:
+                        gone[model] = old
+            if not gone or not sure():
+                return 0
+            return sum(self.delete(partition, kind, keys=keys, model=model) for model, keys in gone.items())
 
     def search(self, partition: str, spec: ModelSpec, vector: Sequence[float], *,
                kinds: Optional[Sequence[str]] = None, scopes: Optional[Sequence[str]] = None,

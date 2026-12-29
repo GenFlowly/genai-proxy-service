@@ -138,6 +138,11 @@ class MemoryVectors:
                 and _allowed(k[3], None if keys is None else set(keys)) and _allowed(k[0], None if model is None else {model})]
         return sum(len(self._rows.pop(k)) for k in gone)
 
+    def delete_outdated(self, partition, kind, items, *, besides, sure) -> int:
+        gone = [k for k, rows in self._rows.items() if k[0] != besides and k[1:3] == (partition, kind) and k[3] in items
+                and not all(items[k[3]].has(row.version, row.text) for row in rows)]
+        return sum(len(self._rows.pop(k)) for k in gone) if gone and sure() else 0
+
     def search(self, partition, spec: ModelSpec, vector, *, kinds=None, scopes=None, parents=None, top_k=50, keys=None):
         query = _unit(vector)
         if not any(query):
