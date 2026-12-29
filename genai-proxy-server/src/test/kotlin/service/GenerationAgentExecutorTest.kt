@@ -6,6 +6,7 @@ import com.genflowly.models.AccountClass
 import com.genflowly.models.AccountTier
 import com.genflowly.models.AgentOutputFormat
 import com.genflowly.models.CustomerAccount
+import com.genflowly.models.ModelCatalogEntry
 import com.genflowly.models.PrimaryAIProvider
 import com.genflowly.models.RequestType
 import com.genflowly.models.ResolvedAgent
@@ -55,8 +56,19 @@ class GenerationAgentExecutorTest {
     }
     private val accounts = CustomerAccountCache(profiles, paygoEnabled = true)
     private val retrievalClient = mockk<com.genflowly.providers.RetrievalServerClient>()
+    private val holds = BackgroundRunHolds()
+
+    /** The catalog's input prices per million tokens. */
+    private val prices = mapOf("gpt-5-nano" to 0.05, "gpt-5.4-nano" to 0.2, "gpt-4o" to 2.5, "gpt-5.6-sol" to 4.0, "gpt-4" to 30.0)
+    private val catalog = mockk<ModelCatalogService> {
+        coEvery { getCatalogEntry(any(), any()) } answers {
+            prices[secondArg<String>()]?.let { ModelCatalogEntry(secondArg(), null, null, inputCostPerMTok = it) }
+        }
+    }
     private val executor =
-        GenerationAgentExecutor(credentials, RequestAgentSeeds(), pool, accounts, retrievalClient, keyUsage = keyUsage)
+        GenerationAgentExecutor(
+            credentials, RequestAgentSeeds(), pool, accounts, retrievalClient, keyUsage = keyUsage, holds = holds, catalog = catalog,
+        )
 
     private fun agent(
         modelPreference: AIConfig? = AIConfig(AIVendor.OPENAI, "gpt-5"),
@@ -221,6 +233,42 @@ class GenerationAgentExecutorTest {
         assertEquals("", run(agent()))
         assertEquals("", run(agent()))
         assertEquals(listOf("gpt-6-sol"), asked)
+    }
+
+    @Test
+    fun `a missing model is replaced by the vendor's model nearer to it in price`() = runTest {
+        primary(AIVendor.OPENAI)
+        fun forked(model: String) = agent(AIConfig(AIVendor.OPENAI, model), customerOverride = true)
+        vendorWithout("gpt-5-nano", "gpt-4o", "gpt-4", "no-price")
+
+        assertEquals("gpt-5.4-nano", run(forked("gpt-5-nano")))
+        assertEquals("gpt-5.4-nano", run(forked("gpt-5-nano")), "also when it's known to be missing")
+        assertEquals("gpt-5.6-sol", run(forked("gpt-4o")))
+        assertEquals("gpt-5.6-sol", run(forked("gpt-4")))
+        assertEquals("gpt-5.6-sol", run(forked("no-price")))
+    }
+
+    @Test
+    fun `without the low-cost model too, the default answers`() = runTest {
+        primary(AIVendor.OPENAI)
+        val asked = vendorWithout("gpt-5-nano", "gpt-5.4-nano")
+
+        assertEquals("gpt-5.6-sol", run(agent(AIConfig(AIVendor.OPENAI, "gpt-5-nano"), customerOverride = true)))
+        assertEquals(listOf("gpt-5-nano", "gpt-5.4-nano", "gpt-5.6-sol"), asked)
+    }
+
+    @Test
+    fun `a missing model is asked for again once the customer saved a key, by that customer only`() = runTest {
+        primary(AIVendor.OPENAI)
+        val forked = agent(AIConfig(AIVendor.OPENAI, "gpt-4"), customerOverride = true)
+        vendorWithout("gpt-4")
+        run(forked)
+
+        vendorWithout()
+        holds.forget("CU2")
+        assertEquals("gpt-5.6-sol", run(forked))
+        holds.forget("CU1")
+        assertEquals("gpt-4", run(forked))
     }
 
     @Test

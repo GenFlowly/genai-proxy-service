@@ -89,6 +89,8 @@ class CustomerCredentialsService(
     private val devices: CustomerDeviceRepository? = null,
     /** Resolves a typed vector-DB endpoint's host, which must reach only public addresses (PublicUrls). */
     private val hostResolver: com.genflowly.utils.HostResolver = com.genflowly.utils.HostResolver.SYSTEM,
+    /** What the customer's background runs hold back from: a saved key may open it. */
+    private val holds: BackgroundRunHolds? = null,
 ) {
 
     /**
@@ -227,7 +229,9 @@ class CustomerCredentialsService(
             return if (customerCredentialsRepository.deleteStagedApiKey(customerId, storedVendor, encrypted)) result to null else overtaken()
         }
         val saved = customerCredentialsRepository.promoteStagedApiKey(customerId, storedVendor, encrypted, setOn, knownSavedAt) ?: return overtaken()
-        return result to KeyPlace.VENDOR.savedAt(savedRow(saved, storedVendor))
+        val row = savedRow(saved, storedVendor)
+        holds?.forget(customerId)
+        return result to KeyPlace.VENDOR.savedAt(row)
     }
 
     /**

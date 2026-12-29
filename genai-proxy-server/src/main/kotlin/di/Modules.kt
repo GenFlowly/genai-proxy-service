@@ -239,6 +239,7 @@ fun appModule(): Module = module {
     single {
         CustomerCredentialsService(
             get(), get(), get(), get(), get(), get(), get(), get(), get(), sealingKeys = get(),
+            holds = get(),
             refusePlaintextCredentials = get<AppConfig>().refusePlaintextToolCredentials,
             refusePlaintextVendorKeys = get<AppConfig>().refusePlaintextVendorKeys,
             requireKeyAddresses = com.genflowly.service.KeyAddressMigration.Mode.of(get<AppConfig>().keyAddressMigration) ==
@@ -330,7 +331,8 @@ fun appModule(): Module = module {
     single { com.genflowly.service.RequestAgentSeeds() }
     single { com.genflowly.service.RequestAgentSeeder(get(), get(), get(), get(), get(), get(), get()) }
     single { AgentResolutionService(get(), get(), get()) }
-    single { GenerationAgentExecutor(get(), get(), get(), get(), get(), paygoCaps = get(), keyUsage = get()) }
+    single { GenerationAgentExecutor(get(), get(), get(), get(), get(), paygoCaps = get(), keyUsage = get(), holds = get(), catalog = get()) }
+    single { com.genflowly.service.BackgroundRunHolds() }
     single { RequestAgentMapAdminService(get(), get(), get(), get()) }
     single { com.genflowly.service.CustomerRequestAgentMapService(get(), get(), get(), get()) }
     single { com.genflowly.service.AuthCache() }
@@ -347,7 +349,7 @@ fun appModule(): Module = module {
             get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), parts = get(), followers = get(),
             cacheVersions = get(), syncChanges = get(), purge = get(), keyWrites = get(),
             healer = com.genflowly.service.RenderHealer { get<com.genflowly.service.PartRenderCascade>().heal(it) },
-            reads = get(), limits = get<AppConfig>().serving.items,
+            reads = get(), limits = get<AppConfig>().serving.items, holds = get(),
         )
     }
     single { ConversationService(get(), get(), get(), get(), get(), get(), get()) }

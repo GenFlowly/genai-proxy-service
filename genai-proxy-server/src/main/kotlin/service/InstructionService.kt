@@ -92,9 +92,7 @@ class InstructionService(
     private val keyWrites: DeveloperKeyWrites? = null,
     private val reads: ConversationReads = ConversationReads(),
     limits: ItemLimits = ItemLimits(),
-    /** Customers whose last backfill failed: the next sign-in after the pause tries again. */
-    private val backfillPaused: com.genflowly.utils.TtlCache<String, Unit> =
-        com.genflowly.utils.TtlCache(java.time.Duration.ofHours(1), BACKFILLS_PAUSED),
+    private val holds: BackgroundRunHolds = BackgroundRunHolds(),
 ) {
     /** Customers with a backfill under way: a page load signs in more than once. */
     private val backfilling = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
@@ -1010,7 +1008,7 @@ class InstructionService(
      * no icon or category. One they only see is its maker's to change. Only the persona is stored, and only on
      * a version that still exists: the call takes long enough for the instruction to be deleted meanwhile, and
      * `createdAt` is what the sync compares a Mac's edit with. One runs per customer at a time, and after a
-     * failed generation none until [backfillPaused] lets go; without a key or an agent no vendor is asked,
+     * failed generation none until [holds] lets go; without a key or an agent no vendor is asked,
      * so the sign-in after one is added generates at once.
      */
     fun backfillInstructionsAsync(
@@ -1021,7 +1019,7 @@ class InstructionService(
         val missing = instructionsToCheck
             .filter { it.role == ShareRole.OWNER && (it.icon == null || it.category == null) }
             .map { it.id to it.version }
-        if (missing.isEmpty() || backfillPaused.get(customerId) != null || !backfilling.add(customerId)) return
+        if (missing.isEmpty() || holds.isBackfillPaused(customerId) || !backfilling.add(customerId)) return
         appScope.launch {
             try {
                 for ((id, version) in missing) {
@@ -1037,7 +1035,7 @@ class InstructionService(
             } catch (e: RequestAgentUnresolvedException) {
                 logger.warn { "No AI backfill for customer $customerId: ${e.message}" }
             } catch (e: Exception) {
-                backfillPaused.put(customerId, Unit)
+                holds.pauseBackfill(customerId)
                 logger.error(e) { "Failed AI backfill for customer $customerId" }
             }
         }.invokeOnCompletion { backfilling.remove(customerId) }
@@ -1051,7 +1049,6 @@ class InstructionService(
         private const val SEMANTIC_SEARCH_TOP_N = 25
         private const val ID_PREFIX = "INS-"
         private const val FALLBACK_NAME_CHARS = 60
-        private const val BACKFILLS_PAUSED = 10_000
 
         /** JSON Schema for [GeneratedPersona] — vendor-enforced during persona generation. */
         private val PERSONA_SCHEMA: JsonObject = buildJsonObject {

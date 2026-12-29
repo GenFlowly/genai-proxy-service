@@ -297,7 +297,7 @@ class PreflightTest(unittest.TestCase):
         self.assertIsNone(chat.title_model("local", "openai", "gpt-test"))
         self.names = frozenset({("llm", "openai")})
         self.assertEqual(chat.title_model("local", "openai", "gpt-test"), ("openai", "gpt-test"))
-        self.assertEqual(chat.title_model("local", None, ""), ("openai", "gpt-4o"))
+        self.assertEqual(chat.title_model("local", None, ""), ("openai", "gpt-5.6-sol"))
 
 
 if __name__ == "__main__":

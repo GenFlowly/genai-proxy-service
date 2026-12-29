@@ -14,8 +14,9 @@ from fastapi.encoders import jsonable_encoder
 
 import run_events
 import runs
+from graph.persisted_errors import PersistedError
 from routes import runs as runs_routes
-from streaming import model_is_gone
+from streaming import model_is_gone, user_facing_llm_error
 from tests.service_auth_support import guarded_app, signed_client
 
 KEY = "sk-" + "proj-TEST0123456789abcdefghijklmnopqrstuvwxyz"  # joined at run time: no key-shaped literal in the source
@@ -60,25 +61,56 @@ class GetRunRouteTest(unittest.TestCase):
         self.assertEqual(response.json()["last_seq"], 7)
 
 
+class _StatusError(Exception):
+    def __init__(self, status: int, text: str):
+        super().__init__(text)
+        self.status_code = status
+
+
 class ModelIsGoneTest(unittest.TestCase):
     """`model_gone` makes the proxy go on with another model, so only the vendor's word about this model sets it."""
 
     def test_each_vendors_answer_about_the_model(self):
-        for model, answer in (
-            ("gpt-4", "Error code: 404 - {'error': {'message': 'The model `gpt-4` does not exist or you do not have access to it.', "
-                      "'code': 'model_not_found'}}"),
-            ("claude-2", "Error code: 404 - {'type': 'error', 'error': {'type': 'not_found_error', 'message': 'model: claude-2'}}"),
-            ("gemini-1.0-pro", "404 models/gemini-1.0-pro is not found for API version v1beta"),
+        openai_text = "Error code: 404 - {'error': {'message': 'The model `gpt-4` does not exist or you do not have access to it.'}}"
+        for model, error in (
+            ("gpt-4", _StatusError(404, openai_text)),
+            ("gpt-4", PersistedError("NotFoundError", openai_text)),
+            ("gpt-4", RuntimeError("The model `gpt-4` has been deprecated, learn more here")),
+            ("claude-2", _StatusError(404, "Error code: 404 - {'type': 'error', 'error': {'type': 'not_found_error', 'message': 'model: claude-2'}}")),
+            ("gemini-1.0-pro", RuntimeError("404 models/gemini-1.0-pro is not found for API version v1beta")),
+            ("llama3-8b-8192", _StatusError(400, "Error code: 400 - {'error': {'message': 'The model `llama3-8b-8192` has been decommissioned "
+                                                 "and is no longer supported.', 'code': 'model_decommissioned'}}")),
         ):
-            with self.subTest(model=model):
-                self.assertTrue(model_is_gone(RuntimeError(answer), "openai", model))
+            with self.subTest(error=error):
+                self.assertTrue(model_is_gone(error, model))
 
-    def test_another_404_and_another_failure_of_the_model(self):
-        for answer in ("404 collection c_1 not found", "The model `gpt-4.1` does not exist", "The model `gpt-4-turbo` does not exist",
-                       "Rate limit reached for gpt-4", "Error code: 400 - gpt-4 has no json_schema"):
-            with self.subTest(answer=answer):
-                self.assertFalse(model_is_gone(RuntimeError(answer), "openai", "gpt-4"))
-        self.assertFalse(model_is_gone(RuntimeError("404 not found"), "openai", None))
+    def test_the_status_counts_where_the_error_has_one(self):
+        gone = "The model `gpt-4` does not exist"
+        for status in (401, 403, 429, 500, 503):
+            with self.subTest(status=status):
+                self.assertFalse(model_is_gone(_StatusError(status, gone), "gpt-4"))
+                self.assertFalse(model_is_gone(PersistedError("APIError", f"Error code: {status} - {gone}"), "gpt-4"))
+        wrapped = RuntimeError(gone)
+        wrapped.__cause__ = _StatusError(503, "down")
+        self.assertFalse(model_is_gone(wrapped, "gpt-4"))
+
+    def test_something_else_is_missing_or_fails(self):
+        for error in (
+            _StatusError(404, "File file-1 not found for use with gpt-4"),
+            _StatusError(404, "File file-1 not found for use with model gpt-4"),
+            _StatusError(400, "gpt-4 has no json_schema (request id req_404a404)"),
+            RuntimeError("Rate limit reached for model `gpt-4`, request req_404"),
+            RuntimeError("404 collection c_1 not found"),
+            RuntimeError("The model `gpt-4.1` does not exist"),
+            RuntimeError("The model `gpt-4-turbo` does not exist"),
+        ):
+            with self.subTest(error=error):
+                self.assertFalse(model_is_gone(error, "gpt-4"))
+        self.assertFalse(model_is_gone(RuntimeError("404 not found"), None))
+
+    def test_a_decommissioned_model_is_told_as_one_not_found(self):
+        kind, shown = user_facing_llm_error(RuntimeError("The model `m` has been decommissioned"), "groq")
+        self.assertEqual((kind, shown["code"]), ("model_not_found", "TURN_MODEL_NOT_FOUND"))
 
 
 class _FailingGraph:

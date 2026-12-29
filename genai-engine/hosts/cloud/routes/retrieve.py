@@ -196,5 +196,5 @@ async def execute_agent_graph(req: ExecuteAgentGraphRequest, request: Request):
         logger.error("Agent graph %s execution failed: %s", req.graph_id, e, exc_info=True)
         raise HTTPException(status_code=500, detail={
             **messages.safe_detail(e, "ENGINE_GRAPH_FAILED"),
-            "model_gone": model_is_gone(e, req.llm_provider, req.llm_model),
+            "model_gone": model_is_gone(e, req.llm_model),
         })

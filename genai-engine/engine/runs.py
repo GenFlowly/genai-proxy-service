@@ -650,7 +650,7 @@ async def _request_agent_run(run_id: str, run_input: dict) -> dict:
             "error": payload["error"],
             "error_type": kind,
             **{key: payload[key] for key in ("code", "params", "detail") if key in payload},
-            "model_gone": model_is_gone(e, req.llm_provider, req.llm_model),
+            "model_gone": model_is_gone(e, req.llm_model),
             "usage": on_other_keys.add_to({}),
         }
     status = "error" if summary["error"] else "completed"

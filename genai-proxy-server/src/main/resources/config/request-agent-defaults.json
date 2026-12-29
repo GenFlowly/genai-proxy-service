@@ -2,12 +2,12 @@
   "vendorDefaultModels": {
     "OPENAI": "gpt-5.6-sol",
     "CLAUDE": "claude-haiku-4-5",
-    "GEMINI": "gemini-2.5-flash"
+    "GEMINI": "gemini-3.5-flash-lite"
   },
   "vendorLowCostModels": {
     "OPENAI": "gpt-5.4-nano",
     "CLAUDE": "claude-haiku-4-5",
-    "GEMINI": "gemini-2.5-flash"
+    "GEMINI": "gemini-3.5-flash-lite"
   },
   "defaults": [
     {

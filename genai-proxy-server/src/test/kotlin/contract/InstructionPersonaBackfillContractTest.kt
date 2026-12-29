@@ -19,6 +19,7 @@ import com.genflowly.models.TextBlock
 import com.genflowly.repository.EntityVersionRepository
 import com.genflowly.repository.InstructionRepository
 import com.genflowly.repository.ShareRepository
+import com.genflowly.service.BackgroundRunHolds
 import com.genflowly.service.BlockService
 import com.genflowly.service.ContentFilter
 import com.genflowly.service.CustomerAIFailoverException
@@ -27,7 +28,6 @@ import com.genflowly.service.InstructionService
 import com.genflowly.service.NoCustomerAIKeyException
 import com.genflowly.service.SharedUsersResolver
 import com.genflowly.service.entitlementServiceWith
-import com.genflowly.utils.TtlCache
 import io.mockk.coEvery
 import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
@@ -76,12 +76,13 @@ class InstructionPersonaBackfillContractTest {
         coEvery { it.isBlockedEitherWay(any(), any()) } returns false
         coEvery { it.relatedCustomerIds(any()) } returns emptySet()
     }
+    private var now = 0L
+    private val holds = BackgroundRunHolds { now }
     private val service = InstructionService(
         instructions, shares, mockk(relaxed = true), SharedUsersResolver(shares, mockk(relaxed = true)), mockk(relaxed = true), executor,
         mockk(relaxed = true), mockk(relaxed = true), scope, entitlementServiceWith(), blocks, ContentFilter(emptyList()), versions,
-        backfillPaused = TtlCache(Duration.ofHours(1), 10) { now },
+        holds = holds,
     )
-    private var now = 0L
 
     @BeforeTest
     fun setUp() = DynamoDbLocal.recreate(INSTRUCTION_TABLE, SHARED_INSTRUCTIONS_TABLE, ENTITY_VERSIONS_TABLE)
@@ -180,6 +181,11 @@ class InstructionPersonaBackfillContractTest {
         signIn(owner)
         backgroundWorkDone()
         assertEquals(3, asked.size)
+
+        holds.forget(owner)
+        signIn(owner)
+        backgroundWorkDone()
+        assertEquals(4, asked.size, "a newly saved key ends the wait")
     }
 
     @Test
