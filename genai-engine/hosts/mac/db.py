@@ -181,6 +181,8 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
 SCHEMA_VERSION = MIGRATIONS[-1][0]
 # In engine_meta while an account was removed whose rows can still be read in the file (cleanup.erase).
 ERASE_DUE = "erase_due"
+# engine_meta, one per attach or removal under way: the files that follow its rows (storage.SqliteStorage.finish_files).
+FILES_DUE = "files_due:"
 # Our tables that hold account rows (vector tables are listed in vector_collections).
 ACCOUNT_TABLES = ("runs", "run_events", "items", "coding_jobs", "coding_job_events", "coding_job_diffs", "sync_marks", "sync_state", "blob_sync",
                   "vector_deletes", "usage_sync")
@@ -277,8 +279,11 @@ class Database:
         return conn
 
     def write(self, fn):
-        """Run fn(conn) in one IMMEDIATE transaction, retrying a busy file."""
+        """Run fn(conn) in one IMMEDIATE transaction, retrying a busy file; inside another write on this
+        thread, in that one."""
         conn = self.conn()
+        if conn.in_transaction:
+            return fn(conn)
         for attempt in range(5):
             try:
                 conn.execute("BEGIN IMMEDIATE")
@@ -287,13 +292,24 @@ class Database:
                 if "locked" not in str(e) or attempt == 4:
                     raise
                 time.sleep(0.05 * (attempt + 1))
+        self._local.after = after = []
         try:
             out = fn(conn)
             conn.execute("COMMIT")
-            return out
         except BaseException:
             conn.execute("ROLLBACK")
             raise
+        for run in after:
+            run()
+        return out
+
+    def once_written(self, fn) -> None:
+        """Run fn() once the write this thread is in is in the file, where other threads can read it; at
+        once outside a write, and never when it is rolled back."""
+        if self.conn().in_transaction:
+            self._local.after.append(fn)
+        else:
+            fn()
 
     def meta(self, key: str):
         row = self.conn().execute("SELECT value FROM engine_meta WHERE key = ?", (key,)).fetchone()

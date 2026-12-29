@@ -111,8 +111,11 @@ test.describe('the engine sidecar in the app (UA-605, UA-606, UA-607), CI mode, 
     const cut = engineCall(app, 'POST', '/api/v1/test/turn', { stream: true }).catch((error: Error) => ({ status: 0, body: error.message }));
     process.kill(pid!, 'SIGKILL');
     await cut;
-    await expect.poll(async () => (await engineOf(app))?.state.kind, { timeout: 30_000 }).toBe('ready');
-    expect((await engineOf(app))!.pid).not.toBe(pid);
+    // The app may hear of the exit after the cut call: until then it is `ready` with the killed one.
+    await expect.poll(async () => {
+      const engine = await engineOf(app);
+      return engine?.state.kind === 'ready' && engine.pid !== null && engine.pid !== pid;
+    }, { timeout: 30_000 }).toBe(true);
     expect(fakeStarts(path.join(userDataDir, 'engine-data'))).toHaveLength(2);
     const turn = await engineCall(app, 'POST', '/api/v1/test/turn', { stream: true });
     expect(turn.status).toBe(200);

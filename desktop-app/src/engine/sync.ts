@@ -1,5 +1,5 @@
 import type { HostIdentity, HostUser } from '../facade/types';
-import type { LogFields } from '../runner/log';
+import { describeError, LogFields } from '../runner/log';
 import type { Account, Partition } from '../store/buildStore';
 import { LOCAL_PARTITION } from '../store/buildStore';
 import { type Attachable, LocalAttach } from '../sync/attach';
@@ -188,7 +188,7 @@ export class EngineSync {
     if (!user) return;
     this.unasked = null;
     await this.raiseOffer(user).catch((error: Error) => {
-      this.deps.log('attach not offered yet', { reason: error.message });
+      this.deps.log('attach not offered yet', { error: describeError(error) });
       if (!this.offer && this.accountPartition() === user.id) this.unasked = user;
     });
   }
@@ -307,6 +307,11 @@ export class EngineSync {
     this.emit();
   }
 
+  /** After removeAccountData: what went can't be read in the sidecar's file any more, or goes later. */
+  async erased(): Promise<void> {
+    await this.deps.partitions?.erased();
+  }
+
   private accountPartition(): Partition | null {
     const identity = this.deps.identity();
     return identity.mode === 'signedIn' || identity.mode === 'cached' ? identity.user.id : null;
@@ -317,7 +322,7 @@ export class EngineSync {
     try {
       return await this.deps.partitions.counts(partition, withinMs);
     } catch (error) {
-      this.deps.log('engine counts unavailable', { partition, reason: (error as Error).message });
+      this.deps.log('engine counts unavailable', { partition, error: describeError(error) });
       return null;
     }
   }
@@ -357,7 +362,7 @@ export class EngineSync {
     try {
       reply = await this.deps.request({ method, path, ...(body !== undefined && { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }), timeoutMs: 120_000 });
     } catch (error) {
-      this.deps.log('engine sync call failed', { path, message: String((error as Error).message).slice(0, 200) });
+      this.deps.log('engine sync call failed', { path, error: describeError(error) });
       return null;
     }
     const parsed = reply.status === 200 ? parseJson(reply.body.toString('utf8')) : null;

@@ -4,6 +4,7 @@ An item is (account_id, tbl, pk, body): tbl is the proxy's table name, pk the
 value of that table's key field (ports.storage.TABLE_KEYS). The item layer
 (phase 3) fills the tables; the engine reads what it needs while a turn runs.
 """
+import functools
 import json
 import logging
 import uuid
@@ -45,24 +46,58 @@ def _key_of(table: str, key_or_item: dict) -> str:
     return value
 
 
+def _tell(listener, *change) -> None:
+    try:
+        listener(*change)
+    except Exception:
+        logger.warning("A storage listener failed", exc_info=True)
+
+
 class SqliteStorage:
     def __init__(self, db, vectors=None, blobs=None):
         self.db = db
         self.vectors = vectors
         self.blobs = blobs
         self._listeners: list = []
+        self._markers: list = []
 
     def add_listener(self, listener) -> None:
         """listener(account_id, table, pk) after every item written or deleted
         through the port. It must be cheap and must not raise."""
         self._listeners.append(listener)
 
-    def _changed(self, account_id: str, table: str, pk: str) -> None:
+    def add_marker(self, marker) -> None:
+        """marker(account_id, table, pk, fields) inside the write of every item written or deleted
+        through the port, so what it keeps of the item is in the file with it or not at all. `fields`
+        are the ones an update changed, None for a whole item. The same rules as a listener's."""
+        self._markers.append(marker)
+
+    def _changed(self, account_id: str, table: str, pk: str, fields: Optional[set] = None) -> None:
+        """Inside the item's own write."""
+        for marker in self._markers:
+            _tell(marker, account_id, table, pk, fields)
         for listener in self._listeners:
-            try:
-                listener(account_id, table, pk)
-            except Exception:
-                logger.warning("A storage listener failed", exc_info=True)
+            self.db.once_written(functools.partial(_tell, listener, account_id, table, pk))
+
+    def _moved_on(self, conn, account_id: str, table: str, pk: str, stamp):
+        """The time of a row written with `stamp`: later than the one it changes, or than the version before.
+        The cloud drops a push that isn't later than its own copy, without a word, and this Mac's clock may be
+        behind the one that gave the time. Here for every table a push carries, so no kind of item has
+        to see to it; the cloud's own rows are written as they come."""
+        from hosts.mac.sync import state
+        from hosts.mac.sync.rows import after
+        from items import common
+
+        if not stamp or table not in state.PUSHED_TABLES or account_id == SYSTEM_ACCOUNT or state.is_applying():
+            return stamp
+        if table in state.VERSIONED_TABLES:
+            item_id = pk.split("#", 1)[0]
+            row = conn.execute("SELECT body FROM items WHERE account_id = ? AND tbl = ? AND pk >= ? AND pk < ? ORDER BY pk DESC LIMIT 1",
+                               (account_id, table, f"{item_id}#", f"{item_id}$")).fetchone()
+        else:
+            row = conn.execute("SELECT body FROM items WHERE account_id = ? AND tbl = ? AND pk = ?", (account_id, table, pk)).fetchone()
+        last = json.loads(row[0]).get("updatedAt") if row else None
+        return stamp if not last or after(stamp, last) else common.just_after(last)
 
     # --- generic items -------------------------------------------------------
     def get_item(self, account_id, table, key):
@@ -71,13 +106,18 @@ class SqliteStorage:
         return json.loads(row[0]) if row else None
 
     def put_item(self, account_id, table, item):
-        body = {**item, "customerId": account_id}
         pk = _key_of(table, item)
-        self.db.conn().execute(
-            "INSERT INTO items (account_id, tbl, pk, body) VALUES (?, ?, ?, ?) ON CONFLICT (account_id, tbl, pk)"
-            " DO UPDATE SET body = excluded.body, updated_at = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)",
-            (account_id, table, pk, json.dumps(body, default=str)))
-        self._changed(account_id, table, pk)
+
+        def put(conn):
+            timed = {**item, "updatedAt": self._moved_on(conn, account_id, table, pk, item["updatedAt"])} if "updatedAt" in item else item
+            body = json.dumps({**timed, "customerId": account_id}, default=str)
+            conn.execute(
+                "INSERT INTO items (account_id, tbl, pk, body) VALUES (?, ?, ?, ?) ON CONFLICT (account_id, tbl, pk)"
+                " DO UPDATE SET body = excluded.body, updated_at = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)",
+                (account_id, table, pk, body))
+            self._changed(account_id, table, pk)
+
+        self.db.write(put)
 
     def update_item(self, account_id, table, key, changes):
         pk = _key_of(table, key)
@@ -87,22 +127,25 @@ class SqliteStorage:
                                (account_id, table, pk)).fetchone()
             if row is None:
                 return None
-            body = {**json.loads(row[0]), **changes}
+            before = json.loads(row[0])
+            changed = {**changes, "updatedAt": self._moved_on(conn, account_id, table, pk, changes["updatedAt"])} if "updatedAt" in changes else changes
+            body = {**before, **changed}
             conn.execute("UPDATE items SET body = ?, updated_at = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)"
                          " WHERE account_id = ? AND tbl = ? AND pk = ?",
                          (json.dumps(body, default=str), account_id, table, pk))
+            self._changed(account_id, table, pk, {k for k, v in changed.items() if before.get(k) != v})
             return body
 
-        body = self.db.write(update)
-        if body is not None:
-            self._changed(account_id, table, pk)
-        return body
+        return self.db.write(update)
 
     def delete_item(self, account_id, table, key):
         pk = _key_of(table, key)
-        self.db.conn().execute("DELETE FROM items WHERE account_id = ? AND tbl = ? AND pk = ?",
-                               (account_id, table, pk))
-        self._changed(account_id, table, pk)
+
+        def delete(conn):
+            conn.execute("DELETE FROM items WHERE account_id = ? AND tbl = ? AND pk = ?", (account_id, table, pk))
+            self._changed(account_id, table, pk)
+
+        self.db.write(delete)
 
     def query(self, account_id, table, *, prefix: Optional[str] = None, limit: Optional[int] = None,
               newest_first: bool = False):
@@ -264,7 +307,8 @@ class SqliteStorage:
         from the start, so one deleted on the way comes down again. The
         blobs follow once the rows are the account's: a message's attachment
         keys and the files under them take the account's prefix, so the same
-        key names the same bytes here and in the cloud (hosts/mac/sync/blobs.py)."""
+        key names the same bytes here and in the cloud (hosts/mac/sync/blobs.py).
+        A crash before they did is made up for at the next start (finish_files)."""
         from hosts.mac.sync.blobs import BlobMarks
         from hosts.mac.sync.keys import META_SINCE
         from hosts.mac.sync.state import TOMBSTONES_TABLE, SyncState
@@ -306,15 +350,64 @@ class SqliteStorage:
                     cur = conn.execute(f"UPDATE {table} SET account_id = ? WHERE account_id = ?",
                                        (to_account, from_account))
                 out[table] = cur.rowcount
+            due.append(self._note_files(conn, [source], target))
             return out
 
+        source, target, due = f"customers/{from_account}/", f"customers/{to_account}/", []
+        self.finish_files()
         try:
             out = self.db.write(attach)
         finally:
             self._forget_vectors()
         if self.blobs is not None:
-            out["blobs"] = self.blobs.move_prefix(f"customers/{from_account}", f"customers/{to_account}")
+            out["blobs"] = self.blobs.move_prefix(source.rstrip("/"), target.rstrip("/"))
+            self._files_done(due[-1])
         return out
+
+    def _note_files(self, conn, sources: list[str], target: Optional[str] = None) -> Optional[str]:
+        """Inside the write that changes the rows: which files follow them, under `target` or away. A crash between
+        the two leaves this, and finish_files does it. By key: what is written there later isn't meant."""
+        from hosts.mac.db import FILES_DUE
+
+        keys = [key for source in sources for key in self.blobs.list(source, unfinished=target is None)] if self.blobs is not None else []
+        if not keys:
+            return None
+        name = FILES_DUE + uuid.uuid4().hex
+        conn.execute("INSERT INTO engine_meta (key, value) VALUES (?, ?)",
+                     (name, json.dumps({"keys": keys, "sources": sources, "target": target})))
+        return name
+
+    def _files_done(self, name: Optional[str]) -> None:
+        if name is not None:
+            self.db.write(lambda conn: conn.execute("DELETE FROM engine_meta WHERE key = ?", (name,)))
+
+    def _notes_of_files(self) -> list:
+        from hosts.mac.db import FILES_DUE
+
+        return self.db.conn().execute("SELECT key, value FROM engine_meta WHERE substr(key, 1, ?) = ?", (len(FILES_DUE), FILES_DUE)).fetchall()
+
+    def files_due(self) -> bool:
+        """Whether files are on their way after their rows: one that isn't where its row says isn't gone then."""
+        return bool(self._notes_of_files())
+
+    def finish_files(self) -> int:
+        """At the start, and before the next change of the kind: the files of an attach or a removal that was cut
+        off after its rows. How many."""
+        done = 0
+        for name, value in self._notes_of_files() if self.blobs is not None else ():
+            due = json.loads(value)
+            for key in due["keys"]:
+                if due["target"] is None:
+                    self.blobs.delete(key)
+                    done += 1
+                else:
+                    done += self.blobs.move(key, due["target"] + key[len(due["sources"][0]):])
+            for source in due["sources"]:
+                self.blobs.prune(source.rstrip("/"))
+            self._files_done(name)
+        if done:
+            logger.warning("Files left by an attach or a removal that was cut off: %s finished", done)
+        return done
 
     def remove_partition(self, account_id: str, delete_workflows=None) -> dict:
         """Every row and file of one account: our tables, its runs' DBOS rows
@@ -323,7 +416,8 @@ class SqliteStorage:
         then on (hosts/mac/cleanup.py erase).
         delete_workflows(ids) defaults to DBOS.delete_workflows."""
         from hosts.mac.db import ERASE_DUE
-        from hosts.mac.sync.keys import META_SINCE
+        from hosts.mac.sync.keys import META_AGAIN, META_SINCE
+        from hosts.mac.sync.settings import META_CONNECTOR_KEYS
         from hosts.mac.sync.vectors import META_MODEL
 
         conn = self.db.conn()
@@ -344,11 +438,14 @@ class SqliteStorage:
             for table in _account_tables(conn):
                 cur = conn.execute(f"DELETE FROM {table} WHERE account_id = ?", (account_id,))
                 out[table] = cur.rowcount
-            for key in (META_SINCE, META_MODEL):
+            for key in (META_SINCE, META_AGAIN, META_MODEL, META_CONNECTOR_KEYS):
                 conn.execute("DELETE FROM engine_meta WHERE key = ?", (key.format(partition=account_id),))
             conn.execute("INSERT OR REPLACE INTO engine_meta (key, value) VALUES (?, ?)", (ERASE_DUE, uuid.uuid4().hex))
+            due.append(self._note_files(conn, [f"{account_id}/", f"customers/{account_id}/"]))
             return out
 
+        due = []
+        self.finish_files()
         try:
             out = self.db.write(remove)
         finally:
@@ -356,6 +453,7 @@ class SqliteStorage:
         out["workflows"] = len(ids)
         if self.blobs is not None:
             out["blobs"] = self.blobs.remove_prefix(account_id) + self.blobs.remove_prefix(f"customers/{account_id}")
+            self._files_done(due[-1])
         return out
 
     def _forget_vectors(self) -> None:

@@ -105,11 +105,15 @@ class SidecarSyncTest(unittest.TestCase):
         def now() -> None:
             self.assertEqual(self.sidecar.post("/engine/sync/now").json()["lastError"], None)
 
+        def idle() -> bool:
+            return self.sidecar.get("/engine/sync/status").json()["phase"] == "idle"
+
         make("This Mac's", THIS_MAC)
         self.sign_in()
+        # None is asked for before the attach: a run asked for during another is queued behind it, and would take what is attached.
+        self.wait("the sign-in's run ends", lambda: self.sidecar.get("/engine/sync/status").json()["lastSyncAt"] and idle())
         make("The account's", IDENTITY)
-        now()
-        self.wait("the account's own goes up", lambda: projects() == ["The account's"])
+        self.wait("the account's own goes up, and that run ends", lambda: projects() == ["The account's"] and idle())
 
         attached = self.sidecar.post("/engine/partitions/attach", json={"from": "local", "to": P})
         self.assertEqual(attached.status_code, 200, attached.text)

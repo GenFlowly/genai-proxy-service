@@ -238,6 +238,109 @@ class PartsAndInstructions(ItemsTest):
         self.assertEqual(h.server.text_of(read_only["id"]), "Theirs.")
         self.assertEqual(h.state.pending_count(P), 0)
 
+    # How our API says it, now (UA-858) and before.
+    OVERTAKEN = ("SYNC_UNKNOWN_PARENT", "VERSION_DRAFT_CHANGED")
+
+    def _overtaken(self, table: str, item_id: str, times: int, code: str = "VERSION_DRAFT_CHANGED") -> list:
+        """The server's answer when other commits overtake this item's `times` times; the tries it saw."""
+        h, tries = self.h, []
+        take = type(h.server)._apply_push.__get__(h.server)
+
+        def push(body, *args):
+            h.server.refuse.pop((table, item_id), None)
+            if any(row.get("id") == item_id for row in body.get(table) or []):
+                tries.append(h.clock.now)
+                if len(tries) <= times:
+                    h.server.refuse[(table, item_id)] = code
+            return take(body, *args)
+
+        h.server._apply_push = push
+        return tries
+
+    async def _both(self) -> tuple[str, str]:
+        h = self.h
+        cite = h.part("Citations", "Cite sources.")
+        h.instruction("Analyst", [text("Intro."), part_block(cite)])
+        h.sign_in()
+        await h.synced()
+        h.clock.now += 60
+        return next(iter(h.server.parts)), next(iter(h.server.instructions))
+
+    async def test_what_other_commits_overtook_in_the_cloud_goes_up_again_after_the_pull(self):
+        from items import versions
+
+        h = self.h
+        part, instruction = await self._both()
+        for code in self.OVERTAKEN:
+            with self.subTest(code):
+                tries = self._overtaken("parts", part, 1, code)
+                h.commit_part(part, f"Cite every source: {code}.")
+                await h.client.sync_now()
+                self.assertEqual((len(tries), h.server.parts[part]["versions"][-1]["text"], h.state.marked(P)), (2, f"Cite every source: {code}.", {}))
+
+                h.clock.now += 60
+                tries = self._overtaken("instructions", instruction, 1, code)
+                versions.commit(h.storage, P, "instructions", instruction, {"name": "Analyst", "blocks": [text(f"Mine: {code}.")]}, author_id=P, reason=versions.COMMITTED)
+                for _ in range(2):
+                    await h.client.sync_now()
+                self.assertEqual((len(tries), h.server.text_of(instruction), h.state.marked(P)), (2, f"Mine: {code}.", {}))
+                h.clock.now += 60
+
+    async def test_what_is_overtaken_every_time_stops_after_a_few_and_counts_as_only_here_until_it_changes(self):
+        from hosts.mac.sync import only_here
+        from hosts.mac.sync.state import MAX_OVERTAKEN
+
+        h = self.h
+        part, _ = await self._both()
+        for code in self.OVERTAKEN:
+            with self.subTest(code):
+                tries = self._overtaken("parts", part, 1000, code)
+                h.commit_part(part, f"Cite every source: {code}.")
+                for run in range(8):
+                    await h.client.sync_now()
+                    self.assertEqual((h.client.status()["phase"], h.latest_part(part)["text"], only_here.count(h.storage, P)), ("idle", f"Cite every source: {code}.", 1), run)
+                    if len(tries) <= MAX_OVERTAKEN:
+                        self.assertEqual(h.state.pending_count(P), 1, "shown as waiting")
+                    h.clock.now += 60
+                self.assertEqual((len(tries), h.state.pending_count(P)), (MAX_OVERTAKEN + 1, 0))
+
+                tries = self._overtaken("parts", part, 1, code)
+                h.commit_part(part, f"Cite all of them: {code}.")
+                await h.client.sync_now()
+                self.assertEqual(len(tries), 2, "a change of its own, with tries of its own")
+                self.assertEqual((h.server.parts[part]["versions"][-1]["text"], h.state.marked(P), only_here.count(h.storage, P)), (f"Cite all of them: {code}.", {}, 0))
+                h.clock.now += 60
+
+    async def test_a_deletion_other_commits_overtook_goes_up_again_and_brings_nothing_back(self):
+        h = self.h
+        part, instruction = await self._both()
+        tries = self._overtaken("tombstones", part, 1)
+        h.delete_part_anyway(part)
+        await h.client.sync_now()
+        self.assertEqual((len(tries), h.latest_part(part), bool(h.server.parts[part]["deletedAt"])), (2, None, True))
+        self.assertEqual((h.server.text_of(instruction), h.state.marked(P)), ("Intro.\n\nCite sources.", {}))
+
+    async def test_a_deletion_overtaken_every_time_is_never_undone_and_waits_until_the_cloud_takes_it(self):
+        from hosts.mac.sync import only_here
+        from hosts.mac.sync.state import MAX_OVERTAKEN
+
+        h = self.h
+        part, _ = await self._both()
+        tries = self._overtaken("tombstones", part, 3 * MAX_OVERTAKEN)
+        h.delete_part_anyway(part)
+        runs = 0
+        while len(tries) <= 3 * MAX_OVERTAKEN:
+            before = len(tries)
+            await h.client.sync_now()
+            runs += 1
+            self.assertIn(len(tries) - before, (1, 2), "before and after the pull of a run, no more")
+            self.assertEqual((h.client.status()["phase"], h.latest_part(part)), ("idle", None), runs)
+            if len(tries) <= 3 * MAX_OVERTAKEN:
+                self.assertEqual((h.state.pending_count(P), only_here.count(h.storage, P), h.server.parts[part]["deletedAt"]), (1, 1, None), "shown as waiting")
+            h.clock.now += 60
+        self.assertGreater(runs, MAX_OVERTAKEN)
+        self.assertEqual((h.state.marked(P), only_here.count(h.storage, P), bool(h.server.parts[part]["deletedAt"])), ({}, 0, True))
+
     async def test_part_in_use_restores_the_part_here_and_the_creators_own_instructions_get_its_text(self):
         h = self.h
         cite = h.part("Citations", "Cite sources.")
@@ -275,18 +378,30 @@ class PartsAndInstructions(ItemsTest):
         server_part, server_instruction = LIBRARY, "INS-1f2e3d4c-5b6a-4789-8a9b-0c1d2e3f4a5b"
         sync_items.apply_page(h.storage, h.state, P, {
             "parts": [{"id": server_part, "clientId": cite, "name": "Citations", "version": 1, "role": "OWNER", "creatorName": None,
-                       "updatedAt": "2027-01-01T00:00:00.000Z", "snapshot": {"name": "Citations", "text": "Cite sources."}}],
+                       "updatedAt": h.stamp(60), "snapshot": {"name": "Citations", "text": "Cite sources."}}],
             "instructions": [{"id": server_instruction, "clientId": ins, "name": "Analyst", "version": 1, "role": "OWNER", "creatorName": None,
-                              "updatedAt": "2027-01-01T00:00:00.000Z",
+                              "updatedAt": h.stamp(60),
                               "snapshot": {"name": "Analyst", "instruction": "Intro.\n\nCite sources.", "blocks": [text("Intro."), part_block(server_part)], "frozen": {}}}],
-        })
+        }, h.state.begin())
         self.assertEqual(h.part_ids(), [server_part])
         self.assertEqual(h.instruction_ids(), [server_instruction])
         self.assertEqual(h.followers(server_part), [server_instruction])
         self.assertEqual([v[0] for v in h.part_versions(server_part)], [1])
         self.assertEqual(h.state.pending_count(P), 0)
 
-    async def test_keeps_an_instruction_whose_part_the_server_lacks_pending_and_pushes_it_after_the_pull_brings_the_part(self):
+    async def test_an_item_that_waits_to_go_up_keeps_this_macs_id_when_a_pull_names_it(self):
+        h = self.h
+        waiting = {"parts": h.part("Citations", "Cite sources, as it is now."), "agents": h.agent("As it is now")}
+        spec = {"name": "As it was", "steps": []}
+        sync_items.apply_page(h.storage, h.state, P, {
+            "parts": [{"id": LIBRARY, "clientId": waiting["parts"], "name": "Citations", "version": 1, "role": "OWNER", "creatorName": None,
+                       "updatedAt": h.stamp(-60), "snapshot": {"name": "Citations", "text": "Cite sources."}}],
+            "agents": [{"id": "GRP0123456789AB", "clientId": waiting["agents"], "updatedAt": h.stamp(-60), "spec": spec}]}, h.state.begin())
+        self.assertEqual((h.part_ids(), h.latest_part(waiting["parts"])["text"]), ([waiting["parts"]], "Cite sources, as it is now."))
+        self.assertEqual([a["graphId"] for a in h.storage.query(P, "CustomerGraphs")], [waiting["agents"]])
+        self.assertEqual((h.pending("Parts"), h.pending("CustomerGraphs")), ([waiting["parts"]], [waiting["agents"]]))
+
+    async def test_an_instruction_whose_part_the_server_lacks_goes_up_once_a_pull_brings_the_part_and_not_before(self):
         h = self.h
         h.storage.put_item(P, "Parts", {"partKey": f"{LIBRARY}#{1:010d}", "partId": LIBRARY, "version": 1, "creator": "cus_9", "role": "VIEW",
                                         "visibility": "public", "creatorName": "maria", "name": "Library", "text": "Public.",
@@ -297,8 +412,9 @@ class PartsAndInstructions(ItemsTest):
         await h.synced()
         self.assertEqual(len(h.server.instructions), 0)
         self.assertIsNotNone(h.latest_instruction(ins))
-        self.assertEqual(h.pending("Instructions"), [ins])
-        self.assertEqual(sum(1 for p in h.server.pushes if "instructions" in p), 2, "once before the pull and once after")
+        await h.client.sync_now()
+        self.assertEqual(h.state.refused(P), {("Instructions", ins): "SYNC_UNKNOWN_PART"})
+        self.assertEqual(sum(1 for p in h.server.pushes if "instructions" in p), 2, "once before the first pull and once after")
 
         h.server.put_part(id=LIBRARY, name="Library", text="Public.", creator="cus_9", role="VIEW", visibility="public")
         await h.client.sync_now()
@@ -323,7 +439,7 @@ class PartsAndInstructions(ItemsTest):
         conversation = h.conversation("Goes on")
         await h.client.sync_now()
         self.assertIn(conversation, h.server.conversations)
-        self.assertEqual((h.pending("Parts"), h.pending("Instructions")), ([part], [instruction]))
+        self.assertEqual([h.state.is_pending(P, "Parts", part), h.state.is_pending(P, "Instructions", instruction)], [True, True])
         self.assertEqual(h.client.status()["phase"], "idle")
 
         h.server.overtaken = set()
@@ -414,7 +530,7 @@ class Agents(ItemsTest):
     async def test_pushes_a_local_code_agent_with_its_spec_and_takes_the_servers_id_everywhere(self):
         h = self.h
         graph_id = h.agent()
-        conversation = h.conversation("Run it", agentId=graph_id)
+        conversation = h.conversation("Run it", agentId=graph_id, space="build")
         h.sign_in()
         await h.synced()
 

@@ -12,6 +12,7 @@ from graph.bounded_cache import BoundedCache
 from graph.entitlements import can_search_vectors
 from graph.state import RetrievalState
 import ports
+from ports import clock
 from ports.cloud.lazy import boto3, Key
 
 logger = logging.getLogger(__name__)
@@ -407,7 +408,7 @@ def _recall_episodic(
     if not best_score:
         return []
 
-    now = datetime.now(timezone.utc)
+    now = clock.now()
     use_recency = recency_weight > 0 and half_life_days > 0
 
     def _ranking(kv: tuple[str, float]) -> float:

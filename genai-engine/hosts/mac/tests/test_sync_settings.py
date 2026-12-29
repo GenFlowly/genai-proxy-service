@@ -11,6 +11,7 @@ import unittest
 from unittest import mock
 
 from hosts.mac import db
+from hosts.mac.sync import settings
 from hosts.mac.sync.engine import BACKOFF_MS, DEBOUNCE_MS
 from hosts.mac.tests import sandbox
 from hosts.mac.tests.test_sync import NOW, P, RUNNER, Harness, new_id
@@ -143,6 +144,41 @@ class Push(SettingsTest):
         self.assertEqual(len(h.server.pulls), pulls + 1)
         self.assertEqual(len(h.sink.keys), 1, "nothing of the settings moved: no second word to Electron")
 
+    async def test_keeps_which_connector_keys_the_cloud_has_and_since_when_as_the_server_wrote_it(self):
+        h = self.h
+        known = lambda: settings.connector_keys(h.storage, P)
+        self.assertIsNone(known(), "nothing came yet")
+        odd = "2026-12-28T09:15:02.123400Z"
+        h.server.store_key("GITHUB", odd)
+        h.server.store_key("UNUSED", "2026-12-28T09:15:02Z")
+        h.sign_in()
+        await h.synced()
+        self.assertEqual(known(), {"GITHUB": odd, "UNUSED": "2026-12-28T09:15:02Z"})
+        self.assertIsNone(settings.connector_keys(h.storage, "cus_2"))
+        h.server.store_key("GITHUB", "2026-12-28T10:00:00Z")
+        h.server.tool_credentials.discard("UNUSED")
+        await h.client.sync_now()
+        self.assertEqual(known(), {"GITHUB": "2026-12-28T10:00:00Z"})
+        h.server.tool_credentials.clear()
+        await h.client.sync_now()
+        self.assertEqual(known(), {}, "it has none, and says so")
+
+    async def test_asks_once_more_for_settings_an_earlier_version_applied_without_the_connector_keys(self):
+        h = self.h
+        h.server.store_key("GITHUB", "2026-12-28T10:00:00Z")
+        h.sign_in()
+        await h.synced()
+        meta = settings.META_CONNECTOR_KEYS.format(partition=P)
+        for key_times, kept in ((h.server.key_times, {"GITHUB": "2026-12-28T10:00:00Z"}), (None, None)):
+            h.server.key_times = key_times
+            await h.client.sync_now()
+            h.storage.db.write(lambda conn: conn.execute("DELETE FROM engine_meta WHERE key = ?", (meta,)))
+            asked = len(h.server.pulls)
+            await h.client.sync_now()
+            await h.client.sync_now()
+            self.assertEqual([p.get("settingsHash") for p in h.server.pulls[asked:]], [None, h.server.settings()["hash"]], "once, also where the server doesn't say")
+            self.assertEqual(settings.connector_keys(h.storage, P), kept)
+
     async def test_takes_the_name_the_server_gives_a_connector_the_preferences_following_and_the_same_name_after_a_lost_reply(self):
         h = self.h
         h.server.put_tool("github")
@@ -221,17 +257,17 @@ class Push(SettingsTest):
 
     async def test_keeps_a_preference_waiting_with_the_chat_it_names_rather_than_refused(self):
         h = self.h
-        project = "55555555-5555-4555-8555-555555555555"
-        chat = h.conversation("Chat", projectId=project)
+        chat = h.conversation("Chat")
         h.preference("chat", chat, "read")
+        h.server.refuse[("conversations", chat)] = "VERSION_DRAFT_CHANGED"
         h.sign_in()
         await h.synced()
-        waiting = [("conversations", "SYNC_UNKNOWN_PARENT"), ("codingPreferences", "CONVERSATION_NOT_FOUND")]
+        waiting = [("conversations", "VERSION_DRAFT_CHANGED"), ("pins", "SYNC_UNKNOWN_CONVERSATION"), ("codingPreferences", "CONVERSATION_NOT_FOUND")]
         self.assertEqual([(r["table"], r["code"]) for r in h.server.refusals], waiting + waiting)
         self.assertEqual(len(h.pushes_with("codingPreferences")), 2)
         self.assertEqual(h.pending("CodingPreferences"), [f"chat#{chat}"])
 
-        h.server.put_project({"id": project, "name": "Site", "createdAt": "2026-12-01T00:00:00Z", "updatedAt": "2026-12-01T00:00:00Z"})
+        h.server.refuse.clear()
         await h.client.sync_now()
         self.assertEqual(h.server.preferences[f"chat#{chat}"]["level"], "read")
         self.assertEqual(h.state.pending_count(P), 0)
@@ -310,8 +346,8 @@ class Pull(SettingsTest):
 
         h = SettingsHarness(self)
         long = "Home NAS " + "\u2800 " * 9000
-        settings._apply_connector(h.storage, h.state, P, {"id": "nas", "kind": "mcp", "label": long, "ref": "https://nas.example/mcp", "tools": [{"name": "a"}], "updatedAt": "2026-12-20T00:00:00Z"})
-        settings._apply_server(h.storage, h.state, P, {"id": SERVER_ID, "name": long, "command": "npx", "updatedAt": "2026-12-20T00:00:00Z"})
+        settings._apply_connector(h.storage, h.state, P, {"id": "nas", "kind": "mcp", "label": long, "ref": "https://nas.example/mcp", "tools": [{"name": "a"}], "updatedAt": "2026-12-20T00:00:00Z"}, h.state.begin())
+        settings._apply_server(h.storage, h.state, P, {"id": SERVER_ID, "name": long, "command": "npx", "updatedAt": "2026-12-20T00:00:00Z"}, h.state.begin())
         row = h.storage.get_item(P, "CustomerTools", {"toolId": "nas"})
         self.assertEqual((row["label"], len(row["description"]) < 200), (long[:64].strip(), True))
         self.assertEqual(h.storage.get_item(P, "CustomerLocalMcpServers", {"serverId": SERVER_ID})["name"], long[:64].strip())
@@ -329,7 +365,7 @@ class Pull(SettingsTest):
         def tools(row: dict) -> list:
             h.storage.put_item(P, "CustomerLocalMcpServers", kept)
             h.state.unmark(P, [("CustomerLocalMcpServers", SERVER_ID)])
-            settings._apply_server(h.storage, h.state, P, row)
+            settings._apply_server(h.storage, h.state, P, row, h.state.begin())
             return h.storage.get_item(P, "CustomerLocalMcpServers", {"serverId": SERVER_ID})["tools"]
 
         self.assertEqual(tools(pulled), [{"name": "read_file", "description": None, "inputSchema": schema}, {"name": "new", "description": None}])

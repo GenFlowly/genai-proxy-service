@@ -23,7 +23,6 @@ the account's own conversations can be continued (no shared-edit ones).
 import asyncio
 import contextlib
 import contextvars
-import datetime
 import functools
 import json
 import logging
@@ -40,6 +39,7 @@ from typing import AsyncIterator, Awaitable, Callable, Optional, Protocol
 from encoding_library.observability import count
 
 from items.messages import Parents
+from ports import clock
 from turn_semantics import context, cost, frames, ids, rows
 from turn_semantics.headers import turn_headers
 from turn_semantics.scrub import scrub
@@ -158,11 +158,12 @@ class TurnStore(Protocol):
 
 
 def iso(instant: float) -> str:
-    return datetime.datetime.fromtimestamp(instant, datetime.timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+    """An instant of this machine's clock, as rows are stamped."""
+    return clock.iso(instant)
 
 
 def now_iso() -> str:
-    return iso(time.time())
+    return clock.now_iso()
 
 
 def pending_run_entry(response_message_id: str, run_id: str, vendor: str, model: str) -> str:
@@ -231,7 +232,10 @@ class PortTurnStore:
                    lambda row: {"pendingRuns": sorted(set(row.get("pendingRuns") or []) - {entry})})
 
     def set_title(self, account_id, conversation_id, title):
-        self._edit(account_id, conversation_id, lambda row: {} if row.get("title") else {"title": title})
+        from items import common
+
+        self._edit(account_id, conversation_id,
+                   lambda row: {} if row.get("title") else {"title": title, "updatedAt": common.just_after(row.get("updatedAt"))})
 
     def add_usage(self, account_id, rollup):
         for row in rollup:

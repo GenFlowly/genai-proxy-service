@@ -13,15 +13,18 @@ hears every status change on `POST /host/sync-status`. The clock and the
 timers are injected so the tests run in seconds.
 """
 import asyncio
+import contextlib
 import json
 import logging
 import os
 import time
-from typing import Awaitable, Callable, Optional, Protocol
+from dataclasses import dataclass
+from typing import AsyncIterator, Awaitable, Callable, Optional, Protocol
 
 from hosts.mac.config import env_int
 from hosts.mac import memory
 from hosts.mac.threads import in_thread
+from ports import clock
 from hosts.mac.sync import items, memory_ops, rows, settings, usage, wire
 from hosts.mac.sync.state import (HELPERS_TABLE, JOB_TABLES, NAMED_TABLES, PUSHED_TABLES, TOMBSTONES_TABLE, VERSIONED_TABLES,
                                   WITH_ITS_AGENT, SyncState, is_applying, iso, key_of, mark_pk, tombstone_table)
@@ -99,6 +102,13 @@ class AppLink(Protocol):
         """Of `servers` ([{id, secretNames}]), the ids this Mac's vault holds every secret of."""
 
 
+@dataclass
+class _Removal:
+    """An account's rows going from this Mac (SyncClient.leaving)."""
+    done: bool = False  # they are gone
+    left: bool = False  # the app was somebody else since it began
+
+
 class SyncClient:
     def __init__(self, *, storage, state: SyncState, app: AppLink,
                  wire_factory: Callable[..., wire.Wire] = wire.Wire, clock: Callable[[], float] = time.time,
@@ -138,11 +148,28 @@ class SyncClient:
         self.appliers: list[Callable[[str, dict], None]] = []
         # Told which account isn't the app's any more.
         self.leavers: list[Callable[[str], None]] = []
+        # Who the app last said it is, and the accounts whose rows go from this Mac.
+        self._said: Optional[dict] = None
+        self._removals: dict[str, _Removal] = {}
 
     # --- Electron's calls --------------------------------------------------------
     def account(self, *, mode: str, partition: Optional[str], user: Optional[dict], runner_id: str,
-                device_name: str = "") -> None:
-        """Who the app is now. signedIn starts (or continues) the account's loop; cached waits offline,
+                device_name: str = "") -> bool:
+        """Who the app is now. False: an account whose rows are going from this Mac (leaving), so nothing is
+        done for it."""
+        self._said = {"mode": mode, "partition": partition, "user": user, "runner_id": runner_id, "device_name": device_name}
+        for account_id, removal in self._removals.items():
+            removal.left = removal.left or account_id != partition
+        self._removals = {account_id: r for account_id, r in self._removals.items() if not (r.done and r.left)}
+        if self.is_leaving(partition):
+            self._take(mode="none", partition=None, user=None, runner_id=runner_id, device_name=device_name)
+            return False
+        self._take(**self._said)
+        return True
+
+    def _take(self, *, mode: str, partition: Optional[str], user: Optional[dict], runner_id: str,
+              device_name: str = "") -> None:
+        """signedIn starts (or continues) the account's loop; cached waits offline,
         probing; local or none stops everything. The runner id and the device name are this Mac's
         in `macKeys`, and the runner id names it to the account's keys route (keys.py). What still works
         for an account the app isn't signed in to any more ends here."""
@@ -201,14 +228,33 @@ class SyncClient:
         # The one that was queued behind it has only just begun.
         await asyncio.wait({self._running if waiting and self._running is not None else self.run(reason, force)})
 
-    async def leave(self, account_id: str) -> None:
-        """The account's rows are about to go from this Mac (api.py): its sync ends first, an ask for its
-        keys too (keys.py), with the write it is in, so nothing of the account comes down after them."""
-        if self._account == account_id:
-            self.account(mode="none", partition=None, user=None, runner_id=self.runner_id or "")
-        ending = self._end(account_id)
-        if ending:
-            await asyncio.wait(ending)
+    @contextlib.asynccontextmanager
+    async def leaving(self, account_id: str) -> AsyncIterator[None]:
+        """The account's rows go from this Mac inside this (api.py). Its sync ends before that, an ask for its
+        keys too (keys.py), with the write it is in. The app says it is signed in to the account with every new
+        token, and a sync would bring everything back: so it isn't taken as the app's account until the rows are
+        gone and the app was somebody else. One that couldn't be removed is the app's again."""
+        said = self._said
+        removal = self._removals[account_id] = _Removal(left=said is None or said["partition"] != account_id)
+        try:
+            if self._account == account_id:
+                self._take(mode="none", partition=None, user=None, runner_id=self.runner_id or "")
+            ending = self._end(account_id)
+            if ending:
+                await asyncio.wait(ending)
+            yield
+            removal.done = True
+        except BaseException:
+            self._removals.pop(account_id, None)
+            raise
+        finally:
+            if removal.done and removal.left:
+                self._removals.pop(account_id, None)
+            if self._said and self._said["partition"] == account_id and not self.is_leaving(account_id):
+                self.account(**self._said)
+
+    def is_leaving(self, account_id: Optional[str]) -> bool:
+        return account_id in self._removals
 
     def _end(self, account_id: str) -> list[asyncio.Task]:
         """Ends every task that works for the account, each with the storage call it is in, and says which."""
@@ -280,9 +326,9 @@ class SyncClient:
         await asyncio.gather(*tasks, return_exceptions=True)
 
     # --- the storage listener -------------------------------------------------
-    def changed(self, account_id: str, table: str, pk: str) -> None:
-        """A row written or deleted through the storage port (storage.add_listener), or a coding
-        job's row (hosts/mac/coding.py), on the writer's thread. An account's row of a synced table
+    def changed(self, account_id: str, table: str, pk: str, fields: Optional[set] = None) -> None:
+        """A row written or deleted through the storage port (storage.add_marker), inside that write, or a
+        coding job's row (hosts/mac/coding.py), on the writer's thread. An account's row of a synced table
         is marked whatever the account (it goes up when that account syncs, as rows written before
         Electron said who the app is must); This Mac's rows never are. A versioned row's mark names
         its item. Only the signed-in account's write makes a sync due, 10 s later. A memory
@@ -290,7 +336,9 @@ class SyncClient:
         the rows) and makes a sync due the same way. A helper's mark never waits to go up: the
         agent that lists it takes it along. A connector or preference deleted before the account's
         first pull only ever was here, and the account may have its own by that name: that deletion
-        isn't one of the account's."""
+        isn't one of the account's. A write of `fields` that no one edited (rows.NOT_EDITED), and an
+        instruction that only renders a changed part again, goes up with the row and holds nothing
+        against the cloud's copy."""
         if account_id in UNSYNCED_PARTITIONS or is_applying():
             return
         if table == memory_ops.TABLE or table == usage.TABLE:
@@ -313,7 +361,9 @@ class SyncClient:
         if gone:
             self._state.unmark(account_id, [(table, pk)])
             return
-        self._state.mark(account_id, table, pk)
+        unedited = fields is not None and fields <= rows.NOT_EDITED.get(table, set()) \
+            or table == items.TABLE[items.INSTRUCTION] and items.rendered_again(self._storage, account_id, pk)
+        self._state.mark(account_id, table, pk, edit=not unedited)
         if table == HELPERS_TABLE:
             self._state.refuse(account_id, [(table, pk)], WITH_ITS_AGENT)
             return
@@ -413,11 +463,14 @@ class SyncClient:
         logger.info("sync started reason=%s", reason)
         try:
             self._keys_due = None
-            requeued = await self._push(partition, line)
-            first_history = await self._pull(partition, line)
-            # What waited for the pull: a parent the server lacked, or the memory operations the first history pull gated.
-            if requeued or first_history:
-                await self._push(partition, line)
+            began = await in_thread(self._state.begin)
+            requeued = await self._push(partition, line, pulled=False)
+            due = await self._pull(partition, line, began)
+            released = await in_thread(self._state.release, partition)
+            # What waited for the pull: a row for want of one it names, the memory operations the first history pull gated,
+            # what was written again while the push carried it, and a change to a chat the cloud has.
+            if requeued or due or released:
+                await self._push(partition, line, pulled=True)
             self._attempt = 0
             self._last_error = None
             self._minimum_version = None
@@ -471,17 +524,24 @@ class SyncClient:
             raise SyncError(CODES["SERVER_ERROR"])
 
     # --- push ----------------------------------------------------------------------
-    async def _push(self, partition: str, line: wire.Wire) -> bool:
-        """Everything pending, batch by batch; True when a row waits for the pull (a parent the server lacks)."""
+    async def _push(self, partition: str, line: wire.Wire, *, pulled: bool) -> bool:
+        """Everything pending, batch by batch, before the run's pull and once it has `pulled`; True when a
+        row waits for the pull (a parent the server lacks)."""
         requeued: set = set()
         mac_keys = await self._mac_keys(partition)
         for _ in range(MAX_PUSHES_PER_RUN):
             due = mac_keys if mac_keys and self._mac_keys_said.get(partition) != json.dumps(mac_keys, sort_keys=True) else None
             batch = await in_thread(rows.build_batch, self._storage, self._state, partition, requeued,
-                                            self._push_bytes, wire.MAX_ROWS_PER_TABLE, due)
+                                            self._push_bytes, wire.MAX_ROWS_PER_TABLE, iso(self._clock() + clock.ahead_s()), pulled, due)
             if batch is None:
                 break
-            reply = await line.push(batch.body)
+            reply = None
+            try:
+                reply = await line.push(batch.body)
+            finally:
+                if reply is None or reply.status >= 500:
+                    # The server may have taken it all the same. At once, for a run that is cancelled too.
+                    rows.unanswered(self._state, partition, batch)
             if reply.status == 200:
                 # Only our API's own answer settles a push: anything else that says 200 took nothing.
                 if not isinstance(reply.body, dict) or not isinstance(reply.body.get("rejected"), list):
@@ -535,36 +595,41 @@ class SyncClient:
             logger.warning("Could not tell the app about the connector keys (%s)", type(e).__name__)
 
     # --- pull ----------------------------------------------------------------------
-    async def _pull(self, partition: str, line: wire.Wire) -> bool:
+    async def _pull(self, partition: str, line: wire.Wire, began: int) -> bool:
         """The server's changes from the stored cursor (the whole history on the first pull), page by
-        page, each applied as it comes; a refused cursor starts from the beginning once. True when
-        this pull brought the account's memory history for the first time."""
+        page, each applied as it comes, but for what was written here after the run `began`; a refused
+        cursor starts from the beginning once. True when it lets something go up: the account's memory
+        history came for the first time, or a row that one here was refused for want of."""
         since = self._state.get(partition)["cursor"]
         restarted = False
         had_history = self._state.get(partition)["memory_history_pulled"]
+        brought = 0
         while True:
-            reply = await line.pull(since, wire.MAX_PULL_LIMIT, self._state.get(partition)["settings_hash"])
+            reply = await line.pull(since, wire.MAX_PULL_LIMIT, settings.known_hash(self._storage, self._state, partition))
             if reply.status == 200 and isinstance(reply.body, dict):
                 page = reply.body
-                applied = await in_thread(rows.apply_page, self._storage, self._state, partition, page)
+                applied = await in_thread(rows.apply_page, self._storage, self._state, partition, page, began)
                 written = sum(applied.values())
-                written += sum((await in_thread(items.apply_page, self._storage, self._state, partition, page)).values())
+                written += sum((await in_thread(items.apply_page, self._storage, self._state, partition, page, began)).values())
                 written += await in_thread(memory_ops.apply_page, self._storage, partition, page)
                 for applier in self.appliers:
                     try:
                         applier(partition, page)
                     except Exception:
                         logger.warning("A sync page applier failed", exc_info=True)
-                if isinstance(page.get("settings"), dict) and isinstance(page["settings"].get("hash"), str):
-                    written += await self._apply_settings(partition, page["settings"])
+                snapshot = page["settings"] if isinstance(page.get("settings"), dict) and isinstance(page["settings"].get("hash"), str) else None
+                if snapshot is not None:
+                    written += await self._apply_settings(partition, snapshot, began)
+                brought += await in_thread(self._storage.db.write, lambda _conn: rows.page_brought(self._storage, self._state, partition, page))
                 since = page["cursor"] if isinstance(page.get("cursor"), str) else since
-                self._state.set(partition, cursor=since, last_pull_at=iso(self._clock()))
+                # What says that the page needn't come again is kept last: a run may end anywhere before.
+                self._state.set(partition, cursor=since, last_pull_at=iso(self._clock()), **({"settings_hash": snapshot["hash"]} if snapshot is not None else {}))
                 if written:
                     self._emit()
                 if not page.get("hasMore"):
                     if not had_history:
                         self._state.set(partition, memory_history_pulled=1)
-                    return not had_history
+                    return not had_history or brought > 0
                 await asyncio.sleep(0)
                 continue
             if reply.status == 400 and reply.code == CODES["CURSOR_INVALID"] and not restarted:
@@ -576,11 +641,10 @@ class SyncClient:
             self._check(reply)
             raise SyncError(reply.code or CODES["REFUSED"])
 
-    async def _apply_settings(self, partition: str, snapshot: dict) -> int:
-        """The settings snapshot, its hash kept so the next pull carries the settings only when they
-        change; what its removals leave behind on this Mac goes to Electron's vault after the run."""
-        applied = await in_thread(settings.apply_snapshot, self._storage, self._state, partition, snapshot)
-        self._state.set(partition, settings_hash=snapshot["hash"])
+    async def _apply_settings(self, partition: str, snapshot: dict, began: int) -> int:
+        """The settings snapshot, whose hash the caller keeps so the next pull carries the settings only
+        when they change; what its removals leave behind on this Mac goes to Electron's vault after the run."""
+        applied = await in_thread(settings.apply_snapshot, self._storage, self._state, partition, snapshot, began)
         due = self._keys_due or {"removedKeys": [], "removedServers": []}
         due["removedKeys"] = sorted(set(due["removedKeys"]) | set(applied["removedKeys"]))
         due["removedServers"] += applied["removedServers"]

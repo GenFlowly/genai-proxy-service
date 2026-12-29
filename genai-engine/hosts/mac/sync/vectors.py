@@ -201,19 +201,22 @@ class VectorSync:
             logger.info("vectors: pushed=%d left=%d model=%s", pushed, left, model)
 
     def _rows_to_push(self, partition: str, model: str, limit: int) -> list[dict]:
-        """Unpushed vectors of the kinds that leave, with their chunk text and document facts."""
+        """Unpushed vectors of the kinds that leave, with their chunk text and document facts. A document's chunks may
+        go in several calls: each says how many there are (`chunks`), so the cloud can tell what an earlier, longer text left."""
         conn = self.index.db.conn()
         out = []
         for row in self.index.vectors.unpushed(model, account_id=partition, limit=limit, data_types=list(DATA_TYPES)):
-            chunk = conn.execute("SELECT text, kind, created_at, parent, scope FROM search_chunks WHERE account_id = ? AND id = ?",
-                                 (partition, row["id"])).fetchone()
+            chunk = conn.execute("SELECT c.text, c.kind, c.created_at, c.parent, c.scope, d.chunks FROM search_chunks c"
+                                 " LEFT JOIN search_docs d ON d.account_id = c.account_id AND d.doc_id = c.doc_id"
+                                 " WHERE c.account_id = ? AND c.id = ?", (partition, row["id"])).fetchone()
             if chunk is None:
                 # The chunk was rewritten since; its new row is unpushed on its own.
                 self.index.vectors.mark_pushed(model, account_id=partition, ids=[row["id"]])
                 continue
             meta = self.index.doc_meta(partition, row["item_id"]) or {}
             out.append({
-                "id": row["id"], "itemId": item_id_of(row["item_id"]), "chunk": row["chunk"], "dataType": DATA_TYPES[chunk[1]],
+                "id": row["id"], "itemId": item_id_of(row["item_id"]), "chunk": row["chunk"],
+                **({"chunks": chunk[5]} if chunk[5] is not None else {}), "dataType": DATA_TYPES[chunk[1]],
                 "text": chunk[0], "vector": row["vector"],
                 "metadata": {"parent": chunk[3], "scope": chunk[4], "createdAt": chunk[2], "version": meta.get("version"),
                              "title": meta.get("title")},

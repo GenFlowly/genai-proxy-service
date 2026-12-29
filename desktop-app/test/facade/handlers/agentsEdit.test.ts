@@ -41,6 +41,8 @@ describe('the agent-editing handlers', () => {
     return r.body as AgentBody;
   };
 
+  const revIn = (answer: { body: unknown }): number => (answer.body as { draft: { rev: number } }).draft.rev;
+
   describe('create, update, delete, fork', () => {
     it("creates a local Code agent under a UUID with the proxy's shape, its steps under fresh ids, as version 1", async () => {
       const agent = await create();
@@ -266,7 +268,7 @@ describe('the agent-editing handlers', () => {
   describe('drafts and versions', () => {
     const at = (entityId: string, extra: Record<string, string> = {}) => ({ type: 'agents', entityId, ...extra });
 
-    it('keeps your draft: none at first, saved at the next rev, read back, discarded; 409 when it moved', async () => {
+    it('keeps your draft: none at first, saved with a new number each time, read back, discarded; 409 when it moved', async () => {
       const agent = await create();
       const none = await call(h['versioning.draftGet'], {}, at(agent.graphId));
       expect(none.status).toBe(200);
@@ -278,19 +280,20 @@ describe('the agent-editing handlers', () => {
       expect(saved.status).toBe(200);
       expectShape(saved.body, proxyShape('draft'));
       expectShape((saved.body as { draft: unknown }).draft, proxyShape('versionDraftSummary'));
-      expect(saved.body).toMatchObject({ publishedVersion: 1, draft: { baseVersion: 1, rev: 1, restoredFrom: null }, snapshot: { ...snapshot, inputName: null } });
+      expect(saved.body).toMatchObject({ publishedVersion: 1, draft: { baseVersion: 1, rev: expect.any(Number), restoredFrom: null }, snapshot: { ...snapshot, inputName: null } });
       const stale = await call(h['versioning.draftPut'], { method: 'PUT', body: { baseVersion: 1, rev: null, snapshot } }, at(agent.graphId));
       expect(stale.status).toBe(409);
       expect(stale.body).toMatchObject({ code: 'VERSION_DRAFT_CHANGED' });
-      const next = await call(h['versioning.draftPut'], { method: 'PUT', body: { baseVersion: 1, rev: 1, snapshot: { ...snapshot, name: 'Renamed twice' } } }, at(agent.graphId));
-      expect(next.body).toMatchObject({ draft: { rev: 2 }, snapshot: { name: 'Renamed twice' } });
-      expect((await call(h['versioning.draftGet'], {}, at(agent.graphId))).body).toMatchObject({ draft: { rev: 2 }, snapshot: { name: 'Renamed twice' } });
-      expect((await call(h['versioning.draftPut'], { method: 'PUT', body: { baseVersion: 1, rev: 2, snapshot: { name: 'x' } } }, at(agent.graphId))).body).toMatchObject({ code: 'VERSION_DRAFT_INVALID' });
+      const next = await call(h['versioning.draftPut'], { method: 'PUT', body: { baseVersion: 1, rev: revIn(saved), snapshot: { ...snapshot, name: 'Renamed twice' } } }, at(agent.graphId));
+      expect(next.body).toMatchObject({ snapshot: { name: 'Renamed twice' } });
+      expect(revIn(next)).not.toBe(revIn(saved));
+      expect((await call(h['versioning.draftGet'], {}, at(agent.graphId))).body).toMatchObject({ draft: { rev: revIn(next) }, snapshot: { name: 'Renamed twice' } });
+      expect((await call(h['versioning.draftPut'], { method: 'PUT', body: { baseVersion: 1, rev: revIn(next), snapshot: { name: 'x' } } }, at(agent.graphId))).body).toMatchObject({ code: 'VERSION_DRAFT_INVALID' });
       expect(catalog.get(local, agent.graphId)!.name).toBe('Fix the build');
 
-      const wrongRev = await call(h['versioning.draftDelete'], { method: 'DELETE', query: { rev: '1' } }, at(agent.graphId));
+      const wrongRev = await call(h['versioning.draftDelete'], { method: 'DELETE', query: { rev: String(revIn(saved)) } }, at(agent.graphId));
       expect(wrongRev.status).toBe(409);
-      const gone = await call(h['versioning.draftDelete'], { method: 'DELETE', query: { rev: '2' } }, at(agent.graphId));
+      const gone = await call(h['versioning.draftDelete'], { method: 'DELETE', query: { rev: String(revIn(next)) } }, at(agent.graphId));
       expect(gone.body).toEqual({ publishedVersion: 1, draft: null, snapshot: null });
       expect((await call(h['versioning.draftGet'], {}, at(agent.graphId))).body).toMatchObject({ draft: null });
     });
@@ -319,7 +322,7 @@ describe('the agent-editing handlers', () => {
       const history = await call(h['versioning.versions'], {}, at(agent.graphId));
       expect(history.status).toBe(200);
       expectShape(history.body, proxyShape('versionHistory'));
-      expect(history.body).toMatchObject({ type: 'agents', entityId: agent.graphId, publishedVersion: 3, nextBefore: null, draft: { baseVersion: 3, rev: 1 } });
+      expect(history.body).toMatchObject({ type: 'agents', entityId: agent.graphId, publishedVersion: 3, nextBefore: null, draft: { baseVersion: 3, rev: expect.any(Number) } });
       const versions = (history.body as { versions: { version: number; reason: string; authorId: string; createdAt: string }[] }).versions;
       expect(versions.map((v) => [v.version, v.reason, v.authorId])).toEqual([[3, 'COMMITTED', 'local'], [2, 'COMMITTED', 'local'], [1, 'CREATED', 'local']]);
       expect(versions[0].createdAt > versions[2].createdAt).toBe(true);
@@ -349,14 +352,14 @@ describe('the agent-editing handlers', () => {
       const restored = await call(h['versioning.restore'], { method: 'POST', body: { version: 1, rev: null } }, at(agent.graphId));
       expect(restored.status).toBe(200);
       expectShape(restored.body, proxyShape('draft'));
-      expect(restored.body).toMatchObject({ publishedVersion: 2, draft: { baseVersion: 2, rev: 1, restoredFrom: 1 }, snapshot: { name: 'Fix the build' } });
+      expect(restored.body).toMatchObject({ publishedVersion: 2, draft: { baseVersion: 2, rev: expect.any(Number), restoredFrom: 1 }, snapshot: { name: 'Fix the build' } });
       expect(catalog.get(local, agent.graphId)!.name).toBe('Second');
       expect((await call(h['versioning.restore'], { method: 'POST', body: { version: 1, rev: null } }, at(agent.graphId))).status).toBe(409);
       expect((await call(h['versioning.restore'], { method: 'POST', body: { version: 7, rev: 1 } }, at(agent.graphId))).status).toBe(404);
       expect((await call(h['versioning.restore'], { method: 'POST', body: { version: 1, rev: null } }, at('bundled:codex'))).status).toBe(403);
 
       expect((await call(h['versioning.commit'], { method: 'POST', body: { rev: 2 } }, at(agent.graphId))).status).toBe(409);
-      const committed = await call(h['versioning.commit'], { method: 'POST', body: { rev: 1, message: ' Back to the first ' } }, at(agent.graphId));
+      const committed = await call(h['versioning.commit'], { method: 'POST', body: { rev: revIn(restored), message: ' Back to the first ' } }, at(agent.graphId));
       expect(committed.status).toBe(200);
       expectShape(committed.body, proxyShape('commit'));
       expect(committed.body).toEqual({ version: 3 });
@@ -371,19 +374,19 @@ describe('the agent-editing handlers', () => {
     it("refuses to commit a draft from before the latest version, or one that fails the agent's rules", async () => {
       const agent = await create();
       const snapshot = { name: 'Draft', maxIterations: 1, entryPoint: agent.entryPoint, edges: agent.edges, nodes: agent.nodes };
-      await call(h['versioning.draftPut'], { method: 'PUT', body: { baseVersion: 1, rev: null, snapshot } }, at(agent.graphId));
+      const first = revIn(await call(h['versioning.draftPut'], { method: 'PUT', body: { baseVersion: 1, rev: null, snapshot } }, at(agent.graphId)));
       await call(h['agents.update'], { method: 'PUT', body: { name: 'Second' } }, { graphId: agent.graphId });
-      const behind = await call(h['versioning.commit'], { method: 'POST', body: { rev: 1 } }, at(agent.graphId));
+      const behind = await call(h['versioning.commit'], { method: 'POST', body: { rev: first } }, at(agent.graphId));
       expect(behind.status).toBe(409);
       expect(behind.body).toMatchObject({ code: 'VERSION_CHANGED_SINCE_DRAFT', params: { base: '1', current: '2' } });
       const bad = { ...snapshot, nodes: [{ ...agent.nodes[0], config: '{"agent":"codex"}' }] };
-      await call(h['versioning.draftPut'], { method: 'PUT', body: { baseVersion: 2, rev: 1, snapshot: bad } }, at(agent.graphId));
-      const invalid = await call(h['versioning.commit'], { method: 'POST', body: { rev: 2 } }, at(agent.graphId));
+      const second = revIn(await call(h['versioning.draftPut'], { method: 'PUT', body: { baseVersion: 2, rev: first, snapshot: bad } }, at(agent.graphId)));
+      const invalid = await call(h['versioning.commit'], { method: 'POST', body: { rev: second } }, at(agent.graphId));
       expect(invalid.status).toBe(400);
       expect(invalid.body).toMatchObject({ code: 'CODING_AGENT_NO_WORKSPACE' });
       const llm = { ...snapshot, nodes: [{ nodeId: agent.nodes[0].nodeId, nodeType: 'GENERATION', name: 'Answer', config: '{}' }] };
-      await call(h['versioning.draftPut'], { method: 'PUT', body: { baseVersion: 2, rev: 2, snapshot: llm } }, at(agent.graphId));
-      const account = await call(h['versioning.commit'], { method: 'POST', body: { rev: 3 } }, at(agent.graphId));
+      const third = revIn(await call(h['versioning.draftPut'], { method: 'PUT', body: { baseVersion: 2, rev: second, snapshot: llm } }, at(agent.graphId)));
+      const account = await call(h['versioning.commit'], { method: 'POST', body: { rev: third } }, at(agent.graphId));
       expect(account.status).toBe(403);
       expect(account.body).toMatchObject({ code: 'LOGIN_REQUIRED' });
       expect(catalog.get(local, agent.graphId)!.version).toBe(2);

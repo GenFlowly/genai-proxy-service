@@ -185,17 +185,18 @@ describe('SyncEngine: connectors, Mac-run servers and coding preferences (UA-573
 
     it('keeps a preference waiting with the chat it names rather than refused', async () => {
       h = await harness({ identity: SIGNED_IN, mac: true });
-      const chat = h.store.createConversation(P, { title: 'Chat', projectId: '55555555-5555-4555-8555-555555555555' });
+      const chat = h.store.createConversation(P, { title: 'Chat' });
+      h.server.refuse.set(chat.id, 'SYNC_UNKNOWN_PARENT');
       h.store.savePreference(P, { scope: 'chat', id: chat.id, level: 'read' });
       h.engine.start();
       await synced(h);
       // Once before the pull and once after: the chat waits each time, and its preference with it, never refused.
-      const waiting = [['conversations', 'SYNC_UNKNOWN_PARENT'], ['codingPreferences', 'CONVERSATION_NOT_FOUND']];
+      const waiting = [['conversations', 'SYNC_UNKNOWN_PARENT'], ['pins', 'SYNC_UNKNOWN_CONVERSATION'], ['codingPreferences', 'CONVERSATION_NOT_FOUND']];
       expect(h.server.refusals.map((r) => [r.table, r.code])).toEqual([...waiting, ...waiting]);
       expect(pushesOf(h).filter((p) => p.codingPreferences)).toHaveLength(2);
       expect(h.store.raw('select pending_sync, sync_refused from build_coding_preferences')).toEqual([{ pending_sync: 1, sync_refused: null }]);
 
-      h.server.projects.set('55555555-5555-4555-8555-555555555555', { id: '55555555-5555-4555-8555-555555555555', name: 'Site', createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z' });
+      h.server.refuse.clear();
       await h.engine.syncNow();
       expect(h.server.preferences.get(`chat#${chat.id}`)).toMatchObject({ level: 'read' });
       expect(h.store.pendingCount(P, PUSHED_TABLES)).toBe(0);

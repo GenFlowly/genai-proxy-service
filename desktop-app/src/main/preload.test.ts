@@ -2,20 +2,23 @@ import { EventEmitter } from 'events';
 
 const exposed: Record<string, unknown> = {};
 const invoke = jest.fn(async (...args: unknown[]) => args);
+const send = jest.fn();
 const events = new EventEmitter();
 
 jest.mock('electron', () => ({
   contextBridge: { exposeInMainWorld: (key: string, api: unknown) => { exposed[key] = api; } },
   ipcRenderer: {
     invoke: (...args: unknown[]) => invoke(...args),
+    send: (...args: unknown[]) => send(...args),
+    listenerCount: (channel: string) => events.listenerCount(channel),
     on: (channel: string, listener: (...args: unknown[]) => void) => events.on(channel, listener),
     removeListener: (channel: string, listener: (...args: unknown[]) => void) => events.removeListener(channel, listener),
   },
 }));
 
-import { appOrigins, exposeBridge, PRELOAD_CHANNELS, PRELOAD_IDENTITY_EVENT, PRELOAD_ORIGINS_SWITCH, PRELOAD_UPDATE_EVENT } from './preload';
+import { appOrigins, exposeBridge, PRELOAD_CHANNELS, PRELOAD_IDENTITY_EVENT, PRELOAD_NOTICE_EVENT, PRELOAD_NOTICE_LISTENING_CHANNEL, PRELOAD_ORIGINS_SWITCH, PRELOAD_UPDATE_EVENT } from './preload';
 
-type Bridge = { version: number; onUpdate(handler: unknown): () => void; onIdentityChange(handler: unknown): () => void } & Record<keyof typeof PRELOAD_CHANNELS, (...args: unknown[]) => Promise<unknown>>;
+type Bridge = { version: number; onUpdate(handler: unknown): () => void; onIdentityChange(handler: unknown): () => void; onNotice(handler: unknown): () => void } & Record<keyof typeof PRELOAD_CHANNELS, (...args: unknown[]) => Promise<unknown>>;
 
 function onPage(origin: string, argv = ['electron', `${PRELOAD_ORIGINS_SWITCH}https://genflowly.com,https://www.genflowly.com`]) {
   Object.assign(globalThis, { window: { location: { origin } } });
@@ -85,6 +88,16 @@ describe('the preload', () => {
     expect(PRELOAD_CHANNELS.identity).toBe('unbiase:identity');
     expect(PRELOAD_CHANNELS.signIn).toBe('unbiase:sign-in');
     expect(PRELOAD_CHANNELS.signOut).toBe('unbiase:sign-out');
+  });
+
+  it('says whether anything on the page listens for notices, once it does', () => {
+    const bridge = onPage('https://genflowly.com')!;
+    expect(send).not.toHaveBeenCalled();
+    send.mockImplementation((_channel, listens) => expect(listens).toBe(events.listenerCount(PRELOAD_NOTICE_EVENT) > 0));
+    const stops = [bridge.onNotice(jest.fn()), bridge.onNotice(jest.fn())];
+    stops.forEach((stop) => stop());
+    expect(send.mock.calls).toEqual([true, true, true, false].map((listens) => [PRELOAD_NOTICE_LISTENING_CHANNEL, listens]));
+    expect(() => bridge.onNotice(1)).toThrow('onNotice takes a function.');
   });
 
   it('refuses a handler that is not a function', () => {

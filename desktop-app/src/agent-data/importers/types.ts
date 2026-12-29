@@ -1,4 +1,4 @@
-import type { LogFields } from '../../runner/log';
+import { describeError, LogFields } from '../../runner/log';
 import type { Counts, ImportProgress, ImportSummary, SourceInfo, Vendor } from '../model';
 import type { VendorHomes } from '../paths';
 import type { AgentDataStore } from '../store';
@@ -37,7 +37,7 @@ export class ImportTally {
   error(file: string, error: unknown): void {
     const code = error instanceof Error ? (error.name === 'Error' ? error.message.split(':')[0] : error.name) : String(error);
     this.errors.push({ path: file, code: code.slice(0, 80) });
-    this.context.log('import error', { vendor: this.vendor, path: file, code: code.slice(0, 80) });
+    this.context.log('import error', { vendor: this.vendor, path: file, error: describeError(error) });
   }
 
   report(phase: string): void {

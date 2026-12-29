@@ -6,6 +6,7 @@ import { parseNote } from './frontmatter';
 import { MAX_PAGE, MAX_WINDOW } from './historyIndex';
 import type { ImportedConversation } from './model';
 import type { AgentDataStore, WorkspaceRecord } from './store';
+import { describeError } from '../runner/log';
 
 export interface FeedOptions {
   cancelled?(): boolean;
@@ -148,7 +149,7 @@ export class AgentDataFeed {
           const result = await feedAgentData(this.store, this.search, { cancelled: () => this.stopped });
           this.log('search sources indexed', { ...result });
         } catch (error) {
-          this.log('search sources failed', { message: (error as Error).message || String(error) });
+          this.log('search sources failed', { error: describeError(error) });
         }
       } while (this.again && !this.stopped);
     })().finally(() => {

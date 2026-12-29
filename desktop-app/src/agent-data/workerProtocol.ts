@@ -12,7 +12,8 @@ export type FromWorker =
   | { type: 'progress'; progress: ImportProgress }
   | { type: 'log'; event: string; fields?: LogFields }
   | { type: 'done'; summary: ImportSummary }
-  | { type: 'failed'; message: string };
+  /** `error` is what the log says of it, as describeError has it. */
+  | { type: 'failed'; message: string; error: string };
 
 /** A message port as both Electron's utility process and Node's child process offer one. */
 export interface WorkerPort {

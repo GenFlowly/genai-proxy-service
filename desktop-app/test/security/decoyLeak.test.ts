@@ -4,6 +4,8 @@ import type { AddressInfo } from 'net';
 import os from 'os';
 import path from 'path';
 import { CloudGateway } from '../../src/engine/cloud';
+import { LOG_MARK } from '../../src/engine/contract';
+import { engineOutput } from '../../src/engine/engineLog';
 import { VendorGateway, vendorBases } from '../../src/engine/gateway';
 import { EngineHost } from '../../src/engine/hostServer';
 import { vaultKeysPort } from '../../src/engine/ports';
@@ -217,7 +219,7 @@ const runnable = ENABLED && fs.existsSync(PYTHON) && fs.existsSync(path.join(ENG
       log,
       output: (stream, line) => {
         sidecarOutput.push(line);
-        engineLog.write('engine output', { stream, line });
+        engineLog.write('engine output', engineOutput(stream, line));
       },
       crashReports: () => true,
       startTimeoutMs: READY_MS,
@@ -295,6 +297,10 @@ const runnable = ENABLED && fs.existsSync(PYTHON) && fs.existsSync(path.join(ENG
       'sidecar output': sidecarOutput.join('\n'),
     };
     expect(sync.plainKeys).toEqual([]);
+    // engine.log keeps the lines of the real sidecar's log.
+    const logged = sidecarOutput.filter((line) => line.startsWith(LOG_MARK));
+    expect(logged.length).toBeGreaterThan(3);
+    expect(fs.readFileSync(engineLog, 'utf8')).toContain(JSON.stringify(logged[0].slice(LOG_MARK.length)).slice(1, -1));
 
     // The scan sees content: the prompt is in the database and in the sync body, as it should be.
     expect(scan(typed, { files: [database] }).map((hit) => hit.kind).sort()).toEqual(['key', 'password', 'token']);

@@ -1,4 +1,4 @@
-import type { RunnerLog } from '../runner/log';
+import { describeError, RunnerLog } from '../runner/log';
 import type { JsonFile } from '../runner/jsonFile';
 
 type Fetch<Init> = (url: string, init: Init) => Promise<Response>;
@@ -28,7 +28,7 @@ export class NetCache {
       await clear();
       done.write({ cleared: true });
     } catch (error) {
-      log('network cache not cleared', { reason: (error as Error).message });
+      log('network cache not cleared', { error: describeError(error) });
     }
   }
 

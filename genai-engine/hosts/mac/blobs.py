@@ -129,12 +129,31 @@ class FolderBlobs:
         shutil.rmtree(source, ignore_errors=True)
         return moved
 
-    def list(self, prefix):
+    def move(self, key: str, to: str) -> bool:
+        """One blob under another key, replacing the one there; False when it isn't here (any more)."""
+        target = self.path(to)
+        os.makedirs(os.path.dirname(target), mode=0o700, exist_ok=True)
+        try:
+            os.replace(self.path(key), target)
+        except FileNotFoundError:
+            return False
+        return True
+
+    def prune(self, prefix: str) -> None:
+        """The folder of a prefix without its empty folders, itself among them."""
+        for folder, _, _ in os.walk(self.path(prefix), topdown=False):
+            try:
+                os.rmdir(folder)
+            except OSError:
+                pass
+
+    def list(self, prefix, unfinished=False):
+        """The keys that begin with the prefix; `unfinished`: also of files a write was cut off in."""
         base = self.root
         out = []
         for folder, _, files in os.walk(base):
             for name in files:
-                if name.startswith(".blob-"):
+                if name.startswith(".blob-") and not unfinished:
                     continue
                 key = os.path.relpath(os.path.join(folder, name), base).replace(os.sep, "/")
                 if key.startswith(prefix):

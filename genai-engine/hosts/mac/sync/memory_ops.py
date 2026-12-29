@@ -1,7 +1,9 @@
 """Memories cross as operations (UA-632): the signed-in account's `MEMOP#` rows
 made here go up as the push's `memoryOps`, after the settings, each once
 (`syncPushed` on the row once the server took it; a repeated push is harmless,
-the server applies an operation once by id). Every pull asks for the kind
+the server applies an operation once by id). Each is later than the memory it
+changes, whatever the clock says (memory.MemoryStore), so one made while a push is under
+way goes with the next and wins there. Every pull asks for the kind
 (`kinds=memoryOps`) and applies the server's operations to the memory store in
 the order they happened (memory.MemoryStore.apply_remote_op): the first such
 pull brings one CREATE per live memory, so a Mac pushes nothing before that
@@ -80,7 +82,7 @@ def apply_page(storage, account: str, page: dict) -> int:
     with applying():
         for op in ops:
             try:
-                changed += 1 if store.apply_remote_op(account, op) else 0
+                changed += 1 if storage.db.write(lambda _conn: store.apply_remote_op(account, op)) else 0
             except Exception:
                 logger.warning("A pulled memory operation could not be applied", exc_info=True)
     if changed:

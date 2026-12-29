@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import { isForward } from '../../../src/facade/handlers/agentNeeds';
 import { connectorHandlers, ConnectorHandlerDeps } from '../../../src/facade/handlers/connectors';
-import type { ServerCall } from '../../../src/facade/forward';
+import { serverCall, type ServerCall } from '../../../src/facade/forward';
 import type { Handler, HostIdentity } from '../../../src/facade/types';
 import { SEALING_ALGORITHM, sealingAad, vectorDbAad, vendorKeyAad } from '../../../src/connectors/sealing';
 import { mcpSecrets, MemoryVault } from '../../../src/runner/secrets';
@@ -124,6 +124,18 @@ describe('the connector routes on this Mac (P-UA-41, UA-568)', () => {
       expect(await send('credentials.store', { body: { toolType: 'GITHUB', credentials: { token: 1 } } })).toMatchObject({ status: 400, body: { code: 'INVALID_REQUEST_FORMAT' } });
       expect(isForward(await handlers['credentials.store'](fakeRequest({ body: { toolType: 'WEB_SEARCH', authType: 'api_key', settings: { max_searches_per_turn: '3' } } }), {}))).toBe(true);
       expect(connectorKeys(vault).refs('local')).toEqual([]);
+    });
+
+    it('refuses a key name the cloud and the engine would read otherwise, wherever one is given (UA-810)', async () => {
+      const refused = { status: 400, body: { code: 'KEY_NAME_INVALID' } };
+      const credentialRef = 'GITHUB\u0085';
+      handlers = build({ fetch: { fetch: jest.fn(), lookup } });
+      const mcp = { serverUrl: 'https://github.example/mcp', credentialRef, headers: MCP_AUTH };
+      expect(await send('credentials.store', { body: { toolType: credentialRef, credentials: { token: 'x' } } })).toMatchObject(refused);
+      expect(await send('connectors.mcpDiscover', { body: mcp })).toMatchObject(refused);
+      expect(await send('connectors.mcpConnect', { body: { ...mcp, tools: [{ name: 'a' }] } })).toMatchObject(refused);
+      expect(await send('connectors.openapiImport', { body: { specUrl: 'https://github.example/openapi.json', credentialRef, operations: [{ name: 'a' }] } })).toMatchObject(refused);
+      expect([connectorKeys(vault).refs('local'), t.store.connectors('local')]).toEqual([[], []]);
     });
 
     it('reads an OpenAPI spec as the cloud does, and keeps the operations picked, usable at once, with the key names they read', async () => {
@@ -407,6 +419,9 @@ describe('the connector routes on this Mac (P-UA-41, UA-568)', () => {
       expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(['DELETE /v1/connectors/wiki', 'DELETE /v1/connectors/lms_9']);
       handlers = build({ server: async () => null });
       expect(isForward(await handlers['connectors.delete'](fakeRequest({ method: 'DELETE', identity: SIGNED_IN, partition: 'cus_1' }), { id: 'github' }))).toBe(true);
+      // A removal that may have been done isn't sent a second time.
+      handlers = build({ server: serverCall({ apiOrigin: 'https://api.example.test', token: async () => 'tok', online: () => true, fetch: async () => { throw new Error('net::ERR_CONNECTION_RESET'); } }) });
+      expect(await send('connectors.delete', { method: 'DELETE', identity: SIGNED_IN, partition: 'cus_1' }, { id: 'github' })).toMatchObject({ status: 502, body: { code: 'ANSWER_LOST' } });
     });
 
     it("removes one only the cloud has there, and this Mac's copy of its key with it, unless a connector here uses it or it is a built-in tool's (UA-573)", async () => {
@@ -538,6 +553,46 @@ describe('the connector routes on this Mac (P-UA-41, UA-568)', () => {
         expect(opened(posted[1].sealed, vendorKeyAad('cus_1', 'VOYAGE'))).toBe(decoys.token);
         expect(JSON.parse(opened(posted[2].sealed, vectorDbAad('cus_1', 'Zilliz')))).toEqual({ endpoint: 'https://in01.zillizcloud.com', token: decoys.token });
         expect(() => opened(posted[0].sealed, vendorKeyAad('cus_2', 'CLAUDE'))).toThrow();
+      });
+
+      it.each([
+        ['whose connection broke', 'net::ERR_CONNECTION_RESET', 502, 'ANSWER_LOST'],
+        ['that waited too long, sent or not', 'net::ERR_CONNECTION_TIMED_OUT', 502, 'ANSWER_LOST'],
+        // Chromium had sent it already: these are how its own second try ended.
+        ['whose server takes no connection any more', 'net::ERR_CONNECTION_REFUSED', 502, 'ANSWER_LOST'],
+        ['whose network went as it was sent', 'net::ERR_INTERNET_DISCONNECTED', 502, 'ANSWER_LOST'],
+        ['whose address is gone', 'net::ERR_NAME_NOT_RESOLVED', 502, 'ANSWER_LOST'],
+        ['with no network to go out on', 'offline', 503, 'OFFLINE'],
+        ['of an account that is signed out by then', 'signed out', 503, 'OFFLINE'],
+      ])('says what became of a key save %s (UA-851)', async (_what, reason, status, code) => {
+        const sent: string[] = [];
+        let since: string | null = null;
+        const server = serverCall({
+          apiOrigin: 'https://api.example.test',
+          token: async () => (since === 'signed out' ? null : 'tok'),
+          online: () => since !== 'offline',
+          fetch: async (url, init) => {
+            sent.push(`${init.method} ${new URL(url).pathname}`);
+            if (init.method !== 'GET') throw new Error(reason);
+            since = reason;
+            return sealingKeyAnswer();
+          },
+        });
+        handlers = build({ server });
+        const saves: [string, string, Record<string, unknown>][] = [
+          ['credentials.vendorKey', '/api/v1/store-api-key', { aiVendor: 'CLAUDE', apiKey: 'x' }],
+          ['credentials.embeddingKey', '/api/v1/store-embedding-key', { vendor: 'VOYAGE', apiKey: 'x' }],
+          ['credentials.vectorDb', '/api/v1/store-vector-db-config', { vendor: 'Zilliz', endpoint: 'https://e', token: 'x' }],
+          ['credentials.store', '/api/v1/tool-credentials', { toolType: 'GITHUB', credentials: { token: 'x' } }],
+        ];
+        for (const [name, path, body] of saves) {
+          sent.length = 0;
+          since = null;
+          expect([name, await send(name, { ...signedIn, body })]).toMatchObject([name, { status, body: { code } }]);
+          expect(sent).toEqual(['GET /api/v1/tool-credentials/sealing-key', ...(status === 503 ? [] : [`POST ${path}`])]);
+        }
+        // Not known to be in the cloud, so this Mac still counts it as one to send.
+        expect(connectorKeys(vault).changedHere('cus_1', 'GITHUB')).toBe('typed');
       });
 
       it("leaves the save to the table as This Mac, refuses a body with no key or one sealed already, and sends nothing when the cloud's key can't be had", async () => {

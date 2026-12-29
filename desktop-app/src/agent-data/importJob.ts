@@ -134,7 +134,7 @@ export class ImportJob {
           entry.summary = message.summary;
           end(message.summary);
         } else if (message.type === 'failed') {
-          this.options.log('import failed', { vendor, message: message.message });
+          this.options.log('import failed', { vendor, error: message.error });
           end({ vendor, startedAt, finishedAt: this.now().toISOString(), counts: { conversations: 0, notes: 0, instructions: 0, skills: 0, mcpServers: 0 }, skipped: 0, errors: [{ path: '', code: message.message.slice(0, 80) }], cancelled: false });
         }
       });

@@ -12,6 +12,8 @@ from typing import Optional
 from fastapi import HTTPException, Request
 
 MODES = ("local", "cached", "signedIn")
+# The answer to a call of an account whose data is being removed from this Mac.
+NOT_SIGNED_IN = "ACCOUNT_NOT_SIGNED_IN"
 _PARTITION = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
 
@@ -41,7 +43,12 @@ def parse(header: Optional[str]) -> Identity:
 
 
 def identity_of(request: Request) -> Identity:
+    from hosts.mac import sync
+
     try:
-        return parse(request.headers.get("x-identity"))
+        identity = parse(request.headers.get("x-identity"))
     except ValueError:
         raise HTTPException(status_code=400, detail={"code": "ENGINE_IDENTITY_MISSING"})
+    if sync.is_leaving(identity.partition):
+        raise HTTPException(status_code=409, detail={"code": NOT_SIGNED_IN})
+    return identity

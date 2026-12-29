@@ -5,6 +5,7 @@ of it goes on over the second one's line, and no row, file or status of one
 turns up in the other's. Run with
 `python -m unittest hosts.mac.tests.test_sync_switch`."""
 import asyncio
+import json
 import shutil
 import tempfile
 import threading
@@ -39,7 +40,7 @@ class Accounts(FakeSyncServer):
         return sorted(c["title"] for c in self.conversations.values())
 
 
-class Switching(unittest.IsolatedAsyncioTestCase):
+class SwitchTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         import ports
         from hosts.mac.blobs import FolderBlobs
@@ -89,6 +90,8 @@ class Switching(unittest.IsolatedAsyncioTestCase):
         # The call that was held is counted when it is answered.
         self.assertEqual([call for call in self.h.cloud.seen[before:] if call[0] != BEN][1:], [], "Ana's sync went on")
 
+
+class Switching(SwitchTest):
     # --- one switch each ----------------------------------------------------------------------
     async def test_during_a_pull(self):
         await self._during_a_pull(directly=False)
@@ -309,6 +312,104 @@ class Switching(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((h.status()["phase"], len(self.here(ANA))), ("idle", wire.MAX_PULL_LIMIT + 1))
 
 
+class ARemoval(SwitchTest):
+    """The app says who it is with every new token: while an account's rows go from this Mac, that starts nothing (UA-840)."""
+    async def asyncSetUp(self):
+        for n in range(3):
+            self.theirs(self.ana, f"Ana {n}")
+        self.h.sign_in(partition=ANA)
+        await self.h.settle()
+        self.assertEqual(len(self.here(ANA)), 3)
+        self.pulls = len(self.ana.pulls)
+
+    def say(self, mode="signedIn", partition=ANA) -> bool:
+        return self.h.client.account(mode=mode, partition=partition, user=None, runner_id=RUNNER)
+
+    async def test_nothing_of_the_account_comes_back_when_the_app_says_again_that_it_is_signed_in_to_it(self):
+        h = self.h
+        async with h.client.leaving(ANA):
+            self.assertFalse(self.say(), "before the rows went")
+            await asyncio.to_thread(h.storage.remove_partition, ANA, lambda ids: None)
+        for mode in ("signedIn", "cached", "signedIn"):
+            self.assertFalse(self.say(mode), "after them, until it was signed out")
+            h.client.local_changed()
+            await h.client.sync_now()
+            await h.settle()
+            self.assertEqual((self.here(ANA), h.status()["phase"], h.status()["account"], len(self.ana.pulls)), ([], "signedOut", None, self.pulls))
+        self.assertTrue(self.say("local", "local"))
+        self.assertTrue(self.say(), "a sign-in after it is one like any other")
+        await h.settle()
+        self.assertEqual((len(self.here(ANA)), h.status()["phase"]), (3, "idle"))
+
+    async def test_an_account_that_couldnt_be_removed_is_the_apps_again(self):
+        h = self.h
+        for again in (False, True):
+            with self.assertRaises(OSError):
+                async with h.client.leaving(ANA):
+                    if again:
+                        self.assertFalse(self.say())
+                    raise OSError("disk full")
+            await h.settle()
+            self.assertEqual((h.status()["account"], h.status()["phase"], h.client.is_leaving(ANA)), (ANA, "idle", False))
+        self.theirs(self.ana, "Ana 3")
+        await h.client.sync_now()
+        self.assertEqual(len(self.here(ANA)), 4)
+
+    async def test_an_account_the_app_isnt_signed_in_to_goes_and_the_one_it_is_goes_on(self):
+        h = self.h
+        self.say(partition=BEN)
+        await h.settle()
+        async with h.client.leaving(ANA):
+            self.assertTrue(self.say(partition=BEN))
+            self.assertFalse(self.say(), "somebody signs in to it meanwhile")
+            self.assertEqual(h.status()["account"], None, "and the app isn't Ben any more")
+            await asyncio.to_thread(h.storage.remove_partition, ANA, lambda ids: None)
+        await h.settle()
+        self.assertEqual((h.status()["account"], h.status()["phase"], len(self.here(ANA))), (ANA, "idle", 3), "signed in to since: that sign-in counts now")
+
+    async def test_its_calls_are_refused_too_and_nobody_elses(self):
+        from fastapi import HTTPException, Request
+
+        from hosts.mac import identity, sync
+
+        def asked(partition):
+            header = json.dumps({"mode": "local" if partition == "local" else "signedIn", "partition": partition, "user": None})
+            return identity.identity_of(Request({"type": "http", "headers": [(b"x-identity", header.encode())]})).partition
+
+        sync.install(self.h.client)
+        self.addCleanup(sync.install, None)
+        async with self.h.client.leaving(ANA):
+            with self.assertRaises(HTTPException) as refused:
+                asked(ANA)
+            self.assertEqual((refused.exception.status_code, refused.exception.detail), (409, {"code": "ACCOUNT_NOT_SIGNED_IN"}))
+            self.assertEqual([asked(BEN), asked("local")], [BEN, "local"])
+        with self.assertRaises(HTTPException):
+            asked(ANA)
+        self.say("local", "local")
+        self.assertEqual(asked(ANA), ANA)
+
+    async def test_the_app_is_told_that_the_account_wasnt_taken(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        from hosts.mac import sync
+        from hosts.mac.sync import routes
+
+        class Client:
+            def account(self, **said):
+                return said["partition"] != ANA
+
+            def status(self):
+                return {"phase": "idle"}
+
+        sync.install(Client())
+        self.addCleanup(sync.install, None)
+        app = FastAPI()
+        app.include_router(routes.router)
+        said = [TestClient(app).post("/engine/sync/account", json={"mode": "signedIn", "partition": p, "runnerId": RUNNER}) for p in (ANA, BEN)]
+        self.assertEqual([(s.status_code, s.json()) for s in said], [(409, {"code": "ACCOUNT_NOT_SIGNED_IN"}), (200, {"phase": "idle"})])
+
+
 class Vectors(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         from hosts.mac.tests import test_sync_vectors as v
@@ -323,8 +424,8 @@ class Vectors(unittest.IsolatedAsyncioTestCase):
         started, go_on = h.cloud.hold(ANA, f"GET {v.cloud_vectors.MODEL_PATH}")
         h.sign_in(partition=ANA)
         self.assertTrue(await asyncio.to_thread(started.wait, 15))
-        await h.client.leave(ANA)
-        self.assertEqual(h.client._tasks, {})
+        async with h.client.leaving(ANA):
+            self.assertEqual(h.client._tasks, {})
         go_on.set()
         await self.case.settled()
         self.assertIsNone(h.database.meta(v.cloud_vectors.META_MODEL.format(partition=ANA)))

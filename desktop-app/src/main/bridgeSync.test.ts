@@ -12,7 +12,7 @@ const STATUS: SyncStatus = {
 };
 const OFFER: AttachOffer = { account: { id: 'cus_1', name: 'Neel K' }, conversations: 3, agents: 1, jobs: 2, instructions: 1, parts: 2, connectors: 2, keys: [{ name: 'GitHub', replaces: false }] };
 
-function setup() {
+function setup(more: object = {}) {
   const log = jest.fn();
   const sync = {
     status: jest.fn(() => STATUS),
@@ -23,6 +23,7 @@ function setup() {
     removeAccountData: jest.fn(async (id: string) => {
       if (id !== 'cus_1') throw new Error('Not an account on this Mac.');
     }),
+    erased: jest.fn(async (): Promise<void> => undefined),
     partitions: jest.fn((_withinMs?: number): PartitionInfo[] => [{ id: 'cus_1', displayName: 'Neel K', attachedAt: null, current: true, counts: { conversations: 1, projects: 2, messages: 2, agents: 3, localAgents: 3, jobs: 0, instructions: 1, parts: 2, connectors: 4 }, unsynced: 0 }]),
   };
   const confirm = jest.fn(async (_request: ConfirmRequest) => true);
@@ -31,6 +32,7 @@ function setup() {
     sync,
     confirm,
     log,
+    ...more,
   } as unknown as SettingsBridgeDeps;
   const [account] = sync.partitions();
   const unsynced = (...counts: (number | null)[]) => {
@@ -63,6 +65,19 @@ describe('the sync calls of the bridge (UA-461)', () => {
     await expect(bridge.removeAccountData('x'.repeat(500))).rejects.toThrow('Not an account.');
     await expect(bridge.removeAccountData('cus_other')).rejects.toThrow('Not an account on this Mac.');
     expect(sync.removeAccountData).toHaveBeenCalledTimes(2);
+  });
+
+  it("waits for the removed rows to leave the engine's file last: the account is signed out by then, its keys are gone, and nothing is held up (UA-841)", async () => {
+    const done: string[] = [];
+    const step = (what: string) => async () => { done.push(what); };
+    const { bridge, sync } = setup({
+      apart: async (run: () => Promise<unknown>) => { await run(); done.push('apart ended'); },
+      addresses: { list: () => [], forget: () => true, forgetPartition: step('keys') },
+    });
+    sync.removeAccountData.mockImplementation(step('rows, signed out'));
+    sync.erased.mockImplementation(step('erased'));
+    await bridge.removeAccountData('cus_1');
+    expect(done).toEqual(['rows, signed out', 'keys', 'apart ended', 'erased']);
   });
 
   it('says what of an account exists only on this Mac before it is removed, and asks for that apart (UA-830)', async () => {

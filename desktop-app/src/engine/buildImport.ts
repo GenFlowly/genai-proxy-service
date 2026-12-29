@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import type { LogFields } from '../runner/log';
+import { describeError, LogFields } from '../runner/log';
 
 /** Where the engine reads the Build store copy at boot (genai-engine/hosts/mac/build_import.py). */
 export const BUILD_IMPORT_DIR = 'import';
@@ -27,7 +27,7 @@ export function snapshotBuildStoreOnce(store: SnapshotSource, dataDir: string, l
     return true;
   } catch (error) {
     fs.rmSync(dir, { recursive: true, force: true });
-    log('build store copy failed', { error: error instanceof Error ? error.message : String(error) });
+    log('build store copy failed', { error: describeError(error) });
     return false;
   }
 }

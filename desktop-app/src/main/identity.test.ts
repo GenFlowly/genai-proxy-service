@@ -355,7 +355,7 @@ describe('IdentityService', () => {
       await t.service.signOut();
       expect(t.service.state.mode).toBe('local');
       expect(t.secrets.values.size).toBe(0);
-      expect(t.log).toHaveBeenCalledWith('sign-out: revoke failed', { reason: 'no connection' });
+      expect(t.log).toHaveBeenCalledWith('sign-out: revoke failed', { error: expect.stringMatching(/^Error at (?!.*no connection)/) });
     } finally {
       t.cleanup();
     }

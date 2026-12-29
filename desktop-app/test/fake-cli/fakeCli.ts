@@ -4,7 +4,7 @@ import path from 'path';
 export const FAKE_CLI_PATH = path.join(__dirname, 'fake-cli.js');
 export const FIXTURES_DIR = path.join(__dirname, 'fixtures');
 /** The fake CLI's own variables, which an adapter must pass on for it to find its fixture (and record what it was given). */
-export const FAKE_CLI_ENV = ['FAKE_CLI_FIXTURE', 'FAKE_CLI_ANSWERS', 'FAKE_CLI_RECORD_INPUT'];
+export const FAKE_CLI_ENV = ['FAKE_CLI_FIXTURE', 'FAKE_CLI_ANSWERS', 'FAKE_CLI_RECORD_INPUT', 'FAKE_CLI_LONGEST_DELAY_MS'];
 
 /** The fake CLI's scenarios. Each CLI's recordings live in fixtures/<agent>/<scenario>.jsonl. */
 export const SCENARIOS = [

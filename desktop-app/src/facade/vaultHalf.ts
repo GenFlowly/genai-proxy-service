@@ -1,10 +1,10 @@
 import type { Device } from '../connectors/device';
-import { BUILT_IN_TOOL_TYPES, type ConnectorKeys, savedOrigins } from '../connectors/keys';
+import { BUILT_IN_TOOL_TYPES, type ConnectorKeys, savedOrigins, typedKeyName } from '../connectors/keys';
 import type { ItemSource } from '../engine/items';
 import type { ConnectorAddressGate } from '../runner/mcp-bridge/addressApproval';
 import type { SecretStore } from '../runner/secrets';
 import { json, message } from './respond';
-import type { FacadeRequest } from './types';
+import { FACADE_CODES, type FacadeRequest } from './types';
 
 /** What Electron holds of a relayed connector call (UA-613, P-UA-41): the vault's connector keys, the Mac-run servers' secrets, this Mac. */
 export interface VaultHalfDeps {
@@ -109,7 +109,8 @@ export function vaultHalf(deps: VaultHalfDeps) {
       if (request.method !== 'POST' || request.path !== '/v1/tool-credentials') return { body: bytes, headers };
       const body = bodyObject(bytes);
       if (!body) return message(400, 'INVALID_REQUEST_FORMAT');
-      const toolType = isString(body.toolType) ? body.toolType.trim() : '';
+      const toolType = typedKeyName(body.toolType);
+      if (toolType === null) return message(400, FACADE_CODES.KEY_NAME_INVALID);
       if (builtIn(toolType)) return { body: bytes, headers };
       if (body.sealed !== undefined) return message(400, 'INVALID_REQUEST');
       if (!toolType) {

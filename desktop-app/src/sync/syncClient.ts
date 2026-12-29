@@ -1,5 +1,6 @@
 import { ApiReply, Unreachable, updateRequired } from '../runner/api';
 import type { PulledSettings } from '../store/buildStore';
+import type { CloudKey } from '../connectors/keys';
 import type { Sealed } from '../connectors/sealing';
 
 /** The server's Build sync routes, under the same sign-in as the runner's. */
@@ -121,8 +122,11 @@ export interface PullPage {
   settings?: PulledSettings;
 }
 
-/** A connector's key going up (POST /tool-credentials): sealed on this Mac, never the key itself. */
-export interface SealedCredentialBody { toolType: string; authType: string; sealed: Sealed; addresses?: string[] }
+/**
+ * A connector's key going up (POST /tool-credentials): sealed on this Mac, never the key itself. `addresses`: the only
+ * ones the cloud sends it to; `knownSavedAt`: the cloud's key it may take the place of (CloudKey).
+ */
+export interface SealedCredentialBody { toolType: string; authType: string; sealed: Sealed; addresses?: string[]; knownSavedAt?: CloudKey }
 
 type Fetch = (url: string, init: { method: string; headers: Record<string, string>; body?: string; signal?: AbortSignal; redirect?: 'manual' }) =>
   Promise<{ status: number; text(): Promise<string> }>;

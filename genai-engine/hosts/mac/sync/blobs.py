@@ -298,7 +298,8 @@ class BlobSync:
                 break
             chosen.append((key, size))
             used += size
-        self.marks.forget(account_id, gone)
+        if gone and not self._client._storage.files_due():
+            self.marks.forget(account_id, gone)
         if not chosen:
             return budget
         answer = await self._urls(account_id, [key for key, _ in chosen], [])

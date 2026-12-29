@@ -15,6 +15,7 @@ export interface FakeEngineKnobs {
   ignoreSigterm?: boolean;
   rssMb?: number;
   pendingRuns?: number;
+  says?: ['stdout' | 'stderr', string][];
 }
 
 /**

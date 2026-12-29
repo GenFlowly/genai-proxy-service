@@ -96,6 +96,18 @@ async function readUpTo(req: http.IncomingMessage, limit: number): Promise<strin
   return size <= limit ? Buffer.concat(chunks).toString('utf8') : null;
 }
 
+/** How far our API's clock is ahead of this Mac's, for the sidecar (hosts/mac/clock.py), which stamps rows in the cloud's time. */
+export const AHEAD_HEADER = 'x-cloud-ahead-ms';
+/** An answer that took longer says too little: by half of that the difference may be wrong. */
+const MAX_CLOCK_TRIP_MS = 5_000;
+
+/** The difference by an answer's date, which is in whole seconds and from between `sent` and `now`; null where it can't be told. */
+export function aheadBy(date: string | null, sent: number, now: number): number | null {
+  const at = Date.parse(date ?? '');
+  const took = now - sent;
+  return Number.isNaN(at) || took < 0 || took > MAX_CLOCK_TRIP_MS ? null : Math.round(at + 500 - (sent + now) / 2);
+}
+
 const parsed = (text: string): unknown => {
   try {
     return JSON.parse(text);
@@ -201,7 +213,9 @@ export class CloudGateway {
     const limits = AbortSignal.any([left.signal, idle.signal, AbortSignal.timeout(health ? HEALTH_TIMEOUT_MS : callTotalMs)]);
     res.once('close', () => idle.stop());
     let answer: Response;
+    let ahead: number | null;
     let text: string | null = null;
+    const sent = Date.now();
     try {
       answer = await this.options.fetch(url.href, {
         method,
@@ -210,6 +224,7 @@ export class CloudGateway {
         signal: limits,
         redirect: 'manual',
       });
+      ahead = aheadBy(answer.headers.get('date'), sent, Date.now());
       idle.moved();
       if (path === FILES_ROUTE && answer.status === 200) text = await answer.text();
     } catch {
@@ -223,7 +238,7 @@ export class CloudGateway {
       text = JSON.stringify(named);
     }
     this.options.log('cloud', { route: this.label(path), method, status: answer.status, ms: Date.now() - started });
-    res.writeHead(answer.status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+    res.writeHead(answer.status, { 'content-type': 'application/json', 'cache-control': 'no-store', ...(ahead !== null && { [AHEAD_HEADER]: String(ahead) }) });
     if (text !== null || !answer.body) {
       res.end(text ?? '');
       return;

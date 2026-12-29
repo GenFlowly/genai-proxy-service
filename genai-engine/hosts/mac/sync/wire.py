@@ -12,7 +12,9 @@ from typing import Optional
 
 import httpx
 
+import ports
 from hosts.mac import hostclient
+from hosts.mac.clock import AHEAD_HEADER
 from hosts.mac.config import env_float, env_int
 
 CLOUD = "/cloud"
@@ -99,6 +101,8 @@ class Wire:
             raise Unreachable("timed out") from e
         except httpx.HTTPError as e:
             raise Unreachable("no connection") from e
+        if (ahead_ms := response.headers.get(AHEAD_HEADER)) is not None and (known := ports.installed("clock")) is not None:
+            await known.heard(float(ahead_ms) / 1000)
         reply = Reply(response.status_code, _parse(response.text))
         if reply.code == CLOUD_UNREACHABLE:
             raise Unreachable("no connection")

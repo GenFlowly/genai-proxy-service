@@ -6,13 +6,16 @@ resumes the run, and a stop goes to `POST /coding/jobs/{id}/stop`. The cloud's
 side of the same runner is the proxy's runner API (CompatibilityWindowTest);
 the Electron runner serves both, each reporting on the channel it came from
 (desktop-app/test/runner/jobSource.test.ts)."""
+import datetime
 import json
 import unittest
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import httpx
 
+import ports
 from hosts.mac import coding
 from hosts.mac.tests.test_sync import P
 from hosts.mac.tests.test_sync_jobs import JobsHarness
@@ -105,6 +108,17 @@ class CodingOnTheMacTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((view["status"], view["lastSeq"], view["finalAnswer"]), ("finished", 2, "Done."))
         self.assertEqual(coding.diff_chunks_of(self.h.database, "job_local_1"), [{"chunk": 0, "text": "--- a\n+++ b\n"}])
         self.assertIsNone(await coding.get_job("someone-else", "job_local_1"), "another account's job is not found")
+
+    async def test_a_job_began_and_ended_by_the_clouds_clock(self):
+        ports.install("clock", SimpleNamespace(ahead_s=lambda: 3600.0))
+        self.electron.streams["job_local_4"] = [("finish", None, {"result": {"finalAnswer": "Done.", "exitStatus": 0}})]
+        here = datetime.datetime.now(datetime.timezone.utc)
+        await coding.create_job(P, "run-1", "code", "runner-1", {"agent": "codex"}, "Fix it", job_id="job_local_4")
+        await coding._watchers["job_local_4"]
+        view = await coding.get_job(P, "job_local_4")
+        for field in ("createdAt", "endedAt"):
+            ahead = datetime.datetime.fromisoformat(view[field].replace("Z", "+00:00")) - here
+            self.assertAlmostEqual(ahead.total_seconds(), 3600, delta=60, msg=field)
 
     async def test_a_stop_reaches_electron_and_a_failed_stream_fails_the_run_with_the_runners_code(self):
         self.electron.streams["job_local_2"] = [("fail", None, {"code": "CODING_AGENT_CLI_MISSING", "params": {"agent": "codex"}})]

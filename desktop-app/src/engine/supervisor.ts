@@ -2,7 +2,7 @@ import { ChildProcess, execFile, spawn as nodeSpawn, SpawnOptions } from 'child_
 import fs from 'fs';
 import type http from 'http';
 import path from 'path';
-import type { LogFields } from '../runner/log';
+import { describeError, LogFields } from '../runner/log';
 import type { Timers } from '../runner/runner';
 import { newToken } from './auth';
 import { EngineHealth, EXIT_SCHEMA_TOO_NEW, EXIT_VERSION_MISMATCH, HOST_MODULE, LaunchMessage, parseHealth, PYTHON } from './contract';
@@ -84,7 +84,7 @@ export interface SupervisorOptions {
   sandbox?(spec: SpawnSpec, sockets: SocketDir, engine: PreparedEngine): SpawnSpec;
   powerSave: PowerSave;
   log(event: string, fields?: LogFields): void;
-  /** Each line the sidecar prints, for engine.log (the log scrubs it). */
+  /** Each line the sidecar prints, for engine.log (engineOutput says what of it is kept). */
   output?(stream: 'stdout' | 'stderr', line: string): void;
   spawn?: (command: string, args: string[], options: SpawnOptions) => ChildProcess;
   /** The resident memory of a process, in bytes; null when it can't be read. */
@@ -320,7 +320,7 @@ export class EngineSupervisor {
       });
     } catch (error) {
       const code = error instanceof EngineUnavailableError ? error.code : 'ENGINE_MISSING';
-      this.options.log('engine unavailable', { code, message: error instanceof Error ? error.message.slice(0, 200) : String(error) });
+      this.options.log('engine unavailable', { code, error: describeError(error) });
       this.set({ kind: 'failed', code });
       if (code === 'ENGINE_DOWNLOAD_FAILED') this.scheduleRetry();
       return null;
@@ -524,7 +524,7 @@ export class EngineSupervisor {
       sockets = newSocketDir(this.options.userData);
       await this.options.host.start(sockets.host, token);
     } catch (error) {
-      this.options.log('engine host socket failed', { message: error instanceof Error ? error.message.slice(0, 200) : String(error) });
+      this.options.log('engine host socket failed', { error: describeError(error) });
       this.crashed(generation, 'ENGINE_CRASHED');
       return;
     }
@@ -549,7 +549,7 @@ export class EngineSupervisor {
     child.once('exit', end);
     // A spawn that fails (ENOENT, EAGAIN, EMFILE) emits an error and no exit: it is a crash of this launch.
     child.once('error', (error) => {
-      this.options.log('engine spawn failed', { message: error.message.slice(0, 200) });
+      this.options.log('engine spawn failed', { error: describeError(error) });
       if (child.pid === undefined) end(null, null);
     });
     if (child.pid) this.writePidFile({ pid: child.pid, python: interpreter(engine) });

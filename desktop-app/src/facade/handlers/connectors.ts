@@ -1,7 +1,7 @@
 import type { Device } from '../../connectors/device';
 import { holdsPlainSecret, PLACEHOLDER_PREFIX } from '../../connectors/credentialHeaders';
 import { HeldConnectors } from '../../connectors/held';
-import { BUILT_IN_TOOL_TYPES, type ConnectorKeys, type HeldKey, keyUser, mayLeave, savedOrigins } from '../../connectors/keys';
+import { BUILT_IN_TOOL_TYPES, type ConnectorKeys, type HeldKey, keyUser, mayLeave, savedOrigins, typedKeyName } from '../../connectors/keys';
 import { ADDRESS_NOT_ALLOWED, addressNotAllowedText, checkServer, checkServerUrl, ConnectorCallError, discoverTools, KEY_NOT_ALLOWED, keyNotAllowedText, MAX_TOOL_DESCRIPTION_CHARS, renderHeaders, type RemoteOptions } from '../../connectors/mcpRemote';
 import { ConnectorError, messageText } from '../../connectors/messages';
 import { availableId, CONNECTOR_NAME, connectorNameFrom } from '../../connectors/names';
@@ -15,7 +15,7 @@ import type { ConnectorAddressGate } from '../../runner/mcp-bridge/addressApprov
 import type { ServerCall } from '../forward';
 import { message, notImplementedLocally, offline } from '../respond';
 import { hostOnly } from '../routes';
-import type { FacadeRequest, Handler } from '../types';
+import { FACADE_CODES, type FacadeRequest, type Handler } from '../types';
 import { forward } from './agentNeeds';
 import { serverOf } from './mcpServers';
 import { bodyOf, isString, json, noContent, refuse } from './replies';
@@ -351,7 +351,8 @@ export function connectorHandlers(store: BuildStore, deps: ConnectorHandlerDeps 
     if (explicit && !CONNECTOR_NAME.test(explicit)) return refuse(400, 'INVALID_REQUEST_FORMAT');
     const id = explicit || availableId(connectorNameFrom(label, serverUrl), serverUrl, (candidate) => store.connectorRefOf(request.partition, candidate), '_');
     if (!id) return refuse(400, 'CONNECTOR_NAME_TAKEN', { name: connectorNameFrom(label, serverUrl) });
-    const credentialRef = isString(body.credentialRef) ? body.credentialRef.trim() : '';
+    const credentialRef = typedKeyName(body.credentialRef);
+    if (credentialRef === null) return message(400, FACADE_CODES.KEY_NAME_INVALID);
     const connector = store.putConnector(request.partition, { id, kind: 'mcp', label, ref: serverUrl, credentialRef, headers, tools });
     deps.addressGate?.connected(request.partition, connector);
     log('connector connected', { connector: id, kind: 'mcp', tools: tools.length });
@@ -367,7 +368,8 @@ export function connectorHandlers(store: BuildStore, deps: ConnectorHandlerDeps 
     if (!headers) return refuse(400, 'INVALID_REQUEST_FORMAT');
     const plain = plainKeyHeader(headers);
     if (plain) return plain;
-    const credentialRef = isString(body.credentialRef) ? body.credentialRef.trim() : '';
+    const credentialRef = typedKeyName(body.credentialRef);
+    if (credentialRef === null) return message(400, FACADE_CODES.KEY_NAME_INVALID);
     let key: HeldKey | null = null;
     if (credentialRef) {
       await deps.keysReady?.(request.partition);
@@ -408,9 +410,11 @@ export function connectorHandlers(store: BuildStore, deps: ConnectorHandlerDeps 
     if (!deps.fetch) return notImplementedLocally('connectors.openapiImport');
     const body = await bodyOf(request);
     if (!body) return refuse(400, 'INVALID_REQUEST_FORMAT');
+    const credentialRef = typedKeyName(body.credentialRef);
+    if (credentialRef === null) return message(400, FACADE_CODES.KEY_NAME_INVALID);
     let imported: ReturnType<typeof importOperations>;
     try {
-      imported = importOperations(isString(body.specUrl) ? body.specUrl : '', isString(body.credentialRef) ? body.credentialRef : '', body.operations);
+      imported = importOperations(isString(body.specUrl) ? body.specUrl : '', credentialRef, body.operations);
     } catch (error) {
       if (error instanceof ConnectorError) return json(error.body, 400);
       throw error;
@@ -528,7 +532,8 @@ export function connectorHandlers(store: BuildStore, deps: ConnectorHandlerDeps 
       const body = await bodyOf(request);
       if (!body) return refuse(400, 'INVALID_REQUEST_FORMAT');
       if (body.sealed !== undefined) return refuse(400, 'INVALID_REQUEST');
-      const toolType = isString(body.toolType) ? body.toolType.trim() : '';
+      const toolType = typedKeyName(body.toolType);
+      if (toolType === null) return message(400, FACADE_CODES.KEY_NAME_INVALID);
       if (!toolType) return refuse(400, 'MISSING_PARAMETER', { name: 'toolType' });
       const credentials = stringMap(body.credentials);
       const settings = stringMap(body.settings);

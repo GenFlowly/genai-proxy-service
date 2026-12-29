@@ -17,6 +17,7 @@ def prepare(launch, version: str):
     import ports
     from hosts.mac import crash_reports, db, hostclient, storage
     from hosts.mac.blobs import FolderBlobs
+    from hosts.mac.clock import CloudClock
     from hosts.mac.credentials import GatewayCredentials
     from hosts.mac.gateway import MacGateway
     from hosts.mac.mcp import HostMcp
@@ -30,7 +31,9 @@ def prepare(launch, version: str):
     blobs = FolderBlobs(launch.blobs_dir)
     vectors = SqliteVectors(database)
     store = storage.SqliteStorage(database, vectors=vectors, blobs=blobs)
+    ports.install("clock", CloudClock(database))
     ports.install("storage", store)
+    _finish_files(store)
     from hosts.mac import sync
     from hosts.mac.sync import blobs as blob_sync
     from hosts.mac.sync.engine import SyncClient
@@ -38,7 +41,7 @@ def prepare(launch, version: str):
     from hosts.mac.sync.state import SyncState
 
     sync.install(SyncClient(storage=store, state=SyncState(database), app=HostLink()))
-    store.add_listener(sync.client().changed)
+    store.add_marker(sync.client().changed)
     from hosts.mac.sync import keys as cloud_keys
 
     cloud_keys.register(sync.client())
@@ -113,6 +116,14 @@ def _import_build_store(database, store, data_dir: str) -> None:
         build_import.run(database, store, build_import.snapshot_path(data_dir))
     except Exception:
         logger.exception("The Build store could not be imported; the next launch tries again")
+
+
+def _finish_files(store) -> None:
+    """Before anything reads or syncs them; what fails is tried again at the next launch."""
+    try:
+        store.finish_files()
+    except Exception as e:
+        logger.warning("Files of an attach or a removal are still to be finished: %s", type(e).__name__)
 
 
 def _seed_reference(store) -> None:

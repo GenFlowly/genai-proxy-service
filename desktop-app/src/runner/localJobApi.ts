@@ -5,6 +5,7 @@ import { LOCAL_PARTITION } from '../store/buildStore';
 import type { ApiReply, RunnerApi } from './api';
 import type { ServerEvent } from './events';
 import { Job, JobMcpServer } from './job';
+import { describeError } from './log';
 
 /** The eight calls the job loop makes for a job (JobLoopOptions.api). */
 export type JobApi = Pick<RunnerApi, 'nextJob' | 'sendEvents' | 'finish' | 'fail' | 'savePreference' | 'startJob' | 'askQuestion' | 'questionAnswer'>;
@@ -529,7 +530,7 @@ export class LocalJobApi implements JobApi {
       try {
         listener(signal);
       } catch (error) {
-        this.log('job listener failed', { jobId, message: (error as Error).message });
+        this.log('job listener failed', { jobId, error: describeError(error) });
       }
     }
     if (signal.kind === 'ended') this.listeners.delete(jobId);

@@ -2,7 +2,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { HeldConnectors } from '../../src/connectors/held';
-import { ConnectorKeys, type KeyChange, mayLeave, savedOrigins } from '../../src/connectors/keys';
+import { ConnectorKeys, type KeyChange, mayLeave, savedOrigins, typedKeyName } from '../../src/connectors/keys';
 import { connectorOrigins, operationOrigins, originsOf } from '../../src/connectors/origins';
 import { MemoryVault, SECRETS_FILE, SecretVault } from '../../src/runner/secrets';
 import type { StoredConnector } from '../../src/store/buildStore';
@@ -13,6 +13,17 @@ const ME = 'cus_1';
 const OTHER = 'cus_2';
 const API = 'https://api.example.com';
 const NAS = 'https://nas.local:8443';
+
+/** The names as the engine and the cloud read them. */
+const { names: NAMES } = JSON.parse(fs.readFileSync(path.join(__dirname, '../../../genai-engine/tests/fixtures/key_names.json'), 'utf8')) as { names: { credentialRef: string; name: string | null }[] };
+
+describe("the name of a connector's key as the page sends it (UA-810)", () => {
+  it('is read as the engine and the cloud read it, or refused', () => {
+    expect(NAMES.map(({ credentialRef }) => typedKeyName(credentialRef))).toEqual(NAMES.map(({ name }) => name));
+    expect(NAMES.filter(({ name }) => name === null).length).toBeGreaterThan(5);
+    expect([undefined, null, 1, '', ' '].map(typedKeyName)).toEqual(['', '', '', '', '']);
+  });
+});
 
 describe("a connector's key on this Mac (UA-663)", () => {
   let dir: string;

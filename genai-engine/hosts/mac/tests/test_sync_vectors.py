@@ -177,6 +177,25 @@ class VectorsSyncTest(unittest.IsolatedAsyncioTestCase):
         await self.pass_again()
         self.assertEqual(len(self.server.vector_pushes), 1, "nothing left to push")
 
+    async def test_each_row_says_how_many_chunks_its_text_has_also_where_they_go_in_several_calls(self):
+        message = self.h.message(self.h.conversation("Trip"), "user", "\n\n".join(["a line of the plan " * 60] * 3))
+        self.sign_in()
+        await self.settled()
+        self.embed_all()
+        with patch.object(cloud_vectors, "PUSH_ROWS_PER_CALL", 2):
+            await self.pass_again()
+        self.assertEqual([[(r["id"], r["chunk"], r["chunks"]) for r in push["rows"]] for push in self.server.vector_pushes],
+                         [[(f"message:{message}#0", 0, 3), (f"message:{message}#1", 1, 3)], [(f"message:{message}#2", 2, 3)]])
+
+    async def test_a_row_whose_document_isnt_listed_goes_without_that_number(self):
+        self.h.message(self.h.conversation("Trip"), "user", "book the train")
+        self.sign_in()
+        await self.settled()
+        self.embed_all()
+        self.h.database.write(lambda conn: conn.execute("DELETE FROM search_docs WHERE account_id = ?", (P,)))
+        await self.pass_again()
+        self.assertEqual([("chunks" in r, r["text"]) for push in self.server.vector_pushes for r in push["rows"]], [(False, "book the train")])
+
     async def test_a_deleted_document_is_deleted_in_the_cloud_on_the_next_pass(self):
         conversation = self.h.conversation("Trip")
         message = self.h.message(conversation, "user", "book the train")

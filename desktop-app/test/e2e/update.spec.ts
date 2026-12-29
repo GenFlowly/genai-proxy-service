@@ -235,8 +235,8 @@ test.describe('Updates, CI mode', () => {
     expect(server.requestsTo(`/api/v1/desktop/releases/${NEXT}/zip`)).toHaveLength(1);
     expect((await updates(app)).calls.checkForUpdates).toBe(0);
     const log = fs.readFileSync(path.join((await runnerState(app)).logs, 'runner.log'), 'utf8');
-    expect(log).toContain("The download's SHA-256 doesn't match the feed's");
-    expect(log).toContain('The feed gives no SHA-256 for the download');
+    expect(log).toMatch(/"event":"update failed".*"error":"DigestMismatch at /);
+    expect(log).toMatch(/"event":"update failed".*"error":"Error \(FEED_WITHOUT_DIGEST\) at /);
 
     // The release as published by the release script: it downloads and goes to Squirrel.
     server.publishRelease({ currentRelease: NEXT });
@@ -257,7 +257,8 @@ test.describe('Updates, CI mode', () => {
     await expect.poll(async () => (await updates(app)).calls.checkForUpdates).toBe(2);
     await expect.poll(() => updateKind(app)).toBe('failed');
     const log = fs.readFileSync(path.join((await runnerState(app)).logs, 'runner.log'), 'utf8');
-    expect(log).toContain('The fake download failed, as asked.');
+    expect(log.match(/"event":"update failed"/g)).toHaveLength(2);
+    expect(log).not.toContain('The fake download failed, as asked.');
   });
 
   test('Restart to Update during a coding job waits for the job, takes no new one, then restarts', async () => {

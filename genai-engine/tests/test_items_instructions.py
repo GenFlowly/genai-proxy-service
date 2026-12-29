@@ -155,11 +155,12 @@ class InstructionsTest(unittest.TestCase):
         self.assertEqual(0, listed[0]["draft"]["baseVersion"])
         self.assertEqual(RESPONSE_KEYS, set(listed[0]))
         draft = versions.draft(self.storage, ME, instructions.TYPE, started["id"])
-        self.assertEqual((0, 1), (draft["publishedVersion"], draft["draft"]["rev"]))
-        versions.save_draft(self.storage, ME, instructions.TYPE, started["id"],
-                            {"baseVersion": 0, "rev": 1, "snapshot": {"name": "", "blocks": [text("Do it.")]}})
+        self.assertEqual(0, draft["publishedVersion"])
+        saved = versions.save_draft(self.storage, ME, instructions.TYPE, started["id"],
+                                    {"baseVersion": 0, "rev": draft["draft"]["rev"],
+                                     "snapshot": {"name": "", "blocks": [text("Do it.")]}})
         self.assertEqual({"version": 1}, versions.commit_draft(self.storage, ME, instructions.TYPE, started["id"],
-                                                               {"rev": 2}))
+                                                               {"rev": saved["draft"]["rev"]}))
         row = instructions.latest_row(self.storage, ME, started["id"])
         self.assertEqual(("Do it.", "Do it."), (row["name"], row["instructions"]))
         self.assertEqual("CREATED", versions.history(self.storage, ME, instructions.TYPE,
@@ -167,7 +168,8 @@ class InstructionsTest(unittest.TestCase):
 
     def test_discarding_a_new_instructions_draft_deletes_it(self):
         started = instructions.start_draft(self.storage, ME, {})
-        versions.discard_draft(self.storage, ME, instructions.TYPE, started["id"], "1")
+        rev = versions.draft(self.storage, ME, instructions.TYPE, started["id"])["draft"]["rev"]
+        versions.discard_draft(self.storage, ME, instructions.TYPE, started["id"], str(rev))
         self.assertEqual([], instructions.listing(self.storage, ME)["instructions"])
         self.assertEqual(404, self.refused(versions.draft, self.storage, ME, instructions.TYPE, started["id"]).status)
 

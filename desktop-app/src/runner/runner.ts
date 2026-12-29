@@ -1,5 +1,5 @@
 import { AdapterInfo, ApiReply, RunnerApi, Unreachable, UpdateRequiredError } from './api';
-import { LogFields } from './log';
+import { describeError, LogFields } from './log';
 
 export const HEARTBEAT_MS = 15_000;
 /** While a job runs: a Stop reaches the runner on a heartbeat, so it ends the CLI within about 2 s. */
@@ -196,7 +196,7 @@ export class Runner {
         this.updateRequired(error.minimumVersion);
         return null;
       }
-      if (!(error instanceof Unreachable)) this.options.log('runner error', { message: String((error as Error).message) });
+      if (!(error instanceof Unreachable)) this.options.log('runner error', { error: describeError(error) });
       this.offline(generation);
       return null;
     }

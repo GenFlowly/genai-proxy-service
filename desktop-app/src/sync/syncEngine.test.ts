@@ -45,7 +45,7 @@ describe('SyncEngine', () => {
       const status = h.engine.status();
       expect(status).toMatchObject({ account: P, phase: 'idle', online: true, pendingCount: 0, lastError: null });
       expect(status.lastSyncAt).toBe(new Date(NOW).toISOString());
-      expect(h.store.syncState(P)?.cursor).toBe('6');
+      expect(h.store.syncState(P)?.cursor).toBe(String(h.server.seq));
     });
 
     it('pushes a run stored before UA-555 as a new one reads: no folder key on its step, a workspace a step names kept; the row stays as stored', async () => {

@@ -30,6 +30,15 @@ def set_fields(storage, account_id: str, conversation_id: str, changes: dict) ->
     return storage.update_item(account_id, TABLE, {"conversationId": conversation_id}, changes)
 
 
+def change(storage, account_id: str, row: dict, changes: dict, *, moves: Optional[bool] = None) -> None:
+    """A person's change to the conversation, with its time: now when it `moves` the conversation to the
+    top of its list, as a change to a Chat conversation does on the website, else a millisecond after the
+    time it had. Always later than that, since the sync goes by it."""
+    moves = common.space_of(row) == common.SPACE_CHAT if moves is None else moves
+    at = row.get("updatedAt")
+    set_fields(storage, account_id, row["conversationId"], {**changes, "updatedAt": common.later_than(at) if moves else common.just_after(at)})
+
+
 def is_unread(row: dict) -> bool:
     """A reply saved after the owner's last read; no read stamp counts as read (isUnread)."""
     replied, read = row.get("lastReplyAt"), row.get("lastReadAt")
@@ -189,7 +198,7 @@ def title(storage, account_id: str, body) -> dict:
                   if m.get("role") == "user"), None)
     found = _title_from(body["prompt"]) or _title_from(first)
     if found:
-        set_fields(storage, account_id, row["conversationId"], {"title": found[:MAX_TITLE]})
+        change(storage, account_id, row, {"title": found[:MAX_TITLE]})
     return {"title": found}
 
 
@@ -203,14 +212,14 @@ def _owned(storage, account_id: str, conversation_id: Optional[str], refusal: st
 
 
 def pin(storage, account_id: str, conversation_id: Optional[str]) -> dict:
-    _owned(storage, account_id, conversation_id, "CONVERSATION_PIN_FORBIDDEN")
-    set_fields(storage, account_id, conversation_id, {"pinnedAt": common.now_iso()})
+    row = _owned(storage, account_id, conversation_id, "CONVERSATION_PIN_FORBIDDEN")
+    change(storage, account_id, row, {"pinnedAt": common.now_iso()})
     return common.STATUS_SUCCESS
 
 
 def unpin(storage, account_id: str, conversation_id: Optional[str]) -> dict:
-    _owned(storage, account_id, conversation_id, "CONVERSATION_UNPIN_FORBIDDEN")
-    set_fields(storage, account_id, conversation_id, {"pinnedAt": None})
+    row = _owned(storage, account_id, conversation_id, "CONVERSATION_UNPIN_FORBIDDEN")
+    change(storage, account_id, row, {"pinnedAt": None})
     return common.STATUS_SUCCESS
 
 
@@ -232,13 +241,13 @@ def assign_project(storage, account_id: str, conversation_id: Optional[str], pro
         raise Refused(404, "PROJECT_NOT_FOUND")
     if common.space_of(project) != common.space_of(row):
         raise Refused(400, "PROJECT_NOT_IN_CONVERSATION_SPACE")
-    set_fields(storage, account_id, conversation_id, {"projectId": project_id, "updatedAt": common.now_iso()})
+    change(storage, account_id, row, {"projectId": project_id}, moves=True)
     return common.STATUS_SUCCESS
 
 
 def unassign_project(storage, account_id: str, conversation_id: Optional[str]) -> dict:
-    _owned(storage, account_id, conversation_id, "CONVERSATION_UNASSIGN_PROJECT_FORBIDDEN")
-    set_fields(storage, account_id, conversation_id, {"projectId": None})
+    row = _owned(storage, account_id, conversation_id, "CONVERSATION_UNASSIGN_PROJECT_FORBIDDEN")
+    change(storage, account_id, row, {"projectId": None}, moves=False)
     return common.STATUS_SUCCESS
 
 

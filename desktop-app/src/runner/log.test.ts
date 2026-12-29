@@ -1,7 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { RunnerLog, scrub } from './log';
+import { describeError, LOG_VERSION, RunnerLog, scrub } from './log';
 import { plant, scan } from '../../test/helpers/secretScan';
 
 // Fake tokens, put together here so the source holds nothing that looks like a credential.
@@ -13,6 +13,28 @@ describe('scrub', () => {
     expect(scrub('token=tok-secret-1 more', ['tok-secret-1'])).toBe('token=[token] more');
     expect(scrub('Authorization: Bearer abc.def', [])).toBe('Authorization: Bearer [token]');
     expect(scrub(`saw ${JWT} here`, [])).toBe('saw [token] here');
+  });
+});
+
+describe('describeError', () => {
+  const told = (error: unknown) => describeError(error).replace(/ at .*/, '');
+
+  it('says the class, the codes and the frames, never the text, also of what led to it', () => {
+    const cause = Object.assign(new TypeError('the zebra asked'), { code: 'ECONNREFUSED' });
+    const said = describeError(new Error('no answer about the zebra\n    at zebra (somewhere)', { cause }));
+    expect(said).toMatch(/^Error at .*log\.test\.ts:\d+:\d+.* from TypeError \(ECONNREFUSED\) at .*log\.test\.ts/);
+    expect(said).not.toContain('zebra');
+    expect(describeError('zebra')).toBe('string');
+  });
+
+  it('a code is told when it is one: a key, an id or a sentence is not', () => {
+    const of = (fields: object, text = 'zebra') => told(Object.assign(new Error(text), fields));
+    expect(of({ code: 'ENOENT' })).toBe('Error (ENOENT)');
+    expect(of({ domain: 'SQRLCodeSignatureErrorDomain', code: -9 })).toBe('Error (SQRLCodeSignatureErrorDomain -9)');
+    expect(of({ kind: 'corrupt', status: 502 })).toBe('Error (corrupt 502)');
+    expect(of({}, 'TOOL_CALL_DENIED')).toBe('Error (TOOL_CALL_DENIED)');
+    for (const code of [['sk', 'proj', 'a1B2'.repeat(5)].join('-'), 'a1B2'.repeat(8), '0b9f3c1e-0f7a-4c57-9a3e-5d1f0c2b7a88', 'CU-20418', 'about the zebra', {}, true]) expect(of({ code })).toBe('Error');
+    expect(of({}, 'ZEBRA')).toBe('Error');
   });
 });
 
@@ -30,7 +52,7 @@ describe('RunnerLog', () => {
     const text = fs.readFileSync(path.join(dir, 'runner.log'), 'utf8');
     expect(text).not.toContain(token);
     expect(text).not.toContain(JWT);
-    expect(JSON.parse(text.split('\n')[0])).toEqual({ at: '2026-12-12T10:00:00.000Z', event: 'connected', runnerId: 'r1' });
+    expect(JSON.parse(text.split('\n')[0])).toEqual({ at: '2026-12-12T10:00:00.000Z', v: LOG_VERSION, event: 'connected', runnerId: 'r1' });
     expect(fs.statSync(path.join(dir, 'runner.log')).mode & 0o777).toBe(0o600);
   });
 
