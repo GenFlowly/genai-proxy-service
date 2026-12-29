@@ -29,6 +29,7 @@ import os
 import re
 import sys
 import threading
+import warnings
 
 QUIET_ENVIRONMENTS = frozenset({"production", "mac"})
 
@@ -166,8 +167,10 @@ def guard_error_texts(keep_exception: bool = False) -> None:
 
     # What Python writes to stderr itself: a line its handler can't write, with the exception being handled, warnings, and what nobody caught.
     logging.raiseExceptions = False
-    logging.captureWarnings(True)
     logger = logging.getLogger("engine")
+    # A warning's text quotes values too, as pydantic's does of a field that doesn't fit: only its kind and its place are told.
+    warnings.showwarning = lambda message, category, filename, lineno, file=None, line=None: logger.warning(
+        "%s at %s:%d", category.__name__, filename, lineno)
     sys.excepthook = lambda kind, error, frames: logger.critical("uncaught", exc_info=(kind, error, frames))
     threading.excepthook = lambda args: logger.error("a thread failed", exc_info=(args.exc_type, args.exc_value, args.exc_traceback))
     sys.unraisablehook = lambda args: logger.error("a failure nobody could catch", exc_info=(args.exc_type, args.exc_value, args.exc_traceback))
