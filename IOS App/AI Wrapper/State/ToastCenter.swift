@@ -11,15 +11,21 @@ class ToastCenter: ObservableObject {
 
     @Published var toasts: [Toast] = []
 
+    /// Runs its second argument once the first, in seconds, has passed.
+    private let after: (TimeInterval, @escaping @MainActor () -> Void) -> Void
+
+    init(after: @escaping (TimeInterval, @escaping @MainActor () -> Void) -> Void = { seconds, end in
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { end() }
+    }) {
+        self.after = after
+    }
+
     func clear() { toasts = [] }
 
     func showToast(_ message: String, duration: TimeInterval = 3) {
         let toast = Toast(message: message)
         toasts.append(toast)
-        Task {
-            try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000))
-            toasts.removeAll { $0.id == toast.id }
-        }
+        after(duration) { [weak self] in self?.toasts.removeAll { $0.id == toast.id } }
     }
 }
 
@@ -34,6 +40,7 @@ final class PageToasts: ToastCenter {
         self.app = app
         self.auth = auth
         session = auth.session
+        super.init()
     }
 
     override func showToast(_ message: String, duration: TimeInterval = 3) {

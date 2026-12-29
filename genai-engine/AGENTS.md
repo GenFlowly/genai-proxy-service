@@ -65,6 +65,8 @@ everything a model or tool returns as hostile. `development.md` is the developer
 ```sh
 # cloud host (Python 3.11, from requirements.lock.txt)
 python -m unittest discover -s tests -t .
+# before a push that changes what the engine asks of Milvus: the stand-in's tests on a real one (Docker, about two minutes; no deploy runs them)
+RAG_TEST_MILVUS_REQUIRED=true python -m unittest tests.test_vector_store_contract
 flake8 . --count --select=E9,F63,F7,F82,B019 --show-source --statistics
 # in Docker, as CI's image builds it (never --network host)
 docker build -t gps-engine -f genai-engine/Dockerfile genai-engine

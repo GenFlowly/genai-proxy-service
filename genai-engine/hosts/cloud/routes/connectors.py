@@ -23,6 +23,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 import service_auth
+from content_logging import describe_error
 from graph import messages
 from graph.messages import CodedMessage
 from graph.tool_credentials import resolve_tool_credentials
@@ -249,10 +250,7 @@ async def discover_mcp(req: McpDiscoverRequest, request: Request) -> McpDiscover
         logger.warning("MCP discover refused at connect for customer=%s: %s", req.customer_id, e)
         return McpDiscoverResponse(ok=False, **_coded(e))
     except Exception as e:
-        logger.warning(
-            "MCP discover failed for %s: %s",
-            key_address(req.server_url), safe_client.redact(e, secret_values(credentials)),
-        )
+        logger.warning("MCP discover failed for %s: %s", key_address(req.server_url), describe_error(e))
         return McpDiscoverResponse(ok=False, **messages.payload("CONNECTOR_DISCOVER_UNREACHABLE"))
 
     if not tools:

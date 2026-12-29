@@ -603,8 +603,7 @@ struct PagedChatSendingTests {
             // Longer than the others wait for the chat to be there.
             try await Task.sleep(for: .milliseconds(400))
             sent.end.resume(throwing: isTaken ? CancellationError() : APIError(status: 400, message: "No such model"))
-            await settle { stream.sent.count > 1 }
-            #expect(stream.sent.count == 1)
+            await staysAway { stream.sent.count > 1 }
             for other in stream.sent.dropFirst() { other.end.resume(throwing: CancellationError()) }
             await sending.value
         }
@@ -758,7 +757,7 @@ struct PagedChatSendingTests {
         try #require(stream.sent.count == 1)
 
         stream.sent[0].onMetadata(StreamMetadata(conversationId: "new", messageId: "p-1", responseMessageId: "r-1"))
-        for _ in 0..<100 where stream.sent.count < 2 { try await Task.sleep(for: .milliseconds(20)) }
+        await settle { stream.sent.count == 2 }
         try #require(stream.sent.count == 2)
         #expect(stream.sent[1].request.conversationId == "new")
         #expect(chat.store.streamTasks.isEmpty, "not a reply of the chat on screen")

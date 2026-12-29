@@ -34,7 +34,7 @@ import random
 import time
 from typing import Any, Callable, Optional, Tuple, Type
 
-from encoding_library.observability import count
+from encoding_library.observability import count, describe_error
 
 logger = logging.getLogger(__name__)
 
@@ -79,8 +79,7 @@ def is_retriable_vendor_error(exc: BaseException) -> bool:
     """retry_if predicate for embedding vendors' SDK calls (Voyage, OpenAI).
 
     Never retries a refused key (401/403, an invalid key) or exhausted
-    credits (insufficient_quota): neither heals with backoff, and each
-    attempt would log the vendor's text, which can quote the key (UA-513).
+    credits (insufficient_quota): neither heals with backoff (UA-513).
     Other 4xx aren't retried either; rate limits, 5xx and transport errors
     are, as before.
     """
@@ -116,13 +115,13 @@ def _on_retry(operation: str, attempt: int, max_attempts: int,
     count("retry_attempt_total", operation=operation)
     logger.warning(
         "Retry %d/%d for %s in %.2fs after: %s",
-        attempt + 1, max_attempts - 1, operation, delay, exc,
+        attempt + 1, max_attempts - 1, operation, delay, describe_error(exc),
     )
 
 
 def _on_exhausted(operation: str, max_attempts: int, exc: BaseException) -> None:
     count("retry_exhausted_total", operation=operation)
-    logger.error("All %d attempts failed for %s: %s", max_attempts, operation, exc)
+    logger.error("All %d attempts failed for %s: %s", max_attempts, operation, describe_error(exc))
 
 
 def retry(operation: str,

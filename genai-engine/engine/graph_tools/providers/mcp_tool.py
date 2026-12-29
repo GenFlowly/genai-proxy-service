@@ -36,6 +36,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 
+from content_logging import describe_error
 from graph_tools.base import GraphTool, ToolContext, ToolResult
 from graph_tools.providers.keys import KeyRefusedError, key_address, render_headers, secret_values
 from graph_tools.providers.http_tool import ToolDefinitionError, as_dict, key_name
@@ -195,11 +196,8 @@ class McpTool(GraphTool):
             logger.warning("McpTool %s: refused at connect — %s", self.name, e)
             return McpCallOutcome(code="MCP_URL_REFUSED", text=str(e))
         except Exception as e:
-            # An upstream error can quote the credential back at us.
-            logger.error(
-                "McpTool %s: failed — %s",
-                self.name, redact(e, secrets),
-            )
+            # An upstream error can quote the credential, and what was sent, back at us.
+            logger.error("McpTool %s: failed — %s", self.name, describe_error(e))
             return McpCallOutcome(code="MCP_TIMEOUT" if _is_timeout(e) else "MCP_UNREACHABLE")
 
         text = redact(_flatten_content(getattr(result, "content", None)), secrets)

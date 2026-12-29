@@ -6,6 +6,7 @@ import itertools
 import unittest
 
 from encoding_library.utils.vector_db import TenantGuardedClient
+from ports.cloud.vectors import row_id
 from tests.test_vectors_routes import CUSTOMER, _Routes, row
 
 CHATS, INSTRUCTIONS, PARTS = "conversation_voyage_4_large", "instructions_voyage_4_large", "parts_voyage_4_large"
@@ -13,10 +14,16 @@ MEMORIES = "memory_voyage_4_large"
 OTHER = "cust-2"
 
 
-def pushed(kind: str, item: str, numbers, text: str, **meta) -> list[dict]:
-    """Chunks as the Mac names them."""
+def pushed(kind: str, item: str, numbers, text: str, chunks: int = None, **meta) -> list[dict]:
+    """Chunks as the Mac names them; `chunks` is how many the text has, where the Mac says so."""
     data_type = {"message": "conversation", "memory": "memory", "instruction": "instructions", "part": "parts"}[kind]
-    return [row(f"{kind}:{item}#{n}", item, data_type, f"{text} {n}", **meta) for n in numbers]
+    more = {} if chunks is None else {"chunks": chunks}
+    return [{**row(f"{kind}:{item}#{n}", item, data_type, f"{text} {n}", **meta), **more} for n in numbers]
+
+
+def named(kind: str, item: str, n: int, customer: str = CUSTOMER) -> str:
+    """The stored row of a chunk."""
+    return row_id(customer, f"part:{item}" if kind == "part" else item, n)
 
 
 def in_calls(chunks: list[dict]) -> list[list[list[dict]]]:
@@ -57,7 +64,7 @@ class SplitPushTest(_Routes):
                     with self.subTest(kind=kind, cut=cut, order=["begin" if c is begin else "end" for c in order]):
                         self.fresh()
                         self.push(*order)
-                        self.assertEqual(self.texts(collection), {f"{kind}:X#{n}": f"new {n}" for n in range(3)})
+                        self.assertEqual(self.texts(collection), {named(kind, "X", n): f"new {n}" for n in range(3)})
 
     def test_the_earlier_text_stays_until_the_first_chunk_comes_and_then_all_of_it_goes(self):
         earlier = {
@@ -72,9 +79,9 @@ class SplitPushTest(_Routes):
                 self.stored(INSTRUCTIONS, *rows)
                 self.push(pushed("instruction", "X", [2], "new", version=2))
                 kept = {r["id"]: r["note_value"] for r in rows}
-                self.assertEqual(self.texts(INSTRUCTIONS), {**kept, "instruction:X#2": "new 2"})
+                self.assertEqual(self.texts(INSTRUCTIONS), {**kept, named("instruction", "X", 2): "new 2"})
                 self.push(pushed("instruction", "X", [0, 1], "new", version=2))
-                self.assertEqual(self.texts(INSTRUCTIONS), {f"instruction:X#{n}": f"new {n}" for n in range(3)})
+                self.assertEqual(self.texts(INSTRUCTIONS), {named("instruction", "X", n): f"new {n}" for n in range(3)})
 
     def test_a_part_goes_from_its_earlier_collection_only_when_its_first_chunk_comes(self):
         self.stored(PARTS, *({"id": f"{part}_{n}", "part_key": part, "note_value": f"old {n}"} for part in ("P", "Q") for n in range(2)))
@@ -82,7 +89,7 @@ class SplitPushTest(_Routes):
         self.assertEqual(self.texts(PARTS), {"P_0": "old 0", "P_1": "old 1"})
         self.push(pushed("part", "P", [0], "new", version=2))
         self.assertEqual(self.texts(PARTS), {})
-        self.assertEqual(self.texts(INSTRUCTIONS), {f"part:{part}#{n}": f"new {n}" for part in ("P", "Q") for n in range(2)})
+        self.assertEqual(self.texts(INSTRUCTIONS), {named("part", part, n): f"new {n}" for part in ("P", "Q") for n in range(2)})
 
     def test_the_next_text_replaces_the_stored_one_whatever_number_the_mac_gives_it(self):
         """After offline edits the Mac's number can be above the server's, and its next one lower or the same."""
@@ -93,22 +100,22 @@ class SplitPushTest(_Routes):
                     self.fresh()
                     self.push(*(pushed("part", "P", numbers, "old", version=stored_as) for numbers in stored_by))
                     self.push(*(pushed("part", "P", numbers, "new", version=comes_as) for numbers in calls))
-                    self.assertEqual(self.texts(INSTRUCTIONS), {"part:P#0": "new 0", "part:P#1": "new 1"})
+                    self.assertEqual(self.texts(INSTRUCTIONS), {named("part", "P", n): f"new {n}" for n in range(2)})
 
     # Kinds whose texts nothing but the text itself tells apart: no version, or the same one.
     UNNUMBERED = (("message", CHATS, {"parent": "C1"}), ("memory", MEMORIES, {}), ("instruction", INSTRUCTIONS, {"version": 3}),
                   ("part", INSTRUCTIONS, {"version": 3}))
 
-    def follows(self, before: list[list[int]], after: str) -> None:
+    def follows(self, before: list[list[int]], after: str, chunks: int = None) -> None:
         """A text of five chunks, "old", that came in the calls `before`, and then one whose chunks begin
         as `after` says: "o" is the old text's chunk, "n" another."""
         for kind, collection, meta in self.UNNUMBERED:
-            chunks = [pushed(kind, "X", [n], "old" if mark == "o" else "new", **meta)[0] for n, mark in enumerate(after)]
-            for way in in_calls(chunks):
+            rows = [pushed(kind, "X", [n], "old" if mark == "o" else "new", chunks, **meta)[0] for n, mark in enumerate(after)]
+            for way in in_calls(rows):
                 with self.subTest(kind=kind, before=before, after=after, way=[[r["chunk"] for r in call] for call in way]):
                     self.fresh()
                     self.push(*(pushed(kind, "X", numbers, "old", **meta) for numbers in before), *way)
-                    self.assertEqual(self.texts(collection), {r["id"]: r["text"] for r in chunks})
+                    self.assertEqual(self.texts(collection), {named(kind, "X", r["chunk"]): r["text"] for r in rows})
 
     def test_a_shorter_text_leaves_nothing_of_the_longer_one_however_much_of_it_is_the_same(self):
         for after in ("o", "n", "oo", "on", "no", "nn", "oon"):
@@ -119,10 +126,36 @@ class SplitPushTest(_Routes):
             for after in ("nn", "on"):
                 self.follows(before, after)
 
+    def test_nor_of_any_when_the_mac_says_how_many_chunks_the_text_has(self):
+        for before in ([[0], [1, 2, 3, 4]], [[1, 2, 3, 4], [0]], [[0, 1, 2], [3, 4]]):
+            for after in ("o", "n", "oo", "no"):
+                self.follows(before, after, chunks=len(after))
+
+    def test_rows_pushed_under_the_names_of_before_are_replaced_chunk_by_chunk(self):
+        for kind, collection, meta in self.UNNUMBERED:
+            for after, numbers in (("old", [1]), ("old", [0, 1]), ("new", [2, 1]), ("new", [0])):
+                with self.subTest(kind=kind, after=after, numbers=numbers):
+                    self.fresh()
+                    self.push(pushed(kind, "X", range(3), "old", **meta))
+                    rows = self.milvus.collections[collection]["rows"]
+                    earlier = [{**r, "id": f"{kind}:X#{n}"} for n, r in enumerate(rows.values())]
+                    rows.clear()
+                    rows.update({r["id"]: r for r in earlier})
+                    self.push(pushed(kind, "X", numbers, after, **meta))
+                    kept = {f"{kind}:X#{n}": f"old {n}" for n in range(3) if after == "old" and n not in numbers and 0 not in numbers}
+                    self.assertEqual(self.texts(collection), {**kept, **{named(kind, "X", n): f"{after} {n}" for n in numbers}})
+
+    def test_a_number_of_chunks_that_cannot_be_removes_nothing(self):
+        self.push(pushed("message", "X", range(3), "old", parent="C1"))
+        for wrong in (0, -1, 1, 1.5, "1", True, [1]):
+            with self.subTest(chunks=wrong):
+                self.push(pushed("message", "X", [1], "old", chunks=wrong, parent="C1"))
+                self.assertEqual(self.texts(CHATS), {named("message", "X", n): f"old {n}" for n in range(3)})
+
     def test_a_text_that_follows_another_at_once_leaves_nothing_of_it(self):
         self.milvus.lagging = True
         self.push(pushed("part", "P", range(5), "old", version=1), pushed("part", "P", [0, 1], "new", version=2))
-        self.assertEqual(self.texts(INSTRUCTIONS), {"part:P#0": "new 0", "part:P#1": "new 1"})
+        self.assertEqual(self.texts(INSTRUCTIONS), {named("part", "P", n): f"new {n}" for n in range(2)})
 
     def test_a_push_replaces_nothing_of_another_customer_or_of_the_other_kind(self):
         theirs = {"id": "instruction:X#0", "customer_id": OTHER, "instruction_key": "X", "version": 1, "note_value": "theirs"}
@@ -134,7 +167,7 @@ class SplitPushTest(_Routes):
                 self.push(*(pushed("instruction", "X", numbers, "new", version=2) for numbers in order))
                 self.assertEqual(self.texts(INSTRUCTIONS, OTHER), {"instruction:X#0": "theirs"})
                 self.assertEqual(self.texts(INSTRUCTIONS), {"part:X#0": "a part 0", "part:X#1": "a part 1",
-                                                            "instruction:X#0": "new 0", "instruction:X#1": "new 1"})
+                                                            **{named("instruction", "X", n): f"new {n}" for n in range(2)}})
 
     def test_a_platform_cluster_takes_every_call_with_its_longest_ids(self):
         """The tenant guard refuses a filter that isn't the customer's own or is too long."""

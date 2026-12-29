@@ -259,11 +259,14 @@ class VectorsSyncTest(unittest.IsolatedAsyncioTestCase):
         await self.settled()
         self.assertEqual(self.server.model_asks, asks + 1, "another partition's key or a chat key asks nothing")
 
-    def in_the_cloud(self, collection: str) -> dict[str, str]:
-        return {rid: r["note_value"] for rid, r in self.server.zilliz.collections[collection]["rows"].items()}
+    def in_the_cloud(self, collection: str) -> dict[tuple[str, int], str]:
+        """The stored texts by item and chunk."""
+        return {(r.get("message_key") or r.get("part_key"), int(rid.rpartition("_")[2])): r["note_value"]
+                for rid, r in self.server.zilliz.collections[collection]["rows"].items()}
 
-    def on_this_mac(self) -> dict[str, str]:
-        return dict(self.h.database.conn().execute("SELECT id, text FROM search_chunks WHERE account_id = ?", (P,)).fetchall())
+    def on_this_mac(self) -> dict[tuple[str, int], str]:
+        found = self.h.database.conn().execute("SELECT id, text FROM search_chunks WHERE account_id = ?", (P,)).fetchall()
+        return {(rid.partition(":")[2].rpartition("#")[0], int(rid.rpartition("#")[2])): text for rid, text in found}
 
     async def push_everything(self):
         while True:
@@ -314,8 +317,8 @@ class VectorsSyncTest(unittest.IsolatedAsyncioTestCase):
                 self.indexer._apply_queued()
                 await self.push_everything()
 
-                there = {rid: text for rid, text in self.in_the_cloud("conversation_voyage_4_large").items() if message in rid}
-                self.assertEqual(there, {rid: text for rid, text in self.on_this_mac().items() if message in rid})
+                there = {chunk: text for chunk, text in self.in_the_cloud("conversation_voyage_4_large").items() if message in chunk}
+                self.assertEqual(there, {chunk: text for chunk, text in self.on_this_mac().items() if message in chunk})
 
     async def test_the_text_after_offline_edits_replaces_the_one_pushed_under_the_macs_own_number(self):
         """The server makes one version of several offline edits; the text keeps the number it was indexed under."""
@@ -340,7 +343,7 @@ class VectorsSyncTest(unittest.IsolatedAsyncioTestCase):
 
                 versions_sent = [r["metadata"]["version"] for call in self.server.vector_pushes for r in call["rows"] if r["chunk"] == 0]
                 self.assertEqual(versions_sent, [1, offline_edits + 1, 3], "the last number is no higher than the one before")
-                self.assertEqual(self.in_the_cloud("instructions_voyage_4_large"), {f"part:{part}#0": "Cite\n\nshort"})
+                self.assertEqual(self.in_the_cloud("instructions_voyage_4_large"), {(part, 0): "Cite\n\nshort"})
 
     def commit(self, part: str, text: str) -> None:
         self.h.clock.now += 60

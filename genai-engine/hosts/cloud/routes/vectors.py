@@ -2,16 +2,19 @@
 Reachable over Fly's private network like /turns; the proxy relays the Mac
 app's sync (`/api/v1/sync/vectors*`) here with the account in X-Customer-Id.
 
-  POST /vectors/upsert   {model, modelRevision, chunkParams, rows: [{id, itemId, chunk, dataType, text, metadata, vector}]}
+  POST /vectors/upsert   {model, modelRevision, chunkParams, rows: [{id, itemId, chunk, chunks?, dataType, text, metadata, vector}]}
       → {upserted}. The rows go to the model's collection of each dataType
       (created with its metadata when missing). An item's chunks may come in
       several calls, in any order and more than once; its first chunk
-      replaces its earlier text. 409 VECTOR_DB_NOT_CONFIGURED without a
-      vector DB, 409 VECTORS_COLLECTION_STALE when the collection holds
-      vectors of another revision or size. A push never starts a re-embed.
-      504 when the vector DB doesn't answer in time; the caller sends the
-      call again, as after any failure.
-  POST /vectors/delete   {model, itemIds, dataType?} → {deleted}
+      replaces its earlier text. `chunks`, how many the item's text has,
+      removes what an earlier text has beyond them. 409
+      VECTOR_DB_NOT_CONFIGURED without a vector DB, 409
+      VECTORS_COLLECTION_STALE when the collection holds vectors of another
+      revision or size. A push never starts a re-embed. 504 when the
+      vector DB doesn't answer in time; the caller sends the call again, as
+      after any failure.
+  POST /vectors/delete   {model, itemIds, dataType?} → {deleted}. The items
+      go from the collections of every model, not only the one named.
   POST /vectors/reembed  {model} → 202 with the run's status: the account's
       content in other models' collections re-chunked and re-embedded into
       the model's on the account's own key, in the background, chats only
@@ -97,8 +100,10 @@ def _row(raw) -> dict | None:
         return None
     if not isinstance(chunk, int) or isinstance(chunk, bool) or chunk < 0:
         return None
-    metadata = raw.get("metadata")
-    return {"id": chunk_id, "item_id": item_id, "chunk": chunk, "data_type": data_type, "text": text or "",
+    metadata, chunks = raw.get("metadata"), raw.get("chunks")
+    # A number that can't be the row's text's says nothing.
+    chunks = chunks if isinstance(chunks, int) and not isinstance(chunks, bool) and chunks > chunk else None
+    return {"id": chunk_id, "item_id": item_id, "chunk": chunk, "chunks": chunks, "data_type": data_type, "text": text or "",
             "metadata": metadata if isinstance(metadata, dict) else {}, "vector": [float(v) for v in vector]}
 
 
