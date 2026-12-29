@@ -9,7 +9,7 @@ import * as logs from 'aws-cdk-lib/aws-logs';
 import * as sns from 'aws-cdk-lib/aws-sns';
 import * as subscriptions from 'aws-cdk-lib/aws-sns-subscriptions';
 import { STAGES } from '@genflowly/cdk-commons';
-import { RESOURCE_NAMES } from './constants';
+import { PYTHON_LAMBDA_RUNTIME, RESOURCE_NAMES } from './constants';
 
 export interface SupportStackProps extends cdk.StackProps {
     stage: STAGES;
@@ -77,7 +77,7 @@ export class SupportStack extends cdk.Stack {
 
         const fn = new lambda.Function(this, 'SupportRequestFunction', {
             functionName: `${prefix}-support-request`,
-            runtime: lambda.Runtime.PYTHON_3_12,
+            runtime: PYTHON_LAMBDA_RUNTIME,
             architecture: lambda.Architecture.ARM_64,
             handler: 'handler.handler',
             code: lambda.Code.fromAsset(

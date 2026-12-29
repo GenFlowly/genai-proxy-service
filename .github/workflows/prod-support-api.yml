@@ -64,14 +64,11 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
-          python-version: '3.12'
+          python-version-file: .python-version
 
       - name: Test support Lambda
         working-directory: ${{ env.CDK_APP_PATH }}/lambda/support
         run: python -m unittest discover -s tests -t . -v
-
-      - name: Install CDK
-        run: npm install -g aws-cdk@2.1152.0
 
       # The stage's OIDC deploy role (GitHubOidcStack), named by the repository variable
       # AWS_DEPLOY_ROLE_ARN_<STAGE>; no workflow holds an AWS access key (UA-694).
@@ -88,4 +85,4 @@ jobs:
           # POST /support accepts only these Auth0 access tokens: the ones the web and iOS apps get.
           AUTH0_SPA_DOMAIN: ${{ secrets.AUTH0_SPA_DOMAIN }}
           AUTH0_API_AUDIENCE: ${{ secrets.AUTH0_API_AUDIENCE }}
-        run: cdk deploy gen-ai-proxy-service-SupportStack --app "npx ts-node --prefer-ts-exts bin/support.ts" --require-approval never
+        run: node_modules/.bin/cdk deploy gen-ai-proxy-service-SupportStack --app "node_modules/.bin/ts-node --prefer-ts-exts bin/support.ts" --require-approval never

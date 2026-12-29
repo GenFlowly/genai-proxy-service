@@ -38,6 +38,8 @@ logger = logging.getLogger(__name__)
 ALLOWED_DIMENSIONS = {
     "operation", "status", "vendor", "model", "data_type",
     "tool", "direction", "source", "result",
+    # encoding_library.core.metrics (the rag_* set).
+    "host", "kind", "adapter", "store", "state", "mode", "policy", "leg", "code",
 }
 
 LABEL_VALUE_MAX_LENGTH = 64

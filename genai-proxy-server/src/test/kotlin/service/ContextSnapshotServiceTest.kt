@@ -63,6 +63,11 @@ class ContextSnapshotServiceTest {
     init {
         coEvery { profiles.getContextSettings(cust) } answers { settings }
         coEvery { conversations.getThreadMessage(conv, any()) } answers { messages[secondArg()]?.forThread() }
+        coEvery { conversations.getThreadMessageBefore(conv, any()) } answers {
+            // As the walk numbers them here: in the order they were made.
+            val made = messages.keys.toList()
+            made.getOrNull(made.indexOf(secondArg<Message>().messageId) - 1)?.let { messages.getValue(it).forThread() }
+        }
         coEvery { conversations.markContextSnapshot(conv, any()) } returns true
         coEvery { snapshots.get(conv, any()) } answers { stored[secondArg()] }
         coEvery { snapshots.put(capture(written)) } answers { stored[written.captured.replyId] = written.captured }
@@ -218,6 +223,22 @@ class ContextSnapshotServiceTest {
         assertTrue(variables.captured.getValue("firstTurn").toInt() in 1_100..1_497)
         coVerify(exactly = 0) { conversations.getThreadMessage(conv, "a${1_500 - FoldInput.mostShown(3) - 1}") }
         coVerify(atMost = 2 * FoldInput.mostShown(3) + 1) { conversations.getThreadMessage(conv, any()) }
+    }
+
+    @Test
+    fun `a fold goes over a reply that wasn't saved, to the snapshot before it or the start`() = runTest {
+        branch(3)
+        snapshotAt(3)
+        branch(3, from = "not stored", firstTurn = 4)
+        assertEquals(FoldStatus.OK, service.fold(cust, conv, "a6", emptyMap()))
+        assertEquals(listOf("fold", "4", "6"), listOf("mode", "firstTurn", "lastTurn").map { variables.captured[it] })
+        assertEquals("a3" to (1..6).associateWith { TurnIds("u$it", "a$it") }, written.captured.let { it.basedOn to it.turns })
+
+        settings = ContextSettings(turnsPerSnapshot = 3, rebuildEvery = 1)
+        stored.remove("a6")
+        messages["a6"] = messages.getValue("a6").copy(contextSnapshot = false)
+        assertEquals(FoldStatus.OK, service.fold(cust, conv, "a6", emptyMap()))
+        assertEquals(listOf("rebuild", "1", "6"), listOf("mode", "firstTurn", "lastTurn").map { variables.captured[it] })
     }
 
     @Test

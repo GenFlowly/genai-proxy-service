@@ -15,6 +15,9 @@ Each retry emits ``retry_attempt_total{operation}`` and exhaustion emits
 so "we only succeeded on the 3rd try" is visible on dashboards before it
 becomes an outage.
 
+The log lines name the operation, the exception's class and a code, never its
+message: a vendor's text can quote the key, and a store's the text it refused.
+
 Usage:
 
     @retry("tavily", retry_if=is_transient_http_error)
@@ -131,7 +134,8 @@ def retry(operation: str,
           max_delay: float = DEFAULT_MAX_DELAY,
           retry_on: Tuple[Type[BaseException], ...] = (Exception,),
           retry_if: Optional[Callable[[BaseException], bool]] = None,
-          on_done: Optional[Callable[[bool], None]] = None):
+          on_done: Optional[Callable[[bool], None]] = None,
+          time_left: Optional[Callable[[], float]] = None):
     """Decorator: retry the wrapped sync or async callable with backoff.
 
     retry_on: exception types eligible for retry (others re-raise at once).
@@ -144,7 +148,20 @@ def retry(operation: str,
         call whether it ultimately succeeded or failed — a failed-after-
         retries external call still consumed real backend work on each
         attempt, so counting only successes would under-report usage.
+    time_left: optional, the seconds left for the call with all its attempts.
+        None is begun when the wait before it would use them up.
     """
+    def failed(exc: BaseException, attempt: int) -> Optional[float]:
+        """The seconds to wait before the next attempt, None after the last one."""
+        if not _should_retry(exc, retry_on, retry_if):
+            return None
+        delay = _delay_for(attempt, base_delay, backoff_rate, max_delay)
+        if attempt >= max_attempts - 1 or time_left is not None and time_left() <= delay:
+            _on_exhausted(operation, attempt + 1, exc)
+            return None
+        _on_retry(operation, attempt, max_attempts, exc, delay)
+        return delay
+
     def decorator(fn):
         if inspect.iscoroutinefunction(fn):
             @functools.wraps(fn)
@@ -156,14 +173,11 @@ def retry(operation: str,
                             on_done(True)
                         return result
                     except BaseException as exc:
-                        if attempt >= max_attempts - 1 or not _should_retry(exc, retry_on, retry_if):
-                            if attempt >= max_attempts - 1 and _should_retry(exc, retry_on, retry_if):
-                                _on_exhausted(operation, max_attempts, exc)
+                        delay = failed(exc, attempt)
+                        if delay is None:
                             if on_done is not None:
                                 on_done(False)
                             raise
-                        delay = _delay_for(attempt, base_delay, backoff_rate, max_delay)
-                        _on_retry(operation, attempt, max_attempts, exc, delay)
                         await asyncio.sleep(delay)
             return async_wrapper
 
@@ -176,14 +190,11 @@ def retry(operation: str,
                         on_done(True)
                     return result
                 except BaseException as exc:
-                    if attempt >= max_attempts - 1 or not _should_retry(exc, retry_on, retry_if):
-                        if attempt >= max_attempts - 1 and _should_retry(exc, retry_on, retry_if):
-                            _on_exhausted(operation, max_attempts, exc)
+                    delay = failed(exc, attempt)
+                    if delay is None:
                         if on_done is not None:
                             on_done(False)
                         raise
-                    delay = _delay_for(attempt, base_delay, backoff_rate, max_delay)
-                    _on_retry(operation, attempt, max_attempts, exc, delay)
                     time.sleep(delay)
         return sync_wrapper
 
@@ -198,11 +209,12 @@ def retry_call(fn: Callable, *args,
                max_delay: float = DEFAULT_MAX_DELAY,
                retry_on: Tuple[Type[BaseException], ...] = (Exception,),
                retry_if: Optional[Callable[[BaseException], bool]] = None,
+               time_left: Optional[Callable[[], float]] = None,
                **kwargs) -> Any:
     """Imperative form: call ``fn(*args, **kwargs)`` with retry/backoff."""
     wrapped = retry(operation, max_attempts=max_attempts, base_delay=base_delay,
                     backoff_rate=backoff_rate, max_delay=max_delay,
-                    retry_on=retry_on, retry_if=retry_if)(fn)
+                    retry_on=retry_on, retry_if=retry_if, time_left=time_left)(fn)
     return wrapped(*args, **kwargs)
 
 
@@ -212,6 +224,10 @@ class RetryingProxy:
     Used for MilvusClient: all Zilliz traffic (search/insert/delete/...) gets
     the same retry policy without touching each call site. Non-callable
     attributes pass through untouched.
+
+    A `timeout` given to a call is the time it has with all its attempts:
+    each gets what the ones before it left. (An async client's attempts get
+    it each.)
 
     Note on idempotency: retries fire only when the call RAISED. For Milvus
     insert, chunk ids are deterministic per source item, so a retry of a
@@ -237,7 +253,20 @@ class RetryingProxy:
             return attr
         on_complete = self._on_complete
         on_done = (lambda success: on_complete(name, success)) if on_complete is not None else None
-        return retry(f"{self._operation}.{name}", on_done=on_done, **self._retry_kwargs)(attr)
+        repeated = functools.partial(retry, f"{self._operation}.{name}", on_done=on_done, **self._retry_kwargs)
+        if inspect.iscoroutinefunction(attr):
+            return repeated()(attr)
+
+        @functools.wraps(attr)
+        def call(*args, **kwargs):
+            seconds = kwargs.pop("timeout", None)
+            if seconds is None:
+                return repeated()(attr)(*args, **kwargs)
+            end = time.monotonic() + seconds
+            return repeated(time_left=lambda: end - time.monotonic())(
+                lambda: attr(*args, **kwargs, timeout=end - time.monotonic()))()
+
+        return call
 
     def __repr__(self) -> str:
         return f"RetryingProxy({self._target!r})"
