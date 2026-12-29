@@ -267,8 +267,9 @@ def fork(storage, account_id: str, conversation_id: Optional[str], message_id: O
            **common.space_fields(common.space_of(source))}
     storage.put_item(account_id, TABLE, row)
     new_ids = {m["messageId"]: str(uuid.uuid4()) for m in copies}
+    parents = messages.Parents(copies)
     for message in copies:
-        previous = message.get("previousMessageId") or ""
+        previous = (parents.of(message) or {}).get("messageId")
         messages.insert(storage, account_id, {**message, "messageId": new_ids[message["messageId"]],
                                               "conversationId": fork_id, "previousMessageId": new_ids.get(previous, ""),
                                               "forkedFromMessageId": message["messageId"]})

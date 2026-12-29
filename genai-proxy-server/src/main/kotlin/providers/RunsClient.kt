@@ -9,6 +9,7 @@ import com.genflowly.models.retrieval.STOP_REASON_INTERRUPTED
 import com.genflowly.models.retrieval.StreamChunk
 import com.genflowly.models.retrieval.parseRetrievalEvent
 import io.ktor.client.*
+import io.ktor.client.plugins.retry
 import io.ktor.client.plugins.timeout
 import io.ktor.client.request.*
 import io.ktor.client.statement.*
@@ -19,7 +20,9 @@ import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flowOn
@@ -32,6 +35,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import mu.KLogger
+import java.util.UUID
 
 /**
  * Payload for POST /runs — the retrieval-server's durable run request. Identical
@@ -123,11 +127,15 @@ class RunsClient(
     /** The clock that window is measured on and the dispatcher [streamRun] reads on; tests pass virtual ones. */
     private val timeSource: TimeSource = TimeSource.Monotonic,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val record: EngineRunRecord = EngineRunRecord(logger, httpClient, retrievalServerUrl, timeSource = timeSource),
     private val reconnectBackoffMillis: (attempt: Int) -> Long = { attempt -> minOf(1_000L shl minOf(attempt, 4), 10_000L) }
 ) {
     /**
-     * Starts a durable run and returns its id, or null on failure (caller may
-     * fall back to the stateless stream). Credentials are deliberately omitted.
+     * Starts a durable run and returns its id, or null when the engine doesn't
+     * have it (the caller falls back to the stateless stream). The run has its
+     * id from here ([runId] for a test run), so when no answer says whether it
+     * started, [record] does; throws [EngineAnswerLostException] when that can't
+     * be asked. Credentials are deliberately omitted.
      */
     suspend fun startRun(
         customerId: String,
@@ -160,7 +168,7 @@ class RunsClient(
         platformKeyId: String? = null,
         contextWindow: ContextWindowPayload? = null,
     ): String? {
-        val payload = json.encodeToString(
+        fun payload(id: String?) = json.encodeToString(
             RunStartPayload(
                 customer_id = customerId,
                 client = client,
@@ -181,7 +189,7 @@ class RunsClient(
                 request_source = requestSource,
                 graph_id = graphId,
                 thinking_level = thinkingLevel,
-                run_id = runId,
+                run_id = id,
                 entitlements = entitlements?.let(EntitlementsPayload::of),
                 turn_id = turnId,
                 test_run = testRun,
@@ -192,26 +200,44 @@ class RunsClient(
                 context_window = contextWindow,
             )
         )
-        return try {
-            val response: HttpResponse = httpClient.post("$retrievalServerUrl/runs") {
-                engineCustomer(customerId)
-                contentType(ContentType.Application.Json)
-                setBody(payload)
-                timeout { requestTimeoutMillis = 30_000L }
+        suspend fun start(id: String?): HttpResponse = httpClient.post("$retrievalServerUrl/runs") {
+            engineCustomer(customerId)
+            contentType(ContentType.Application.Json)
+            setBody(payload(id))
+            // Only an engine that isn't up yet is asked again: after any other failure the run may be there, and one
+            // that records no runs now ([RUNS_AWAY_HEADER]) has none, so the stateless stream answers at once.
+            retry {
+                noRetry()
+                retryIf(MAX_START_RETRIES) { _, answer -> answer.status == HttpStatusCode.ServiceUnavailable && listOf(EngineServiceAuth.REFUSED_HEADER, RUNS_AWAY_HEADER).none { it in answer.headers } }
             }
-            if (!response.status.isSuccess()) {
-                val errBody = response.bodyAsText()
-                logger.error { "Failed to start durable run (${response.status}): $errBody" }
-                return null
-            }
-            val id = json.parseToJsonElement(response.bodyAsText()).jsonObject["run_id"]?.jsonPrimitive?.content
-            logger.info { "Started durable run $id for customer $customerId (provider $llmProvider, graphId $graphId, platformKey $platformKeyId)" }
-            id
-        } catch (e: Exception) {
-            logger.error(e) { "Error starting durable run for customer $customerId" }
-            null
+            timeout { requestTimeoutMillis = 30_000L }
         }
+        var id: String? = runId ?: newRunId()
+        try {
+            var response = start(id)
+            if (runId == null && response.status == HttpStatusCode.BadRequest && RUN_ID_NOT_ALLOWED in response.bodyAsText()) {
+                // An engine that names every run itself.
+                id = null
+                response = start(null)
+            }
+            if (response.status.isSuccess()) {
+                val started = json.parseToJsonElement(response.bodyAsText()).jsonObject["run_id"]!!.jsonPrimitive.content
+                logger.info { "Started durable run $started for customer $customerId (provider $llmProvider, graphId $graphId, platformKey $platformKeyId)" }
+                return started
+            }
+            val errBody = response.bodyAsText()
+            logger.error { "Failed to start durable run (${response.status}): $errBody" }
+            if (response.isRefusal()) return null
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            logger.error(e) { "Error starting durable run for customer $customerId" }
+            if (e.isNotSent()) return null
+        }
+        return id?.takeIf { record.withdraw(customerId, it) != null }
     }
+
+    /** Whoever reads a shared chat sees the ids of its runs, so this one names no customer. */
+    private fun newRunId(): String = "run_${UUID.randomUUID().toString().replace("-", "")}"
 
     /**
      * Subscribes to (or reattaches to) a run's event stream as a
@@ -396,5 +422,11 @@ class RunsClient(
     } catch (e: Exception) {
         logger.warn { "Failed to fetch status for durable run $runId: ${e.message}" }
         null
+    }
+
+    private companion object {
+        const val MAX_START_RETRIES = 3
+        const val RUNS_AWAY_HEADER = "X-Engine-Runs-Away"
+        const val RUN_ID_NOT_ALLOWED = "RUN_ID_NOT_ALLOWED"
     }
 }

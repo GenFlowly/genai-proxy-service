@@ -168,7 +168,7 @@ fun appModule(): Module = module {
         com.genflowly.service.DesktopReleaseService(releasesBucket?.let { S3Provider(get(), get(), get(), it) }, get())
     }
     single { RetrievalServerClient(get(), get(), get(), get<AppConfig>().retrievalServerUrl) }
-    single { RunsClient(get(), get(), get(), get<AppConfig>().retrievalServerUrl) }
+    single { RunsClient(get(), get(), get(), get<AppConfig>().retrievalServerUrl, record = get()) }
     single { com.genflowly.providers.CodingJobsClient(get(), get(), get(), get<AppConfig>().retrievalServerUrl) }
     single { com.genflowly.repository.CodingPreferenceRepository(get(), get()) }
     single {
@@ -432,7 +432,8 @@ fun appModule(): Module = module {
         val accounts = get<com.genflowly.repository.EnginePathRepository>()
         com.genflowly.service.EnginePathSwitch(accounts::accountSetting, config.enginePathAccounts, config.enginePathAll)
     }
-    single { com.genflowly.providers.EngineTurnsClient(get(), get(), get<AppConfig>().retrievalServerUrl, get<AppScope>()) }
+    single { com.genflowly.providers.EngineRunRecord(get(), get(), get<AppConfig>().retrievalServerUrl) }
+    single { com.genflowly.providers.EngineTurnsClient(get(), get(), get<AppConfig>().retrievalServerUrl, get<AppScope>(), get()) }
     single { com.genflowly.service.EngineTurnRelay(get(), get()) }
     single { com.genflowly.service.AttachmentService(get()) }
     single { com.genflowly.service.VoiceSessionService(get(), get(), get(), get(), get(), get(), get(), agentSpaces = get(), reads = get(), modelCatalog = get()) }

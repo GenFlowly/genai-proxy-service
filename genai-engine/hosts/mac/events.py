@@ -60,10 +60,10 @@ async def publish(run_id: str, event: dict, terminal: bool = False) -> int:
 
 async def read_since(run_id: str, from_seq: int = 0, limit: int = 500) -> list[dict]:
     rows = await _fetchall(
-        "SELECT seq, event, terminal FROM run_events WHERE run_id = ? AND seq > ? ORDER BY seq LIMIT ?",
+        "SELECT seq, event, terminal, created_at FROM run_events WHERE run_id = ? AND seq > ? ORDER BY seq LIMIT ?",
         (run_id, from_seq, limit),
     )
-    return [{"seq": r[0], "event": json.loads(r[1]), "terminal": bool(r[2])} for r in rows]
+    return [{"seq": r[0], "event": json.loads(r[1]), "terminal": bool(r[2]), "at": r[3] / 1000} for r in rows]
 
 
 async def elapsed_ms(run_id: str) -> int | None:
