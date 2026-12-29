@@ -10,7 +10,7 @@ from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
-from content_logging import LOG_USER_CONTENT, redact
+from content_logging import LOG_USER_CONTENT, describe_error, redact
 from encoding_library.observability import count, observe
 from encoding_library.utils.paygo import PaygoRefusal
 from encoding_library.utils.platform_keys import RATE_LIMITED, classify_exception, report_failure
@@ -170,7 +170,7 @@ def _is_transient_llm_error(e: BaseException) -> bool:
     whose vendor asked for longer than the cap."""
     transient = _retriable(e)
     if transient:
-        logger.warning("Durable LLM step: transient error, will retry — %s", str(e)[:200])
+        logger.warning("Durable LLM step: transient error, will retry — %s", describe_error(e))
     return transient
 
 

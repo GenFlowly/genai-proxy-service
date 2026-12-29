@@ -28,6 +28,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 import service_auth
+from content_logging import describe_error
 from graph import messages
 from graph.messages import CodedMessage
 from graph.tool_credentials import resolve_tool_credentials
@@ -161,7 +162,7 @@ async def dry_run(req: DryRunRequest, request: Request) -> DryRunResponse:
         return DryRunResponse(ok=False, request=echoed, **_coded(e))
     except Exception as e:
         reason = safe_client.redact(e, secret_values(credentials))
-        logger.warning("Dry run: request to %s failed — %s", tool.origin, reason)
+        logger.warning("Dry run: request to %s failed — %s", tool.origin, describe_error(e))
         return DryRunResponse(
             ok=False,
             request=echoed,
@@ -250,10 +251,7 @@ async def _dry_run_mcp(req: DryRunRequest) -> DryRunResponse:
     try:
         server_name, live = await _list_mcp_tools(url, headers, secret_values(credentials))
     except Exception as e:
-        logger.warning(
-            "MCP dry run: %s unreachable — %s",
-            key_address(url), safe_client.redact(e, secret_values(credentials)),
-        )
+        logger.warning("MCP dry run: %s unreachable — %s", key_address(url), describe_error(e))
         return DryRunResponse(ok=False, request=echoed, **messages.payload("DRY_RUN_MCP_UNREACHABLE"))
 
     live_by_name = {t.name: t for t in live}

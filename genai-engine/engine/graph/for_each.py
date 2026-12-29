@@ -63,6 +63,7 @@ from graph.credentials import provider_for_vendor, provider_label, resolve_crede
 from graph.persisted_errors import error_text
 from graph.state import _merge_usage
 import ports
+from content_logging import describe_error, redact
 
 logger = logging.getLogger(__name__)
 
@@ -434,7 +435,7 @@ def node(for_each_id: str, spec: dict, branch_graph, calls_per_step: int, recurs
                 except Exception as e:
                     out, error = None, e
                     entry = {"item": item, "error": error_text(e)}
-                    logger.warning("For each %s branch %d (%s) failed — %s", for_each_id, index, label, entry["error"])
+                    logger.warning("For each %s branch %d (%s) failed — %s", for_each_id, index, redact(label), describe_error(e))
                 record = {"branch": index, "label": label, "status": "failed" if error else "ok",
                           "duration_ms": int((time.monotonic() - started) * 1000)}
                 if error:

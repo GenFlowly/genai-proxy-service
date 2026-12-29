@@ -1,9 +1,10 @@
 import logging
+import traceback
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
-from content_logging import redact
+from content_logging import describe_error, redact, without_error_texts
 from encoding_library.observability import count, track
 from encoding_library.utils.embedding_utils import EmbeddingKeyMissing, create_embeddings
 from encoding_library.utils.model_registry import parse_collection_description, resolve_model
@@ -31,6 +32,8 @@ router = APIRouter()
 # it raises comes to the caller all the same. A filter, for pymilvus sets its loggers' levels when it is
 # imported, which can be later than this.
 logging.getLogger("pymilvus.decorators").addFilter(lambda record: record.levelno < logging.ERROR)
+# The client this route is given logs each attempt that failed, with that error.
+logging.getLogger("encoding_library.utils.retry").addFilter(without_error_texts)
 
 # Chunk-level fan-out per collection; several chunks usually collapse into one
 # source item, so this is deliberately larger than the result limit.
@@ -108,6 +111,15 @@ def _row_filter(req: SearchRequest, collection_type: str, data_type: str, also: 
     return f"{keyed} and ({also})" if also else keyed
 
 
+def _is_text(value: str) -> bool:
+    """Whether the value can be sent anywhere: JSON can hold half of a surrogate pair, UTF-8 can't."""
+    try:
+        value.encode()
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _snippet(entity: dict) -> str:
     return entity.get("note_value") or entity.get("subject") or ""
 
@@ -181,7 +193,7 @@ def _keyword_hits(client, req: SearchRequest, collection_name: str, collection_t
     except Exception as e:
         # Its text can quote the filter, and that the words of the search.
         count("keyword_search_failure_total", source="search")
-        logger.error("Keyword search over '%s' failed: %s (code %s)", collection_name, type(e).__name__, getattr(e, "code", None))
+        logger.error("Keyword search over '%s' failed: %s", collection_name, describe_error(e))
         return False
     for row in rows:
         if cloud_vectors.row_data_type(collection_type, row) != data_type:
@@ -214,6 +226,8 @@ async def search(req: SearchRequest, request: Request):
     req.customer_id = service_auth.require_customer(request, req.customer_id)
     if not req.customer_id or not req.query.strip():
         raise HTTPException(status_code=400, detail="customer_id and query are required")
+    if not all(map(_is_text, (req.query, *(key for keys in (req.allowed_keys or {}).values() for key in keys)))):
+        raise HTTPException(status_code=400, detail="query and allowed_keys have to be valid Unicode")
 
     wanted_types = {t.strip().lower() for t in req.types} if req.types else None
     logger.info(
@@ -246,7 +260,7 @@ async def search(req: SearchRequest, request: Request):
                 if meta:
                     model = resolve_model(meta.get("model_type"), meta.get("model_name"))
             except Exception as e:
-                logger.warning("Could not read metadata for collection '%s': %s", name, e)
+                logger.warning("Could not read metadata for collection '%s': %s", name, describe_error(e))
             grouped.setdefault(model, []).extend((name, collection_type, t) for t in data_types)
 
         if not grouped:
@@ -333,5 +347,6 @@ async def search(req: SearchRequest, request: Request):
         logger.warning("Unified search unavailable for customer=%s: %s", req.customer_id, e)
         raise HTTPException(status_code=409, detail=_not_configured_detail(e))
     except Exception as e:
-        logger.error("Unified search failed for customer=%s: %s", req.customer_id, e, exc_info=True)
+        logger.error("Unified search failed for customer=%s: %s\n%s", req.customer_id, describe_error(e),
+                     "".join(traceback.format_tb(e.__traceback__)).rstrip())
         raise HTTPException(status_code=500, detail="Search failed")
