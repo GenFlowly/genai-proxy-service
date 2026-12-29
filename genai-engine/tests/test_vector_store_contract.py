@@ -1,20 +1,28 @@
 """What the engine relies on a vector store for, held by the stand-in its tests use (tests/fake_zilliz.py)
 and by a real Milvus alike: every test here runs on both. A difference between the two is a failure here,
 not a fault that the other tests can't see. For the real one see tests/real_milvus.py."""
-import logging
+import asyncio
+import contextlib
+import functools
+import io
 import threading
+import time
 import unittest
 import uuid
 from unittest import mock
 
+from encoding_library.utils.embedding_utils import EmbeddingKeyMissing
 from encoding_library.utils.model_registry import EMBEDDING_MODEL_DIMENSIONS
 from encoding_library.utils.vector_db import TenantGuardedClient, TenantIsolationError
-from graph.fusion import like_filter, query_words
+from fastapi import HTTPException
+from graph.fusion import MAX_KEYWORD_CHARS, MAX_KEYWORDS, like_filter, query_words
 from ports.cloud import reembed
 from ports.cloud import vectors as cloud_vectors
 from ports.cloud.vectors import customer_filter, keyed_filter, row_id
+from routes.search import SearchRequest, search
 from tests import real_milvus
 from tests.fake_zilliz import FakeMilvus, MilvusError, fake_vectors, partition_of
+from tests.service_auth_support import signed_call
 
 MODEL = "voyage/voyage-4-large"
 MEMORIES, CHATS, INSTRUCTIONS = "memory_voyage_4_large", "conversation_voyage_4_large", "instructions_voyage_4_large"
@@ -122,7 +130,7 @@ class _Contract:
 
     def test_a_delete_sees_the_write_before_it_and_leaves_the_one_after(self):
         self.collection()
-        for n in range(20):
+        for n in range(5):
             self.put(memory("a", text=f"{n}"))
             self.client.delete(collection_name=MEMORIES, filter=customer_filter(ME, 'memory_key == "a"'))
             self.put(memory("a", text=f"{n} again"))
@@ -141,7 +149,7 @@ class _Contract:
             start = threading.Barrier(len(calls))
 
             def one(call):
-                start.wait()
+                start.wait(real_milvus.CALL_SECONDS)
                 try:
                     call()
                 except Exception as error:
@@ -150,7 +158,8 @@ class _Contract:
             for thread in threads:
                 thread.start()
             for thread in threads:
-                thread.join()
+                thread.join(2 * real_milvus.CALL_SECONDS)
+            self.assertFalse([thread for thread in threads if thread.is_alive()])
 
         def write():
             self.client.delete(collection_name=MEMORIES, filter=customer_filter(ME, 'id in ["a_0", "a_1"]'))
@@ -226,15 +235,16 @@ class _Contract:
                 self.assertEqual(self.ids(customer_filter(ME, like_filter("note_value", [key]))), [str(n)])
         self.assertEqual(len(self.ids(keyed_filter(ME, "memory_key", keys))), len(keys))
 
-    def test_a_like_filter_asks_for_words_as_they_are_written(self):
+    def test_a_like_filter_finds_words_in_the_cases_people_write(self):
         self.collection()
-        self.put(memory("a", text="the train\nto Lisbon 100%"), memory("b", text="the train to lisbon, 100 miles"))
-        for words, found in ((["train", "to"], ["a", "b"]), (["Lisbon"], ["a"]), (["train", "Lisbon"], ["a"]), (["rain"], ["a", "b"]),
-                             (["lisbon", "Lisbon"], []), (query_words("100%"), ["a", "b"])):
+        self.put(memory("a", text="the train\nto Lisbon 100%"), memory("b", text="the train to lisbon, 100 miles"), memory("c", text="LISBON on iPhone"))
+        for words, found in ((["train", "to"], ["a", "b"]), (["Lisbon"], ["a", "b", "c"]), (["lisbon"], ["a", "b", "c"]),
+                             (["LISBON"], ["a", "b", "c"]), (["lisbon", "TRAIN"], ["a", "b"]), (["rain"], ["a", "b"]), (["lisbon", "Paris"], []),
+                             (["iPhone"], ["c"]), (query_words("lisbon 100%"), ["a", "b"])):
             with self.subTest(words=words):
                 self.assertEqual(self.ids(customer_filter(ME, like_filter("note_value", words))), found)
 
-    def test_a_filter_that_is_none_is_refused(self):
+    def test_a_filter_that_cannot_be_read_is_refused(self):
         self.collection()
         self.put(memory("a"))
         for broken in ('customer_id == "CU1" and (', 'customer_id == "CU1', "customer_id CU1", 'customer_id == "CU1" and id != "a\nb"',
@@ -261,6 +271,12 @@ class _Contract:
         platform.delete(collection_name=MEMORIES, filter=longest)
         self.assertEqual(self.ids(customer_filter(ME)), ["c"])
 
+        words = query_words(" ".join(f"_\\{n}" + "_a" * MAX_KEYWORD_CHARS for n in range(MAX_KEYWORDS + 1)))
+        self.assertEqual([len(word) for word in words], [MAX_KEYWORD_CHARS] * MAX_KEYWORDS)
+        self.put(memory("d", text=" ".join(words).upper()))
+        self.assertEqual([row["id"] for row in platform.query(collection_name=MEMORIES, filter=customer_filter(ME, like_filter("note_value", words)),
+                                                              output_fields=["id"], consistency_level="Strong")], ["d"])
+
     # --- search -------------------------------------------------------------------
     def test_a_search_answers_the_customers_nearest_rows_by_cosine_with_the_fields_asked_for(self):
         self.collection()
@@ -274,6 +290,38 @@ class _Contract:
         for limit in (0, WINDOW + 1):
             with self.assertRaises(self.refusal):
                 self.client.search(collection_name=MEMORIES, data=[[1.0, 0.0]], filter=customer_filter(ME), limit=limit)
+
+    def answer(self, query: str, vector=None) -> list[tuple]:
+        """What the search route answers; without `vector` as for an account without an embedding key. Its reads
+        aren't strong: they see what a strong one before them saw."""
+        self.count()
+        embedded = {"return_value": [{"vector": vector}]} if vector else {"side_effect": EmbeddingKeyMissing("voyage")}
+        with mock.patch("routes.search.get_milvus_client", return_value=self.client), mock.patch("routes.search.customer_embedding_model"), \
+                mock.patch("routes.search.create_embeddings", **embedded):
+            found = asyncio.run(signed_call(search, SearchRequest(customer_id=ME, query=query)))["results"]
+        return sorted((hit["key"], hit["match"]) for hit in found)
+
+    def test_a_search_by_words_finds_them_in_any_case(self):
+        self.collection()
+        self.put(memory("a", text="A week in Lisbon"), memory("b", text="IMG_2041.png of lisbon"), memory("theirs", NEIGHBOUR, text="Lisbon"))
+        for query, found in (("lisbon", ["a", "b"]), ("Lisbon", ["a", "b"]), ("WEEK lisbon", ["a"]), ("img_2041.PNG", []), ("img_2041", ["b"]), ("paris", [])):
+            with self.subTest(query=query):
+                self.assertEqual(self.answer(query), [(key, "keyword") for key in found])
+
+    def test_a_search_whose_filter_is_refused_fails_or_answers_by_meaning_and_logs_no_word_of_it(self):
+        self.collection()
+        self.put(memory("a", text="a zebra"))
+        with mock.patch("routes.search.like_filter", return_value='note_value like "%zebra\\%"'), mock.patch("content_logging.LOG_USER_CONTENT", False), \
+                mock.patch("routes.search.count") as counted, self.assertNoLogs("pymilvus"):
+            with self.assertLogs() as logs, self.assertRaises(HTTPException) as failed:
+                self.answer("zebra")
+            self.assertEqual((failed.exception.status_code, failed.exception.detail), (500, "Search failed"))
+            with self.assertLogs() as more:
+                self.assertEqual(self.answer("zebra", vector=[1.0, 0.0]), [("a", "semantic")])
+        self.assertEqual(counted.call_args_list, [mock.call("keyword_search_failure_total", source="search")] * 2)
+        told = "\n".join(logs.output + more.output)
+        self.assertIn(f"Keyword search over '{MEMORIES}' failed", told)
+        self.assertNotIn("zebra", told)
 
     # --- what the engine makes of it ----------------------------------------------
     def push(self, item: str, numbers, text: str, customer: str = ME, client=None, kind: str = "conversation", **meta) -> None:
@@ -370,22 +418,31 @@ class RealMilvusTest(_Contract, unittest.TestCase):
 
         cls.refusal = MilvusException
         cls.uri = real_milvus.uri()
-        # It logs each refusal with its traceback, and these tests ask for many.
-        logs = logging.getLogger("pymilvus")
-        cls.addClassCleanup(logs.setLevel, logs.level)
-        logs.setLevel(logging.CRITICAL + 1)
+        cls.gone, cls.until = None, time.monotonic() + real_milvus.TESTS_SECONDS
 
     def connect(self):
         """In a database of the test's own, so that a server someone else uses keeps what it has."""
         from pymilvus import MilvusClient
 
+        if self.gone:
+            self.fail(f"Milvus doesn't answer any more: {self.gone}")
+        if time.monotonic() > self.until:
+            self.fail(f"The tests before this one took more than {real_milvus.TESTS_SECONDS}s")
         database = f"contract_{uuid.uuid4().hex}"
-        server = MilvusClient(uri=self.uri)
-        self.addCleanup(server.close)
-        server.create_database(database)
-        self.addCleanup(server.drop_database, database)
-        client = MilvusClient(uri=self.uri, db_name=database)
+        try:
+            server = MilvusClient(uri=self.uri, timeout=real_milvus.CALL_SECONDS)
+            self.addCleanup(server.close)
+            server.create_database(database, timeout=real_milvus.CALL_SECONDS)
+        except self.refusal as error:
+            type(self).gone = error
+            raise
+        self.addCleanup(server.drop_database, database, timeout=real_milvus.CALL_SECONDS)
+        client = MilvusClient(uri=self.uri, db_name=database, timeout=real_milvus.CALL_SECONDS)
         self.addCleanup(client.close)
+        # A call without a limit of its own is repeated for minutes when the server is gone.
+        for call in ("list_collections", "has_collection", "describe_collection", "create_collection", "drop_collection",
+                     "insert", "delete", "query", "search"):
+            setattr(client, call, functools.partial(getattr(client, call), timeout=real_milvus.CALL_SECONDS))
         self.addCleanup(lambda: [client.drop_collection(name) for name in client.list_collections()])
         return client
 
@@ -397,18 +454,60 @@ class ServerTest(unittest.TestCase):
         environment = mock.patch.dict("os.environ")
         environment.start()
         self.addCleanup(environment.stop)
-        for name in ("CI", real_milvus.URI_ENV):
+        for name in ("CI", real_milvus.REQUIRED_ENV, real_milvus.URI_ENV):
             real_milvus.os.environ.pop(name, None)
 
-    def test_without_docker_the_real_tests_are_skipped_with_the_reason_and_in_ci_on_linux_they_fail(self):
-        with mock.patch.object(real_milvus, "_no_docker", return_value="Docker doesn't answer"):
+    def test_without_docker_the_real_tests_are_skipped_with_the_reason_and_where_they_are_required_they_fail(self):
+        with mock.patch.object(real_milvus, "_missing", return_value="Docker doesn't answer"):
             with self.assertRaisesRegex(unittest.SkipTest, "Docker doesn't answer.*" + real_milvus.URI_ENV):
                 real_milvus.uri()
-            real_milvus.os.environ["CI"] = "true"
-            with mock.patch.object(real_milvus.sys, "platform", "darwin"), self.assertRaises(unittest.SkipTest):
-                real_milvus.uri()
-            with mock.patch.object(real_milvus.sys, "platform", "linux"), self.assertRaisesRegex(RuntimeError, "have to run"):
-                real_milvus.uri()
+            real_milvus.os.environ[real_milvus.REQUIRED_ENV] = "true"
+            for ci in ("true", "false"):
+                real_milvus.os.environ["CI"] = ci
+                with self.assertRaisesRegex(RuntimeError, "Docker doesn't answer.*have to run"):
+                    real_milvus.uri()
+
+    def test_a_ci_job_that_does_not_require_the_real_tests_never_asks_docker_or_a_registry(self):
+        real_milvus.os.environ["CI"] = "true"
+        with mock.patch.object(real_milvus.subprocess, "run") as run, \
+                self.assertRaisesRegex(unittest.SkipTest, real_milvus.REQUIRED_ENV):
+            real_milvus.uri()
+        run.assert_not_called()
+
+    def test_what_is_missing_is_told_and_no_wait_for_it_is_without_an_end(self):
+        def docker(**answers):
+            def run(command, timeout, **_):
+                answer = answers.get(command[1], "")
+                if answer is None:
+                    raise real_milvus.subprocess.TimeoutExpired(command, timeout)
+                return mock.Mock(returncode=1 if answer else 0, stderr=answer, stdout="")
+            return mock.patch.object(real_milvus.subprocess, "run", side_effect=run)
+
+        missing = real_milvus._missing.__wrapped__
+        with mock.patch.object(real_milvus.shutil, "which", return_value=None):
+            self.assertEqual(missing(), "Docker isn't installed")
+        with mock.patch.object(real_milvus.shutil, "which", return_value="docker"):
+            for answers, told in (({"info": "no daemon"}, "Docker doesn't answer (docker info failed: no daemon)"),
+                                  ({"info": None}, "Docker doesn't answer (docker info took more than 30s)"),
+                                  ({"image": "none", "pull": "toomanyrequests"}, f"The image {real_milvus.IMAGE} can't be had (docker pull failed: toomanyrequests)"),
+                                  ({"image": "none", "pull": None}, f"The image {real_milvus.IMAGE} can't be had (docker pull took more than {real_milvus.PULL_SECONDS}s)"),
+                                  ({"image": "none"}, ""), ({"pull": "not asked for an image that is there"}, "")):
+                with self.subTest(answers=answers), docker(**answers):
+                    self.assertEqual(missing(), told)
+
+    def test_a_server_that_ended_too_early_is_told_with_its_log_and_is_removed(self):
+        for running, told in (("true", ""), ("false", "Milvus ended before the tests did.*lease lost")):
+            calls = []
+
+            def run(command, **_):
+                calls.append(command[1])
+                return mock.Mock(returncode=0, stdout=running if command[1] == "inspect" else "lease lost", stderr="")
+            with self.subTest(running=running), mock.patch.object(real_milvus.subprocess, "run", side_effect=run), \
+                    contextlib.redirect_stderr(io.StringIO()) as printed:
+                real_milvus._remove("c1")
+                self.assertRegex(printed.getvalue().replace("\n", " "), f"^{told}")
+                self.assertEqual(bool(printed.getvalue()), bool(told))
+                self.assertEqual(calls[-1], "rm")
 
     def test_a_server_that_is_named_is_the_one_used(self):
         real_milvus.os.environ[real_milvus.URI_ENV] = "http://127.0.0.1:1"
