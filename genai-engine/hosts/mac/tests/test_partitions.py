@@ -127,9 +127,10 @@ class PartitionTest(_Durable):
         self.done(parked)
         self.resume(local)
         self.done(local)
-        time.sleep(0.5)
-
         ids = self._ids_of([spawned, parked])
+        for run in (*ids, local):
+            self.wait_status(run, "SUCCESS")
+
         self.assertGreater(len(ids), 2)
         with self.sidecar.client() as c:
             removed = c.delete("/engine/partitions/cust-1")
