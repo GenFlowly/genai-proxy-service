@@ -22,7 +22,7 @@ Never writes.
 import json
 import re
 from dataclasses import dataclass
-from typing import Any, Iterable, Iterator, Optional, Sequence
+from typing import Any, Callable, Iterable, Iterator, Optional, Sequence
 
 from encoding_library.adapters import _documents as documents
 from encoding_library.adapters._documents import KIND_CONVERSATION, KIND_INSTRUCTION, KIND_MEMORY, KINDS
@@ -135,11 +135,13 @@ class SqliteRecords:
             return items
 
     # --- beside the port -------------------------------------------------------
-    def iter_docs(self, partition: str, kind: str) -> Iterator[Doc]:
-        """Every document of a kind the partition has now."""
+    def iter_docs(self, partition: str, kind: str, *, failed: Optional[Callable[[Exception], None]] = None) -> Iterator[Doc]:
+        """Every document of a kind the partition has now. A row that no document can be made of ends it, or with
+        `failed` is told there and passed over. The rows are read as they are asked for: nothing may be written on this
+        thread's connection before the last one, since SQLite refuses a write below an older read."""
         metrics.count(metrics.ADAPTER_CALLS, adapter=ADAPTER, operation="iter")
         try:
-            yield from self._docs(partition, kind)
+            yield from self._docs(partition, kind, failed)
         except Exception as e:
             metrics.count(metrics.ADAPTER_ERRORS, adapter=ADAPTER, operation="iter", code=type(e).__name__)
             raise
@@ -192,39 +194,53 @@ class SqliteRecords:
         rows = self._db.conn().execute(self._select_replies, (partition, self._tables.messages, message_id)).fetchall()
         return any(_answers(row) for row in map(self._decode, rows))
 
-    def _docs(self, partition: str, kind: str) -> Iterator[Doc]:
+    def _docs(self, partition: str, kind: str, failed: Optional[Callable[[Exception], None]] = None) -> Iterator[Doc]:
         if kind not in self._kinds or not _usable(partition):
             return
+
+        def made(make, *given) -> Optional[Doc]:
+            try:
+                doc = make(*given)
+                return doc if doc is not None and _usable(doc.key) else None
+            except Exception as e:
+                if failed is None:
+                    raise
+                failed(e)
+                return None
+
         tables = self._tables
         if kind == KIND_CONVERSATION:
             conversations: dict[str, Optional[dict]] = {}
             answered = {message["previousMessageId"] for message in self._all(partition, tables.messages)
                         if _answers(message)} if self._unanswered else set()
-            for message in self._all(partition, tables.messages):
+
+            def of_message(message: dict) -> Optional[Doc]:
                 conversation_id = message.get("conversationId")
                 if not _usable(conversation_id):
-                    continue
+                    return None
                 if conversation_id not in conversations:
                     conversations[conversation_id] = self._one(partition, tables.conversations, conversation_id)
                 if conversations[conversation_id] is None:
-                    continue
+                    return None
                 if not self._unanswered or message.get("role") != documents.ROLE_USER:
-                    doc = self._exchange(partition, message, conversations[conversation_id])
-                elif message.get("messageId") in answered:
-                    continue
-                else:
-                    doc = self._question(partition, message, conversations[conversation_id])
+                    return self._exchange(partition, message, conversations[conversation_id])
+                if message.get("messageId") in answered:
+                    return None
+                return self._question(partition, message, conversations[conversation_id])
+
+            for message in self._all(partition, tables.messages):
+                doc = made(of_message, message)
                 if doc is not None:
                     yield doc
         elif kind == KIND_MEMORY:
             for row in self._all(partition, tables.memories):
-                doc = documents.memory_doc(partition, row)
+                doc = made(documents.memory_doc, partition, row)
                 if doc is not None:
                     yield doc
         else:
             build = documents.instruction_doc if kind == KIND_INSTRUCTION else documents.part_doc
             for row in self._latest(partition, kind).values():
-                doc = build(partition, row)
+                doc = made(build, partition, row)
                 if doc is not None:
                     yield doc
 
@@ -295,7 +311,12 @@ class SqliteRecords:
         """The table's rows, or one versioned item's: `$` is the character after `#`."""
         statement, bounds = ((self._select_all, ()) if item_id is None
                              else (self._select_range, (f"{item_id}#", f"{item_id}$")))
-        for record in self._db.conn().execute(statement, (partition, table, *bounds)).fetchall():
-            row = self._decode(record)
-            if row is not None:
-                yield row
+        cursor = self._db.conn().execute(statement, (partition, table, *bounds))
+        try:
+            for record in cursor:
+                row = self._decode(record)
+                if row is not None:
+                    yield row
+        finally:
+            # An open one would keep the file from being written anew (VACUUM).
+            cursor.close()

@@ -2,8 +2,10 @@
 documents from the Mac's rows, results kept and dropped as the Mac's search
 does, and an account never reads another's row."""
 import unittest
+from unittest import mock
 
 import records_fixtures as fx
+from encoding_library.adapters import _documents as documents
 from encoding_library.adapters.sqlite_records import SqliteRecords, SqliteTables
 from encoding_library.core import metrics
 from encoding_library.core.types import WORDS_ONLY, Doc
@@ -282,6 +284,40 @@ class StoreTest(_Mac):
             self.records.hydrate([ME], [fx.hit(ME, kind, key, parent=parent)])
             list(self.records.iter_keys(ME, kind))
         self.assertEqual(conn.total_changes, before)
+
+    def test_a_row_no_document_can_be_made_of_ends_it_or_is_told_and_passed_over(self):
+        for n in (1, 2, 3):
+            self.mac.put("memory", {"memoryId": f"MEM#{n}", "text": f"fact {n}"}, ME)
+        self.exchange("C1", "M1", "M2")
+        self.exchange("C1", "M3", "M4")
+        self.mac.put("memory", {"memoryId": "MEM#4", "text": "gone"}, OTHER)
+        for kind, name, broken, left in (("memory", "memory_doc", "MEM#2", ["MEM#1", "MEM#3"]), ("conversation", "conversation_doc", "M2", ["M4"])):
+            make = getattr(documents, name)
+
+            def failing(partition, *rows):
+                if any(isinstance(row, dict) and broken in (row.get("memoryId"), row.get("messageId")) for row in rows):
+                    raise RuntimeError("odd row")
+                return make(partition, *rows)
+
+            told = []
+            with self.subTest(kind), mock.patch.object(documents, name, failing):
+                records = self.mac.records()
+                self.assertEqual(sorted(doc.key for doc in records.iter_docs(ME, kind, failed=told.append)), left)
+                self.assertEqual([str(error) for error in told], ["odd row"])
+                with self.assertRaises(RuntimeError):
+                    list(records.iter_docs(ME, kind))
+
+    def test_the_rows_are_read_one_by_one_and_none_is_left_open(self):
+        for n in range(50):
+            self.mac.put("memory", {"memoryId": f"MEM#{n:02}", "text": f"fact {n}"}, ME)
+        decoded = []
+        decode = SqliteRecords._decode
+        with mock.patch.object(SqliteRecords, "_decode", lambda records, record: decoded.append(1) or decode(records, record)):
+            docs = self.records.iter_docs(ME, "memory")
+            next(docs)
+            self.assertEqual(len(decoded), 1)
+            docs.close()
+        self.mac.db.conn().execute("VACUUM")
 
     def test_the_hosts_own_table_and_column_names(self):
         self.mac.db.conn().execute("CREATE TABLE rows (owner TEXT, source TEXT, id TEXT, doc TEXT)")
