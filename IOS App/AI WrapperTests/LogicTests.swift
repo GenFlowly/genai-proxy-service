@@ -2056,7 +2056,7 @@ struct StreamRecoveryTests {
             try GenerateTextStreamService.processLine(#"{"t":"done","status":"error","m":"x","c":"TURN_REPLY_NOT_SAVED","s":2}"#, callbacks)
         }
         #expect(text == "The whole answer.")
-        #expect(error.message == "This response couldn't be saved. Copy it if you want to keep it: it won't be here the next time you open this chat.")
+        #expect(error.message == "This response may not be saved. Copy it if you want to keep it: it might not be here the next time you open this chat.")
         #expect(ConversationStore.recoveryAttempts(after: error, streamedText: true) == 0)
     }
 
