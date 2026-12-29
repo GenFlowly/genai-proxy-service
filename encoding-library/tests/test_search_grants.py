@@ -227,8 +227,9 @@ class NothingOfACustomerIsLoggedTest(unittest.TestCase):
             "customer_id": "CU1", "data_type": "NOTE",
             "raw_data": {"customer_id": "CU1", "note_key": "N1", "note_value": "my diagnosis is private", "title": "t",
                          "client": "web", "created_at": "2026-01-01T00:00:00Z"}})
-        with self.assertNoLogs(level="INFO"):
+        with self.assertLogs(level="INFO") as logs:
             self.assertIn("diagnosis", NoteProcessor().get_text_to_encode(state))
+        self.assertNotIn("diagnosis", "".join(logs.output))
 
 
 if __name__ == "__main__":

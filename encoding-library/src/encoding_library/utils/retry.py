@@ -34,11 +34,10 @@ import functools
 import inspect
 import logging
 import random
-import re
 import time
 from typing import Any, Callable, Optional, Tuple, Type
 
-from encoding_library.observability import count
+from encoding_library.observability import count, describe_error
 
 logger = logging.getLogger(__name__)
 
@@ -114,34 +113,18 @@ def _should_retry(exc: BaseException,
     return True
 
 
-# A stable word a client library or a vendor gives an error, not a sentence.
-_CODE_WORD = re.compile(r"[a-z]{2,24}(?:_[a-z0-9]{1,24}){0,4}")
-
-
-def _code_of(exc: BaseException) -> str:
-    """What may be logged of an error beside its class: the HTTP status, or
-    the error's own `code` when that is a number or a stable word."""
-    status = _status_of(exc)
-    if status is not None:
-        return str(status)
-    code = getattr(exc, "code", None)
-    if isinstance(code, int) and not isinstance(code, bool):
-        return str(int(code))
-    return code if isinstance(code, str) and _CODE_WORD.fullmatch(code) else "-"
-
-
 def _on_retry(operation: str, attempt: int, max_attempts: int,
               exc: BaseException, delay: float) -> None:
     count("retry_attempt_total", operation=operation)
     logger.warning(
-        "Retry %d/%d for %s in %.2fs after %s code=%s",
-        attempt + 1, max_attempts - 1, operation, delay, type(exc).__name__, _code_of(exc),
+        "Retry %d/%d for %s in %.2fs after: %s",
+        attempt + 1, max_attempts - 1, operation, delay, describe_error(exc),
     )
 
 
 def _on_exhausted(operation: str, max_attempts: int, exc: BaseException) -> None:
     count("retry_exhausted_total", operation=operation)
-    logger.error("All %d attempts failed for %s: %s code=%s", max_attempts, operation, type(exc).__name__, _code_of(exc))
+    logger.error("All %d attempts failed for %s: %s", max_attempts, operation, describe_error(exc))
 
 
 def retry(operation: str,

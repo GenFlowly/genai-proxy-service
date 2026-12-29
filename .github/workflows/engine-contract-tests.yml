@@ -53,9 +53,8 @@ jobs:
 
       - name: Install the engine's locked packages
         working-directory: genai-engine
-        run: |
-          pip install --no-deps "$RUNNER_TEMP"/encoding-library-probe/genflowly_encoding_library-*.whl
-          pip install --require-hashes -r requirements.lock.txt
+        # The lock's hash holds for the wheel the wait step downloaded too; PyPI's index can still lack it.
+        run: pip install --require-hashes --find-links "$RUNNER_TEMP/encoding-library-probe" -r requirements.lock.txt
 
       - name: Vector store contract
         working-directory: genai-engine

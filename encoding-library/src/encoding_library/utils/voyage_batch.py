@@ -183,8 +183,7 @@ def parse_batch_results_itemized(
         custom_id = record.get("custom_id")
         response = record.get("response") or {}
         if record.get("error") or response.get("status_code") != 200:
-            code = (record.get("error") or {}).get("code") if isinstance(record.get("error"), dict) else None
-            logger.warning("Batch request %s failed: status=%s code=%s", custom_id, response.get("status_code"), code)
+            logger.warning("Batch request %s failed (status %s)", custom_id, response.get("status_code"))
             continue
         body = response.get("body") or {}
         data = body.get("data") or []

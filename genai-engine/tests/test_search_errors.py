@@ -65,6 +65,16 @@ class SearchErrorTests(unittest.TestCase):
         self.assertEqual(json.loads(response.body)["code"], "NO_PLATFORM_KEY")
         self.assertNotIn("Retry-After", response.headers)
 
+    def test_a_text_that_is_not_unicode_is_a_400_before_anything_is_asked(self):
+        """JSON can hold half of a surrogate pair; no vendor or database takes it."""
+        for asked in ({"query": "zeb\ud800ra"}, {"query": "zebra", "allowed_keys": {"parts": ["P\udfff"]}}):
+            with self.subTest(asked=ascii(asked)), patch("routes.search.get_milvus_client") as client, self.assertRaises(HTTPException) as refused:
+                asyncio.run(signed_call(search, SearchRequest(customer_id="CU-1", **asked)))
+            self.assertEqual(refused.exception.status_code, 400)
+            json.dumps(refused.exception.detail).encode()
+            self.assertNotIn("zeb", refused.exception.detail)
+            client.assert_not_called()
+
     def test_other_failures_are_a_500(self):
         error = self._search_raising(RuntimeError("zilliz down"))
         self.assertEqual(error.status_code, 500)
