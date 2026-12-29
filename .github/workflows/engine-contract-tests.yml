@@ -7,6 +7,7 @@ on:
   pull_request:
     paths:
       - 'genai-engine/**'
+      - 'encoding-library/**'
       - '!genai-engine/hosts/mac/**'
       - '!genai-engine/**/*.md'
       - '.github/workflows/engine-contract-tests.yml'
@@ -33,28 +34,19 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
-          python-version: '3.11'
+          python-version-file: .python-version
           cache: 'pip'
-          cache-dependency-path: genai-engine/requirements.lock.txt
-
-      # The push that bumps the encoding-library pin also publishes it; pip can race the PyPI
-      # upload (see dev-proxy-server.yml), so the pin is waited for first.
-      - name: Wait for the pinned encoding-library on PyPI
-        working-directory: genai-engine
-        run: |
-          VERSION=$(sed -n 's/^genflowly-encoding-library==\([^ \\]*\).*$/\1/p' requirements.lock.txt | head -1)
-          if [ -z "$VERSION" ]; then echo "::error::no encoding-library pin found in requirements.lock.txt"; exit 1; fi
-          for i in $(seq 1 60); do
-            if pip download -q --no-deps --no-cache-dir --only-binary :all: -d "$RUNNER_TEMP/encoding-library-probe" \
-                "genflowly-encoding-library==${VERSION}" > /dev/null 2>&1; then exit 0; fi
-            echo "waiting for genflowly-encoding-library ${VERSION} on PyPI (${i}/60)"; sleep 10
-          done
-          echo "::error::genflowly-encoding-library ${VERSION} never became installable from PyPI"; exit 1
+          cache-dependency-path: |
+            genai-engine/requirements.lock.txt
+            encoding-library/requirements-build.lock.txt
 
       - name: Install the engine's locked packages
         working-directory: genai-engine
-        # The lock's hash holds for the wheel the wait step downloaded too; PyPI's index can still lack it.
-        run: pip install --require-hashes --find-links "$RUNNER_TEMP/encoding-library-probe" -r requirements.lock.txt
+        run: |
+          pip install --require-hashes --no-deps --only-binary=:all: -r requirements.lock.txt
+          # The library from this checkout, built with its hash-pinned backend: nothing of it from an index.
+          pip install --require-hashes --no-deps --only-binary=:all: -r ../encoding-library/requirements-build.lock.txt
+          pip install --no-index --no-build-isolation --no-deps ../encoding-library
 
       - name: Vector store contract
         working-directory: genai-engine

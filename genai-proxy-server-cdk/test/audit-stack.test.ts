@@ -171,7 +171,7 @@ test('the production deploy creates the audit trail as its last step, once the r
   const audits = steps.filter((step) => step.includes('AuditStack'));
   assert.equal(audits.length, 1);
   assert.equal(steps.at(-1), audits[0]);
-  assert.match(audits[0], /run: cdk deploy gen-ai-proxy-service-AuditStack --require-approval never\s*$/);
+  assert.match(audits[0], /run: node_modules\/\.bin\/cdk deploy gen-ai-proxy-service-AuditStack --require-approval never\s*$/);
   assert.ok(steps.some((step) => step.includes('cdk deploy gen-ai-proxy-service-S3Stack')));
 });
 

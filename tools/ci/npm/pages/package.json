@@ -1,0 +1,8 @@
+{
+  "name": "ci-pages",
+  "description": "Wrangler for the Pages deploys. It stays on v3: v4's pages commands deploy to Workers instead of the classic Pages projects.",
+  "private": true,
+  "dependencies": {
+    "wrangler": "3.114.17"
+  }
+}
