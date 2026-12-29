@@ -13,13 +13,13 @@ fastapi
 uvicorn[standard]
 pydantic
 genflowly-encoding-library
-langgraph>=1.2
+langgraph>=1.3.5
 # The first versions without orjson (../../requirements.txt says why).
 langgraph-sdk>=0.4.16
-langsmith>=0.16.11
-dbos==3.4.0
+langsmith>=0.18.2
+dbos==3.9.0
 # DBOS's own dependency; the pool is cloud-only.
-psycopg[binary]>=3.3.6
+psycopg[binary]>=3.3.10
 langgraph-checkpoint-sqlite==3.2.0
 aiosqlite==0.22.1
 langchain-core
@@ -41,7 +41,7 @@ langchain-litellm
 cryptography
 Pillow>=11.3
 pi-heif>=1.1
-rawpy~=0.27.1
+rawpy~=0.28.0
 markdown
 xhtml2pdf
 pypdfium2
@@ -49,7 +49,7 @@ pdfplumber
 litellm
 httpx
 websockets
-mcp>=2.0.0
+mcp>=2.4.0
 prometheus-client
 # The embedder (graph/embedder.py): granite int8 through onnxruntime, its
 # tokenizer through tokenizers.

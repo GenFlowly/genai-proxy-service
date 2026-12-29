@@ -12,7 +12,7 @@ aiosignal==1.4.0
     # via aiohttp
 annotated-types==0.8.0
     # via pydantic
-anyio==4.15.1
+anyio==4.16.0
     # via
     #   httpx
     #   httpx2
@@ -20,17 +20,17 @@ anyio==4.15.1
     #   openai
 attrs==26.1.0
     # via aiohttp
-boto3==1.43.122
+boto3==1.45.6
     # via
     #   -r requirements.txt
     #   genflowly-encoding-library
-botocore==1.43.122
+botocore==1.45.6
     # via
     #   boto3
     #   s3transfer
 cachetools==7.2.7
     # via pymilvus
-certifi==2026.10.23
+certifi==2026.11.20
     # via
     #   httpcore
     #   httpx
@@ -39,9 +39,9 @@ certifi==2026.10.23
     #   requests
 cffi==2.1.1
     # via cryptography
-charset-normalizer==3.5.2
+charset-normalizer==3.5.3
     # via requests
-click==8.5.0
+click==8.5.1
     # via huggingface-hub
 cryptography==50.0.2
     # via genflowly-encoding-library
@@ -49,7 +49,7 @@ distro==1.9.0
     # via langsmith
 dnspython==2.9.2
     # via pymilvus
-filelock==4.2.4
+filelock==4.7.0
     # via huggingface-hub
 frozenlist==1.8.0
     # via
@@ -59,51 +59,51 @@ fsspec==2026.9.0
     # via huggingface-hub
 genflowly-encoding-library==0.1.53
     # via -r requirements.txt
-grpcio==1.85.0
+grpcio==1.86.1
     # via pymilvus
 h11==0.16.0
     # via
     #   httpcore
     #   httpcore2
-hf-xet==1.7.1
+hf-xet==1.8.2
     # via huggingface-hub
 httpcore==1.0.9
     # via httpx
-httpcore2==2.16.0
+httpcore2==2.18.1
     # via httpx2
-httpx==0.28.1
+httpx==0.29.0
     # via langchain-core
 httpx-sse==0.4.3
     # via langchain-community
-httpx2==2.16.0
+httpx2==2.18.1
     # via
     #   huggingface-hub
     #   langsmith
     #   openai
-huggingface-hub==2.4.0
+huggingface-hub==2.8.0
     # via tokenizers
-idna==3.20
+idna==3.22
     # via
     #   anyio
     #   httpx
     #   httpx2
     #   requests
     #   yarl
-jiter==0.18.0
+jiter==0.21.0
     # via openai
 jmespath==1.1.0
     # via
     #   boto3
     #   botocore
-jsonpatch==1.38
+jsonpatch==1.49
     # via langchain-core
-jsonpointer==3.6
+jsonpointer==3.12
     # via jsonpatch
-langchain-classic==1.0.8
+langchain-classic==1.1.0
     # via langchain-community
 langchain-community==0.4.2
     # via langchain-experimental
-langchain-core==1.7.3
+langchain-core==1.9.6
     # via
     #   langchain-classic
     #   langchain-community
@@ -113,18 +113,18 @@ langchain-core==1.7.3
     #   langchain-voyageai
 langchain-experimental==0.4.2
     # via genflowly-encoding-library
-langchain-openai==1.7.3
+langchain-openai==1.8.11
     # via genflowly-encoding-library
-langchain-protocol==0.0.20
+langchain-protocol==0.0.22
     # via langchain-core
-langchain-text-splitters==1.1.3
+langchain-text-splitters==1.2.0
     # via
     #   genflowly-encoding-library
     #   langchain-classic
     #   voyageai
 langchain-voyageai==0.4.1
     # via genflowly-encoding-library
-langsmith==0.16.12
+langsmith==0.18.2
     # via
     #   -r requirements.txt
     #   langchain-classic
@@ -132,7 +132,7 @@ langsmith==0.16.12
     #   langchain-core
 meteorjson==3.13.0
     # via langsmith
-multidict==7.2.1
+multidict==7.3.0
     # via
     #   aiohttp
     #   yarl
@@ -141,14 +141,14 @@ numpy==2.2.6
     #   langchain-community
     #   pandas
     #   voyageai
-openai==3.41.0
+openai==3.74.1
     # via langchain-openai
-packaging==26.3
+packaging==26.4
     # via
     #   huggingface-hub
     #   langchain-core
     #   langsmith
-pandas==3.1.0
+pandas==3.1.2
     # via pymilvus
 pillow==13.0.0
     # via voyageai
@@ -156,11 +156,11 @@ propcache==0.5.4
     # via
     #   aiohttp
     #   yarl
-protobuf==7.36.2
+protobuf==7.37.1
     # via pymilvus
 pycparser==3.12
     # via cffi
-pydantic==2.14.2
+pydantic==2.14.4
     # via
     #   -r requirements.txt
     #   genflowly-encoding-library
@@ -171,9 +171,9 @@ pydantic==2.14.2
     #   openai
     #   pydantic-settings
     #   voyageai
-pydantic-core==2.50.2
+pydantic-core==2.50.5
     # via pydantic
-pydantic-settings==2.16.2
+pydantic-settings==2.16.4
     # via langchain-community
 pymilvus==3.0.5
     # via -r requirements-store-embeddings.txt
@@ -185,13 +185,13 @@ python-dotenv==1.2.4
     # via
     #   pydantic-settings
     #   pymilvus
-pyyaml==6.0.3
+pyyaml==6.0.5
     # via
     #   huggingface-hub
     #   langchain-classic
     #   langchain-community
     #   langchain-core
-regex==2026.9.29
+regex==2026.12.19
     # via tiktoken
 requests==2.34.2
     # via
@@ -206,7 +206,7 @@ requests==2.34.2
     #   voyageai
 requests-toolbelt==1.0.0
     # via langsmith
-s3transfer==0.19.3
+s3transfer==0.19.5
     # via boto3
 six==1.17.0
     # via python-dateutil
@@ -214,7 +214,7 @@ sniffio==1.3.1
     # via
     #   langsmith
     #   openai
-sqlalchemy==2.1.6
+sqlalchemy==2.1.10
     # via
     #   langchain-classic
     #   langchain-community
@@ -223,13 +223,13 @@ tenacity==9.2.1
     #   langchain-community
     #   langchain-core
     #   voyageai
-tiktoken==0.11.0
+tiktoken==0.14.0
     # via
     #   genflowly-encoding-library
     #   langchain-openai
 tokenizers==0.23.3
     # via voyageai
-tqdm==4.70.1
+tqdm==4.70.2
     # via huggingface-hub
 truststore==0.10.5
     # via
@@ -252,11 +252,11 @@ typing-extensions==4.16.0
     #   pydantic-settings
     #   sqlalchemy
     #   typing-inspection
-typing-inspection==0.4.4
+typing-inspection==0.4.5
     # via
     #   pydantic
     #   pydantic-settings
-urllib3==2.8.0
+urllib3==2.8.1
     # via
     #   botocore
     #   requests
@@ -268,11 +268,11 @@ voyageai==0.5.0
     # via
     #   genflowly-encoding-library
     #   langchain-voyageai
-websockets==17.3
+websockets==17.4
     # via langsmith
-xxhash==4.0.2
+xxhash==4.1.0
     # via langsmith
 yarl==1.25.1
     # via aiohttp
-zstandard==0.25.0
+zstandard==0.26.0
     # via langsmith

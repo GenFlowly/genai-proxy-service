@@ -28,7 +28,7 @@ aiosqlite==0.22.1
     # via
     #   -r hosts/mac/requirements.txt
     #   langgraph-checkpoint-sqlite
-annotated-doc==0.0.5
+annotated-doc==0.0.7
     # via
     #   -c requirements.lock.txt
     #   fastapi
@@ -36,11 +36,11 @@ annotated-types==0.8.0
     # via
     #   -c requirements.lock.txt
     #   pydantic
-anthropic==2.3.0
+anthropic==2.24.0
     # via
     #   -c requirements.lock.txt
     #   langchain-anthropic
-anyio==4.15.1
+anyio==4.16.0
     # via
     #   -c requirements.lock.txt
     #   anthropic
@@ -57,7 +57,7 @@ anyio==4.15.1
     #   sse-starlette
     #   starlette
     #   watchfiles
-arabic-reshaper==3.0.1
+arabic-reshaper==3.1.0
     # via
     #   -c requirements.lock.txt
     #   xhtml2pdf
@@ -67,7 +67,7 @@ attrs==26.1.0
     #   aiohttp
     #   jsonschema
     #   referencing
-certifi==2026.10.23
+certifi==2026.11.20
     # via
     #   -c requirements.lock.txt
     #   fireworks-ai
@@ -82,13 +82,13 @@ cffi==2.1.1
     # via
     #   -c requirements.lock.txt
     #   cryptography
-charset-normalizer==3.5.2
+charset-normalizer==3.5.3
     # via
     #   -c requirements.lock.txt
     #   pdfminer-six
     #   reportlab
     #   requests
-click==8.5.0
+click==8.5.1
     # via
     #   -c requirements.lock.txt
     #   dbos
@@ -115,7 +115,7 @@ cssselect2==0.10.1
     # via
     #   -c requirements.lock.txt
     #   svglib
-dbos==3.4.0
+dbos==3.9.0
     # via
     #   -c requirements.lock.txt
     #   -r hosts/mac/requirements.txt
@@ -132,11 +132,11 @@ docstring-parser==0.18.0
     # via
     #   -c requirements.lock.txt
     #   anthropic
-fastapi==0.162.0
+fastapi==0.168.4
     # via
     #   -c requirements.lock.txt
     #   -r hosts/mac/requirements.txt
-fastavro==1.13.1
+fastavro==1.14.0
     # via
     #   -c requirements.lock.txt
     #   cohere
@@ -144,7 +144,7 @@ fastuuid==0.14.0
     # via
     #   -c requirements.lock.txt
     #   litellm
-filelock==4.2.11
+filelock==4.7.0
     # via
     #   -c requirements.lock.txt
     #   huggingface-hub
@@ -153,7 +153,7 @@ filetype==1.2.0
     # via
     #   -c requirements.lock.txt
     #   langchain-google-genai
-fireworks-ai==1.2.30
+fireworks-ai==1.2.48
     # via
     #   -c requirements.lock.txt
     #   langchain-fireworks
@@ -173,7 +173,7 @@ genflowly-encoding-library==0.1.53
     # via
     #   -c requirements.lock.txt
     #   -r hosts/mac/requirements.txt
-google-auth==2.62.0
+google-auth==2.63.7
     # via
     #   -c requirements.lock.txt
     #   google-genai
@@ -200,7 +200,7 @@ h2==4.4.1
     # via
     #   -c requirements.lock.txt
     #   httpx
-hf-xet==1.7.1
+hf-xet==1.8.2
     # via
     #   -c requirements.lock.txt
     #   huggingface-hub
@@ -216,7 +216,7 @@ httpcore==1.0.9
     # via
     #   -c requirements.lock.txt
     #   httpx
-httpcore2==2.16.0
+httpcore2==2.18.1
     # via
     #   -c requirements.lock.txt
     #   httpx2
@@ -224,7 +224,7 @@ httptools==0.9.0
     # via
     #   -c requirements.lock.txt
     #   uvicorn
-httpx==0.28.1
+httpx==0.29.0
     # via
     #   -c requirements.lock.txt
     #   -r hosts/mac/requirements.txt
@@ -241,7 +241,7 @@ httpx==0.28.1
     #   litellm
     #   openai
     #   perplexityai
-httpx-aiohttp==0.2.0
+httpx-aiohttp==0.3.0
     # via
     #   -c requirements.lock.txt
     #   fireworks-ai
@@ -250,7 +250,7 @@ httpx-sse==0.4.3
     #   -c requirements.lock.txt
     #   langchain-community
     #   langchain-mistralai
-httpx2==2.16.0
+httpx2==2.18.1
     # via
     #   -c requirements.lock.txt
     #   anthropic
@@ -262,11 +262,11 @@ huggingface-hub==1.33.0
     #   -c requirements.lock.txt
     #   litellm
     #   tokenizers
-hyperframe==6.1.0
+hyperframe==6.2.1
     # via
     #   -c requirements.lock.txt
     #   h2
-idna==3.20
+idna==3.22
     # via
     #   -c requirements.lock.txt
     #   anyio
@@ -282,16 +282,16 @@ jinja2==3.1.6
     # via
     #   -c requirements.lock.txt
     #   litellm
-jiter==0.18.0
+jiter==0.21.0
     # via
     #   -c requirements.lock.txt
     #   anthropic
     #   openai
-jsonpatch==1.38
+jsonpatch==1.49
     # via
     #   -c requirements.lock.txt
     #   langchain-core
-jsonpointer==3.6
+jsonpointer==3.12
     # via
     #   -c requirements.lock.txt
     #   jsonpatch
@@ -304,11 +304,11 @@ jsonschema-specifications==2025.9.1
     # via
     #   -c requirements.lock.txt
     #   jsonschema
-langchain-anthropic==1.7.7
+langchain-anthropic==1.9.2
     # via
     #   -c requirements.lock.txt
     #   -r hosts/mac/requirements.txt
-langchain-classic==1.0.8
+langchain-classic==1.1.0
     # via
     #   -c requirements.lock.txt
     #   langchain-community
@@ -320,7 +320,7 @@ langchain-community==0.4.2
     # via
     #   -c requirements.lock.txt
     #   langchain-experimental
-langchain-core==1.7.3
+langchain-core==1.9.6
     # via
     #   -c requirements.lock.txt
     #   -r hosts/mac/requirements.txt
@@ -346,7 +346,7 @@ langchain-core==1.7.3
     #   langgraph-checkpoint
     #   langgraph-prebuilt
     #   langgraph-sdk
-langchain-deepseek==1.1.1
+langchain-deepseek==1.2.1
     # via
     #   -c requirements.lock.txt
     #   -r hosts/mac/requirements.txt
@@ -355,23 +355,23 @@ langchain-experimental==0.4.2
     #   -c requirements.lock.txt
     #   -r hosts/mac/requirements.txt
     #   genflowly-encoding-library
-langchain-fireworks==1.7.1
+langchain-fireworks==1.8.3
     # via
     #   -c requirements.lock.txt
     #   -r hosts/mac/requirements.txt
-langchain-google-genai==4.4.2
+langchain-google-genai==4.6.1
     # via
     #   -c requirements.lock.txt
     #   -r hosts/mac/requirements.txt
-langchain-groq==1.1.3
+langchain-groq==1.2.1
     # via
     #   -c requirements.lock.txt
     #   -r hosts/mac/requirements.txt
-langchain-litellm==0.11.2
+langchain-litellm==0.12.0
     # via
     #   -c requirements.lock.txt
     #   -r hosts/mac/requirements.txt
-langchain-mistralai==1.1.6
+langchain-mistralai==1.2.1
     # via
     #   -c requirements.lock.txt
     #   -r hosts/mac/requirements.txt
@@ -379,7 +379,7 @@ langchain-nvidia-ai-endpoints==1.5.0
     # via
     #   -c requirements.lock.txt
     #   -r hosts/mac/requirements.txt
-langchain-openai==1.7.3
+langchain-openai==1.8.11
     # via
     #   -c requirements.lock.txt
     #   -r hosts/mac/requirements.txt
@@ -387,16 +387,16 @@ langchain-openai==1.7.3
     #   langchain-deepseek
     #   langchain-together
     #   langchain-xai
-langchain-perplexity==1.4.2
+langchain-perplexity==1.5.0
     # via
     #   -c requirements.lock.txt
     #   -r hosts/mac/requirements.txt
-langchain-protocol==0.0.20
+langchain-protocol==0.0.22
     # via
     #   -c requirements.lock.txt
     #   langchain-core
     #   langgraph-sdk
-langchain-text-splitters==1.1.3
+langchain-text-splitters==1.2.0
     # via
     #   -c requirements.lock.txt
     #   -r hosts/mac/requirements.txt
@@ -411,15 +411,15 @@ langchain-voyageai==0.4.1
     # via
     #   -c requirements.lock.txt
     #   genflowly-encoding-library
-langchain-xai==1.3.0
+langchain-xai==1.4.1
     # via
     #   -c requirements.lock.txt
     #   -r hosts/mac/requirements.txt
-langgraph==1.2.18
+langgraph==1.3.5
     # via
     #   -c requirements.lock.txt
     #   -r hosts/mac/requirements.txt
-langgraph-checkpoint==4.3.1
+langgraph-checkpoint==4.4.1
     # via
     #   -c requirements.lock.txt
     #   langgraph
@@ -428,7 +428,7 @@ langgraph-checkpoint==4.3.1
 langgraph-checkpoint-sqlite==3.2.0
     # via
     #   -r hosts/mac/requirements.txt
-langgraph-prebuilt==1.1.1
+langgraph-prebuilt==1.2.0
     # via
     #   -c requirements.lock.txt
     #   langgraph
@@ -437,7 +437,7 @@ langgraph-sdk==0.4.17
     #   -c requirements.lock.txt
     #   -r hosts/mac/requirements.txt
     #   langgraph
-langsmith==0.16.12
+langsmith==0.18.2
     # via
     #   -c requirements.lock.txt
     #   -r hosts/mac/requirements.txt
@@ -445,16 +445,16 @@ langsmith==0.16.12
     #   langchain-community
     #   langchain-core
     #   langchain-together
-litellm==1.109.1
+litellm==1.114.2
     # via
     #   -c requirements.lock.txt
     #   -r hosts/mac/requirements.txt
     #   langchain-litellm
-lxml==6.1.3
+lxml==6.2.1
     # via
     #   -c requirements.lock.txt
     #   svglib
-markdown==3.11.2
+markdown==3.11.4
     # via
     #   -c requirements.lock.txt
     #   -r hosts/mac/requirements.txt
@@ -462,12 +462,12 @@ markupsafe==3.0.4
     # via
     #   -c requirements.lock.txt
     #   jinja2
-mcp==2.3.0
+mcp==2.4.0
     # via
     #   -c requirements.lock.txt
     #   -r hosts/mac/requirements.txt
     #   litellm
-mcp-types==2.3.0
+mcp-types==2.4.0
     # via
     #   -c requirements.lock.txt
     #   mcp
@@ -477,12 +477,12 @@ meteorjson==3.13.0
     #   langgraph-checkpoint-sqlite
     #   langgraph-sdk
     #   langsmith
-multidict==7.2.1
+multidict==7.3.0
     # via
     #   -c requirements.lock.txt
     #   aiohttp
     #   yarl
-numpy==2.4.6
+numpy==2.5.5
     # via
     #   -c requirements.lock.txt
     #   -r hosts/mac/requirements.txt
@@ -499,17 +499,17 @@ openai==2.54.0
     #   langchain-fireworks
     #   langchain-openai
     #   litellm
-opentelemetry-api==1.45.2
+opentelemetry-api==1.46.2
     # via
     #   -c requirements.lock.txt
     #   anthropic
     #   fastapi
     #   mcp
-ormsgpack==1.13.0
+ormsgpack==1.13.1
     # via
     #   -c requirements.lock.txt
     #   langgraph-checkpoint
-packaging==26.3
+packaging==26.4
     # via
     #   -c requirements.lock.txt
     #   huggingface-hub
@@ -521,11 +521,11 @@ pdfminer-six==20260107
     # via
     #   -c requirements.lock.txt
     #   pdfplumber
-pdfplumber==0.11.10
+pdfplumber==0.11.11
     # via
     #   -c requirements.lock.txt
     #   -r hosts/mac/requirements.txt
-perplexityai==0.46.1
+perplexityai==0.51.1
     # via
     #   -c requirements.lock.txt
     #   langchain-perplexity
@@ -543,7 +543,7 @@ pillow==13.0.0
     #   svglib
     #   voyageai
     #   xhtml2pdf
-prometheus-client==0.26.0
+prometheus-client==0.27.0
     # via
     #   -c requirements.lock.txt
     #   -r hosts/mac/requirements.txt
@@ -552,16 +552,16 @@ propcache==0.5.4
     #   -c requirements.lock.txt
     #   aiohttp
     #   yarl
-protobuf==7.36.2
+protobuf==7.37.1
     # via
     #   -c requirements.lock.txt
     #   onnxruntime
-psycopg==3.3.6
+psycopg==3.3.10
     # via
     #   -c requirements.lock.txt
     #   -r hosts/mac/requirements.txt
     #   dbos
-psycopg-binary==3.3.6
+psycopg-binary==3.3.10
     # via
     #   -c requirements.lock.txt
     #   psycopg
@@ -577,7 +577,7 @@ pycparser==3.12
     # via
     #   -c requirements.lock.txt
     #   cffi
-pydantic==2.14.2
+pydantic==2.14.4
     # via
     #   -c requirements.lock.txt
     #   -r hosts/mac/requirements.txt
@@ -605,12 +605,12 @@ pydantic==2.14.2
     #   perplexityai
     #   pydantic-settings
     #   voyageai
-pydantic-core==2.50.2
+pydantic-core==2.50.5
     # via
     #   -c requirements.lock.txt
     #   cohere
     #   pydantic
-pydantic-settings==2.16.2
+pydantic-settings==2.16.4
     # via
     #   -c requirements.lock.txt
     #   langchain-community
@@ -619,11 +619,11 @@ pyjwt==2.15.1
     # via
     #   -c requirements.lock.txt
     #   mcp
-pypdf==7.2.0
+pypdf==7.4.2
     # via
     #   -c requirements.lock.txt
     #   xhtml2pdf
-pypdfium2==5.14.0
+pypdfium2==5.16.0
     # via
     #   -c requirements.lock.txt
     #   -r hosts/mac/requirements.txt
@@ -640,11 +640,11 @@ python-dotenv==1.2.4
     #   litellm
     #   pydantic-settings
     #   uvicorn
-python-multipart==0.0.32
+python-multipart==0.0.37
     # via
     #   -c requirements.lock.txt
     #   mcp
-pyyaml==6.0.3
+pyyaml==6.0.5
     # via
     #   -c requirements.lock.txt
     #   dbos
@@ -654,7 +654,7 @@ pyyaml==6.0.3
     #   langchain-core
     #   litellm
     #   uvicorn
-rawpy==0.27.1
+rawpy==0.28.0
     # via
     #   -c requirements.lock.txt
     #   -r hosts/mac/requirements.txt
@@ -663,11 +663,11 @@ referencing==0.37.0
     #   -c requirements.lock.txt
     #   jsonschema
     #   jsonschema-specifications
-regex==2026.9.29
+regex==2026.12.19
     # via
     #   -c requirements.lock.txt
     #   tiktoken
-reportlab==5.1.0
+reportlab==5.1.3
     # via
     #   -c requirements.lock.txt
     #   svglib
@@ -716,7 +716,7 @@ sniffio==1.3.1
     #   langsmith
     #   openai
     #   perplexityai
-sqlalchemy==2.1.6
+sqlalchemy==2.1.10
     # via
     #   -c requirements.lock.txt
     #   dbos
@@ -729,17 +729,17 @@ sse-starlette==3.6.0
     # via
     #   -c requirements.lock.txt
     #   mcp
-starlette==1.10.0
+starlette==1.11.2
     # via
     #   -c requirements.lock.txt
     #   fastapi
     #   mcp
     #   sse-starlette
-svglib==2.5.0
+svglib==2.6.0
     # via
     #   -c requirements.lock.txt
     #   xhtml2pdf
-tenacity==9.1.4
+tenacity==9.2.1
     # via
     #   -c requirements.lock.txt
     #   google-genai
@@ -765,7 +765,7 @@ tokenizers==0.23.3
     #   langchain-mistralai
     #   litellm
     #   voyageai
-tqdm==4.70.1
+tqdm==4.70.2
     # via
     #   -c requirements.lock.txt
     #   huggingface-hub
@@ -815,14 +815,14 @@ typing-extensions==4.16.0
     #   sqlalchemy
     #   starlette
     #   typing-inspection
-typing-inspection==0.4.4
+typing-inspection==0.4.5
     # via
     #   -c requirements.lock.txt
     #   fastapi
     #   mcp
     #   pydantic
     #   pydantic-settings
-urllib3==2.8.0
+urllib3==2.8.1
     # via
     #   -c requirements.lock.txt
     #   botocore
@@ -835,12 +835,12 @@ uuid-utils==0.19.0
     #   -c requirements.lock.txt
     #   langchain-core
     #   langsmith
-uvicorn==0.54.0
+uvicorn==0.58.0
     # via
     #   -c requirements.lock.txt
     #   -r hosts/mac/requirements.txt
     #   mcp
-uvloop==0.23.0
+uvloop==0.24.0
     # via
     #   -c requirements.lock.txt
     #   uvicorn
@@ -859,7 +859,7 @@ webencodings==0.6.1
     #   cssselect2
     #   html5lib
     #   tinycss2
-websockets==17.3
+websockets==17.4
     # via
     #   -c requirements.lock.txt
     #   -r hosts/mac/requirements.txt
@@ -867,11 +867,11 @@ websockets==17.3
     #   langgraph-sdk
     #   langsmith
     #   uvicorn
-xhtml2pdf==0.2.28
+xhtml2pdf==0.2.29
     # via
     #   -c requirements.lock.txt
     #   -r hosts/mac/requirements.txt
-xxhash==4.0.2
+xxhash==4.1.0
     # via
     #   -c requirements.lock.txt
     #   langgraph
@@ -884,7 +884,7 @@ zipp==4.1.2
     # via
     #   -c requirements.lock.txt
     #   importlib-metadata
-zstandard==0.25.0
+zstandard==0.26.0
     # via
     #   -c requirements.lock.txt
     #   langsmith
