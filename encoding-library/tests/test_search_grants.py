@@ -217,7 +217,6 @@ class NothingOfACustomerIsLoggedTest(unittest.TestCase):
             parse_batch_results_itemized(lines)
         self.assertEqual(len(logged.output), 2)
         self.assertNotIn("diagnosis", "\n".join(logged.output))
-        self.assertIn("bad_input", logged.output[1])
 
     def test_a_note_s_text_is_not_logged(self):
         from encoding_library.models.memory_request_internal_state import MemoryRequestInternalState

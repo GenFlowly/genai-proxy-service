@@ -446,7 +446,7 @@ class VendorContract:
             root.removeHandler(handler)
             root.setLevel(level)
         logged = "\n".join(logging.Formatter("%(name)s %(message)s").format(r) for r in records)
-        self.assertIn("code=rate_limited", logged)
+        self.assertIn("(code rate_limited)", logged)
         for secret in (KEY, "patient", "Bearer"):
             self.assertNotIn(secret, logged)
 
