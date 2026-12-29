@@ -124,7 +124,7 @@ class SwallowedFailuresTest {
         val FUN = Regex("""\bfun (?:<[^>]*> )?(?:[\w.<>?]+\.)?(\w+)\(""")
 
         /** What agents and helpers there are, which decides what can be changed and deleted. */
-        val SERVICES = listOf("GraphService", "HelperService", "ItemReaders")
+        val SERVICES = listOf("GraphService", "HelperService", "ItemReaders", "MemoryCleanup")
 
         /** Without a reason, and to go. */
         val UNDUE = emptySet<String>()
@@ -153,10 +153,14 @@ class SwallowedFailuresTest {
             "GraphService.nameOf" to Kept("only the name an agent's step shows for its instruction"),
             "GraphService.usageOf" to Kept("only how often an agent was used, shown beside it", times = 2),
             "ItemReaders.changed" to Kept("the change is stored; who has the item is read again until they are told (later)"),
+            "MemoryCleanup.begin" to Kept("the job is stored; the sweep runs it"),
+            "MemoryCleanup.allOf" to Kept("the first failure goes through once the rest was tried"),
+            "MemoryCleanup.deleteVectors" to Kept("goes through, from the escalation"),
             "MessageSequenceIndex.isFilled" to Kept("answers that the index isn't filled, and the messages are read without it"),
             "MessageSequenceIndex.heads" to Kept("reads the same messages without the index, and that failure goes through"),
             "MessageSequenceIndex.newest" to Kept("reads the same messages without the index, and that failure goes through"),
             "ProjectRepository.getProjectsPage" to Kept("a page mark nobody can read starts from the beginning; no database call"),
+            "PurgeRepository.deleteMemoryRuns" to Kept("a run whose time nobody can read counts as past; no database call"),
             "UsageRollupRepository.incrementLlmUsage" to Kept("a share of a reply's cost, each stored on its own; the reply stands", times = 2),
             "UsageRollupRepository.addCapUsage" to Kept("the same cost in the month's sum; the reply stands"),
         )

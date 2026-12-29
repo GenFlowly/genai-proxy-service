@@ -5,6 +5,7 @@ import com.genflowly.DynamoDBConstants.ENTITY_KEY
 import com.genflowly.DynamoDBConstants.ENTITY_VERSIONS_TABLE
 import com.genflowly.DynamoDBConstants.ENTITY_VERSION_KEY
 import com.genflowly.DynamoDBConstants.SYNC_SEQ_KEY
+import com.genflowly.DynamoDBConstants.SYSTEM_GRAPH_OWNER
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -30,19 +31,31 @@ data class SyncChange(val table: String, val itemId: String, val seq: Long, val 
 class SyncChangeRepository(
     private val dynamoDbClient: DynamoDbClient,
     private val sequence: BuildSyncSequenceRepository,
+    private val jobs: PurgeJobRepository = PurgeJobRepository(dynamoDbClient),
 ) {
 
-    /** Renumbers [table]'s [itemId] for each of [customerIds]; the change it rides on stands, whatever becomes of it. */
+    /**
+     * Renumbers [table]'s [itemId] for each of [customerIds]; the change it rides on stands, whatever becomes
+     * of it. For whom that fails, a [PurgeJobType.READERS] job does it.
+     */
     suspend fun mark(customerIds: Collection<String>, table: String, itemId: String, at: Instant = Instant.now()) {
-        for (customerId in customerIds.distinct()) sequence.numberStored("item") { number(customerId, table, itemId, at) }
+        for (customerId in customerIds.distinct()) sequence.numberStored("item", keep = { store(customerId, itemId, at) }) { number(customerId, table, itemId, at) }
     }
 
     /** [mark] before a change that isn't made yet: a failure fails it. */
     suspend fun note(customerIds: Collection<String>, table: String, itemId: String, at: Instant = Instant.now()) =
         customerIds.distinct().forEach { number(it, table, itemId, at) }
 
-    /** Runs [mark], whose accounts couldn't be read, again until it goes through, as [BuildSyncSequenceRepository.numberStored] does. */
-    suspend fun later(mark: suspend () -> Unit) = sequence.numberStored("readers", mark)
+    /** Everyone who has [itemId], who couldn't be read, is to hear of its change: a [PurgeJobType.READERS] job reads them again. */
+    suspend fun later(itemId: String, at: Instant = Instant.now()) = sequence.numberStored("readers") { store(SYSTEM_GRAPH_OWNER, itemId, at) }
+
+    /** One job per change: a job under way may have read, or told, before this change. */
+    private suspend fun store(customerId: String, itemId: String, at: Instant) {
+        jobs.createIfAbsent(PurgeJob(PurgeJobType.READERS, customerId, "$itemId#$at", at), dueAt = Instant.now())
+    }
+
+    /** Whether [customerId]'s account is deleted or going: a number taken for it then would outlive it. */
+    suspend fun isGoing(customerId: String): Boolean = jobs.get(PurgeJobType.ACCOUNT, customerId) != null
 
     /** Whether [table]'s [itemId] was ever numbered for [customerId]. */
     suspend fun isNoted(customerId: String, table: String, itemId: String): Boolean = withContext(Dispatchers.IO) {

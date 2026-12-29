@@ -9,6 +9,7 @@ import com.genflowly.DynamoDBConstants.CUSTOMER_PREFERENCES_TABLE
 import com.genflowly.DynamoDBConstants.CUSTOMER_PROJECTS_TABLE
 import com.genflowly.DynamoDBConstants.MESSAGE_TABLE
 import com.genflowly.DynamoDBConstants.PART_FOLLOWERS_TABLE
+import com.genflowly.DynamoDBConstants.PURGE_JOBS_TABLE
 import com.genflowly.DynamoDBConstants.SHARED_INSTRUCTIONS_TABLE
 import com.genflowly.config.ConversationReads
 import com.genflowly.messages.ForbiddenException
@@ -25,6 +26,9 @@ import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.GraphRepository
 import com.genflowly.repository.PartFollowerRepository
 import com.genflowly.repository.ProjectRepository
+import com.genflowly.repository.PurgeJob
+import com.genflowly.repository.PurgeJobRepository
+import com.genflowly.repository.PurgeJobType
 import com.genflowly.repository.SequenceClock
 import com.genflowly.repository.SyncChangeRepository
 import com.genflowly.service.AgentSpecService
@@ -34,11 +38,15 @@ import com.genflowly.service.DeveloperKeyCaller
 import com.genflowly.service.GraphService
 import com.genflowly.service.InstructionService
 import com.genflowly.service.ItemLists
+import com.genflowly.service.ItemReaders
 import com.genflowly.service.PartService
+import com.genflowly.service.PurgeJobRunner
+import com.genflowly.service.PurgeJobWorker
 import com.genflowly.service.SharedUsersResolver
 import io.mockk.mockk
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Proxy
+import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -62,6 +70,7 @@ import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.DynamoDbException
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItemsRequest
 import software.amazon.awssdk.services.dynamodb.paginators.QueryIterable
 
 /**
@@ -77,6 +86,8 @@ class HalfDeletedContractTest {
 
     /** One run of the server, which stops for good before its write number [stopsAt], or runs [between] before its write number [at]. */
     private inner class Server(private val stopsAt: Int = Int.MAX_VALUE, private val at: Int = 0, private val between: suspend () -> Unit = {}) {
+        /** Whose sync numbers can't be taken. */
+        @Volatile var unnumbered: String? = null
         /** While it is set, nobody can read who an item is shared with. */
         @Volatile var sharesUnread = false
         @Volatile private var writes = 0
@@ -86,6 +97,9 @@ class HalfDeletedContractTest {
         private val ddb = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(DynamoDbClient::class.java)) { proxy, method, args ->
             if (method.name == "queryPaginator") return@newProxyInstance QueryIterable(proxy as DynamoDbClient, args!!.first() as QueryRequest)
             if (sharesUnread && (args?.firstOrNull() as? QueryRequest)?.tableName() == SHARED_INSTRUCTIONS_TABLE) throw DynamoDbException.builder().message("busy").statusCode(500).build()
+            if (unnumbered != null && (args?.firstOrNull() as? TransactWriteItemsRequest)?.transactItems()?.first()?.update()?.key()?.get("customerId")?.s() == unnumbered) {
+                throw DynamoDbException.builder().message("busy").statusCode(500).build()
+            }
             if (method.name in WRITES && ++writes == at) runBlocking { between() }
             if (stopped) throw DynamoDbException.builder().message("stopped").statusCode(400).build()
             try { method.invoke(DynamoDbLocal.client, *args.orEmpty()) } catch (e: InvocationTargetException) { throw e.targetException }
@@ -135,6 +149,16 @@ class HalfDeletedContractTest {
             } while (page.getValue("hasMore").jsonPrimitive.content == "true")
         }
 
+        private val jobs = PurgeJobRepository(ddb)
+
+        /** One sweep of the jobs that tell people later. */
+        suspend fun sweep() {
+            val owner: suspend (String) -> String? = { if (it.startsWith("PRT-")) lists.partRepository.getLatest(it, consistent = true)?.creator else instructions.latestRow(it)?.creator }
+            PurgeJobWorker(jobs, PurgeJobRunner(jobs), mapOf(PurgeJobType.READERS to ItemReaders(lists.shares, null, feed, owner)), com.genflowly.di.AppScope()).processDueJobs()
+        }
+
+        suspend fun waiting(): List<PurgeJob> = jobs.dueJobs(Instant.now().plusSeconds(864_000), 100)
+
         fun stop() = background.cancel()
     }
 
@@ -155,7 +179,7 @@ class HalfDeletedContractTest {
         ItemLists.recreateTables()
         DynamoDbLocal.recreate(
             CUSTOMER_GRAPHS_TABLE, CUSTOMER_GRAPH_NODES_TABLE, CUSTOMER_AGENT_USAGE_TABLE, CUSTOMER_HELPERS_TABLE, CUSTOMER_PREFERENCES_TABLE,
-            CONVERSATION_TABLE, MESSAGE_TABLE, CUSTOMER_PROJECTS_TABLE, PART_FOLLOWERS_TABLE,
+            CONVERSATION_TABLE, MESSAGE_TABLE, CUSTOMER_PROJECTS_TABLE, PART_FOLLOWERS_TABLE, PURGE_JOBS_TABLE,
         )
     }
 
@@ -289,7 +313,7 @@ class HalfDeletedContractTest {
     }
 
     @Test
-    fun `a change whose readers couldn't be read reaches their Macs once they can`() = runBlocking<Unit> {
+    fun `a change whose readers couldn't be read reaches their Macs once they can, after a restart too`() = runBlocking<Unit> {
         val server = Server()
         server.instruction("INS-1")
         server.part("PRT-1")
@@ -300,10 +324,71 @@ class HalfDeletedContractTest {
         server.instructions.changed("INS-1", ada)
         server.parts.changed("PRT-1", ada)
         assertEquals(before to owners + 2, server.sequence.current(bob) to server.sequence.current(ada), "the owner hears at once")
-        server.sharesUnread = false
-
-        withTimeout(20_000) { while (server.sequence.current(bob) < before + 2) delay(50) }
+        server.sweep()
+        assertEquals(before, server.sequence.current(bob), "still unread")
         server.stop()
+        assertEquals(setOf("INS-1", "PRT-1"), Server().waiting().map { it.itemId!!.substringBeforeLast('#') }.toSet())
+
+        makeDue()
+        Server().run { sweep(); stop() }
+
+        val again = Server()
+        assertEquals(before + 2 to owners + 4, again.sequence.current(bob) to again.sequence.current(ada))
+        assertEquals(emptyList(), again.waiting())
+        again.sweep()
+        assertEquals(before + 2, again.sequence.current(bob), "told once")
+    }
+
+    @Test
+    fun `a reader whose number couldn't be taken hears after a restart, and one whose account went meanwhile takes none`() = runBlocking<Unit> {
+        val server = Server()
+        for (id in listOf("INS-1", "INS-2")) server.instruction(id)
+        val before = server.sequence.current(bob)
+        server.unnumbered = bob
+        server.instructions.changed("INS-1", ada)
+        withTimeout(20_000) { while (server.waiting().isEmpty()) delay(50) }
+        server.stop()
+
+        val job = Server().waiting().single()
+        assertEquals(bob to "INS-1", job.customerId to job.itemId!!.substringBeforeLast('#'))
+        Server().run { sweep(); stop() }
+        assertEquals(before + 1, Server().sequence.current(bob))
+
+        val late = Server().also { it.unnumbered = bob }
+        late.instructions.changed("INS-2", ada)
+        withTimeout(20_000) { while (late.waiting().isEmpty()) delay(50) }
+        late.stop()
+        val now = Instant.now()
+        PurgeJobRepository(DynamoDbLocal.client).createIfAbsent(PurgeJob(PurgeJobType.ACCOUNT, bob, requestedAt = now), now.plusSeconds(3_600))
+        Server().run { sweep(); stop() }
+
+        assertEquals(before + 1, Server().sequence.current(bob), "the account is going")
+        assertEquals(listOf(PurgeJobType.ACCOUNT), Server().waiting().map { it.type })
+    }
+
+    @Test
+    fun `an item deleted before its readers could be told stays gone for them, and the job ends`() = runBlocking<Unit> {
+        val server = Server()
+        server.instruction("INS-1")
+        val mac = Mac(bob).also { server.pull(it) }
+        server.sharesUnread = true
+        server.instructions.changed("INS-1", ada)
+        server.sharesUnread = false
+        server.instructions.deleteInstruction(ada, "INS-1")
+
+        server.sweep()
+
+        assertEquals(emptyList(), server.waiting())
+        server.pull(mac)
+        assertEquals(emptySet(), mac.held)
+        server.stop()
+    }
+
+    private fun makeDue() = DynamoDbLocal.client.scan { it.tableName(PURGE_JOBS_TABLE) }.items().filter { "pendingShard" in it }.forEach { row ->
+        DynamoDbLocal.client.updateItem {
+            it.tableName(PURGE_JOBS_TABLE).key(mapOf("jobKey" to row.getValue("jobKey"))).updateExpression("SET dueAt = :d")
+                .expressionAttributeValues(mapOf(":d" to AttributeValue.fromS("2026-01-01T00:00:00Z")))
+        }
     }
 
     /** Someone the item was shared with, asking for the deletion of one that is gone, learns nothing and takes nothing from anyone. */

@@ -189,7 +189,7 @@ fun appModule(): Module = module {
 
     // Per-domain repositories (the dissolved DynamoDBProvider)
     single { com.genflowly.repository.BuildSyncSequenceRepository(get(), get(), background = get<AppScope>()) }
-    single { com.genflowly.repository.SyncChangeRepository(get(), get()) }
+    single { com.genflowly.repository.SyncChangeRepository(get(), get(), get()) }
     single { ConversationReads(get<AppConfig>().serving.conversations) }
     single { ConversationRepository(get(), get(), get(), syncSequence = get(), reads = get()) }
     single { CustomerProfileRepository(get(), get()) }
@@ -351,7 +351,12 @@ fun appModule(): Module = module {
         )
     }
     single { ConversationService(get(), get(), get(), get(), get(), get(), get()) }
-    single { com.genflowly.service.ItemReaders(get(), get(), get()) }
+    single {
+        com.genflowly.service.ItemReaders(get(), get(), get(), ownerOf = { id ->
+            if (id.startsWith(com.genflowly.service.PartService.ID_PREFIX)) get<com.genflowly.repository.PartRepository>().getLatest(id, consistent = true)?.creator
+            else get<InstructionService>().latestRow(id)?.creator
+        })
+    }
     single { com.genflowly.service.BlockService(get(), get(), get(), get(), get(), get(), readers = get()) }
     single {
         com.genflowly.service.ContentReportService(
@@ -374,6 +379,7 @@ fun appModule(): Module = module {
     single { com.genflowly.service.MemorySyncService(get(), get(), get()) }
     single { GenerationRequestValidator(get()) }
     single { com.genflowly.service.MemoryVectorService(get(), get(), get(), get(), get()) }
+    single { com.genflowly.service.MemoryCleanup(get(), get(), get(), get(), get(), get(), get(), escalation = get()) }
     single { com.genflowly.service.MemoryService(get(), get(), get(), get(), get(), get(), get(), reads = get()) }
     single {
         com.genflowly.service.MemoryExtractionService(
@@ -412,12 +418,17 @@ fun appModule(): Module = module {
         com.genflowly.service.PurgeJobWorker(
             get(),
             get(),
-            mapOf(
-                com.genflowly.repository.PurgeJobType.ACCOUNT to get<com.genflowly.service.AccountDeletionService>(),
-                com.genflowly.repository.PurgeJobType.CONVERSATION to get<com.genflowly.service.ContentDeletionService>(),
-                com.genflowly.repository.PurgeJobType.NOTE to get<com.genflowly.service.ContentDeletionService>(),
-                com.genflowly.repository.PurgeJobType.TEST_RUN to get<com.genflowly.service.ContentDeletionService>(),
-            ),
+            com.genflowly.repository.PurgeJobType.entries.associateWith { type ->
+                when (type) {
+                    com.genflowly.repository.PurgeJobType.ACCOUNT -> get<com.genflowly.service.AccountDeletionService>()
+                    com.genflowly.repository.PurgeJobType.CONVERSATION,
+                    com.genflowly.repository.PurgeJobType.NOTE,
+                    com.genflowly.repository.PurgeJobType.TEST_RUN -> get<com.genflowly.service.ContentDeletionService>()
+                    com.genflowly.repository.PurgeJobType.MEMORY,
+                    com.genflowly.repository.PurgeJobType.MEMORY_RUNS -> get<com.genflowly.service.MemoryCleanup>()
+                    com.genflowly.repository.PurgeJobType.READERS -> get<com.genflowly.service.ItemReaders>()
+                }
+            },
             get()
         )
     }

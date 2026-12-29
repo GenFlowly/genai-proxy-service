@@ -29,7 +29,6 @@ import com.genflowly.repository.MemoryHistory
 import com.genflowly.repository.MemoryRepository
 import com.genflowly.repository.MemorySnapshot
 import com.genflowly.repository.ProjectRepository
-import com.genflowly.repository.PurgeRepository
 import com.genflowly.utils.HeapWeight
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
@@ -85,7 +84,7 @@ class MemoryService(
     private val memoryRepository: MemoryRepository,
     private val customerProfileRepository: CustomerProfileRepository,
     private val memoryVectorService: MemoryVectorService,
-    private val purgeRepository: PurgeRepository,
+    private val cleanup: MemoryCleanup,
     private val projectRepository: ProjectRepository,
     private val conversationService: ConversationService,
     private val appScope: AppScope,
@@ -265,26 +264,15 @@ class MemoryService(
         deleteEverywhere(customerId, memoryId, cause, at, opId)
 
     /**
-     * Forget everything: hard-deletes every memory and its change and usage
-     * logs, then their embeddings asynchronously. Returns how many memories
-     * were deleted.
+     * Forget everything: hard-deletes every memory, then in the background
+     * what else holds them and the runs that learned them ([MemoryCleanup]).
+     * Returns how many memories were deleted.
      */
     suspend fun deleteAllMemories(customerId: String): Int {
+        val runs = cleanup.requestRuns(customerId)
         val memoryIds = memoryRepository.memories(customerId).map { it.memoryId }.toList()
             .filter { memoryRepository.deleteMemory(customerId, it) }
-        appScope.launch {
-            try {
-                purgeRepository.deleteAllMemoryHistory(customerId)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                logger.error("Error deleting memory history for $customerId", e)
-            }
-            memoryIds.forEach {
-                memoryVectorService.delete(customerId, it)
-                memoryRepository.deleteVersions(it)
-            }
-        }
+        cleanup.start(customerId, memoryIds, runs)
         logger.info("Deleted {} memories for customer {}", memoryIds.size, customerId)
         return memoryIds.size
     }
@@ -415,49 +403,10 @@ class MemoryService(
         opId: String? = null,
         seen: CustomerMemory? = null,
     ) {
-        // The conversations that learned it and the runs that wrote it. Only its history names them, so nothing
-        // is deleted while that can't be read: their replies would show the memory for good.
-        val changes = MemoryHistory.changesOf(memoryRepository.versionsOf(memoryId)) + memoryRepository.getChanges(customerId, memoryId)
-        val conversationIds = changes.mapNotNull { it.conversationId }.distinct()
-        val runIds = changes.mapNotNull { it.runId }.distinct()
         if (!memoryRepository.deleteMemory(customerId, memoryId, cause, at, opId, seen)) {
             throw if (seen == null) MemoryNotFoundException() else refusal(customerId, memoryId)
         }
-        // Off the request path, like the history purge: the replies that listed
-        // it stop showing it
-        appScope.launch {
-            conversationIds.forEach { conversationId ->
-                try {
-                    conversationService.removeLearnedFact(conversationId, memoryId, customerId)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    logger.warn("Could not remove memory $memoryId from the replies of $conversationId: ${e.message}")
-                }
-            }
-        }
-        appScope.launch {
-            runIds.forEach { runId ->
-                try {
-                    forgetInRun(customerId, runId, memoryId)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    logger.warn("Could not remove memory $memoryId from run $runId: ${e.message}")
-                }
-            }
-        }
-        appScope.launch {
-            try {
-                purgeRepository.deleteMemoryHistory(customerId, memoryId)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                logger.error("Error deleting history of memory $memoryId", e)
-            }
-            memoryVectorService.delete(customerId, memoryId)
-            memoryRepository.deleteVersions(memoryId)
-        }
+        cleanup.start(customerId, listOf(memoryId))
     }
 
     /** Re-encodes the memory for search after its text changed. */
@@ -490,16 +439,6 @@ class MemoryService(
             customers = pending.map { it.first }.distinct().size,
             moved = moved,
             applied = apply,
-        )
-    }
-
-    /** Runs outlive a memory because they explain its siblings, so they keep only that it existed. */
-    private suspend fun forgetInRun(customerId: String, runId: String, memoryId: String) {
-        val run = memoryRepository.getRun(customerId, runId) ?: return
-        if (run.operations.none { it.memoryId == memoryId && (it.text != null || it.reason != null) }) return
-        memoryRepository.putRun(
-            customerId,
-            run.copy(operations = run.operations.map { if (it.memoryId == memoryId) it.copy(text = null, reason = null) else it })
         )
     }
 

@@ -92,6 +92,9 @@ const val PROMPTS_BY_ID = 200
 /** What an outline may read for its previews, in bytes DynamoDB reads. */
 private const val OUTLINE_READ_BYTES = 64L * 1024 * 1024
 
+/** How often a list of learned facts another writer keeps changing is read again. */
+private const val LEARNED_FACTS_ATTEMPTS = 5
+
 private val webSourcesJsonParser = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
 
 /**
@@ -841,27 +844,30 @@ class ConversationService(
     /**
      * Takes [memoryId] out of every learned-facts list in the conversation, so
      * a deleted memory doesn't come back under its reply. Returns how many
-     * messages changed. Read on [customerId]'s share.
+     * messages changed. Read on [customerId]'s share. A list that changed since it was
+     * read is read again; @throws IllegalStateException when that goes on.
      */
     suspend fun removeLearnedFact(conversationId: String, memoryId: String, customerId: String): Int {
         var changed = 0
-        conversationRepository.getLearnedFactsNaming(conversationId, memoryId, customerId)
-            .forEach { (messageId, factsJson) ->
+        repeat(LEARNED_FACTS_ATTEMPTS) {
+            val refused = conversationRepository.getLearnedFactsNaming(conversationId, memoryId, customerId).count { (messageId, factsJson) ->
                 val facts = runCatching {
                     webSourcesJsonParser.parseToJsonElement(factsJson) as? kotlinx.serialization.json.JsonArray
-                }.getOrNull() ?: return@forEach
+                }.getOrNull() ?: return@count false
                 val kept = facts.filterNot {
                     (it as? kotlinx.serialization.json.JsonObject)?.get("memoryId")
                         ?.let { id -> (id as? kotlinx.serialization.json.JsonPrimitive)?.content } == memoryId
                 }
-                if (kept.size != facts.size) {
-                    conversationRepository.setMessageLearnedFacts(
-                        conversationId, messageId, kotlinx.serialization.json.JsonArray(kept).toString()
-                    )
-                    changed++
-                }
+                if (kept.size == facts.size) return@count false
+                val stored = conversationRepository.setMessageLearnedFacts(
+                    conversationId, messageId, kotlinx.serialization.json.JsonArray(kept).toString(), read = factsJson
+                )
+                if (stored) changed++
+                !stored
             }
-        return changed
+            if (refused == 0) return changed
+        }
+        error("The learned facts of conversation $conversationId kept changing")
     }
 
     suspend fun getMessage(

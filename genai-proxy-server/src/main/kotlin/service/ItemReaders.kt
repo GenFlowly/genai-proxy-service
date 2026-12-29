@@ -2,6 +2,7 @@ package com.genflowly.service
 
 import com.genflowly.DynamoDBConstants.SYSTEM_GRAPH_OWNER
 import com.genflowly.repository.CacheVersionRepository.Resource
+import com.genflowly.repository.PurgeJob
 import com.genflowly.repository.ShareRepository
 import com.genflowly.repository.SyncChangeRepository
 import kotlinx.coroutines.CancellationException
@@ -18,11 +19,13 @@ class ItemReaders(
     private val shares: ShareRepository,
     private val cacheVersions: CacheVersionService?,
     private val syncChanges: SyncChangeRepository?,
-) {
+    /** Who owns an item, null when it is gone; needed where this runs the jobs that tell people later. */
+    private val ownerOf: suspend (itemId: String) -> String? = { error("Nothing says who owns $it") },
+) : PurgeJobHandler {
     /**
      * [itemId] was changed or shared: [owner], [also] and everyone it is shared with hear of it. The change
      * is stored, so a failed read of who that is doesn't fail it: [also] hear at once, and everyone
-     * once the read goes through ([SyncChangeRepository.later]).
+     * once the read goes through, after a restart too ([SyncChangeRepository.later], [run]).
      */
     suspend fun changed(itemId: String, also: Collection<String>, owner: suspend () -> String?) {
         if (cacheVersions == null && syncChanges == null) return
@@ -34,7 +37,7 @@ class ItemReaders(
         } catch (e: Exception) {
             logger.error(e) { "Couldn't read who has $itemId; they hear of its change later" }
             tell(itemId, also)
-            syncChanges?.later { tell(itemId, everyone()) }
+            syncChanges?.later(itemId)
             return
         }
         tell(itemId, everyone)
@@ -59,17 +62,33 @@ class ItemReaders(
         }
     }
 
+    /**
+     * Tells whom [changed] couldn't: of everyone who has the item now, or of the one the job names. One that is
+     * gone reads as gone to whoever is told of it.
+     */
+    override suspend fun run(job: PurgeJob): PurgeOutcome {
+        val changes = syncChanges ?: return PurgeOutcome.Done
+        val itemId = job.itemId?.substringBeforeLast('#') ?: return PurgeOutcome.Done
+        val everyone = job.customerId == SYSTEM_GRAPH_OWNER
+        val readers = if (everyone) (listOfNotNull(ownerOf(itemId)) + sharedWith(itemId)).distinct() else listOf(job.customerId)
+        if (everyone) cacheVersions?.bumpFor(resourceOf(itemId), null, readers)
+        withAMac(readers).filterNot { changes.isGoing(it) }.forEach { changes.note(listOf(it), tableOf(itemId), itemId) }
+        return PurgeOutcome.Done
+    }
+
     /** Whether [customerId] was ever told of [itemId]: of one that is gone, all that is left to know them by. */
     suspend fun toldOf(itemId: String, customerId: String): Boolean = syncChanges?.isNoted(customerId, tableOf(itemId), itemId) == true
 
     private suspend fun sharedWith(itemId: String) = shares.getSharesForEntity(itemId).map { it.first }
 
     private suspend fun tell(itemId: String, customerIds: Collection<String>) {
-        cacheVersions?.bumpFor(if (isPart(itemId)) Resource.PARTS else Resource.INSTRUCTIONS, null, customerIds)
+        cacheVersions?.bumpFor(resourceOf(itemId), null, customerIds)
         syncChanges?.mark(withAMac(customerIds), tableOf(itemId), itemId)
     }
 
     private fun isPart(itemId: String) = itemId.startsWith(PartService.ID_PREFIX)
+
+    private fun resourceOf(itemId: String) = if (isPart(itemId)) Resource.PARTS else Resource.INSTRUCTIONS
 
     private fun tableOf(itemId: String) = if (isPart(itemId)) BuildSyncService.PARTS else BuildSyncService.INSTRUCTIONS
 

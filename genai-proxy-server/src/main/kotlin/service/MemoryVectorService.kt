@@ -14,8 +14,8 @@ import kotlinx.coroutines.CancellationException
 import org.slf4j.LoggerFactory
 
 /**
- * Keeps a memory's vector in step with its text, for semantic recall. Every
- * call is best effort: a failed embed is recorded in VectorSyncPending and
+ * Keeps a memory's vector in step with its text, for semantic recall. An
+ * encode is best effort: a failed embed is recorded in VectorSyncPending and
  * retried by [VectorRetryService] (one refused at a FREE cap, after the cap
  * resets); a permanent failure is not. Nothing is
  * sent for a customer whose entitlements say they can't index (no vector DB
@@ -78,14 +78,15 @@ class MemoryVectorService(
         return true
     }
 
+    /** Deletes the memory's vectors; the one call that fails when it couldn't, for its caller to do it again. */
     suspend fun delete(customerId: String, memoryId: String) {
         try {
-            retrievalServerClient.deleteMemoryVectors(customerId, memoryId)
+            check(retrievalServerClient.deleteMemoryVectors(customerId, memoryId)) { "Vector delete failed" }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Metrics.count("memory_vector_failure_total", 1.0, "operation" to "delete")
-            logger.error("Failed to delete vectors for memory $memoryId", e)
+            throw e
         }
     }
 

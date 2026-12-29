@@ -417,9 +417,28 @@ class PurgeRepository(
     suspend fun deleteMemoryHistory(customerId: String, memoryId: String): Int =
         deleteMemoryRows(customerId, memoryId.removePrefix(DynamoDBConstants.MEMORY_ITEM_PREFIX) + "#")
 
-    /** Deletes the change logs and usage logs of every memory the customer has. */
-    suspend fun deleteAllMemoryHistory(customerId: String): Int =
-        deleteMemoryRows(customerId, "") + deleteMemoryRows(customerId, "", listOf(DynamoDBConstants.MEMORY_RUN_PREFIX))
+    /** The memories, deleted ones too, that still have a change log or usage log. */
+    suspend fun memoryIdsWithHistory(customerId: String): Set<String> =
+        listOf(DynamoDBConstants.MEMORY_CHANGE_PREFIX, DynamoDBConstants.MEMORY_USAGE_PREFIX).flatMapTo(mutableSetOf()) { prefix ->
+            keys(
+                DynamoDBConstants.CUSTOMER_MEMORY_TABLE, CUSTOMER_ID_KEY, customerId, listOf(DynamoDBConstants.MEMORY_ID_KEY),
+                sortKeyPrefix = DynamoDBConstants.MEMORY_ID_KEY to prefix,
+            ).map { DynamoDBConstants.MEMORY_ITEM_PREFIX + it.getValue(DynamoDBConstants.MEMORY_ID_KEY).s().removePrefix(prefix).substringBefore('#') }
+        }
+
+    /** Deletes the records of the runs that began no later than [upTo]. */
+    suspend fun deleteMemoryRuns(customerId: String, upTo: java.time.Instant): Int {
+        val runs = query(
+            DynamoDBConstants.CUSTOMER_MEMORY_TABLE, CUSTOMER_ID_KEY, customerId,
+            listOf(CUSTOMER_ID_KEY, DynamoDBConstants.MEMORY_ID_KEY, "createdAt"), indexName = null,
+            sortKeyPrefix = DynamoDBConstants.MEMORY_ID_KEY to DynamoDBConstants.MEMORY_RUN_PREFIX,
+        )
+        val began = runs.filter { run ->
+            val at = run["createdAt"]?.s()?.let { runCatching { java.time.Instant.parse(it) }.getOrNull() }
+            at == null || at <= upTo
+        }
+        return deleteKeys(DynamoDBConstants.CUSTOMER_MEMORY_TABLE, began.map { it - "createdAt" })
+    }
 
     /** Runs are kept when one memory goes: they explain the other memories of the same run too. */
     private suspend fun deleteMemoryRows(

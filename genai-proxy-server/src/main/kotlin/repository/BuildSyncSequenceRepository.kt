@@ -129,15 +129,17 @@ class BuildSyncSequenceRepository(
      * waits for it, up to [PATIENCE_MS]; what takes longer goes on without the request, and what
      * fails runs again in the [background] until it goes through ([LATER_MS]).
      * `build_sync_numbering_total` counts, by [kind], what its request didn't see numbered and what
-     * of it was numbered late, or lost.
+     * of it was numbered late, or lost. With [keep], which stores that [write] is still to be done, it is
+     * stored then instead (`kept`), so a restart loses nothing once it is.
      */
-    suspend fun numberStored(kind: String, write: suspend () -> Unit) {
+    suspend fun numberStored(kind: String, keep: (suspend () -> Unit)? = null, write: suspend () -> Unit) {
         val first = firstTries.async(MDCContext()) { numbered(kind, write) }
         background.launch(MDCContext()) {
             if (withTimeoutOrNull(PATIENCE_MS) { first.await() } == true) return@launch
             count(kind, "failed")
-            val late = first.await() || LATER_MS.any { wait -> delay(wait); numbered(kind, write) }
-            count(kind, if (late) "late" else "lost")
+            val soon = if (keep == null) first.await() else numbered(kind, keep)
+            val late = soon || LATER_MS.any { wait -> delay(wait); numbered(kind, keep ?: write) }
+            count(kind, if (!late) "lost" else if (keep == null) "late" else "kept")
         }
         withTimeoutOrNull(PATIENCE_MS) { first.join() }
     }
