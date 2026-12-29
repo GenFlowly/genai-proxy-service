@@ -4,6 +4,8 @@ import com.genflowly.DynamoDBConstants.SYSTEM_GRAPH_OWNER
 import com.genflowly.models.Instruction
 import com.genflowly.repository.InstructionRepository
 import com.genflowly.repository.ItemHead
+import com.genflowly.utils.PARALLEL_READS
+import com.genflowly.utils.mapConcurrently
 
 /** Whether a customer may read an instruction somebody else made ([InstructionService.canRead]). */
 fun interface InstructionAccess {
@@ -30,6 +32,10 @@ class ReadableInstructions(private val instructions: InstructionRepository, priv
         val named = instructions.nameOf(id, version)
         return named?.name.takeIf { mayRead(customerId, id, named?.creator) }
     }
+
+    /** What the newest version of each of [ids] is called, those that [customerId] may read, by id; [PARALLEL_READS] are read at a time. */
+    suspend fun names(customerId: String, ids: Collection<String>): Map<String, String> =
+        ids.distinct().mapConcurrently(PARALLEL_READS) { id -> name(customerId, id, version = null)?.let { id to it } }.filterNotNull().toMap()
 
     private suspend fun mayRead(customerId: String, id: String, creator: String?): Boolean =
         creator == customerId || creator == SYSTEM_GRAPH_OWNER || access?.canRead(customerId, id, creator ?: NOBODY) == true
