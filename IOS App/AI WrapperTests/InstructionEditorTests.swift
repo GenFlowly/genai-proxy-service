@@ -116,7 +116,7 @@ struct InstructionEditorTests {
         #expect(model.snapshot.blocks == [.text("Intro."), .newPart(name: "Your thought process", text: "Your thought process -\n1. Look at data."), .text("Outro.")])
         #expect(model.naming?.value == "Your thought process")
         // The server can't be reached here: the box goes back to its text.
-        for _ in 0..<50 where model.naming != nil { try? await Task.sleep(for: .milliseconds(20)) }
+        await settle { model.naming == nil }
         #expect(model.naming == nil)
         #expect(model.snapshot.blocks == [.text("Intro.\nYour thought process -\n1. Look at data.\nOutro.")])
     }

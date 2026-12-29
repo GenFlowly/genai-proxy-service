@@ -13,6 +13,7 @@ import threading
 import traceback
 import unittest
 import uuid
+import warnings
 from pathlib import Path
 from unittest import mock
 
@@ -37,12 +38,9 @@ def guarded(content: bool = False):
     """A process with the guard, for as long as this lasts."""
     with mock.patch.object(logging.Logger, "handle", logging.Logger.handle), mock.patch.object(sys, "excepthook"), \
             mock.patch.object(sys, "unraisablehook"), mock.patch.object(threading, "excepthook"), mock.patch.object(logging, "raiseExceptions", True), \
-            mock.patch("content_logging.LOG_USER_CONTENT", content):
+            mock.patch.object(warnings, "showwarning", warnings.showwarning), mock.patch("content_logging.LOG_USER_CONTENT", content):
         guard_error_texts()
-        try:
-            yield
-        finally:
-            logging.captureWarnings(False)
+        yield
 
 
 def lines(log, name: str = "tests.error_texts") -> list[dict]:
@@ -208,12 +206,18 @@ def handled(name):
         logging.getLogger(name).error(f"made by {{name}}: {{e}}")
         logging.getLogger(name).error("two values, one given: %s %s", e)
         warnings.warn(f"warned by {{name}}: {{e}}")
+    warnings.warn("about {WORD}")
 
 logging.setLogRecordFactory(lambda *args, **kwargs: logging.LogRecord(*args, **kwargs))
 later = logging.getLogger("later")
 later.addHandler(logging.StreamHandler(sys.stdout))
 for name in ("graph.nodes.memory", "dbos", "LiteLLM", "uvicorn.error", "later"):
     handled(name)
+
+from pydantic import BaseModel
+class Reply(BaseModel):
+    count: int
+Reply.model_construct(count="about {WORD}").model_dump()
 
 def fail():
     raise ValueError("about {WORD}")
@@ -249,7 +253,7 @@ fail()
             self.assertIn(f"made by {name}: ValueError", out)
         served = [line for line in out.splitlines() if "handed by uvicorn.error" in line]
         self.assertEqual([json.loads(line)["logger"] for line in served], ["uvicorn.error"])
-        for said in ("warned by dbos: ValueError", "a thread failed", "Task exception was never retrieved", "uncaught"):
+        for said in ("UserWarning at <string>:", "pydantic/main.py:", "a thread failed", "Task exception was never retrieved", "uncaught"):
             self.assertIn(said, out)
 
 
