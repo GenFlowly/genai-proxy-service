@@ -115,8 +115,7 @@ extension RepeatedChangesTests {
             await onServer(ok) {
                 composer.onPasteImages?([picture])
                 if !staysSignedIn { phone.theNextPersonSignsIn() }
-                await settle { StubServer.asked("/attachments") == 1 }
-                #expect(StubServer.asked("/attachments") == (staysSignedIn ? 1 : 0))
+                if staysSignedIn { await settle { StubServer.asked("/attachments") == 1 } } else { await staysAway { StubServer.asked("/attachments") > 0 } }
             }
         }
 

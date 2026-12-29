@@ -9,6 +9,7 @@ import com.genflowly.SYSTEM_SCOPE
 import com.genflowly.messages.AgentMessage
 import com.genflowly.messages.InvalidInputException
 import com.genflowly.messages.invalidInput
+import com.genflowly.messages.refusal
 import com.genflowly.messages.requireInput
 import com.genflowly.models.AIConfig
 import com.genflowly.models.AIVendor
@@ -20,7 +21,9 @@ import com.genflowly.observability.Metrics
 import com.genflowly.repository.GraphRepository
 import com.genflowly.repository.InstructionRepository
 import com.genflowly.repository.RequestAgentMapRepository
+import com.genflowly.repository.isFailedDatabaseCall
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import mu.KotlinLogging
 
@@ -82,8 +85,9 @@ class AgentResolutionService(
 
     /**
      * Cached resolution for one scope; null when the scope has no usable
-     * (enabled, well-formed) entry. Negative results are cached too; transient
-     * DDB errors return null WITHOUT caching so a healthy table is retried.
+     * (enabled, well-formed) entry. Negative results are cached too. A failed
+     * database call goes through: null would run the System agent in place of
+     * the customer's own.
      */
     private suspend fun resolveScoped(scope: String, requestType: RequestType): ResolvedAgent? {
         val cacheKey = "$scope#${requestType.name}"
@@ -96,7 +100,10 @@ class AgentResolutionService(
 
         val resolved = try {
             resolveFromDynamo(scope, requestType)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
+            if (e.refusal()?.retryAfterSeconds != null || e.isFailedDatabaseCall()) throw e
             logger.warn(e) { "Request-agent resolution failed for $scope/$requestType" }
             return null
         }

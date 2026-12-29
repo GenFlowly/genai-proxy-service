@@ -24,6 +24,7 @@ import com.genflowly.utils.profileName
 import com.genflowly.utils.profilePictureUrl
 import kotlinx.coroutines.CancellationException
 import mu.KotlinLogging
+import software.amazon.awssdk.core.exception.SdkException
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import java.time.Instant
 
@@ -394,7 +395,14 @@ class CustomerProfileService(
         return coroutineScope {
             val aiConfigPreferences = async { getAIConfigPreferences(customerProfile.customerId) }
             val aiVendorAPIKeyStatusList = async { customerCredentialsService.getAIVendorAPIKeyStatusList(customerProfile.customerId) }
-            val vectorDBConfigStatusList = async { customerCredentialsService.getCustomerVectorDBConfigStatusList(customerProfile.customerId) }
+            val vectorDBConfigStatusList = async {
+                try {
+                    customerCredentialsService.getCustomerVectorDBConfigStatusList(customerProfile.customerId)
+                } catch (e: SdkException) {
+                    logger.error(e) { "Signing in ${customerProfile.customerId} without the state of the vector database" }
+                    null
+                }
+            }
             val customerInstructions = async {
                 try {
                     instructionService.getLatestCustomerInstructions(customerProfile.customerId)

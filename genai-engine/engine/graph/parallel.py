@@ -26,6 +26,7 @@ from langchain_core.runnables import RunnableConfig, RunnableLambda
 from langchain_core.runnables.config import patch_config
 from langgraph.errors import GraphBubbleUp
 
+from content_logging import describe_error
 from ports import durability
 from activity.schema import error_fields
 from graph import messages
@@ -164,7 +165,7 @@ def _recording_failure(fn, error_key: str, parallel_id: str, index: int, step_id
             raise
         except Exception as e:
             message = error_text(e)
-            logger.warning("Parallel %s branch %d: step %s failed — %s", parallel_id, index, step_id, message)
+            logger.warning("Parallel %s branch %d: step %s failed — %s", parallel_id, index, step_id, describe_error(e))
             shown = error_fields(messages.of_failure(e, _provider_of(state, step_id)))
             return {"scratch": {error_key: message}, "trace": [{"node": step_id, **shown}]}
 

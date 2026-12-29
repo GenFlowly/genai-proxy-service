@@ -508,6 +508,54 @@ def collection_data_type(name: str) -> str:
     return token if token in KNOWN_TYPE_TOKENS else None
 
 
+_ROW_ID_MAX_BYTES = 256
+
+
+def _row_owner(customer_id: str) -> str:
+    return hashlib.sha256(customer_id.encode()).hexdigest()[:16] + ":"
+
+
+def row_id(customer_id: str, key: str, number: int) -> str:
+    """The id of an item's chunk, `<hash of the customer>:{key}_{number}`: every writer of the shared
+    collections names a row like this, the engine too (ports/cloud/vectors.py). Milvus deletes by id
+    within a partition, and customers share partitions, so an id names its customer. A key too long for
+    an id stands in it as its hash; the row's key field has it whole."""
+    whole = f"{_row_owner(customer_id)}{key}_{number}"
+    if len(whole.encode()) <= _ROW_ID_MAX_BYTES:
+        return whole
+    return f"{_row_owner(customer_id)}{hashlib.sha256(key.encode()).hexdigest()[:32]}_{number}"
+
+
+def _named_by(customer_id: str, stored_id: str) -> Optional[Tuple[str, int]]:
+    """The (key, number) a row_id of the customer was made of; None for any other id."""
+    owner = _row_owner(customer_id)
+    key, _, number = stored_id[len(owner):].rpartition("_")
+    return (key, int(number)) if stored_id.startswith(owner) and key and number.isdigit() else None
+
+
+def renumbered_row_id(customer_id: str, stored_id: str, number: int) -> str:
+    """The same item's row_id for another chunk; an id of any other form as it is."""
+    named = _named_by(customer_id, stored_id)
+    return row_id(customer_id, named[0], number) if named else stored_id
+
+
+def earlier_row_ids(customer_id: str, stored_id: str) -> List[str]:
+    """What a chunk with this row_id was called before, for a writer that replaces it: `{key}_{number}` by the
+    pipeline, `{key}#{number}` by a re-embed, and `{kind}:{key}#{number}` by a Mac's push (a part's key has its
+    kind in front already)."""
+    named = _named_by(customer_id, stored_id)
+    if not named:
+        return []
+    key, number = named
+    pushed = () if key.startswith("part:") else ("message", "memory", "instruction")
+    return [f"{key}_{number}", f"{key}#{number}", *(f"{kind}:{key}#{number}" for kind in pushed)]
+
+
+def fit(value: Optional[str], max_bytes: int) -> str:
+    """The text cut to a VARCHAR field's size, which Milvus counts in bytes."""
+    return (value or "").encode()[:max_bytes].decode(errors="ignore")
+
+
 def escape_filter_value(value: str) -> str:
     """Escape a string for safe interpolation into a Milvus filter expression."""
     return value.replace("\\", "\\\\").replace('"', '\\"')

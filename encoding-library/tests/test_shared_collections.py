@@ -10,6 +10,7 @@ declares customer_id.
 Run (needs pymilvus for the schema tests):
     pytest tests -q
 """
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -24,8 +25,12 @@ from encoding_library.utils.vector_db import (
     KNOWN_TYPE_TOKENS,
     collection_data_type,
     customer_filter,
+    earlier_row_ids,
     ensure_collection,
     escape_filter_value,
+    fit,
+    renumbered_row_id,
+    row_id,
     shared_collection_name,
 )
 
@@ -70,6 +75,43 @@ class CustomerFilterTests(unittest.TestCase):
 
     def test_escape_filter_value(self):
         self.assertEqual(escape_filter_value('a"b\\c'), 'a\\"b\\\\c')
+
+
+class RowIdTests(unittest.TestCase):
+    def test_an_id_names_its_customer_item_and_chunk_as_the_engine_spells_it(self):
+        # The same cases are in genai-engine/tests/test_vector_rows.py: both write the same collections.
+        for customer, key, number, expected in (
+            ("CU1", "MEM#1", 0, "215c283a10b3f2a7:MEM#1_0"),
+            ("CU2", "MEM#1", 0, "d042568b67d356c7:MEM#1_0"),
+            ("CU1", "part:PRT-1", 12, "215c283a10b3f2a7:part:PRT-1_12"),
+            ("CU1", "k" * 237, 0, "215c283a10b3f2a7:" + "k" * 237 + "_0"),
+            ("CU1", "k" * 238, 1, "215c283a10b3f2a7:d7dc465296c6a89ee84b91d4bafe65eb_1"),
+        ):
+            with self.subTest(customer=customer, key=key[:12], number=number):
+                self.assertEqual(row_id(customer, key, number), expected)
+
+    def test_no_two_customers_items_or_chunks_share_an_id_and_the_longest_fits(self):
+        ids = [row_id(customer, key, n) for customer in ("CU1", "CU2") for n in (0, 1, 10, 9999)
+               for key in ("X", "part:X", "X_1", "é" * 128, "x" * 256, "x" * 255 + "y")]
+        self.assertEqual(len(set(ids)), len(ids))
+        self.assertLessEqual(max(len(i.encode()) for i in ids), 256)
+
+    def test_the_names_a_chunk_had_before_are_known(self):
+        self.assertEqual(earlier_row_ids("CU1", row_id("CU1", "MEM#1_2", 3)),
+                         ["MEM#1_2_3", "MEM#1_2#3", "message:MEM#1_2#3", "memory:MEM#1_2#3", "instruction:MEM#1_2#3"])
+        self.assertEqual(earlier_row_ids("CU1", row_id("CU1", "part:PRT-1", 0)), ["part:PRT-1_0", "part:PRT-1#0"])
+        for other in ("CU1:mid@example.com", "MEM#1_0", row_id("CU2", "MEM#1", 0)):
+            self.assertEqual(earlier_row_ids("CU1", other), [])
+
+    def test_an_id_can_be_numbered_again_and_stays_the_one_its_item_and_number_give(self):
+        for key in ("X", "X_1", "part:X", "k" * 236, "k" * 237, "k" * 256):
+            for number in (3, 30, 3000):
+                with self.subTest(key=key[:8], length=len(key), number=number):
+                    self.assertEqual(renumbered_row_id("CU1", row_id("CU1", key, 3), number), row_id("CU1", key, number))
+        self.assertEqual(renumbered_row_id("CU1", "CU1:mid_3", 30), "CU1:mid_3")
+
+    def test_a_text_is_cut_by_its_bytes_and_never_inside_a_character(self):
+        self.assertEqual([fit(t, 5) for t in ("abc", "abcdef", "ééé", "", None)], ["abc", "abcde", "éé", "", ""])
 
 
 class EnsureCollectionTests(unittest.TestCase):
@@ -143,6 +185,21 @@ class ProcessorSharedSchemaTests(unittest.TestCase):
             self.assertTrue(field.is_partition_key, f"{data_type} customer_id is not the partition key")
 
 
+class IndexedItemTextTests(unittest.TestCase):
+    """The text of an instruction and a part as it is indexed. The proxy tells by it which passage a search found
+    (CurrentTextTest reads the same file): another form needs its rule there first."""
+
+    def test_the_text_is_the_one_the_proxy_knows(self):
+        cases = json.loads((Path(__file__).parent / "fixtures" / "indexed_item_texts.json").read_text(encoding="utf-8"))["cases"]
+        for case in cases:
+            instruction = case["kind"] == "INSTRUCTION"
+            raw = {"instruction_id": "I1", "instructions": case["text"], "category": case["category"], "tags": case["tags"]} if instruction \
+                else {"part_id": "P1", "text": case["text"]}
+            state = _state(case["kind"], {**raw, "name": case["name"]})
+            with self.subTest(case["name"]):
+                self.assertEqual(ProcessorFactory.get_processor(state).get_text_to_encode(state), case["library"])
+
+
 class PartProcessorTests(unittest.TestCase):
     RAW = {"part_id": "PRT-1", "version": 3, "name": "Citations", "text": "Cite every claim.", "created_at": "t1"}
 
@@ -152,7 +209,7 @@ class PartProcessorTests(unittest.TestCase):
         records = processor.prepare_for_vector_db(
             state, [{"vector": [0.1], "text": "a"}, {"vector": [0.2], "text": "b"}]
         )
-        self.assertEqual([r["id"] for r in records], ["part:PRT-1_0", "part:PRT-1_1"])
+        self.assertEqual([r["id"] for r in records], [row_id("cust-1", "part:PRT-1", n) for n in (0, 1)])
         self.assertEqual({(r["part_key"], r["version"], r["customer_id"], r["title"]) for r in records},
                          {("PRT-1", 3, "cust-1", "Citations")})
 
@@ -212,7 +269,28 @@ class ProcessorRecordStampingTests(unittest.TestCase):
         processor = ProcessorFactory.get_processor(state)
         records = processor.prepare_for_vector_db(state, [{"vector": [0.1], "text": "v"}])
         self.assertEqual(records[0]["customer_id"], "cust-1")
-        self.assertEqual(records[0]["id"], "MEM#1_0")
+        self.assertEqual(records[0]["id"], row_id("cust-1", "MEM#1", 0))
+
+    def test_a_row_names_its_customer_and_fits_the_schema_whatever_the_title(self):
+        raw = {
+            "NOTE": {"note_key": "K", "note_value": "v"},
+            "MEMORY": {"memory_key": "K", "memory_value": "v"},
+            "CONVERSATION": {"conversation_key": "C", "message_key": "K", "text": "v"},
+            "INSTRUCTION": {"instruction_id": "K", "instructions": "v", "version": 1, "category": "é" * 300},
+            "PART": {"part_id": "K", "text": "v", "version": 1},
+        }
+        for data_type, item in raw.items():
+            with self.subTest(data_type=data_type):
+                state = _state(data_type, {**item, "title": "é" * 400, "name": "é" * 400, "created_at": "t"})
+                processor = ProcessorFactory.get_processor(state)
+                schema, _index = processor.get_collection_schema(dim=1)
+                rows = processor.prepare_for_vector_db(state, [{"vector": [0.1], "text": "a"}, {"vector": [0.1], "text": "b"}])
+                key = "part:K" if data_type == "PART" else "K"
+                self.assertEqual([r["id"] for r in rows], [row_id("cust-1", key, n) for n in (0, 1)])
+                self.assertEqual(rows[0]["title"], "é" * 256)
+                for field in schema.fields:
+                    size = (field.params or {}).get("max_length")
+                    self.assertFalse(size and len(rows[0][field.name].encode()) > size, field.name)
 
     def test_email_ids_are_customer_prefixed_against_cross_tenant_collisions(self):
         raw = {

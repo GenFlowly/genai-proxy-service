@@ -404,7 +404,7 @@ class ConnectorsService(
      */
     suspend fun deleteConnector(customerId: String, id: String): DeleteConnectorResponse {
         localServers?.let { servers ->
-            val server = runCatching { servers.get(customerId, id) }.getOrNull()
+            val server = servers.find(customerId, id)
             if (server != null) {
                 servers.remove(customerId, id)
                 return DeleteConnectorResponse(id = id, removed = server.tools.size, rowsDeleted = 1)
@@ -547,6 +547,12 @@ class ConnectorsService(
         }
         return (mcp + specs).sortedBy { (it["id"] as JsonPrimitive).content }
     }
+
+    /** Every connector key stored here as the Build sync's pull carries it, by name: `{credentialRef, savedAt}`, never the key. */
+    suspend fun syncedKeys(customerId: String): List<JsonObject> =
+        keyAddresses?.savedKeys(customerId).orEmpty().toSortedMap().map { (name, savedAt) ->
+            buildJsonObject { put("credentialRef", name); put("savedAt", savedAt) }
+        }
 
     private fun parsed(text: String): kotlinx.serialization.json.JsonElement =
         text.takeIf { it.isNotBlank() }?.let { runCatching { parser.parseToJsonElement(it) }.getOrNull() } ?: kotlinx.serialization.json.JsonNull

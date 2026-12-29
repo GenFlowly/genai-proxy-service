@@ -66,6 +66,10 @@ def _seed(sidecar: Sidecar, account: str = "local") -> None:
     conn.close()
 
 
+# Seconds the model holds an answer that must not arrive before the test ends the call.
+HELD = 600.0
+
+
 class _Durable(unittest.TestCase):
     env: dict = {}
 
@@ -206,13 +210,12 @@ class ParkAndResumeTest(_Durable):
 class CrashTest(_Durable):
     def test_c_sigkill_mid_step_recovers_and_finished_steps_are_not_called_again(self):
         self.script.fail_first["SLOW"] = 1
-        self.script.hold["SLOW"] = 6.0
+        self.script.hold["SLOW"] = HELD
         run = self.turn("crash me mid-step")
         deadline = time.time() + 30
         while self.calls("SLOW") < 2 and time.time() < deadline:
             time.sleep(0.05)
         self.assertEqual(self.calls("SLOW"), 2)
-        time.sleep(2.0)
         self.sidecar.kill9()
         self.script.hold["SLOW"] = 0.5
         self.sidecar.start()
@@ -324,13 +327,12 @@ class ChildWorkflowTest(_Durable):
             conn.close()
 
     def test_e_stop_cancels_the_running_child(self):
-        self._spawning(30.0)
+        self._spawning(HELD)
         run = self.turn("SPAWN a child", graph=SPAWN_GRAPH, generation_id="gen-e")
         deadline = time.time() + 30
         while not self.calls("CHILD") and time.time() < deadline:
             time.sleep(0.05)
         self.assertEqual(self.calls("CHILD"), 1)
-        time.sleep(1.0)
         response = self.sidecar.post("/api/v1/generations/cancel", params={"responseMessageId": "gen-e"})
         self.assertEqual(response.json(), {"cancelled": True})
         deadline = time.time() + 15
@@ -343,12 +345,11 @@ class ChildWorkflowTest(_Durable):
         self.assertEqual(self.calls("CHILD"), 1)
 
     def test_e_a_crash_while_the_child_runs_recovers_both(self):
-        self._spawning(4.0)
+        self._spawning(HELD)
         run = self.turn("SPAWN a child", graph=SPAWN_GRAPH)
         deadline = time.time() + 30
         while not self.calls("CHILD") and time.time() < deadline:
             time.sleep(0.05)
-        time.sleep(1.5)
         self.sidecar.kill9()
         self.script.hold["CHILD"] = 0.2
         self.sidecar.start()
@@ -497,12 +498,11 @@ if __name__ == "__main__":
 class SleepTest(_Durable):
     def test_a_run_the_mac_slept_through_says_so_once_in_its_stream_and_still_finishes(self):
         """UA-617: the wake launch (`wokeFromSleep`) notes the pause on every run still going."""
-        self.script.hold["SLOW"] = 6.0
+        self.script.hold["SLOW"] = HELD
         run = self.turn("sleep through me")
         deadline = time.time() + 30
         while self.calls("SLOW") < 1 and time.time() < deadline:
             time.sleep(0.05)
-        time.sleep(1.0)
         self.sidecar.kill9()
         self.script.hold["SLOW"] = 0.5
         self.sidecar.spawn(self.sidecar.launch_line(wokeFromSleep=True))

@@ -165,15 +165,11 @@ jobs:
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
         run: |
-          # --no-cache: an unpinned dependency (genflowly-encoding-library>=X)
-          # resolves differently over time on PyPI, but Fly's remote builder
-          # caches Docker layers by file content hash — a requirements.txt
-          # that hasn't changed text can silently reuse a pip-install layer
-          # resolved against a now-stale PyPI snapshot (2026-10-25 prod
-          # outage: a crash-looping image shipped with an old library wheel).
-          # Always rebuild from scratch so this class of staleness can't recur.
-          engine=$(cd genai-engine && BUILD_MINUTES=20 bash ../.github/scripts/build_fly_image.sh "genai-retrieval-server-$STAGE" fly.toml --no-cache)
-          proxy=$(cd genai-proxy-server && bash ../.github/scripts/build_fly_image.sh "genai-proxy-server-$STAGE" fly.toml)
+          # --local-only: the images are built on this runner. Fly's shared builder froze on the
+          # proxy's Kotlin compile or dropped it, and it reuses layers of an older package index;
+          # the runner starts without a cache.
+          engine=$(cd genai-engine && BUILD_MINUTES=20 bash ../.github/scripts/build_fly_image.sh "genai-retrieval-server-$STAGE" fly.toml --local-only)
+          proxy=$(cd genai-proxy-server && bash ../.github/scripts/build_fly_image.sh "genai-proxy-server-$STAGE" fly.toml --local-only)
           { echo "engine=$engine"; echo "proxy=$proxy"; } >> "$GITHUB_OUTPUT"
 
       # The stage's OIDC deploy role (GitHubOidcStack), named by the repository variable
@@ -354,6 +350,7 @@ jobs:
             | flyctl secrets import --app "genai-proxy-server-$STAGE"
 
       - name: Deploy Retrieval Server to Fly.io
+        timeout-minutes: 30
         working-directory: genai-engine
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
@@ -393,6 +390,7 @@ jobs:
           flyctl deploy --app $APP_NAME --image "$ENGINE_IMAGE" --yes --env ENGINE_RELEASE=${{ github.sha }}
 
       - name: Deploy Proxy Server to Fly.io
+        timeout-minutes: 30
         id: deploy_proxy
         working-directory: ${{ env.SERVICE_APP_PATH }}
         env:
