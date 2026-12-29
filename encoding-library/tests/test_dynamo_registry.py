@@ -59,9 +59,22 @@ class SpecTest(_Counted):
     def test_a_hosted_model_without_a_row(self):
         self.assertEqual(self.registry().spec(MODEL), ModelSpec(
             id=MODEL, vendor="voyage", name="voyage-4-large", dims=1024, max_tokens=32_000, chunk_size_tokens=1000,
-            chunk_overlap_tokens=200, batch_capable=True))
+            chunk_overlap_tokens=200, batch_capable=True, family="voyage-4"))
         self.assertEqual(self.table.requests, [{"TableName": "Registry", "Key": {
             "modelType": {"S": "voyage"}, "modelName": {"S": "voyage-4-large"}}}])
+
+    def test_the_models_of_voyages_4_series_share_a_space_and_no_other_model_does(self):
+        self.table.rows["voyage/voyage-4-lite"] = row(dims=1024, maxTokens=32_000)
+        self.table.rows["voyage/voyage-9"] = row(dims=1024, maxTokens=32_000, family="ninth")
+        registry = self.registry()
+        four = {registry.spec(f"voyage/{name}").space for name in ("voyage-4-large", "voyage-4", "voyage-4-lite")}
+        self.assertEqual(four, {("voyage-4", 1024)})
+        others = [registry.spec(name).space for name in ("voyage/voyage-context-4", "openai/text-embedding-3-small",
+                                                         "openai/text-embedding-ada-002", "voyage/voyage-9")]
+        self.assertEqual(len(four | set(others)), 5)
+        self.assertEqual(others[-1], ("ninth", 1024))
+        self.table.rows["voyage/voyage-4"] = row(dims=512)
+        self.assertNotIn(self.registry().spec("voyage/voyage-4").space, four)
 
     def test_the_rows_attributes_stand_over_what_is_built_in(self):
         self.table.rows[MODEL] = row(modelType="voyage", modelName="voyage-4-large", chunkSize=512, chunkOverlap=64)

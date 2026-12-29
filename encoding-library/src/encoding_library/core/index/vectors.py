@@ -55,6 +55,10 @@ class VectorIndex(Protocol):
         none, or the store records none for the kind. `parent`: only the items
         stored under it, so none where the store does not record it."""
 
+    def models(self, partition: str, *, kinds: Optional[Sequence[str]] = None, besides: Sequence[str] = ()) -> list[str]:
+        """The ids of the models the partition has vectors of, in any of
+        `kinds`. Those in `besides` are left out and not looked for."""
+
     def describe(self, kind: str, spec: ModelSpec, *, partition: Optional[str] = None) -> Optional[CollectionInfo]:
         """The collection's recorded model and chunk parameters, None when it
         does not exist. `partition` names whose store to look in, for an

@@ -354,6 +354,19 @@ class S3Vectors:
                         found[item] = under
             return found
 
+    def models(self, partition: str, *, kinds: Optional[Sequence[str]] = None, besides: Sequence[str] = ()) -> list[str]:
+        with metrics.adapter_call(ADAPTER, "models"):
+            client = self._require()
+            names = [name for kind in ([None] if kinds is None else dict.fromkeys(kinds))
+                     for name in self._indexes(client, kind, None)]
+            found: set[str] = set()
+            for name in names:
+                model = self._tags(client, self._index(client, name) or {}).get(TAG_MODEL)
+                if model and model not in found and model not in besides and any(
+                        owner == partition for _, (owner, _, _) in self._walk(client, name)):
+                    found.add(model)
+            return sorted(found)
+
     def describe(self, kind: str, spec: ModelSpec, *, partition: Optional[str] = None) -> Optional[CollectionInfo]:
         with metrics.adapter_call(ADAPTER, "describe"):
             client = self._require()

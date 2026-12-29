@@ -77,6 +77,7 @@ _ROWS_SQL = {
     "keys": "SELECT DISTINCT key, parent FROM {table} WHERE partition = :partition AND kind = :kind"
             " AND (:parent IS NULL OR parent = :parent)",
     "any": "SELECT 1 FROM {table} WHERE partition = ? LIMIT 1",
+    "any_of": "SELECT 1 FROM {table} WHERE partition = ? AND kind IN (SELECT value FROM json_each(?)) LIMIT 1",
     "count_kind": "SELECT COUNT(*) FROM {table} WHERE partition = ? AND kind = ?",
 }
 
@@ -343,6 +344,12 @@ class SqliteVectors:
             for table in set(self._tables(None).values()):
                 found.update(self._db.conn().execute(self._sql(table)["keys"], asked).fetchall())
             return found
+
+    def models(self, partition: str, *, kinds: Optional[Sequence[str]] = None, besides: Sequence[str] = ()) -> list[str]:
+        with metrics.adapter_call(ADAPTER, "models"):
+            name, asked = ("any", (partition,)) if kinds is None else ("any_of", (partition, json.dumps(list(kinds))))
+            return sorted(model for model, table in self._tables(None).items() if model not in besides
+                          and self._db.conn().execute(self._sql(table)[name], asked).fetchone() is not None)
 
     def describe(self, kind: str, spec: ModelSpec, *, partition: Optional[str] = None) -> Optional[CollectionInfo]:
         with metrics.adapter_call(ADAPTER, "describe"):

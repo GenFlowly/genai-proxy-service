@@ -630,11 +630,20 @@ class ModelsTest(HybridCase):
         self.assertEqual((self.vendor.calls, other.calls), ([(1, INPUT_QUERY)], [(1, INPUT_QUERY)]))
         self.assertEqual([round(h.cosine, 6) for h in result.hits], [0.9, 0.8])
 
-    def test_groups_are_merged_by_cosine(self):
-        self.add(P1, "lower", "hypertension at dawn", spec=SPEC, cosines=[0.7])
-        self.add(P2, "higher", "a reading at night", spec=SPEC_B, cosines=[0.95])
+    def test_two_models_are_put_together_by_rank_because_their_cosines_cannot_be_compared(self):
+        for key, cosine in (("a-first", 0.7), ("a-second", 0.65)):
+            self.add(P1, key, "hypertension at dawn", spec=SPEC, cosines=[cosine])
+        for key, cosine in (("b-first", 0.95), ("b-second", 0.94), ("b-third", 0.93)):
+            self.add(P2, key, "a reading at night", spec=SPEC_B, cosines=[cosine])
         result = self.search(partitions=(P1, P2), targets={P1: TARGET, P2: EmbedTarget(SPEC_B.id, "key-two")})
-        self.assertEqual([(h.ref.key, h.vector_rank) for h in result.hits], [("higher", 1), ("lower", 2)])
+        self.assertEqual([(h.ref.key, h.vector_rank) for h in result.hits],
+                         [("a-first", 1), ("b-first", 2), ("a-second", 3), ("b-second", 4), ("b-third", 5)])
+
+    def test_one_model_under_two_keys_is_merged_by_cosine(self):
+        self.add(P1, "lower", "hypertension at dawn", cosines=[0.7])
+        self.add(P2, "higher", "a reading at night", cosines=[0.95])
+        result = self.search(partitions=(P1, P2), targets={P1: TARGET, P2: EmbedTarget(SPEC.id, "key-two")})
+        self.assertEqual(self.keys(result), ["higher", "lower"])
 
     def test_partitions_on_one_model_and_key_share_one_embedding_and_one_search(self):
         self.add(P1, "one", "hypertension at dawn", cosines=[0.9])
