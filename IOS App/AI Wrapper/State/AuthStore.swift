@@ -255,6 +255,7 @@ final class AuthStore: ObservableObject {
     func onboard() async {
         guard isAuth0Authenticated, let auth0User = auth0.currentUser() else { return }
         isOnboarding = true
+        let keyVersions = APIClient.transport.changes.keyVersions, keyChanges = keyVersions.changes
         guard let answer = await ask({ try await OnboardUserService.onboardCustomer(user: auth0User, token: $0) }) else { return }
         defer { isOnboarding = false }
         do {
@@ -269,11 +270,13 @@ final class AuthStore: ObservableObject {
                 customerId = newCustomerId
                 CacheStore.shared.writeString(newCustomerId, key: StorageSuffix.customerIdGlobal)
             }
-            if let statuses = data.aiVendorAPIKeyStatusList {
+            // Lists from before a key was changed would show it as it was.
+            let showsLastKeys = keyVersions.changes == keyChanges
+            if showsLastKeys, let statuses = data.aiVendorAPIKeyStatusList {
                 // Key STATUSES are credential-adjacent — NEVER persisted; repopulated
                 // from /onboard each launch (mirrors the web's storageKeys.ts rule).
                 aiVendorAPIKeyStatusList = statuses
-                APIClient.transport.changes.keyVersions.learn(statuses, of: customerId)
+                keyVersions.learnAll(statuses, of: customerId)
             }
             if let instructions = data.customerInstructions {
                 applyOnboardInstructions(instructions)
@@ -284,10 +287,11 @@ final class AuthStore: ObservableObject {
                 aiConfigPreferences = prefs
                 writeCache(prefs, key: preferencesCacheKey)
             }
-            if let vectorConfigs = data.vectorDBConfigStatusList {
+            if showsLastKeys, let vectorConfigs = data.vectorDBConfigStatusList {
                 vectorDBConfigStatusList = vectorConfigs
-                APIClient.transport.changes.keyVersions.learn(vectorConfigs, of: customerId)
+                keyVersions.learnAll(vectorConfigs, of: customerId)
             }
+            if !showsLastKeys { resyncAccount() }
             if let customerId = data.customerId {
                 PaygoStore.shared.replace(customerId: customerId, accountClass: data.accountClass, tier: data.tier, usage: data.usage)
             }

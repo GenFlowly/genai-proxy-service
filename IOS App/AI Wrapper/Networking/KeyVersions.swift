@@ -2,6 +2,7 @@ import Foundation
 
 /// A key as the server lists it, and answers for one that it has stored.
 protocol KeyStatus {
+    static var kind: ChangeOrder.Key.Kind { get }
     var key: ChangeOrder.Key { get }
     var isKeyStored: Bool { get }
     /// When the key was saved, which names it to the server: only another key changes it. Nil without a key, and from a
@@ -18,12 +19,20 @@ final class KeyVersions {
 
     /// Nil for one that nobody knows.
     private var known: [ChangeOrder.Thing: String?] = [:]
-    /// The accounts whose list of tool keys is here: a name that isn't in it has no key.
-    private var listed: Set<String?> = []
+
+    private struct List: Hashable {
+        let kind: ChangeOrder.Key.Kind
+        let account: String?
+    }
+
+    /// The lists that are here: a key that isn't in its list isn't stored.
+    private var listed: Set<List> = []
+    /// Grows with every change of a key: a list that was asked for before one may not show it.
+    private(set) var changes = 0
 
     func savedAt(_ key: ChangeOrder.Key, of account: String?) -> String? {
         if let known = known[.key(key, account: account)] { return known }
-        if case .tool = key, listed.contains(account) { return Self.noKey }
+        if let kind = key.kind, listed.contains(List(kind: kind, account: account)) { return Self.noKey }
         return nil
     }
 
@@ -33,20 +42,25 @@ final class KeyVersions {
         }
     }
 
-    func learnTools(_ statuses: [ToolCredentialStatus], of account: String?) {
-        known = known.filter { if case .key(.tool, account) = $0.key { false } else { true } }
+    /// Every stored key of one kind. A server that doesn't say when one was saved leaves the others unknown.
+    func learnAll<Status: KeyStatus>(_ statuses: [Status], of account: String?) {
+        known = known.filter { if case .key(let key, account) = $0.key { key.kind != Status.kind } else { true } }
         learn(statuses, of: account)
-        if statuses.allSatisfy({ !$0.isKeyStored || $0.savedAt != nil }) { listed.insert(account) } else { listed.remove(account) }
+        let list = List(kind: Status.kind, account: account)
+        if statuses.allSatisfy({ !$0.isKeyStored || $0.savedAt != nil }) { listed.insert(list) } else { listed.remove(list) }
     }
 
     /// Nobody knows any more which key is stored.
     func forget(_ things: [ChangeOrder.Thing]) {
         for thing in things {
             switch thing {
-            case .key: known[thing] = .some(nil)
+            case .key:
+                changes += 1
+                known[thing] = .some(nil)
             case .allKeys(let account):
+                changes += 1
                 known = known.filter { !$0.key.isChanged(with: thing) }
-                listed.remove(account)
+                listed = listed.filter { $0.account != account }
             default: break
             }
         }

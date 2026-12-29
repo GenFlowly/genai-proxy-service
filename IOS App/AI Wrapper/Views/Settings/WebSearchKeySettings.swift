@@ -174,8 +174,11 @@ struct WebSearchKeySettingsView: View {
         defer { busy = false }
         do {
             guard let removed = await auth.ask({ try await ToolsService.deleteCredentials(token: $0, toolType: Self.toolType) }) else { return }
-            try removed.get()
-            toasts.showToast(L("settingsPage.toolsSettings.builtInKeyRemovedToast"))
+            if let notice = try removed.get().notice {
+                toasts.showToast(notice, duration: KeyRemoval.noticeDuration)
+            } else {
+                toasts.showToast(L("settingsPage.toolsSettings.builtInKeyRemovedToast"))
+            }
             confirmRemove = false
             await load()
         } catch {

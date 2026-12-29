@@ -1,4 +1,4 @@
-import Foundation
+import SwiftUI
 import Testing
 @testable import AI_Wrapper
 
@@ -10,10 +10,13 @@ private nonisolated final class KeyServer: @unchecked Sendable {
     /// Its answers to some of the changes, the first one being 1.
     private let answers: [Int: StubServer.Answer]
     private let takesKnownSavedAt: Bool
+    /// The list of them as it signs somebody in. Nil when it couldn't read it.
+    private let vectorDbs: String?
 
-    init(publicKey: String, answers: [Int: StubServer.Answer] = [:], takesKnownSavedAt: Bool = false) {
+    init(publicKey: String, answers: [Int: StubServer.Answer] = [:], takesKnownSavedAt: Bool = false, vectorDbs: String? = KeyServer.vectorDbs) {
         self.publicKey = publicKey
         self.answers = answers
+        self.vectorDbs = vectorDbs
         self.takesKnownSavedAt = takesKnownSavedAt
     }
 
@@ -22,7 +25,7 @@ private nonisolated final class KeyServer: @unchecked Sendable {
 
     func answer(_ request: URLRequest) -> StubServer.Answer {
         let path = request.url?.lastPathComponent
-        if path == "onboard" { return .status(200, Self.account) }
+        if path == "onboard" { return .status(200, #"{"aiVendorAPIKeyStatusList":\#(Self.providers),"vectorDBConfigStatusList":\#(vectorDbs ?? "null")}"#) }
         guard request.httpMethod == "GET" else {
             let number = lock.withLock { bodies.append(request.sentBody); return bodies.count }
             return answers[number] ?? .status(200, Self.isSaved)
@@ -39,8 +42,9 @@ private nonisolated final class KeyServer: @unchecked Sendable {
         }
     }
 
-    private static let account = #"{"aiVendorAPIKeyStatusList":[{"aiVendor":"CLAUDE","status":"API key is valid","savedAt":"of CLAUDE"},"#
-        + #"{"aiVendor":"OPENAI","status":"API Key is not set"}],"vectorDBConfigStatusList":[{"vendor":"Zilliz","status":"PRESENT","savedAt":"of Zilliz"}]}"#
+    /// The less common ones are in it only with a key.
+    private static let providers = #"[{"aiVendor":"CLAUDE","status":"API key is valid","savedAt":"of CLAUDE"},{"aiVendor":"OPENAI","status":"API Key is not set"}]"#
+    static let vectorDbs = #"[{"vendor":"Zilliz","status":"PRESENT","savedAt":"of Zilliz"}]"#
 
     private static let isSaved = #"{"apiKeyStatus":{"aiVendor":"CLAUDE","updateSuccessful":true,"savedAt":"new"},"#
         + #""keyStatus":{"vendor":"HUGGINGFACE","isAPIKeyValid":true,"status":"","updateSuccessful":true,"savedAt":"new"},"#
@@ -59,7 +63,7 @@ private nonisolated final class KeyServer: @unchecked Sendable {
 
 /// A change of a key, or of what is set beside it, by the call that makes it.
 enum KeyChange: String, CaseIterable, CustomTestStringConvertible {
-    case saveProvider, saveOtherProvider, saveModel
+    case saveProvider, saveOtherProvider, saveRareProvider, saveModel
     case saveEmbedding, removeEmbedding
     case saveVectorDb
     case saveTool, saveOtherTool, removeTool, saveToolSettings, saveConnector
@@ -73,22 +77,26 @@ enum KeyChange: String, CaseIterable, CustomTestStringConvertible {
 
     @MainActor static let connector = Connector(id: "tool", kind: "openapi", label: "Tool", ref: KeyServer.spec, toolCount: 1, credentialRef: "TOOL")
 
-    @MainActor func make(as customerId: String = "first") async throws {
+    /// Gives how a key was removed, nil for a save.
+    @MainActor @discardableResult func make(as customerId: String = "first") async throws -> KeyRemoval? {
         let t = "t", typed = "typed"
+        var removal: KeyRemoval?
         switch self {
         case .saveProvider: _ = try await StoreConfigService.storeVendorApiKey(token: t, customerId: customerId, aiVendor: "CLAUDE", apiKey: typed)
         case .saveOtherProvider: _ = try await StoreConfigService.storeVendorApiKey(token: t, customerId: customerId, aiVendor: "OPENAI", apiKey: typed)
+        case .saveRareProvider: _ = try await StoreConfigService.storeVendorApiKey(token: t, customerId: customerId, aiVendor: "MISTRAL", apiKey: typed)
         case .saveModel: try await StoreConfigService.storeVendorConfig(token: t, request: .init(aiVendor: "CLAUDE", model: "m", priority: 1))
         case .saveEmbedding: _ = try await EmbeddingService.storeKey(token: t, customerId: customerId, vendor: "HUGGINGFACE", apiKey: typed)
-        case .removeEmbedding: try await EmbeddingService.deleteKey(token: t, vendor: "HUGGINGFACE")
+        case .removeEmbedding: removal = try await EmbeddingService.deleteKey(token: t, vendor: "HUGGINGFACE")
         case .saveVectorDb: _ = try await StoreConfigService.storeVectorDBConfig(token: t, customerId: customerId, request: .init(vendor: "Zilliz", endpoint: "e", token: typed))
         case .saveTool: try await save(.init(toolType: "TOOL", authType: "api_key", credentials: ["api_key": typed]), customerId)
         case .saveOtherTool: try await save(.init(toolType: "OTHER", authType: "api_key", credentials: ["api_key": typed]), customerId)
         case .saveToolSettings: try await save(.init(toolType: "TOOL", authType: "api_key", settings: ["max": "5"]), customerId)
-        case .removeTool: try await ToolsService.deleteCredentials(token: t, toolType: "TOOL")
+        case .removeTool: removal = try await ToolsService.deleteCredentials(token: t, toolType: "TOOL")
         case .saveConnector: try await ConnectorsService.storeKey(typed, for: Self.connector, token: t, customerId: customerId)
-        case .removeAll: _ = try await AccountService.deleteAllCredentials(token: t, customerId: nil)
+        case .removeAll: removal = try await AccountService.deleteAllCredentials(token: t, customerId: nil).removal
         }
+        return removal
     }
 
     @MainActor private func save(_ request: StoreToolCredentialsRequest, _ customerId: String) async throws {
@@ -247,10 +255,10 @@ extension RepeatedChangesTests {
         @Test(arguments: ofOneKey + byAllGoing) func aRemovalDoesNotWaitForeverAndSaysWhenAKeyMayStillComeBack(older: KeyChange, newer: KeyChange) async {
             await onServer(server().answer, calls: ChangeCalls(longestWait: .milliseconds(150))) {
                 await out(older) { first in
-                    let error = await failure { try await newer.make() }
+                    var removal: KeyRemoval?
+                    #expect(await failure { removal = try await newer.make() } == nil)
                     #expect(changes.count == 2)
-                    #expect((error is MayBeUndone) == (newer.isRemoval && older.savesKey))
-                    #expect(error == nil || error?.changeFailure("Not removed") == lostText)
+                    #expect(removal == (newer.isRemoval ? older.savesKey ? .mayComeBack : .gone : nil))
                     StubServer.release()
                     _ = await first.value
                 }
@@ -259,8 +267,16 @@ extension RepeatedChangesTests {
 
         @Test(arguments: [(KeyChange.saveTool, KeyChange.removeTool), (.saveEmbedding, .removeEmbedding), (.saveProvider, .removeAll)])
         func aRemovalSaysWhenAnUnansweredSaveMayStillCome(older: KeyChange, newer: KeyChange) async {
-            let end = await waiting(older) { #expect(await failure { try await newer.make() } is MayBeUndone) }
+            var removal: KeyRemoval?
+            let end = await waiting(older) { #expect(await failure { removal = try await newer.make() } == nil) }
             #expect(end.changes.count == 2)
+            #expect(removal == .mayComeBack)
+        }
+
+        @Test func aKeyThatMayComeBackIsARemovedOne() {
+            #expect(KeyRemoval.mayComeBack.notice == "The key was removed. A save from just before may still bring it back, so look again in two minutes.")
+            #expect(KeyRemoval.mayComeBack.noticeOfAll == "The keys were removed. A save from just before may still bring one back, so look again in two minutes.")
+            #expect(KeyRemoval.gone.notice == nil && KeyRemoval.gone.noticeOfAll == nil)
         }
 
         // MARK: All of them
@@ -337,12 +353,13 @@ extension RepeatedChangesTests {
         }
 
         /// Has the server list the keys, makes `changes`, and gives what each call sent.
-        private func sent(_ answers: [Int: StubServer.Answer] = [:], takes: Bool = true, by changes: () async -> Void) async throws -> [Sent] {
-            let server = server(answers, takesKnownSavedAt: takes)
+        private func sent(
+            _ answers: [Int: StubServer.Answer] = [:], takes: Bool = true, vectorDbs: String? = KeyServer.vectorDbs, by changes: () async -> Void
+        ) async throws -> [Sent] {
+            let server = KeyServer(publicKey: Self.pair?.spki ?? "", answers: answers, takesKnownSavedAt: takes, vectorDbs: vectorDbs)
             await onServer(server.answer) {
-                chat.signIn(as: "first")
+                signIn()
                 defer { chat.auth.logout() }
-                chat.session.set("e30.\(Data(#"{"sub":"s","email":"e"}"#.utf8).base64EncodedString()).x", for: "id_token")
                 await chat.auth.onboard()
                 _ = try? await EmbeddingService.getKeys(token: "t")
                 _ = try? await ToolsService.getCredentialStatuses(token: "t")
@@ -351,8 +368,14 @@ extension RepeatedChangesTests {
             return try server.sent.filter { !$0.isEmpty }.map { try JSONDecoder().decode(Sent.self, from: $0) }
         }
 
+        /// Somebody whose account the server can be asked for.
+        private func signIn() {
+            chat.signIn(as: "first")
+            chat.session.set("e30.\(Data(#"{"sub":"s","email":"e"}"#.utf8).base64EncodedString()).x", for: "id_token")
+        }
+
         private static let stored: [(KeyChange, String)] = [
-            (.saveProvider, "of CLAUDE"), (.saveOtherProvider, "none"), (.saveEmbedding, "of HUGGINGFACE"), (.saveVectorDb, "of Zilliz"),
+            (.saveProvider, "of CLAUDE"), (.saveOtherProvider, "none"), (.saveRareProvider, "none"), (.saveEmbedding, "of HUGGINGFACE"), (.saveVectorDb, "of Zilliz"),
             (.saveTool, "of TOOL"), (.saveOtherTool, "none"), (.saveConnector, "of TOOL"),
         ]
 
@@ -363,6 +386,71 @@ extension RepeatedChangesTests {
                 #expect(tries.map(\.knownSavedAt) == [nil] + (takes ? [known, known] : [nil, nil]))
                 #expect(tries[0].sealed != nil && tries.allSatisfy { $0.sealed == tries[0].sealed })
                 ToolsService.forgetSealingKey()
+            }
+        }
+
+        /// A list that couldn't be read says nothing of what is stored.
+        @Test(arguments: [("[]", "none"), (nil, nil)] as [(String?, String?)]) func aFirstConnectionReplacesNoOtherOne(vectorDbs: String?, known: String?) async throws {
+            let tries = try await sent([1: Self.nobodyKnows], vectorDbs: vectorDbs) { #expect(await failure { try await KeyChange.saveVectorDb.make() } == nil) }
+            #expect(tries.map(\.knownSavedAt) == [nil, known])
+        }
+
+        enum KeyPage: CaseIterable {
+            case providers, embeddings, vectorDb
+
+            @MainActor @ViewBuilder var view: some View {
+                switch self {
+                case .providers: AISettingsView()
+                case .embeddings: EmbeddingKeysSettingsView()
+                case .vectorDb: VectorDBSettingsView()
+                }
+            }
+            var save: KeyChange { self == .vectorDb ? .saveVectorDb : .saveProvider }
+            var known: String { self == .vectorDb ? "of Zilliz" : "of CLAUDE" }
+        }
+
+        /// The app can have been open for days: a key that was saved elsewhere since isn't one from these seconds.
+        @Test(arguments: KeyPage.allCases) func aPageOfKeysAsksWhatIsStoredAsItOpens(page: KeyPage) async throws {
+            let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+            let window = UIWindow(windowScene: scene)
+            defer { window.isHidden = true }
+            let server = server([1: Self.nobodyKnows], takesKnownSavedAt: true)
+            await onServer(server.answer) {
+                signIn()
+                defer { chat.auth.logout() }
+                window.rootViewController = UIHostingController(
+                    rootView: page.view.environmentObject(chat.auth).environmentObject(chat.ai).environmentObject(chat.toasts)
+                )
+                window.makeKeyAndVisible()
+                await settle { !chat.auth.vectorDBConfigStatusList.isEmpty }
+                #expect(StubServer.asked("/onboard") == 1)
+                #expect(await failure { try await page.save.make() } == nil)
+            }
+            let tries = try server.sent.map { try JSONDecoder().decode(Sent.self, from: $0) }
+            #expect(tries.map(\.knownSavedAt) == [nil, page.known])
+        }
+
+        /// It can show the key as it was before.
+        @Test(arguments: [KeyChange.saveProvider, .removeAll]) func aListFromBeforeAChangeOfAKeyIsAskedForAgain(change: KeyChange) async {
+            await onServer(server().answer) {
+                signIn()
+                defer { chat.auth.logout() }
+                StubServer.heldMethod = "POST"
+                StubServer.isHolding = true
+                let sync = Task { await chat.auth.onboard() }
+                await settle { StubServer.asked("/onboard") == 1 }
+                StubServer.isHolding = false
+                #expect(await failure { try await change.make() } == nil)
+                StubServer.release()
+                StubServer.isHolding = true
+                await sync.value
+                #expect(chat.auth.aiVendorAPIKeyStatusList.isEmpty && chat.auth.vectorDBConfigStatusList.isEmpty)
+                await settle { StubServer.asked("/onboard") == 2 }
+                #expect(StubServer.asked("/onboard") == 2)
+                StubServer.release()
+                await settle { !chat.auth.vectorDBConfigStatusList.isEmpty }
+                #expect(chat.auth.aiVendorAPIKeyStatusList.count == 2)
+                #expect(StubServer.asked("/onboard") == 2)
             }
         }
 

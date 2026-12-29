@@ -99,7 +99,7 @@ enum ToolsService {
         let changes = APIClient.transport.changes
         let account = changes.author.account
         let statuses = try await APIClient.requestJSON(Endpoints.toolCredentials, token: token, as: GetToolCredentialStatusListResponse.self).toolCredentialStatuses
-        changes.keyVersions.learnTools(statuses, of: account)
+        changes.keyVersions.learnAll(statuses, of: account)
         return statuses
     }
 
@@ -168,13 +168,15 @@ enum ToolsService {
         }
     }
 
-    static func deleteCredentials(token: String, toolType: String) async throws {
+    static func deleteCredentials(token: String, toolType: String) async throws -> KeyRemoval {
         do {
-            _ = try await APIClient.request(
-                Endpoints.toolCredential(toolType), method: .delete, token: token, safeToRepeat: .providerKey,
-                change: .ofKeys([.tool(toolType), .toolSettings(toolType)], isRemoved: true)
-            )
-        } catch where error.isReplaced || error is MayBeUndone {
+            return try await .of {
+                _ = try await APIClient.request(
+                    Endpoints.toolCredential(toolType), method: .delete, token: token, safeToRepeat: .providerKey,
+                    change: .ofKeys([.tool(toolType), .toolSettings(toolType)], isRemoved: true)
+                )
+            }
+        } catch where error.isReplaced {
             throw error
         } catch {
             throw UserFacingError(message: serverMessage(error, fallback: L("settingsPage.toolsSettings.builtInGenericError")))
@@ -286,7 +288,7 @@ enum EmbeddingService {
         let changes = APIClient.transport.changes
         let account = changes.author.account
         let statuses = try await APIClient.requestJSON(Endpoints.getEmbeddingKeys, token: token, as: GetEmbeddingKeysResponse.self).statuses
-        changes.keyVersions.learn(statuses, of: account)
+        changes.keyVersions.learnAll(statuses, of: account)
         return statuses
     }
 
@@ -307,11 +309,13 @@ enum EmbeddingService {
     }
 
     /// The backend only allows HUGGINGFACE; the OpenAI and Voyage keys aren't deletable.
-    static func deleteKey(token: String, vendor: String) async throws {
+    static func deleteKey(token: String, vendor: String) async throws -> KeyRemoval {
         do {
-            _ = try await APIClient.request(
-                Endpoints.deleteEmbeddingKey(vendor), method: .delete, token: token, safeToRepeat: .providerKey, change: .ofKeys([.embedding(vendor)], isRemoved: true)
-            )
+            return try await .of {
+                _ = try await APIClient.request(
+                    Endpoints.deleteEmbeddingKey(vendor), method: .delete, token: token, safeToRepeat: .providerKey, change: .ofKeys([.embedding(vendor)], isRemoved: true)
+                )
+            }
         } catch let error as APIError {
             throw APIError(status: error.status, message: L("settingsPage.embeddingKeysSettings.deleteKeyFailed", ["status": error.status, "reason": error.statusText]))
         }

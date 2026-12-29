@@ -1285,6 +1285,8 @@
 "settingsPage.toolsSettings.bodyTypeForm" = "Form fields";
 "settingsPage.toolsSettings.bodyTypeHint" = "Send the body as";
 "settingsPage.toolsSettings.bodyTypeJson" = "JSON";
+"settingsPage.keyRemoval.mayComeBack" = "The key was removed. A save from just before may still bring it back, so look again in two minutes.";
+"settingsPage.keyRemoval.someMayComeBack" = "The keys were removed. A save from just before may still bring one back, so look again in two minutes.";
 "settingsPage.toolsSettings.builtInGenericError" = "Something went wrong";
 "settingsPage.toolsSettings.builtInKeyEmptyToast" = "Enter an API key first.";
 "settingsPage.toolsSettings.builtInKeyHint" = "Tavily API key";

@@ -37,11 +37,17 @@ final class ChangeOrder {
         /// The model of a provider and its place in the order.
         case model(String)
 
-        /// Not what is only kept beside one.
-        fileprivate var isKey: Bool {
+        /// The server has one list of each.
+        enum Kind { case provider, embedding, vectorDb, tool }
+
+        /// Nil for what is only kept beside a key.
+        var kind: Kind? {
             switch self {
-            case .provider, .embedding, .vectorDb, .tool: true
-            case .toolSettings, .model: false
+            case .provider: .provider
+            case .embedding: .embedding
+            case .vectorDb: .vectorDb
+            case .tool: .tool
+            case .toolSettings, .model: nil
             }
         }
     }
@@ -96,7 +102,7 @@ final class ChangeOrder {
     /// A change that waits for the older calls for one of the same keys.
     func beginKeys(_ keys: [Key], isRemoved: Bool) -> Change {
         let things = keys.map { Thing.key($0, account: author.account) }
-        let saved = isRemoved ? nil : keys.first(where: \.isKey)
+        let saved = isRemoved ? nil : keys.first { $0.kind != nil }
         var change = begin(things, gives: !isRemoved) { Setting(things: things, value: saved == nil ? nil : "key", account: $0.account, number: $1) }
         if let saved, let setting = change.setting, !calls.hasOlder(than: setting) {
             change.knownSavedAt = keyVersions.savedAt(saved, of: author.account)
@@ -106,7 +112,7 @@ final class ChangeOrder {
 
     /// Removes every key of the account, once the older calls for any of them have their answers. An older save that isn't
     /// out then is left out, unless the removal fails. A newer one goes out after the last try of `remove`.
-    func removeAllKeys<Answer>(_ remove: () async throws -> Answer) async throws -> Answer {
+    func removeAllKeys<Answer>(_ remove: () async throws -> Answer) async throws -> (answer: Answer, removal: KeyRemoval) {
         let all = Thing.allKeys(account: author.account)
         let before = newest[all]
         let change = begin([all], gives: false)
@@ -126,8 +132,7 @@ final class ChangeOrder {
         }
         keyVersions.forget([all])
         calls.end(call, isDone: true)
-        if calls.mayUndo(setting) { throw MayBeUndone() }
-        return answer
+        return (answer, calls.mayUndo(setting) ? .mayComeBack : .gone)
     }
 
     /// Whether an older change of the account that is signed in may still undo what `access` sets.

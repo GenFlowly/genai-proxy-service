@@ -49,7 +49,7 @@ struct VendorApiKeysManager: View {
     var removeKeyLabel: String?
     var keyRemovedMessage: String?
     let onSaveKey: (String, String) async throws -> VendorKeySaveResult
-    var onDeleteKey: ((String) async throws -> Void)?
+    var onDeleteKey: ((String) async throws -> KeyRemoval)?
     var onSaveConfig: ((String, String, Int, String) async throws -> Void)?
 
     private struct RowState {
@@ -242,10 +242,10 @@ struct VendorApiKeysManager: View {
             $0.messageKind = nil
         }
         do {
-            try await onDeleteKey(vendor)
+            let removal = try await onDeleteKey(vendor)
             update(vendor) {
                 $0.busy = false
-                $0.message = keyRemovedMessage ?? L("library.vendorApiKeys.keyRemoved")
+                $0.message = removal.notice ?? keyRemovedMessage ?? L("library.vendorApiKeys.keyRemoved")
                 $0.messageKind = .success
                 $0.selectedModel = ""
                 $0.priority = ""
@@ -377,6 +377,8 @@ struct AISettingsView: View {
             ]
         )
         .task {
+            // A key can have been saved elsewhere since the last sync.
+            auth.resyncAccount()
             await catalog.load(auth: auth)
             await ai.fetchModels(vendors: Self.liveModelVendors)
         }
@@ -491,9 +493,15 @@ struct EmbeddingKeysSettingsView: View {
             ]
         )
         .task {
-            guard let token = try? await auth.getAccessTokenSilently() else { return }
-            if let loaded = try? await EmbeddingService.getKeys(token: token) { statuses = loaded }
+            // Its OpenAI key is the one of the LLM page.
+            auth.resyncAccount()
+            await load()
         }
+    }
+
+    private func load() async {
+        guard let token = try? await auth.getAccessTokenSilently() else { return }
+        if let loaded = try? await EmbeddingService.getKeys(token: token) { statuses = loaded }
     }
 
     private func saveKey(_ vendor: String, _ apiKey: String) async throws -> VendorKeySaveResult {
@@ -520,9 +528,11 @@ struct EmbeddingKeysSettingsView: View {
         return VendorKeySaveResult(success: success, code: status.code, params: status.params, status: status.status)
     }
 
-    private func deleteKey(_ vendor: String) async throws {
-        try await auth.askOrThrow { try await EmbeddingService.deleteKey(token: $0, vendor: vendor) }
+    private func deleteKey(_ vendor: String) async throws -> KeyRemoval {
+        let removal = try await auth.askOrThrow { try await EmbeddingService.deleteKey(token: $0, vendor: vendor) }
         setStatus(EmbeddingKeyStatus(vendor: vendor, isAPIKeyValid: false, status: APIKeyStatus.notSet))
+        if removal == .mayComeBack { await load() }
+        return removal
     }
 }
 
@@ -589,6 +599,8 @@ struct VectorDBSettingsView: View {
                 KnowledgeItem(title: L("settingsPage.vectorDb.changeTitle"), text: L("settingsPage.vectorDb.changeText"))
             ]
         )
+        // It can have been changed elsewhere since the last sync.
+        .task { auth.resyncAccount() }
     }
 
     private func save() async {

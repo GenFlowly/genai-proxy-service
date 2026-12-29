@@ -114,3 +114,23 @@ final class ChangeCalls {
 struct MayBeUndone: LocalizedError {
     var errorDescription: String? { L("errors.answerLost") }
 }
+
+/// A key that the server removed. No failure either way: the page shows it as removed.
+enum KeyRemoval {
+    case gone
+    /// An older save that got no answer may still store it again.
+    case mayComeBack
+
+    /// `remove` throws `MayBeUndone` once the server has removed the key.
+    static func of(_ remove: () async throws -> Void) async throws -> KeyRemoval {
+        do { try await remove() } catch is MayBeUndone { return .mayComeBack }
+        return .gone
+    }
+
+    /// Nil when there is nothing more to say than that it was removed.
+    var notice: String? { self == .mayComeBack ? L("settingsPage.keyRemoval.mayComeBack") : nil }
+    /// The same for the removal of all keys.
+    var noticeOfAll: String? { self == .mayComeBack ? L("settingsPage.keyRemoval.someMayComeBack") : nil }
+    /// Long enough to read a notice.
+    static let noticeDuration: TimeInterval = 8
+}

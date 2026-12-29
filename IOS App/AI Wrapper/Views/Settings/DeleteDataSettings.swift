@@ -225,7 +225,7 @@ struct TypedConfirmDialog<Message: View>: View {
     }
 }
 
-/// Runs one delete from a dialog: closes it and toasts on success, keeps it open with the error otherwise.
+/// Runs one delete from a dialog: closes it and toasts what `done` gives on success, keeps it open with the error otherwise.
 @MainActor
 private func runDelete<Answer>(
     auth: AuthStore,
@@ -235,7 +235,7 @@ private func runDelete<Answer>(
     errorText: Binding<String?>,
     failure: String,
     _ delete: (String) async throws -> Answer,
-    done: (Answer) -> String
+    done: (Answer) -> String?
 ) async {
     guard auth.isAuthenticated else {
         errorText.wrappedValue = L("settingsPage.profileSettings.deleteData.loginFirst")
@@ -247,7 +247,7 @@ private func runDelete<Answer>(
     do {
         let message = done(try answer.get())
         dialogs.active = nil
-        toasts.showToast(message)
+        if let message { toasts.showToast(message) }
     } catch {
         AppObservability.capture(error, context: ["where": "settingsDelete"])
         errorText.wrappedValue = error.changeFailure(failure)
@@ -342,9 +342,13 @@ struct DeleteKeysDialog: View {
     private func delete() async {
         await runDelete(auth: auth, dialogs: dialogs, toasts: toasts, busy: $busy, errorText: $error, failure: L("settingsPage.profileSettings.deleteData.keysError")) {
             try await AccountService.deleteAllCredentials(token: $0, customerId: auth.customerId)
-        } done: { count in
+        } done: { count, removal in
             ai.modelsByVendor = [:]
             auth.resyncAccount()
+            if let notice = removal.noticeOfAll {
+                toasts.showToast(notice, duration: KeyRemoval.noticeDuration)
+                return nil
+            }
             return count > 0
                 ? L("settingsPage.profileSettings.deleteData.keysDeleted", ["count": count])
                 : L("settingsPage.profileSettings.deleteData.keysDeletedNone")

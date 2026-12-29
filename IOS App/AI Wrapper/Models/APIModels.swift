@@ -64,6 +64,7 @@ enum APIKeyStatus {
 }
 
 extension AIVendorAPIKeyStatus: KeyStatus {
+    static let kind = ChangeOrder.Key.Kind.provider
     var key: ChangeOrder.Key { .provider(aiVendor) }
     var isKeyStored: Bool { status != APIKeyStatus.notSet }
 }
@@ -77,6 +78,7 @@ struct VectorDBConfigStatus: Codable, Equatable {
 }
 
 extension VectorDBConfigStatus: KeyStatus {
+    static let kind = ChangeOrder.Key.Kind.vectorDb
     var key: ChangeOrder.Key { .vectorDb(vendor) }
     var isKeyStored: Bool { status != "NOT_SET" }
 }

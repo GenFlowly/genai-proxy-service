@@ -161,6 +161,7 @@ struct ToolCredentialStatus: Codable, Equatable, Identifiable {
 }
 
 extension ToolCredentialStatus: KeyStatus {
+    static let kind = ChangeOrder.Key.Kind.tool
     var key: ChangeOrder.Key { .tool(toolType) }
     var isKeyStored: Bool { connected }
 }
@@ -366,6 +367,7 @@ struct EmbeddingKeyStatus: Codable, Equatable, Identifiable {
 }
 
 extension EmbeddingKeyStatus: KeyStatus {
+    static let kind = ChangeOrder.Key.Kind.embedding
     var key: ChangeOrder.Key { .embedding(vendor) }
     var isKeyStored: Bool { status != APIKeyStatus.notSet }
 }

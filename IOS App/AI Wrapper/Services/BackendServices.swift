@@ -904,9 +904,9 @@ enum AccountService {
         (try? JSONDecoder().decode(DeleteAccountResponse.self, from: data))?.notices ?? []
     }
 
-    /// Removes every key and credential the user stored; returns how many. The model lists
+    /// Removes every key and credential the user stored; `answer` is how many. The model lists
     /// those keys reached go with them.
-    static func deleteAllCredentials(token: String, customerId: String?) async throws -> Int {
+    static func deleteAllCredentials(token: String, customerId: String?) async throws -> (answer: Int, removal: KeyRemoval) {
         try await APIClient.transport.changes.removeAllKeys {
             let (data, _) = try await APIClient.request(Endpoints.deleteAllCredentials, method: .delete, token: token)
             if let customerId {
