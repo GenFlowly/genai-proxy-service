@@ -60,9 +60,11 @@ class PlaintextVendorKeysTest {
         coEvery { repository.saveCustomerVectorDBConfig(any(), any(), any(), any(), any()) } returns KeySave.Saved(emptyMap())
     }
 
+    private val holds = BackgroundRunHolds()
+
     private fun service(refuse: Boolean) = CustomerCredentialsService(
         kms, repository, mockk(relaxed = true), mockk(relaxed = true), retrieval,
-        mockk(relaxed = true), AppScope(), mockk(relaxed = true), mockk(relaxed = true), refusePlaintextVendorKeys = refuse,
+        mockk(relaxed = true), AppScope(), mockk(relaxed = true), mockk(relaxed = true), refusePlaintextVendorKeys = refuse, holds = holds,
     )
 
     private fun counted(kind: String) =
@@ -82,6 +84,26 @@ class PlaintextVendorKeysTest {
         coVerify { repository.promoteStagedApiKey("CU1", "OPENAI", "enc-$secret", any()) }
         coVerify { repository.promoteStagedApiKey("CU1", "VOYAGE", "enc-$secret", any()) }
         coVerify { repository.saveCustomerVectorDBConfig("CU1", "Zilliz", "enc-https://in03-abc.cloud.zilliz.com", "enc-t", any()) }
+    }
+
+    @Test
+    fun `a key that is saved ends what the customer's background runs hold back from, a refused one doesn't`() = runTest {
+        val service = service(refuse = false)
+        for (customer in listOf("CU1", "CU2")) {
+            holds.modelGone(customer, AIVendor.OPENAI, "gpt-4")
+            holds.pauseBackfill(customer)
+        }
+        fun held(customer: String) = holds.isModelGone(customer, AIVendor.OPENAI, "gpt-4") to holds.isBackfillPaused(customer)
+
+        coEvery { retrieval.validateStoredKey(any(), any(), any(), true, null) } returns KeyValidationResult(valid = false)
+        coEvery { repository.deleteStagedApiKey(any(), any(), any()) } returns true
+        service.validateAndStoreVendorKey("CU1", AIVendor.OPENAI, apiKey = secret)
+        assertEquals(true to true, held("CU1"))
+
+        coEvery { retrieval.validateStoredKey(any(), any(), any(), true, null) } returns KeyValidationResult(valid = true)
+        service.validateAndStoreVendorKey("CU1", AIVendor.OPENAI, apiKey = secret)
+        assertEquals(false to false, held("CU1"))
+        assertEquals(true to true, held("CU2"))
     }
 
     @Test

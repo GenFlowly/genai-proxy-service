@@ -11,6 +11,8 @@ import com.genflowly.providers.MemoryContext
 import com.genflowly.models.retrieval.StreamChunk
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.RunsClient
+import com.genflowly.repository.AgentTestRunRepository
+import com.genflowly.repository.EntityVersionRepository
 import com.genflowly.repository.GraphRepository
 import com.genflowly.repository.UsageRollupRepository
 import io.mockk.coEvery
@@ -371,5 +373,28 @@ class GenerationTestRunTest {
 
         kotlinx.coroutines.delay(200)
         coVerify(exactly = 0) { graphRepository.recordAgentUse(any(), any(), any()) }
+    }
+
+    @Test
+    fun `a test run whose version can't be read fails, and is kept as no other version's`() = runTest {
+        val store = mockk<AgentTestRunRepository>(relaxed = true)
+        val drafts = mockk<EntityVersionRepository>()
+        val tested = GenerationOrchestrator(
+            credentialsService, instructionService, conversationService, mockk<RetrievalServerClient>(),
+            mockk(relaxed = true), mockk(relaxed = true), memoryService, mockk(relaxed = true), graphRepository,
+            AppScope(), runsClient, conversationManagement, entitlementServiceWith(),
+            usageRollupRepository = usageRollup, entityVersions = drafts, testRunStore = store,
+        )
+        suspend fun run() = tested.processTextGenerateStreamRequest(aiConfig, "", "", "hi", null, null, "REACT_APP", cust, agentId = agent, testRun = true).flow.toList()
+        val busy = RuntimeException("busy")
+
+        coEvery { drafts.getDraft(any(), any(), any(), any()) } throws busy
+        assertTrue(run().last().contains("\"error\""))
+        // The request itself reads the agent first; only the read for its version fails.
+        coEvery { drafts.getDraft(any(), any(), any(), any()) } answers { coEvery { graphRepository.getCustomerGraph(agent) } throws busy; null }
+        assertTrue(run().last().contains("\"error\""))
+
+        coVerify(exactly = 0) { store.save(any(), any()) }
+        assertTrue(runIds.isEmpty())
     }
 }

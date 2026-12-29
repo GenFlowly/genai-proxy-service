@@ -346,7 +346,7 @@ Deleting a conversation is permanent and reaches everywhere it is stored; so doe
 
 - `service/ContentDeletionService.kt` deletes one conversation. No app has notes any more, but it still finishes a note's deletion that is open in `PurgeJobs`, and deleting an account still covers the notes that are left (`CustomerNotes`, their vectors and batch documents).
 - `service/AccountDeletionService.kt` deletes an account.
-- Each deletion is a job in the `PurgeJobs` table, with one row per account or conversation. `PurgeJobWorker` resumes a job a restart or failure interrupted, with backoff, and runs its final sweep 15 minutes later. Deleting the same conversation or test run again starts a finished job again (`PurgeJobRepository.createOrRestart`); one still to finish goes on as it is.
+- Each deletion is a job in the `PurgeJobs` table, with one row per account or conversation. `PurgeJobWorker` resumes a job a restart or failure interrupted, with backoff, and runs its final sweep 15 minutes later. Deleting the same conversation or test run again starts a finished job again (`PurgeJobRepository.createOrRestart`); one still to finish goes on as it is. What an attempt records is conditional on the request it runs (`requestedAt`): one that was asked for again meanwhile ends that attempt. A memory's job (`service/MemoryCleanup.kt`) leaves vectors it can't delete to one `MEMORY_VECTORS` job per account, so support hears of an unreachable vector DB once. In a sweep, an account whose jobs took a minute leaves its others to the next sweep. Finished jobs stay in the table.
 
 Rules for new code:
 
@@ -359,7 +359,7 @@ Rules for new code:
 - **A deleted conversation stores nothing.** Its row stays as a tombstone: `archivedAt` is set, and only a deletion sets it. So "the row exists" isn't enough. Every write of a message, a run, a title or a coding record checks in the same transaction or condition that the row is live (`LIVE_ROW` in `ConversationRepository`, `_LIVE_ROW` in the engine's `turn_store.py`), since the deletion can come between a turn's start and its reply. A turn is refused with 403 `CONVERSATION_DELETED` before a model is called; a reply that ends later is dropped with the files it made, and only its cost is counted. Reads treat the row as no conversation (403).
 - **A coding job's events, diff chunks and connector calls are stored only under its record.** They carry only the job id, so without the `CodingJobs` row no deletion finds them, not even the account's. `CodingAuditRepository` writes them in a transaction that checks the row (`OPEN_JOB`). `deleteJob` closes the row first, then deletes what is under it, and the row last, so nothing is stored behind a running deletion and one that stops halfway is found again. A job's record belongs to the chat it ran in, whoever ran it: it is checked against the chat owner's row.
 - **A search must check each hit against its source row.** Vectors can outlive their source until a delete reaches the customer's vector DB:
-  - The search screen checks rows in `UnifiedSearchService`.
+  - The searches of the apps check rows through `service/IndexHits.kt` (see "What a search shows").
   - Agent knowledge search checks them in `genai-engine/graph/visibility.py`.
   - A new vector-backed read needs the same check.
 - **Files are shared along forks.** A fork copies its messages' file references, so a file is deleted only once no conversation in its fork tree still references it.
@@ -463,8 +463,8 @@ A PAYGO customer with no vector DB of their own gets a platform cluster (`encodi
 
 ### What a search shows, and what a Mac may push
 
-- **The index finds, DynamoDB shows.** `UnifiedSearchService` shows a hit only by its kind's rule, which reads the item as it is now. For an instruction or a part, `CurrentText` picks the passage out of the current text: where a line or a sentence of the found chunk still stands, else where all the query's words are. A hit with neither is left out. The service asks the engine for 50 hits more than the caller wants and looks them up only when others are left out.
-- **Instruction and part searches** (`searchInstructions`, `searchParts`) show the current rows too; the index only says which items and in what order.
+- **The index finds, DynamoDB shows.** Every search asks the engine through `RetrievalServerClient.found` (`service/IndexHits.kt`): the search bar (`UnifiedSearchService`), the instruction search (`searchInstructions`) and the part search (`searchParts`). `RetrievalServerClient.search` gives the engine's hits as they come, so it is marked `@UncheckedHits` and code that calls it doesn't compile.
+- **A hit is a result only by what the item says now.** An instruction or a part, the customer's own or shared with them, goes through `Hit.answeredBy`: `CurrentText` picks the passage out of the current text, where a line or a sentence of the found chunk still stands, else where all the query's words are. A hit with neither is left out. `Hit.ofTheirOwn` is for what nobody else can open (conversations, memories). `found` asks for 50 hits more than the caller wants; `shown` looks them up only when others are left out, and the next one takes the place.
 - **`POST /api/v1/sync/vectors`** takes the instructions and parts the account may read at that moment, its own and those shared with it (`ReadableItems`, by the check the search uses), and chats only with the `indexChats` preference. Rows it doesn't take are left out without a word: a released Mac app marks a push as sent on a 200, whatever `upserted` says, and sends it all again on any other answer. When it can't read whether it may take a row, it answers 503 and takes none.
 
 ### Platform keys in the proxy
@@ -633,7 +633,7 @@ Only these dimension keys are allowed: `operation`, `status`, `vendor`, `model`,
 | `key_plaintext_received_total` | kind (`llm`\|`embedding`\|`vector_db`\|`token`) | Kotlin proxy (`CustomerCredentialsService`) — an LLM, embedding or vector-DB key (or a Hub token) that arrived typed in instead of sealed on the device, counted whether accepted or refused; `REFUSE_PLAINTEXT_VENDOR_KEYS=true` refuses them with 400 `KEY_PLAINTEXT_REFUSED`, once the "Vendor keys received in plaintext (per day)" panel of the Backend Services dashboard reads zero for every kind for a week (UA-635) |
 | `credential_plaintext_received_total` | result (`accepted`\|`refused`) | Kotlin proxy (`CustomerCredentialsService`) — a tool key that arrived as a plain map instead of sealed on the device; `REFUSE_PLAINTEXT_TOOL_CREDENTIALS=true` refuses them with 400 `KEY_PLAINTEXT_REFUSED`, once this reads zero on prod for 24 h (UA-593) |
 | `connector_key_without_addresses_total` | result (`accepted`\|`refused`) | Kotlin proxy (`CustomerCredentialsService`) — a connector's key that came without the addresses it may be sent to, from an app that doesn't name them; `KEY_ADDRESS_MIGRATION=apply`, and the marker it leaves, refuse them with 400 `KEY_PLAINTEXT_REFUSED`; before that, one from the Mac app that would replace a key with a list is refused with 400 `KEY_TYPE_ON_WEBSITE` (UA-810) |
-| `build_sync_numbering_total` | kind (`message`\|`conversation`\|`project`\|`agent`\|`item` (an instruction or a part)\|`memory`), result (`failed`\|`late`\|`lost`) | Kotlin proxy (`BuildSyncSequenceRepository`) — a stored row whose sync number its request didn't see taken, because the first try failed or took more than three seconds (`failed`), then taken in the background (`late`) or not within ten minutes (`lost`: it reaches no Mac until it is written again). Any `lost`, or more `failed` than `late` and `lost` for longer than that, needs a look |
+| `build_sync_numbering_total` | kind (`message`\|`conversation`\|`project`\|`agent`\|`item` (an instruction or a part)\|`readers` (everyone who has one)\|`memory`), result (`failed`\|`late`\|`kept`\|`lost`) | Kotlin proxy (`BuildSyncSequenceRepository`) — a stored row whose sync number its request didn't see taken, because the first try failed or took more than three seconds (`failed`), then taken in the background (`late`), left to a `READERS` job of PurgeJobs that takes it (`kept`, an instruction or a part only) or not within ten minutes (`lost`: it reaches no Mac until it is written again). Any `lost`, or more `failed` than `late`, `kept` and `lost` for longer than that, needs a look |
 | `database_read_timeout_total` | operation (`GetItem`\|`Query`\|…) | Kotlin proxy (`DatabaseTimeLimits`) — a read the database didn't answer within `DATABASE_READ_TIMEOUT_SECONDS`, its request refused with 503 `SERVER_BUSY`. More than a stray one means the database or the network to it is in trouble; charted in the "Database (DynamoDB)" row of the Backend Services dashboard, alerted on once they go on for ten minutes |
 | `generation_path_fallback_total` | path | Kotlin proxy (`EngineTurnRelay`) — an engine-path turn whose run didn't start, run on the Kotlin path instead |
 | `engine_turn_unanswered_total` | status (`nobody`\|`engine`\|`older_engine`\|`unknown`) | Kotlin proxy (`EngineRunRecord`) — a turn whose answer didn't say whether the engine had it, by what the run's row said; `unknown`: the engine couldn't be asked, and nobody ran the turn again |
@@ -752,17 +752,17 @@ before a user report surfaced it.
 
 - `requirements*.txt` are the human-edited intent (floor pins); the images and
   CI install ONLY from the committed `requirements*.lock.txt` exact-pin locks.
-- After editing any `requirements*.txt`, regenerate with
-  `scripts/compile-python-locks.sh` and commit the lock diff alongside. The
-  script resolves inside the same base images the Dockerfiles build from
-  (linux/CPython 3.11) — never run `pip-compile` on your Mac for these.
+- After editing any `requirements*.txt`, recompile its lock with the command in
+  the lock's header and commit the lock diff alongside.
 - A dependency bump is therefore always a reviewable lock diff — "what changed
   between deploys" is `git diff` on the lock, not registry-image forensics.
 - `encoding-library` itself is a library and deliberately keeps ranges, no
   lock.
-- Deploy workflows wait for the pinned `genflowly-encoding-library` version to
-  be servable on PyPI before installing — the publish workflow runs on the
-  same push, and pip racing the upload/CDN has failed deploys before.
+- The engine's image installs `encoding-library/` from this repository; its lock
+  holds the third-party packages the library's extras need. The Lambdas and the
+  Mac's engine still install the published `genflowly-encoding-library`, and
+  their workflows wait for the pinned version to be servable on PyPI: the publish
+  workflow runs on the same push, and pip racing the upload has failed deploys.
 
 ### Memory-safety review rules (Python)
 

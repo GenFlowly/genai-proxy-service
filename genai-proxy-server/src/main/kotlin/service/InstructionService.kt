@@ -27,6 +27,7 @@ import com.genflowly.models.api.DraftInfo
 import com.genflowly.repository.ItemHead
 import com.genflowly.utils.HeapWeight
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.mapNotNull
 import com.genflowly.models.api.PartFollowerEntry
 import com.genflowly.models.api.PartFollowerFailure
 import com.genflowly.models.api.PartFollowersResponse
@@ -92,10 +93,14 @@ class InstructionService(
     private val keyWrites: DeveloperKeyWrites? = null,
     private val reads: ConversationReads = ConversationReads(),
     limits: ItemLimits = ItemLimits(),
+    private val holds: BackgroundRunHolds = BackgroundRunHolds(),
 ) {
+    /** Customers with a backfill under way: a page load signs in more than once. */
+    private val backfilling = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val composer = InstructionComposer(parts)
     private val readable = ReadableInstructions(instructionRepository) { reader, id, creator -> canRead(reader, id, creator) }
     private val publicItems = PublicItems(shareRepository, ID_PREFIX, limits)
+    private val readers = ItemReaders(shareRepository, cacheVersions, syncChanges)
 
     /**
      * Resolve the instruction to use when a request selects none. Honors the
@@ -418,25 +423,13 @@ class InstructionService(
         ).orEmpty()
 
     /**
-     * [instructionId] has a new version, a new share or is gone: its owner
+     * [instructionId] has a new version, a new share or lost one: its owner
      * ([creator], read when not given), everyone it's shared with and [also]
      * read their instructions again (the System counter for PUBLIC and
      * System), their Macs on their next sync pull.
      */
-    suspend fun changed(instructionId: String, creator: String? = null, also: Collection<String> = emptyList()) {
-        if (cacheVersions == null && syncChanges == null) return
-        val sharedWith = try {
-            shareRepository.getSharesForEntity(instructionId).map { it.first }
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            logger.error(e) { "Couldn't read who $instructionId is shared with; their instructions may stay stale" }
-            emptyList()
-        }
-        val everyone = listOfNotNull(creator ?: latestRow(instructionId)?.creator) + sharedWith + also
-        cacheVersions?.bumpFor(CacheVersionRepository.Resource.INSTRUCTIONS, null, everyone)
-        syncChanges?.mark(everyone.filter { it != PUBLIC_CUSTOMER_ID && it != DynamoDBConstants.SYSTEM_GRAPH_OWNER }, BuildSyncService.INSTRUCTIONS, instructionId)
-    }
+    suspend fun changed(instructionId: String, creator: String? = null, also: Collection<String> = emptyList()) =
+        readers.changed(instructionId, listOfNotNull(creator) + also) { creator ?: latestRow(instructionId)?.creator }
 
     /** [customerId] started or ended a draft: their list (which shows it) reads again. */
     suspend fun draftsChanged(customerId: String) {
@@ -778,10 +771,11 @@ class InstructionService(
      * index's search is hybrid (UA-637): words and vectors over the same
      * chunks, fused, so a customer without an embedding key still searches
      * by words. Hits are hydrated back from the accessible-latest set —
-     * content always comes from DDB; the index knows only chunk text and
-     * keys. A blank query returns all latest instructions. A customer without
-     * a vector DB gets [com.genflowly.providers.SearchNotConfiguredException]
-     * before anything is searched; other index failures propagate to the caller.
+     * content always comes from DDB, and only an instruction whose current
+     * text answers the query is a result ([IndexHits]). A blank query returns
+     * all latest instructions. A customer without a vector DB gets
+     * [com.genflowly.providers.SearchNotConfiguredException] before anything
+     * is searched; other index failures propagate to the caller.
      */
     suspend fun searchInstructions(customerId: String, query: String): GetCustomerInstructionListResponse = reads.leased(customerId) {
         val q = query.trim()
@@ -793,19 +787,21 @@ class InstructionService(
         val visible = gathered(customerId) { visibleTo(customerId, it) }
         val heads = visible.all.associateBy { it.id }
         customerEntitlementService.requireSearchable(customerId)
-        val found = retrievalServerClient
-            .search(
-                customerId,
-                q,
-                topN = SEMANTIC_SEARCH_TOP_N,
-                types = listOf("instructions"),
-                allowedKeys = mapOf("instructions" to heads.keys.toList())
-            )
-            .mapNotNull { heads[it.key] }
-            .distinctBy { it.id }
+        val found = retrievalServerClient.found(
+            customerId,
+            q,
+            limit = SEMANTIC_SEARCH_TOP_N,
+            types = listOf("instructions"),
+            allowedKeys = mapOf("instructions" to heads.keys.toList())
+        )
         val rows = gathered(customerId) { gathering ->
-            mutableListOf<Pair<com.genflowly.models.Instruction, ShareRole>>()
-                .also { instructionRepository.rowsOf(found).gatherInto(it, gathering, visible::roleOf) }
+            val answering = found.shown(SEMANTIC_SEARCH_TOP_N) { hits ->
+                val hitOf = hits.associateBy { it.key }
+                instructionRepository.rowsOf(hits.mapNotNull { heads[it.key] }).mapNotNull { row ->
+                    hitOf.getValue(row.id).answeredBy(row.currentText()) { row }
+                }
+            }
+            mutableListOf<Pair<com.genflowly.models.Instruction, ShareRole>>().also { answering.gatherInto(it, gathering, visible::roleOf) }
         }
         GetCustomerInstructionListResponse(responsesOf(customerId, rows))
     }
@@ -910,11 +906,13 @@ class InstructionService(
                 keyWrites?.requireMayDelete(customerId, VersionedType.INSTRUCTION, instructionId)
                 // Reports on it lose its text first, so a failure here fails the delete and a retry redoes both.
                 purge?.scrubReportsOn(instructionId)
-                instructionRepository.deleteInstruction(instructionId)
-                forget(customerId, instructionId)
+                removing(customerId, instructionId) { instructionRepository.deleteInstruction(instructionId); true }
             } else {
                 throw SecurityException("Customer $customerId does not own instruction $instructionId or it does not exist")
             }
+        } else if (readers.toldOf(instructionId, customerId) && latestRow(instructionId) == null) {
+            // What is left of a deletion that stopped after the instruction was gone: nobody loses anything by it.
+            removing(customerId, instructionId) { true }
         }
     }
 
@@ -923,14 +921,24 @@ class InstructionService(
      * couldn't be stored. One changed since stays: somebody uses it.
      */
     suspend fun takeBack(customerId: String, instructionId: String) {
-        if (instructionRepository.deleteUnchanged(customerId, instructionId)) forget(customerId, instructionId)
+        removing(customerId, instructionId) { instructionRepository.deleteUnchanged(customerId, instructionId) }
     }
 
-    /** Removes what [creator]'s deleted instruction [instructionId] leaves: its versions, its parts' followers and its embeddings. */
-    private suspend fun forget(creator: String, instructionId: String) {
-        versions?.deleteItem(VersionedType.INSTRUCTION, instructionId)
-        followers?.deleteForInstruction(instructionId)
-        changed(instructionId, creator)
+    /**
+     * Removes [creator]'s instruction [instructionId] by [delete], then what it leaves: its versions, its
+     * parts' followers, its embeddings and its shares, last of the rows: they say who is to be told of it. All of it stays when [delete] answers false.
+     */
+    private suspend fun removing(creator: String, instructionId: String, delete: suspend () -> Boolean) {
+        val gone = readers.removing(instructionId, creator) {
+            delete().also { gone ->
+                if (gone) {
+                    versions?.deleteItem(VersionedType.INSTRUCTION, instructionId)
+                    followers?.deleteForInstruction(instructionId)
+                    shareRepository.getSharesForEntity(instructionId).forEach { (sharedWith, _) -> shareRepository.unshareEntityWithCustomer(instructionId, sharedWith) }
+                }
+            }
+        }
+        if (!gone) return
         // Hard-delete its embeddings asynchronously (same fire-and-forget
         // convention as notes); a failure leaves orphaned vectors but
         // never blocks or fails the delete itself.
@@ -1004,7 +1012,9 @@ class InstructionService(
      * Generates, after the answer, the persona of each of [customerId]'s own [instructionsToCheck] that has
      * no icon or category. One they only see is its maker's to change. Only the persona is stored, and only on
      * a version that still exists: the call takes long enough for the instruction to be deleted meanwhile, and
-     * `createdAt` is what the sync compares a Mac's edit with.
+     * `createdAt` is what the sync compares a Mac's edit with. One runs per customer at a time, and after a
+     * failed generation none until [holds] lets go; without a key or an agent no vendor is asked,
+     * so the sign-in after one is added generates at once.
      */
     fun backfillInstructionsAsync(
         customerId: String,
@@ -1014,7 +1024,7 @@ class InstructionService(
         val missing = instructionsToCheck
             .filter { it.role == ShareRole.OWNER && (it.icon == null || it.category == null) }
             .map { it.id to it.version }
-        if (missing.isEmpty()) return
+        if (missing.isEmpty() || holds.isBackfillPaused(customerId) || !backfilling.add(customerId)) return
         appScope.launch {
             try {
                 for ((id, version) in missing) {
@@ -1023,10 +1033,17 @@ class InstructionService(
                     changed(id, customerId)
                     logger.info { "AI backfilled instruction $id for $customerId" }
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: NoCustomerAIKeyException) {
+                logger.info { "No AI backfill for customer $customerId: ${e.message}" }
+            } catch (e: RequestAgentUnresolvedException) {
+                logger.warn { "No AI backfill for customer $customerId: ${e.message}" }
             } catch (e: Exception) {
+                holds.pauseBackfill(customerId)
                 logger.error(e) { "Failed AI backfill for customer $customerId" }
             }
-        }
+        }.invokeOnCompletion { backfilling.remove(customerId) }
     }
 
     companion object {

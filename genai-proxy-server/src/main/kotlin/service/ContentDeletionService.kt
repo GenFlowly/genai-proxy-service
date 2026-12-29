@@ -154,7 +154,7 @@ class ContentDeletionService(
                 purge.deleteNoteRow(job.customerId, itemId)
                 purge.deletePendingVectorRow(job.customerId, itemId)
             }
-            PurgeJobType.TEST_RUN, PurgeJobType.ACCOUNT -> Unit
+            else -> Unit
         }
     }
 
@@ -183,7 +183,7 @@ class ContentDeletionService(
                 codingAudit?.deleteJobsOfRun(job.customerId, itemId)
                 codingJobs?.deleteRunJobs(job.customerId, listOf(itemId))
             }
-            PurgeJobType.ACCOUNT -> Unit
+            else -> Unit
         }
     }
 
@@ -277,7 +277,7 @@ class ContentDeletionService(
                 PurgeJobType.NOTE -> check(retrievalServerClient.deleteNoteVectors(job.customerId, itemId)) {
                     "Vector delete failed"
                 }
-                PurgeJobType.TEST_RUN, PurgeJobType.ACCOUNT -> Unit
+                else -> Unit
             }
         } catch (e: CancellationException) {
             throw e

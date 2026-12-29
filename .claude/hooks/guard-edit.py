@@ -13,7 +13,7 @@ import sys
 
 GUARDRAILS = re.compile(
     r"^(\.semgrep/|\.semgrepignore$|\.pre-commit-config\.yaml$|\.husky/|\.claude/|"
-    r"tools/security/|\.gitleaks\.toml$|\.gitleaksignore$|\.github/CODEOWNERS$|\.github/scripts/|"
+    r"tools/security/|tools/ci/|\.python-version$|\.gitleaks\.toml$|\.gitleaksignore$|\.github/CODEOWNERS$|\.github/scripts/|"
     r"\.github/actionlint\.yaml$|\.github/dependabot\.yml$|"
     r"\.github/workflows/(security-checks|codeql|dependency-review|scorecard|gitleaks)\.yml$|"
     r"AGENTS\.md$|.*/AGENTS\.md$|CLAUDE\.md$|.*/CLAUDE\.md$|SECURITY\.md$|genai-proxy-server/src/main/kotlin/config/PublicRoute\.kt$)"

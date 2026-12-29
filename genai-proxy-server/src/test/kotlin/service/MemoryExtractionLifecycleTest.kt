@@ -140,6 +140,22 @@ class MemoryExtractionLifecycleTest {
     }
 
     @Test
+    fun `a memory deleted while the turn was learned leaves no words in the run`() = runTest {
+        baseline()
+        executorReturns("""{"operations":[{"op":"ADD","text":"Is named Alex.","kind":"EPISODIC","reason":"Says so"}]}""")
+        val runs = mutableListOf<MemoryRun>()
+        coEvery { memoryRepo.putRun("CU1", capture(runs)) } returns Unit
+
+        for (there in listOf(true, false)) {
+            coEvery { memoryRepo.exists("CU1", "MEM#new") } returns there
+            service.processDuePendingExtractions()
+        }
+
+        assertEquals(listOf("Is named Alex.", null), runs.map { it.operations.single().text })
+        assertEquals(listOf("Says so", null), runs.map { it.operations.single().reason })
+    }
+
+    @Test
     fun `a failed memory embed is recorded for a retry`() = runTest {
         baseline()
         executorReturns("""{"operations":[{"op":"ADD","text":"Is named Alex.","kind":"EPISODIC","category":"profile"}]}""")

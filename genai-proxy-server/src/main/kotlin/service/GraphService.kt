@@ -17,6 +17,7 @@ import com.genflowly.DynamoDBConstants.LATEST_VERSION_KEY
 import com.genflowly.DynamoDBConstants.NODE_CONFIG_KEY
 import com.genflowly.DynamoDBConstants.NODE_ID_KEY
 import com.genflowly.DynamoDBConstants.NODE_NAME_KEY
+import com.genflowly.DynamoDBConstants.SYNC_SEQ_KEY
 import com.genflowly.DynamoDBConstants.NODE_TYPE_KEY
 import com.genflowly.DynamoDBConstants.VERSION_KEY
 import com.genflowly.GENERATION_NODE_TYPE
@@ -49,7 +50,6 @@ import com.genflowly.messages.InvalidInputException
 import com.genflowly.messages.ListRefusedException
 import com.genflowly.messages.invalidInput
 import com.genflowly.messages.notFound
-import com.genflowly.messages.refusal
 import com.genflowly.messages.requireInput
 import com.genflowly.repository.CacheVersionRepository
 import com.genflowly.repository.GraphRepository
@@ -362,33 +362,33 @@ class GraphService(
      * Deletes an agent: the graph and every node it owns. Deleting an owned
      * default graph is allowed — the customer falls back to the System
      * default graph (i.e. this doubles as "reset to default").
+     *
+     * The graph goes first, in one write with its sync number when a Mac may
+     * have the agent, so there is no deleted agent a Mac isn't told of. What
+     * is left of one whose deletion stopped goes when it is asked for again.
      * @throws IllegalStateException when not found / not owned (→ 404).
      */
     suspend fun deleteAgent(customerId: String, graphId: String) {
-        val graph = graphRepository.getCustomerGraph(graphId)
         // Not-owned deliberately reads as not-found (no resource-existence
         // leak) and also shields System-owned graphs from customer deletes.
-        if (graph == null || graph["customerId"]?.s() != customerId) {
-            notFound(AgentMessage.AGENT_GRAPH_NOT_FOUND, "graphId" to graphId)
-        }
+        val graph = graphRepository.graphHeads(customerId, listOf(graphId)).singleOrNull()
+            ?: notFound(AgentMessage.AGENT_GRAPH_NOT_FOUND, "graphId" to graphId)
 
         val nodeIds = graph[GRAPH_NODE_IDS_KEY]?.l()?.map { it.s() } ?: emptyList()
-        val nodes = if (buildSync != null || byDeveloperKey()) graphRepository.getCustomerGraphNodes(nodeIds) else emptyList()
-        if (byDeveloperKey()) {
-            nodes.firstOrNull { GraphNodeTypes.isCoding(it[com.genflowly.DynamoDBConstants.NODE_TYPE_KEY]?.s()) }?.let { node ->
-                invalidInput(AgentMessage.AGENT_CODING_STEP_NEEDS_SESSION, "nodeId" to (node["name"]?.s() ?: node[NODE_ID_KEY]?.s().orEmpty()))
-            }
+        val steps = if (buildSync != null || byDeveloperKey()) graphRepository.nodeTypesEverSaved(nodeIds).associateBy { it[NODE_ID_KEY]?.s() } else emptyMap()
+        // A step nothing is known of counts as a coding one: a key deletes no agent that may have one, and a Mac may have it.
+        val coding = nodeIds.firstOrNull { id -> steps[id]?.get(com.genflowly.DynamoDBConstants.NODE_TYPE_KEY)?.s()?.let(GraphNodeTypes::isCoding) != false }
+        if (coding != null && byDeveloperKey()) {
+            invalidInput(AgentMessage.AGENT_CODING_STEP_NEEDS_SESSION, "nodeId" to (steps[coding]?.get(NODE_NAME_KEY)?.s() ?: coding))
         }
-        val isCode = buildSync != null && AgentCategory.of(
-            nodes.map { it[com.genflowly.DynamoDBConstants.NODE_TYPE_KEY]?.s() },
-            graph[GRAPH_CATEGORY_KEY]?.s() ?: AgentCategory.CONVERSATION.name,
-        ) == AgentCategory.CODE.name
+        val mayBeOnAMac = coding != null || graph.containsKey(SYNC_SEQ_KEY)
+        when {
+            buildSync == null || !mayBeOnAMac -> graphRepository.deleteCustomerGraph(graphId)
+            graph.containsKey(DELETED_AT_KEY) -> numberForSync(customerId, graphId)
+            else -> buildSync.allocate(customerId) { seq -> listOf(graphRepository.deleteNumbered(graphId, seq)) }
+        }
         nodeIds.forEach { graphRepository.deleteCustomerGraphNode(it) }
-        graphRepository.deleteCustomerGraph(graphId)
-        if (isCode) numberForSync(customerId, graphId)
         versions?.deleteItem(VersionedType.AGENT, graphId)
-        runCatching { testRuns?.deleteAll(customerId, graphId) }
-            .onFailure { logger.warn(it) { "Could not delete the test runs of agent $graphId" } }
 
         // Drop this customer's request-type overrides that pointed at the
         // deleted graph — resolution reverts to the System mapping.
@@ -397,6 +397,8 @@ class GraphService(
         removedOverrides.forEach { requestAgentMapRepository.deleteMapEntry(customerId, it.requestType) }
         if (removedOverrides.isNotEmpty()) bumpRequestAgentsVersion(customerId)
         bumpAgentsVersion(customerId)
+        // They hold what was asked and answered, so failing to delete them fails the deletion, which is asked for again.
+        testRuns?.deleteAll(customerId, graphId)
 
         logger.info { "Deleted agent $graphId (+${nodeIds.size} node(s)) for customer $customerId" }
     }
@@ -469,19 +471,15 @@ class GraphService(
         return GetCustomerAgentsResponse(agents = agents)
     }
 
-    /** The customer's own graphs, and their steps by id, a page at a time; neither when they can't be read. */
+    /** The customer's own graphs, and their steps by id, a page at a time. A failed read fails the list: none of them would look deleted. */
     private suspend fun ownRows(
         customerId: String, gathering: ConversationReads.Gathering,
-    ): Pair<List<Map<String, AttributeValue>>, Map<String, Map<String, AttributeValue>>> = try {
+    ): Pair<List<Map<String, AttributeValue>>, Map<String, Map<String, AttributeValue>>> {
         suspend fun counted(pages: Flow<List<Map<String, AttributeValue>>>) = buildList {
             pages.collect { page -> page.forEach { row -> gathering.take(HeapWeight.ofRow(row)); add(row) } }
         }
         val graphs = counted(graphRepository.graphPages(customerId))
-        graphs to counted(graphRepository.nodePages(customerId)).associateBy { it[NODE_ID_KEY]?.s() ?: "" }
-    } catch (e: SdkException) {
-        e.refusal()?.let { throw it }
-        logger.error(e) { "Could not read the agents of customer $customerId; listing without them" }
-        emptyList<Map<String, AttributeValue>>() to emptyMap()
+        return graphs to counted(graphRepository.nodePages(customerId)).associateBy { it[NODE_ID_KEY]?.s() ?: "" }
     }
 
     /**
@@ -974,7 +972,9 @@ class GraphService(
             conflict(VersionMessage.VERSION_CHANGED_SINCE_DRAFT, "base" to (current?.version ?: 0), "current" to (now ?: plan.version))
         }
         agentCommitted(plan.ownerId)
-        if (plan.snapshot.category == AgentCategory.CODE.name && plan.ownerId != SYSTEM_GRAPH_OWNER) numberForSync(plan.ownerId, plan.graphId)
+        // One that was a Code agent is numbered too: a Mac that has it lets go of it.
+        val mayBeOnAMac = plan.snapshot.category == AgentCategory.CODE.name || current?.row?.containsKey(SYNC_SEQ_KEY) == true
+        if (mayBeOnAMac && plan.ownerId != SYSTEM_GRAPH_OWNER) numberForSync(plan.ownerId, plan.graphId)
         return true
     }
 

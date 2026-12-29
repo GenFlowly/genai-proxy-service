@@ -37,8 +37,14 @@ struct KeychainWriteFailed: Error {
 /// Where the session's tokens live.
 protocol TokenVault {
     func get(_ key: String) -> String?
+    /// Whether it can't be read yet, so that nobody knows if it is there: `get` answers nil then too.
+    func isLocked(_ key: String) -> Bool
     func set(_ value: String, for key: String)
     func delete(_ key: String)
+}
+
+extension TokenVault {
+    func isLocked(_ key: String) -> Bool { false }
 }
 
 /// The session's tokens in the Keychain. They are readable from the first unlock after a restart,
@@ -66,14 +72,21 @@ struct KeychainVault: TokenVault {
         ]
     }
 
-    func get(_ key: String) -> String? {
+    private func read(_ key: String) -> (status: OSStatus, result: AnyObject?) {
         var query = item(key)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
-        let (status, result) = store.copyMatching(query)
+        return store.copyMatching(query)
+    }
+
+    func get(_ key: String) -> String? {
+        let (status, result) = read(key)
         guard status == errSecSuccess, let data = result as? Data else { return nil }
         return String(data: data, encoding: .utf8)
     }
+
+    /// Before the first unlock after a restart.
+    func isLocked(_ key: String) -> Bool { read(key).status == errSecInteractionNotAllowed }
 
     /// Replaces the item in place, so a failed write never leaves the session without it.
     func set(_ value: String, for key: String) {

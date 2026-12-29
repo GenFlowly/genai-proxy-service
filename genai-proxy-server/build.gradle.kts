@@ -119,6 +119,9 @@ val testEnvironment = mapOf(
 // measures what reading a conversation takes of production's heap.
 val onRequestTags = mapOf("budget" to "budgetTest", "walkthrough" to "walkthroughTest", "heap" to "heapTest")
 
+// The tests stand in for the engine, whose hits the server itself reads in one place (service/IndexHits.kt).
+tasks.compileTestKotlin { compilerOptions { optIn.add("com.genflowly.providers.UncheckedHits") } }
+
 tasks.test {
     // One JVM runs every class, and MockK keeps what its mocks were called with: 512 MB, the default, is about full.
     maxHeapSize = "1g"

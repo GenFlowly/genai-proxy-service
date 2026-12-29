@@ -38,9 +38,10 @@ rules:
     message: >-
       npm install in CI ignores the lock file's exact tree and can pull a
       freshly published (possibly malicious) version. Use npm ci in the
-      package's directory; a global tool is installed with every package at an
-      exact x.y.z version (npm install -g aws-cdk@2.1152.0) or run from the lock
-      with npx; a deliberate bump is exactly npm install "$PACKAGE@$VERSION"
+      package's directory and run its tools from node_modules/.bin; a tool with
+      no package of its own gets a folder with a lock in tools/ci/npm (an exact
+      x.y.z version alone, or npx, checks no hash: tools/ci/check-installs.py
+      refuses both); a deliberate bump is exactly npm install "$PACKAGE@$VERSION"
       --ignore-scripts, with PACKAGE set to an @genflowly/ name in the workflow
       (the workflow policy check verifies that).
     metadata:

@@ -14,6 +14,7 @@ import software.amazon.awssdk.services.dynamodb.model.QueryRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryResponse
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemResponse
+import software.amazon.awssdk.services.dynamodb.paginators.QueryIterable
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -84,6 +85,7 @@ class PurgeJobRepositoryTest {
     @Test
     fun `due jobs of every type come from the pending index`() = runTest {
         val query = slot<QueryRequest>()
+        every { ddb.queryPaginator(any<QueryRequest>()) } answers { QueryIterable(ddb, firstArg()) }
         every { ddb.query(capture(query)) } returns QueryResponse.builder().items(
             mapOf(
                 "jobKey" to s("ACCOUNT#CU1"), "type" to s("ACCOUNT"), "customerId" to s("CU1"),

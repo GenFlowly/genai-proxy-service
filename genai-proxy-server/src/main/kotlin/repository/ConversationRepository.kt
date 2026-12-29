@@ -1240,11 +1240,12 @@ class ConversationRepository(
      * Writes the async memory-extraction outcome onto a message. "[]" is the
      * terminal "nothing learned" marker that stops client polling.
      */
-    /** Stores the facts learned from a message. Returns false when the message no longer exists. */
+    /** Stores the facts learned from a message. Returns false when the message no longer exists, or its facts aren't [read] any more. */
     suspend fun setMessageLearnedFacts(
         conversationId: String,
         messageId: String,
-        factsJson: String
+        factsJson: String,
+        read: String? = null,
     ): Boolean = withContext(Dispatchers.IO) {
         try {
             dynamoDbClient.updateItem(
@@ -1256,10 +1257,10 @@ class ConversationRepository(
                     ))
                     .updateExpression("SET learnedFactsJson = :facts")
                     // The message may have been deleted with its conversation.
-                    .conditionExpression("attribute_exists(messageId)")
-                    .expressionAttributeValues(mapOf(
-                        ":facts" to AttributeValue.builder().s(factsJson).build()
-                    ))
+                    .conditionExpression("attribute_exists(messageId)" + if (read == null) "" else " AND learnedFactsJson = :read")
+                    .expressionAttributeValues(
+                        mapOf(":facts" to s(factsJson)) + read?.let { mapOf(":read" to s(it)) }.orEmpty()
+                    )
                     .build()
             )
             true

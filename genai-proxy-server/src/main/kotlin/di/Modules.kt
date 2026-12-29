@@ -189,7 +189,7 @@ fun appModule(): Module = module {
 
     // Per-domain repositories (the dissolved DynamoDBProvider)
     single { com.genflowly.repository.BuildSyncSequenceRepository(get(), get(), background = get<AppScope>()) }
-    single { com.genflowly.repository.SyncChangeRepository(get(), get()) }
+    single { com.genflowly.repository.SyncChangeRepository(get(), get(), get()) }
     single { ConversationReads(get<AppConfig>().serving.conversations) }
     single { ConversationRepository(get(), get(), get(), syncSequence = get(), reads = get()) }
     single { CustomerProfileRepository(get(), get()) }
@@ -239,6 +239,7 @@ fun appModule(): Module = module {
     single {
         CustomerCredentialsService(
             get(), get(), get(), get(), get(), get(), get(), get(), get(), sealingKeys = get(),
+            holds = get(),
             refusePlaintextCredentials = get<AppConfig>().refusePlaintextToolCredentials,
             refusePlaintextVendorKeys = get<AppConfig>().refusePlaintextVendorKeys,
             requireKeyAddresses = com.genflowly.service.KeyAddressMigration.Mode.of(get<AppConfig>().keyAddressMigration) ==
@@ -330,7 +331,8 @@ fun appModule(): Module = module {
     single { com.genflowly.service.RequestAgentSeeds() }
     single { com.genflowly.service.RequestAgentSeeder(get(), get(), get(), get(), get(), get(), get()) }
     single { AgentResolutionService(get(), get(), get()) }
-    single { GenerationAgentExecutor(get(), get(), get(), get(), get(), paygoCaps = get(), keyUsage = get()) }
+    single { GenerationAgentExecutor(get(), get(), get(), get(), get(), paygoCaps = get(), keyUsage = get(), holds = get(), catalog = get()) }
+    single { com.genflowly.service.BackgroundRunHolds() }
     single { RequestAgentMapAdminService(get(), get(), get(), get()) }
     single { com.genflowly.service.CustomerRequestAgentMapService(get(), get(), get(), get()) }
     single { com.genflowly.service.AuthCache() }
@@ -347,14 +349,20 @@ fun appModule(): Module = module {
             get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), parts = get(), followers = get(),
             cacheVersions = get(), syncChanges = get(), purge = get(), keyWrites = get(),
             healer = com.genflowly.service.RenderHealer { get<com.genflowly.service.PartRenderCascade>().heal(it) },
-            reads = get(), limits = get<AppConfig>().serving.items,
+            reads = get(), limits = get<AppConfig>().serving.items, holds = get(),
         )
     }
     single { ConversationService(get(), get(), get(), get(), get(), get(), get()) }
-    single { com.genflowly.service.BlockService(get(), get(), get(), get(), get(), get()) }
+    single {
+        com.genflowly.service.ItemReaders(get(), get(), get(), ownerOf = { id ->
+            if (id.startsWith(com.genflowly.service.PartService.ID_PREFIX)) get<com.genflowly.repository.PartRepository>().getLatest(id, consistent = true)?.creator
+            else get<InstructionService>().latestRow(id)?.creator
+        })
+    }
+    single { com.genflowly.service.BlockService(get(), get(), get(), get(), get(), get(), readers = get()) }
     single {
         com.genflowly.service.ContentReportService(
-            get(), get(), get(), get(), get(), get(), get(), get(), get(), cacheVersionService = get(), parts = get(),
+            get(), get(), get(), get(), get(), get(), get(), get(), get(), cacheVersionService = get(), parts = get(), readers = get(),
             retention = java.time.Duration.ofDays(get<AppConfig>().contentReportRetentionDays),
             reportsPageUrl = get<AppConfig>().adminPanelOrigins.firstOrNull()?.let { "$it/reports" },
         )
@@ -373,6 +381,7 @@ fun appModule(): Module = module {
     single { com.genflowly.service.MemorySyncService(get(), get(), get()) }
     single { GenerationRequestValidator(get()) }
     single { com.genflowly.service.MemoryVectorService(get(), get(), get(), get(), get()) }
+    single { com.genflowly.service.MemoryCleanup(get(), get(), get(), get(), get(), get(), get(), escalation = get()) }
     single { com.genflowly.service.MemoryService(get(), get(), get(), get(), get(), get(), get(), reads = get()) }
     single {
         com.genflowly.service.MemoryExtractionService(
@@ -394,7 +403,7 @@ fun appModule(): Module = module {
     single {
         com.genflowly.service.AccountDeletionService(
             get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), entityVersions = get(), codingAudit = get(), codingJobs = get(),
-            authCache = get(), vectorDbAssignments = get(), escalation = get(),
+            authCache = get(), vectorDbAssignments = get(), escalation = get(), readers = get(),
         )
     }
     single {
@@ -411,12 +420,18 @@ fun appModule(): Module = module {
         com.genflowly.service.PurgeJobWorker(
             get(),
             get(),
-            mapOf(
-                com.genflowly.repository.PurgeJobType.ACCOUNT to get<com.genflowly.service.AccountDeletionService>(),
-                com.genflowly.repository.PurgeJobType.CONVERSATION to get<com.genflowly.service.ContentDeletionService>(),
-                com.genflowly.repository.PurgeJobType.NOTE to get<com.genflowly.service.ContentDeletionService>(),
-                com.genflowly.repository.PurgeJobType.TEST_RUN to get<com.genflowly.service.ContentDeletionService>(),
-            ),
+            com.genflowly.repository.PurgeJobType.entries.associateWith { type ->
+                when (type) {
+                    com.genflowly.repository.PurgeJobType.ACCOUNT -> get<com.genflowly.service.AccountDeletionService>()
+                    com.genflowly.repository.PurgeJobType.CONVERSATION,
+                    com.genflowly.repository.PurgeJobType.NOTE,
+                    com.genflowly.repository.PurgeJobType.TEST_RUN -> get<com.genflowly.service.ContentDeletionService>()
+                    com.genflowly.repository.PurgeJobType.MEMORY,
+                    com.genflowly.repository.PurgeJobType.MEMORY_RUNS,
+                    com.genflowly.repository.PurgeJobType.MEMORY_VECTORS -> get<com.genflowly.service.MemoryCleanup>()
+                    com.genflowly.repository.PurgeJobType.READERS -> get<com.genflowly.service.ItemReaders>()
+                }
+            },
             get()
         )
     }

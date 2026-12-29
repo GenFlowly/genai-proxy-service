@@ -7,7 +7,7 @@
 #   3. the tool on PATH (whatever version it is).
 # Exit 127 with an install hint when none is available.
 # The pins match tools/security/requirements.in (CI installs that lock with hashes,
-# and actionlint with go install at the same version).
+# and actionlint from its release at the same version).
 set -euo pipefail
 
 SEMGREP_VERSION=1.190.0

@@ -31,8 +31,8 @@ def _temperature_kwargs(provider: str, model: Optional[str], temperature: Option
 
 _DEFAULTS = {
     "anthropic": "claude-sonnet-4-6",
-    "openai": "gpt-4o",
-    "gemini": "gemini-1.5-pro",
+    "openai": "gpt-5.6-sol",
+    "gemini": "gemini-3.8-flash",
 }
 
 # Native tier of the BYOK vendor catalog: providers with a first-party
