@@ -9,6 +9,8 @@ app's sync (`/api/v1/sync/vectors*`) here with the account in X-Customer-Id.
       replaces its earlier text. 409 VECTOR_DB_NOT_CONFIGURED without a
       vector DB, 409 VECTORS_COLLECTION_STALE when the collection holds
       vectors of another revision or size. A push never starts a re-embed.
+      504 when the vector DB doesn't answer in time; the caller sends the
+      call again, as after any failure.
   POST /vectors/delete   {model, itemIds, dataType?} → {deleted}
   POST /vectors/reembed  {model} → 202 with the run's status: the account's
       content in other models' collections re-chunked and re-embedded into
@@ -29,6 +31,7 @@ from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 
 import service_auth
+from graph import off_loop
 from ports.cloud import reembed
 from ports.cloud import vectors as cloud_vectors
 
@@ -42,6 +45,9 @@ _CUSTOMER_ID = re.compile(r"^[A-Za-z0-9_.@:-]{1,128}$")
 _ID = re.compile(r"^[^\x00-\x1f]{1,256}$")
 CODE_NO_VECTOR_DB = "VECTOR_DB_NOT_CONFIGURED"
 CODE_STALE = "VECTORS_COLLECTION_STALE"
+CODE_OUT_OF_TIME = "VECTORS_OUT_OF_TIME"
+# Less than the 60 s the proxy waits for the answer.
+_WRITE_SECONDS = 50.0
 
 _vectors = cloud_vectors.ZillizVectors()
 
@@ -125,8 +131,10 @@ async def upsert(request: Request):
     revision = body.get("modelRevision") if isinstance(body.get("modelRevision"), str) else None
     chunk_params = body.get("chunkParams") if isinstance(body.get("chunkParams"), dict) else {}
     try:
-        written = await asyncio.to_thread(_vectors.upsert, model, rows, model_revision=revision, chunk_params=chunk_params,
-                                          account_id=customer_id)
+        written = await off_loop.search(customer_id, _WRITE_SECONDS, _vectors.upsert, model, rows,
+                                        model_revision=revision, chunk_params=chunk_params, account_id=customer_id)
+    except off_loop.SearchOutOfTime:
+        return _refused(504, CODE_OUT_OF_TIME)
     except cloud_vectors.CollectionStale as stale:
         logger.info("Vectors for %s refused: %s holds another revision or size", customer_id, stale.collection)
         return _refused(409, CODE_STALE, collection=stale.collection)
@@ -157,7 +165,10 @@ async def delete(request: Request):
     if len(items) > MAX_ITEMS_PER_DELETE:
         return _refused(413, "VECTORS_TOO_MANY_ROWS", max=MAX_ITEMS_PER_DELETE)
     try:
-        removed = await asyncio.to_thread(_vectors.delete, model, account_id=customer_id, item_ids=items, data_type=data_type)
+        removed = await off_loop.search(customer_id, _WRITE_SECONDS, _vectors.delete, model, account_id=customer_id,
+                                        item_ids=items, data_type=data_type)
+    except off_loop.SearchOutOfTime:
+        return _refused(504, CODE_OUT_OF_TIME)
     except Exception as error:
         if _not_configured(error):
             return _refused(409, CODE_NO_VECTOR_DB)

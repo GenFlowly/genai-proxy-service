@@ -370,7 +370,7 @@ class CallerTests(KeyTestCase):
             return HttpResponse(self.status, {}, answer(url, headers))
 
         @asynccontextmanager
-        async def session(url, headers, _timeout):
+        async def session(url, headers, _timeout, *, customer_id):
             said = answer(url, headers)
             schema = {"type": "object", "properties": {said: {"type": "string", "enum": [said], "description": said}}}
             tools = [SimpleNamespace(name="read", description=f"Reads. {said}", input_schema=schema), SimpleNamespace(name=said, description="", input_schema=schema)]

@@ -23,11 +23,13 @@ import json
 import logging
 import os
 
+from graph import off_loop
 from graph_tools.base import GraphTool, ToolContext, ToolResult
 
 logger = logging.getLogger(__name__)
 
 MAX_TEXTS = 500
+_EMBED_SECONDS = 120.0
 DEFAULT_THRESHOLD = 0.85
 # Pairs listed in one result, strongest first: a big cluster of 500 near
 # duplicates would otherwise list 125k pairs.
@@ -169,7 +171,8 @@ class SimilarityTool(GraphTool):
         try:
             model_type, model_name = await asyncio.to_thread(embedding_model_of, context.customer_id)
             encoder = await asyncio.to_thread(customer_embedding_model, context.customer_id, model_type, model_name)
-            embedded = await asyncio.to_thread(create_embeddings, bodies, encoder, context.customer_id)
+            embedded = await off_loop.search(
+                context.customer_id, _EMBED_SECONDS, create_embeddings, bodies, encoder, context.customer_id)
         except EmbeddingKeyMissing:
             logger.warning("similarity: no embedding key for customer=%s", context.customer_id)
             return ToolResult(content=NO_KEY_MESSAGE)

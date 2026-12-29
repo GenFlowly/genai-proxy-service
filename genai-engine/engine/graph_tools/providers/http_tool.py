@@ -327,6 +327,7 @@ class HttpTool(GraphTool):
             response = await safe_client.request(
                 prepared["method"],
                 prepared["url"],
+                customer_id=context.customer_id,
                 headers=prepared["headers"],
                 params=prepared["query"] or None,
                 json_body=prepared["body"] if self.body_type == "json" else None,

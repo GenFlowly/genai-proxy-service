@@ -127,14 +127,14 @@ async def _check_via_litellm(provider: str, api_key: str) -> None:
         # in the header). A refused base is not probed another way either.
         url = f"{base.rstrip('/')}/models"
         response = await safe_client.request(
-            "GET", url, headers={"Authorization": f"Bearer {api_key}"}, timeout=_PROBE_TIMEOUT_SECONDS,
+            "GET", url, customer_id=None, headers={"Authorization": f"Bearer {api_key}"}, timeout=_PROBE_TIMEOUT_SECONDS,
         )
         if response.status_code in (401, 403):
             raise PermissionError(f"{response.status_code} from {provider}'s list-models API")
         if response.ok:
             # Success only proves the key if the endpoint actually checks
             # auth — some providers serve /models publicly (OpenRouter).
-            anonymous = await safe_client.request("GET", url, timeout=_PROBE_TIMEOUT_SECONDS)
+            anonymous = await safe_client.request("GET", url, customer_id=None, timeout=_PROBE_TIMEOUT_SECONDS)
             if not anonymous.ok:
                 return
             logger.info(

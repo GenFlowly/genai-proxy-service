@@ -157,7 +157,7 @@ class PinnedConnectionTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(socket, "getaddrinfo", side_effect=getaddrinfo), \
                 patch.object(safe_client, "pinned_transport", side_effect=recording_transport):
             with self.assertRaises(OSError):
-                await safe_client.request("GET", "https://rebind.example.com/x")
+                await safe_client.request("GET", "https://rebind.example.com/x", customer_id="cust-1")
         self.assertEqual(recorder.connected, [("93.184.216.34", 443)])
 
     async def test_a_connection_to_another_host_is_refused(self):
@@ -413,11 +413,11 @@ class MethodTests(unittest.IsolatedAsyncioTestCase):
     async def test_disallowed_method_is_refused_before_any_network_call(self):
         for method in ["TRACE", "CONNECT", "OPTIONS", "HEAD", ""]:
             with self.assertRaises(UnsafeRequestError):
-                await safe_client.request(method, "https://example.com/x")
+                await safe_client.request(method, "https://example.com/x", customer_id="cust-1")
 
     async def test_unsafe_destination_is_refused_before_any_network_call(self):
         with self.assertRaises(UnsafeRequestError):
-            await safe_client.request("GET", "https://169.254.169.254/latest/")
+            await safe_client.request("GET", "https://169.254.169.254/latest/", customer_id="cust-1")
 
 
 class ConfigurationTests(unittest.TestCase):

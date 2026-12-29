@@ -143,6 +143,7 @@ async def preview_openapi(req: OpenApiPreviewRequest, request: Request) -> OpenA
         response = await safe_client.request(
             "GET",
             req.spec_url,
+            customer_id=req.customer_id,
             headers={"Accept": "application/json, application/yaml, text/yaml, */*"},
             timeout=_SPEC_TIMEOUT_SECONDS,
             max_bytes=_MAX_SPEC_BYTES,
@@ -237,13 +238,13 @@ async def discover_mcp(req: McpDiscoverRequest, request: Request) -> McpDiscover
         return McpDiscoverResponse(ok=False, **_coded(e))
 
     try:
-        await safe_client.beside_the_loop(safe_client.validate_url, req.server_url)
+        await safe_client.beside_the_loop(safe_client.validate_url, req.server_url, customer_id=req.customer_id)
     except safe_client.UnsafeRequestError as e:
         logger.warning("MCP discover refused for customer=%s: %s", req.customer_id, e)
         return McpDiscoverResponse(ok=False, **_coded(e))
 
     try:
-        server_name, tools = await _list_mcp_tools(req.server_url, headers, secret_values(credentials))
+        server_name, tools = await _list_mcp_tools(req.server_url, headers, secret_values(credentials), req.customer_id)
     except safe_client.UnsafeRequestError as e:
         logger.warning("MCP discover refused at connect for customer=%s: %s", req.customer_id, e)
         return McpDiscoverResponse(ok=False, **_coded(e))
@@ -266,7 +267,7 @@ async def discover_mcp(req: McpDiscoverRequest, request: Request) -> McpDiscover
     )
 
 
-async def _list_mcp_tools(server_url: str, headers: dict, secrets: list[str]):
+async def _list_mcp_tools(server_url: str, headers: dict, secrets: list[str], customer_id: str):
     """One connection, one tools/list, then close. `secrets` are the values in `headers`: what the
     server says comes back without them.
 
@@ -275,7 +276,7 @@ async def _list_mcp_tools(server_url: str, headers: dict, secrets: list[str]):
     """
     from graph_tools.providers.mcp_tool import mcp_session
 
-    async with mcp_session(server_url, headers, MCP_TIMEOUT_SECONDS) as client:
+    async with mcp_session(server_url, headers, MCP_TIMEOUT_SECONDS, customer_id=customer_id) as client:
         listed = await client.list_tools()
         server_name = ""
         initialize_result = getattr(client, "initialize_result", None)
