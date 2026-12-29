@@ -29,6 +29,7 @@ from graph import durable_serializer
 from graph.durable_serializer import NAME, StrictJsonSerializer, UnsafeSerializationError
 from graph.persisted_errors import PersistedError, ScrubbingSerializer
 from graph_tools.base import Artifact, Source, ToolResult
+from ports.cloud import postgres_tls
 from streaming import user_facing_llm_error
 
 KEY = "sk-" + "proj-TEST0123456789abcdefghijklmnopqrstuvwxyz"
@@ -262,7 +263,7 @@ class DatabaseTlsTest(unittest.TestCase):
             self.assertEqual(durable_runtime._database_url(), self.URL + "?sslmode=require")
 
     def test_the_ca_file_is_private(self):
-        path = durable_runtime._write_root_cert(self.PEM)
+        path = postgres_tls.write_root_cert(self.PEM)
         self.addCleanup(os.remove, path)
         self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
         with open(path) as f:

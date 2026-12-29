@@ -23,6 +23,38 @@ The library's chunker counts tokens with tiktoken's `gpt2`, which tiktoken would
 
 A venv for the cloud suite: `pip install --require-hashes --no-deps -r requirements.lock.txt`, then `pip install --no-deps -e ../encoding-library`, whose source it then runs as you edit it.
 
+## The unified index (search, the tools, memory recall)
+
+`ports/cloud/rag.py` asks the one hybrid search of encoding-library: Postgres for the words, each customer's own cluster
+for the vectors, DynamoDB for what an item is now. The Lambdas write it (encoding-server); the engine only reads.
+encoding-library's README has the search itself, its settings and its `rag_*` metrics.
+
+It is off until a deployment names what it is for. Without the first two variables nothing of it is built or imported.
+
+| Env var | Default | Meaning |
+|---|---|---|
+| `RAG_SEARCH_USES` | none | What it answers: any of `search` (`POST /search`), `tool` (`search_knowledge_base`, `search_memories`), `recall` (the MEMORY node). |
+| `RAG_COMPARE_USES` | none | What is answered as before and compared with it: the same names. |
+| `RAG_TEXT_INDEX`, `RAG_VECTORS`, `RAG_RECORDS` | none | `postgres`, `zilliz`, `dynamo`. |
+| `RAG_POSTGRES_DSN` | none | The address of the text index. A secret. Its role may only read: `rag_reader`, in encoding-library's README. A server elsewhere needs `sslmode=verify-full`. |
+| `RAG_POSTGRES_SSL_ROOT_CERT` | none | The PEM of the CA that signed the server's certificate, unless the DSN has an `sslrootcert`. |
+| `RAG_POSTGRES_MAX_CONNECTIONS` | 4 | Per process. The session pooler of Supabase takes 15 in all, durable runs included. |
+| `RAG_FLOORS` | none | The least similarity by use: `search:0.5,recall:0.6`. |
+| `RAG_COMPARE_SECONDS` | 5 | How long a comparison may take. |
+| `RAG_COMPARE_PARALLEL` | 2 | How many run at a time, on as many connections of their own. One more is left out. |
+
+A use that is named while the rest cannot be used is answered as before. The server logs `rag_not_ready` with a code
+when it starts, and counts `rag_not_ready_total`. Once it is set up, a store that fails is an error of the search,
+never an empty answer. A customer without an embedding key or a cluster is answered by words: `mode` is `keyword_only`.
+
+**Compare before you switch.** A comparison runs beside the answer, embeds nothing, and counts:
+
+| Metric | Labels | Says |
+|---|---|---|
+| `rag_compare_hits_total` | `policy` (the use), `result` | results in both (`kept`), only in today's because of the floor (`below_floor`) or for another reason (`lost`), only in the new one (`added`) |
+| `rag_compare_first_total` | `policy`, `result` | the same of today's first result |
+| `rag_compare_total` | `policy`, `result`, `code` | comparisons that ended (`ok`), took too long (`late`), were left out (`skipped`) or failed |
+
 ## Observability: metrics & logging
 
 Metric naming, allowed dimensions and the canonical metric list are pinned in the repo-wide conventions doc — see the "Observability" section of `genai-proxy-server/development.md`. This page covers how to emit them from this service.
@@ -215,7 +247,7 @@ The two connector endpoints take a URL the USER typed, which is why they live
 here rather than in the proxy — this is where the SSRF-hardened client
 (`graph_tools/providers/safe_client.py`) is. That module refuses non-https
 destinations, any host resolving to loopback/private/link-local/reserved space or
-to a special-purpose block Python 3.11 doesn't know (CGNAT, NAT64, benchmarking,
+to a special-purpose block spelled out in the module (CGNAT, NAT64, benchmarking,
 IPv4-mapped, ...), internal names (`.internal`, `.local`, `.flycast`,
 single labels; `SAFE_CLIENT_DENIED_HOST_SUFFIXES` adds more), redirects,
 unbounded time or size, and caller-set transport headers. The connection goes to
