@@ -413,19 +413,22 @@ class ConnectorsService(
         return deleteRemoteConnector(customerId, id)
     }
 
-    /** [deleteConnector] for an mcp or openapi connector only. */
+    /**
+     * [deleteConnector] for an mcp or openapi connector only. Its rows are what it is found by, so they
+     * go last: a deletion that stopped can be asked for again, and leaves no key behind.
+     */
     suspend fun deleteRemoteConnector(customerId: String, id: String): DeleteConnectorResponse {
         val rows = customerToolsRepository.listCustomerTools(customerId)
         val connector = deriveConnectors(rows).firstOrNull { it.id == id }
             ?: notFound(ConnectorMessage.CONNECTOR_NOT_FOUND, "id" to id)
 
         val doomed = rowsOf(rows, connector)
-        doomed.forEach { customerToolsRepository.deleteCustomerTool(customerId, it.name) }
         codingPreferences?.removeServer(customerId, McpServerRef(LocalMcpServerService.CONNECTOR, id))
         val kept = (rows - doomed.toSet()).map { it.credentialRef.trim() }.toSet()
         doomed.map { it.credentialRef.trim() }
             .filter { it.isNotEmpty() && it !in kept && it !in BUILT_IN_TOOL_TYPES }.toSet()
             .forEach { ref -> credentials?.removeToolCredentials(customerId, ref) }
+        doomed.forEach { customerToolsRepository.deleteCustomerTool(customerId, it.name) }
         logger.info {
             "Disconnected ${connector.kind} connector '$id' for customer $customerId: " +
                 "${doomed.size} row(s), ${connector.toolCount} tool(s)"

@@ -8,17 +8,30 @@ import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
+import software.amazon.awssdk.services.dynamodb.model.Put
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
 import software.amazon.awssdk.services.dynamodb.model.ReturnValue
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
 
-enum class PurgeJobType { ACCOUNT, CONVERSATION, NOTE, TEST_RUN }
+enum class PurgeJobType {
+    ACCOUNT, CONVERSATION, NOTE, TEST_RUN,
+    /** What still shows or finds one deleted memory ([com.genflowly.service.MemoryCleanup]). */
+    MEMORY,
+    /** The rest of "forget everything", asked for at the time its itemId is: the runs up to then. */
+    MEMORY_RUNS,
+    /**
+     * People still to be told that an instruction or a part changed ([com.genflowly.service.ItemReaders]). Its
+     * itemId is the item's id, "#" and when it changed; its customerId whom to tell, or System for everyone who has it.
+     */
+    READERS,
+}
 
 /**
  * One deletion in progress, as a PurgeJobs row: a whole account, or one
- * conversation, note or test run ([itemId] is its conversationId, noteKey or
- * run id). [stage]
+ * conversation, note, test run or memory ([itemId] is its conversationId, noteKey,
+ * run id or memory id). It holds ids only, never a text of the customer's. [stage]
  * is the last stage that completed. Account jobs also carry the login and
  * username to remove ([sub], [client], [username]), and a conversation job
  * carries the conversation it was forked from ([parentId]): its row is gone
@@ -76,19 +89,7 @@ class PurgeJobRepository(private val dynamoDbClient: DynamoDbClient) {
         if (finished != null && finished[STATE]?.s() != STATE_DONE) return@withContext false
         val item = buildMap {
             if (job.type == PurgeJobType.CONVERSATION) putAll(finished.orEmpty().filterKeys { it in WAIVER })
-            put(JOB_KEY, s(job.jobKey))
-            put(TYPE, s(job.type.name))
-            put(DynamoDBConstants.CUSTOMER_ID_KEY, s(job.customerId))
-            job.itemId?.let { put(ITEM_ID, s(it)) }
-            job.sub?.let { put(SUB, s(it)) }
-            job.client?.let { put(CLIENT, s(it)) }
-            job.username?.let { put(USERNAME, s(it)) }
-            job.parentId?.let { put(PARENT_ID, s(it)) }
-            put(REQUESTED_AT, s(job.requestedAt.toString()))
-            put(STAGE, n(job.stage))
-            put(ATTEMPTS, n(0))
-            put(PENDING_SHARD, s(PENDING))
-            put(DUE_AT, s(dueAt.toString()))
+            putAll(newRow(job, dueAt))
         }
         try {
             dynamoDbClient.putItem(
@@ -123,9 +124,9 @@ class PurgeJobRepository(private val dynamoDbClient: DynamoDbClient) {
             .build()
     ).item()?.takeIf { it.isNotEmpty() }
 
-    /** Pending jobs of every type whose dueAt has passed, oldest first. */
+    /** Pending jobs whose dueAt has passed, oldest first; one of a type this server doesn't know takes no other's place. */
     suspend fun dueJobs(now: Instant, limit: Int): List<PurgeJob> = withContext(Dispatchers.IO) {
-        dynamoDbClient.query(
+        dynamoDbClient.queryPaginator(
             QueryRequest.builder()
                 .tableName(TABLE)
                 .indexName(INDEX)
@@ -133,7 +134,7 @@ class PurgeJobRepository(private val dynamoDbClient: DynamoDbClient) {
                 .expressionAttributeValues(mapOf(":shard" to s(PENDING), ":now" to s(now.toString())))
                 .limit(limit)
                 .build()
-        ).items().mapNotNull(::toJob)
+        ).items().asSequence().mapNotNull(::toJob).take(limit).toList()
     }
 
     /**
@@ -300,10 +301,30 @@ class PurgeJobRepository(private val dynamoDbClient: DynamoDbClient) {
         )
     }
 
-    private fun s(value: String): AttributeValue = AttributeValue.builder().s(value).build()
-    private fun n(value: Int): AttributeValue = AttributeValue.builder().n(value.toString()).build()
-
     companion object {
+        /** Stores [job] in the transaction of the change it follows, so neither is ever there without the other. */
+        fun put(job: PurgeJob, dueAt: Instant): TransactWriteItem =
+            TransactWriteItem.builder().put(Put.builder().tableName(TABLE).item(newRow(job, dueAt)).build()).build()
+
+        private fun newRow(job: PurgeJob, dueAt: Instant): Map<String, AttributeValue> = buildMap {
+            put(JOB_KEY, s(job.jobKey))
+            put(TYPE, s(job.type.name))
+            put(DynamoDBConstants.CUSTOMER_ID_KEY, s(job.customerId))
+            job.itemId?.let { put(ITEM_ID, s(it)) }
+            job.sub?.let { put(SUB, s(it)) }
+            job.client?.let { put(CLIENT, s(it)) }
+            job.username?.let { put(USERNAME, s(it)) }
+            job.parentId?.let { put(PARENT_ID, s(it)) }
+            put(REQUESTED_AT, s(job.requestedAt.toString()))
+            put(STAGE, n(job.stage))
+            put(ATTEMPTS, n(0))
+            put(PENDING_SHARD, s(PENDING))
+            put(DUE_AT, s(dueAt.toString()))
+        }
+
+        private fun s(value: String): AttributeValue = AttributeValue.builder().s(value).build()
+        private fun n(value: Int): AttributeValue = AttributeValue.builder().n(value.toString()).build()
+
         private const val TABLE = DynamoDBConstants.PURGE_JOBS_TABLE
         private const val INDEX = DynamoDBConstants.PURGE_JOBS_PENDING_INDEX
         private const val JOB_KEY = "jobKey"
@@ -332,7 +353,7 @@ class PurgeJobRepository(private val dynamoDbClient: DynamoDbClient) {
         private const val COMPLETED_AT = "completedAt"
         private const val MAX_ERROR_CHARS = 500
 
-        /** "ACCOUNT#{customerId}", or "{TYPE}#{customerId}#{itemId}" for one conversation, note or test run. */
+        /** "ACCOUNT#{customerId}", or "{TYPE}#{customerId}#{itemId}" for one item. */
         fun jobKey(type: PurgeJobType, customerId: String, itemId: String? = null): String =
             if (itemId == null) "${type.name}#$customerId" else "${type.name}#$customerId#$itemId"
     }

@@ -99,6 +99,7 @@ class InstructionService(
     private val composer = InstructionComposer(parts)
     private val readable = ReadableInstructions(instructionRepository) { reader, id, creator -> canRead(reader, id, creator) }
     private val publicItems = PublicItems(shareRepository, ID_PREFIX, limits)
+    private val readers = ItemReaders(shareRepository, cacheVersions, syncChanges)
 
     /**
      * Resolve the instruction to use when a request selects none. Honors the
@@ -421,25 +422,13 @@ class InstructionService(
         ).orEmpty()
 
     /**
-     * [instructionId] has a new version, a new share or is gone: its owner
+     * [instructionId] has a new version, a new share or lost one: its owner
      * ([creator], read when not given), everyone it's shared with and [also]
      * read their instructions again (the System counter for PUBLIC and
      * System), their Macs on their next sync pull.
      */
-    suspend fun changed(instructionId: String, creator: String? = null, also: Collection<String> = emptyList()) {
-        if (cacheVersions == null && syncChanges == null) return
-        val sharedWith = try {
-            shareRepository.getSharesForEntity(instructionId).map { it.first }
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            logger.error(e) { "Couldn't read who $instructionId is shared with; their instructions may stay stale" }
-            emptyList()
-        }
-        val everyone = listOfNotNull(creator ?: latestRow(instructionId)?.creator) + sharedWith + also
-        cacheVersions?.bumpFor(CacheVersionRepository.Resource.INSTRUCTIONS, null, everyone)
-        syncChanges?.mark(everyone.filter { it != PUBLIC_CUSTOMER_ID && it != DynamoDBConstants.SYSTEM_GRAPH_OWNER }, BuildSyncService.INSTRUCTIONS, instructionId)
-    }
+    suspend fun changed(instructionId: String, creator: String? = null, also: Collection<String> = emptyList()) =
+        readers.changed(instructionId, listOfNotNull(creator) + also) { creator ?: latestRow(instructionId)?.creator }
 
     /** [customerId] started or ended a draft: their list (which shows it) reads again. */
     suspend fun draftsChanged(customerId: String) {
@@ -913,11 +902,13 @@ class InstructionService(
                 keyWrites?.requireMayDelete(customerId, VersionedType.INSTRUCTION, instructionId)
                 // Reports on it lose its text first, so a failure here fails the delete and a retry redoes both.
                 purge?.scrubReportsOn(instructionId)
-                instructionRepository.deleteInstruction(instructionId)
-                forget(customerId, instructionId)
+                removing(customerId, instructionId) { instructionRepository.deleteInstruction(instructionId); true }
             } else {
                 throw SecurityException("Customer $customerId does not own instruction $instructionId or it does not exist")
             }
+        } else if (readers.toldOf(instructionId, customerId) && latestRow(instructionId) == null) {
+            // What is left of a deletion that stopped after the instruction was gone: nobody loses anything by it.
+            removing(customerId, instructionId) { true }
         }
     }
 
@@ -926,14 +917,24 @@ class InstructionService(
      * couldn't be stored. One changed since stays: somebody uses it.
      */
     suspend fun takeBack(customerId: String, instructionId: String) {
-        if (instructionRepository.deleteUnchanged(customerId, instructionId)) forget(customerId, instructionId)
+        removing(customerId, instructionId) { instructionRepository.deleteUnchanged(customerId, instructionId) }
     }
 
-    /** Removes what [creator]'s deleted instruction [instructionId] leaves: its versions, its parts' followers and its embeddings. */
-    private suspend fun forget(creator: String, instructionId: String) {
-        versions?.deleteItem(VersionedType.INSTRUCTION, instructionId)
-        followers?.deleteForInstruction(instructionId)
-        changed(instructionId, creator)
+    /**
+     * Removes [creator]'s instruction [instructionId] by [delete], then what it leaves: its versions, its
+     * parts' followers, its embeddings and its shares, last of the rows: they say who is to be told of it. All of it stays when [delete] answers false.
+     */
+    private suspend fun removing(creator: String, instructionId: String, delete: suspend () -> Boolean) {
+        val gone = readers.removing(instructionId, creator) {
+            delete().also { gone ->
+                if (gone) {
+                    versions?.deleteItem(VersionedType.INSTRUCTION, instructionId)
+                    followers?.deleteForInstruction(instructionId)
+                    shareRepository.getSharesForEntity(instructionId).forEach { (sharedWith, _) -> shareRepository.unshareEntityWithCustomer(instructionId, sharedWith) }
+                }
+            }
+        }
+        if (!gone) return
         // Hard-delete its embeddings asynchronously (same fire-and-forget
         // convention as notes); a failure leaves orphaned vectors but
         // never blocks or fails the delete itself.

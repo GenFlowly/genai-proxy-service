@@ -3,6 +3,7 @@ package com.genflowly.activity.agent
 import com.genflowly.Routes
 import com.genflowly.messages.AgentMessage
 import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.NotFoundException
 import com.genflowly.messages.respondError
 import com.genflowly.messages.respondInternalError
 import com.genflowly.messages.respondMessage
@@ -53,7 +54,7 @@ fun Route.registerDeleteAgentRoutes(
                 val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
                 try {
                     graphService.deleteAgent(customerId, graphId)
-                } catch (e: IllegalStateException) {
+                } catch (e: NotFoundException) {
                     return@delete call.respondError(HttpStatusCode.NotFound, e, AgentMessage.AGENT_NOT_FOUND)
                 } catch (e: IllegalArgumentException) {
                     return@delete call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)

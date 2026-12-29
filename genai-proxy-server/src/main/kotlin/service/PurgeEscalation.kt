@@ -35,7 +35,7 @@ class PurgeEscalation(
             "can't delete the customer's vectors: their vector DB has not been reachable",
             "The job keeps retrying every 6 hours and keeps the vector DB credentials until the vectors are gone. " +
                 "If the cluster is gone for good, an admin can waive the vectors: " +
-                "POST /api/v1/admin/customers/{customerId}/purge-jobs/{type}/waive-vectors (?itemId= for one conversation or note) with a reason.",
+                "POST /api/v1/admin/customers/{customerId}/purge-jobs/{type}/waive-vectors (?itemId= for one conversation, note or memory) with a reason.",
         ),
         LOGIN(
             LOGIN_NOT_DELETED,

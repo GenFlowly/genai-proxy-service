@@ -1,5 +1,7 @@
 package com.genflowly.service
 
+import com.genflowly.repository.SyncChangeRepository
+import io.mockk.coVerifyOrder
 import com.genflowly.models.Conversation
 import com.genflowly.models.Instruction
 import com.genflowly.models.Message
@@ -267,5 +269,26 @@ class ContentReportServiceTest {
         val response = service.ownerOfSharedItem(reporter, ReportedEntityType.CONVERSATION, conv)
         assertFalse(response.canBlock)
         assertFalse(response.canRemove)
+    }
+
+    @Test
+    fun `an instruction made private is taken off the Macs of everyone who had it`() = runTest {
+        val feed = mockk<SyncChangeRepository>(relaxed = true)
+        val telling = ContentReportService(
+            reports, conversationService, conversations, instructionService, instructions, profiles, purge, shares, sns, cacheVersions,
+            readers = ItemReaders(shares, cacheVersions, feed),
+        ) { now }
+        coEvery { reports.get("INS-1", reporter) } returns openReport(ReportedEntityType.INSTRUCTION).copy(entityId = "INS-1", ownerCustomerId = owner)
+        coEvery { shares.getSharesForEntity("INS-1") } returns listOf(reporter to ShareRole.VIEW, "PUBLIC" to ShareRole.VIEW)
+
+        telling.resolveReport("admin", "INS-1", reporter, ResolveContentReportRequest(ReportAction.MAKE_PRIVATE))
+
+        coVerifyOrder {
+            shares.getSharesForEntity("INS-1")
+            feed.tellAgain(listOf(owner, reporter), "INS-1")
+            purge.deleteEntityShares("INS-1")
+            cacheVersions.bumpFor(CacheVersionRepository.Resource.INSTRUCTIONS, null, listOf(owner, reporter, "PUBLIC"))
+            feed.mark(listOf(owner, reporter), "instructions", "INS-1", any())
+        }
     }
 }

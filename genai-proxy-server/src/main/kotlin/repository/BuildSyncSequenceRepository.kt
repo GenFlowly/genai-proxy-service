@@ -129,15 +129,17 @@ class BuildSyncSequenceRepository(
      * waits for it, up to [PATIENCE_MS]; what takes longer goes on without the request, and what
      * fails runs again in the [background] until it goes through ([LATER_MS]).
      * `build_sync_numbering_total` counts, by [kind], what its request didn't see numbered and what
-     * of it was numbered late, or lost.
+     * of it was numbered late, or lost. With [keep], which stores that [write] is still to be done, it is
+     * stored then instead (`kept`), so a restart loses nothing once it is.
      */
-    suspend fun numberStored(kind: String, write: suspend () -> Unit) {
+    suspend fun numberStored(kind: String, keep: (suspend () -> Unit)? = null, write: suspend () -> Unit) {
         val first = firstTries.async(MDCContext()) { numbered(kind, write) }
         background.launch(MDCContext()) {
             if (withTimeoutOrNull(PATIENCE_MS) { first.await() } == true) return@launch
             count(kind, "failed")
-            val late = first.await() || LATER_MS.any { wait -> delay(wait); numbered(kind, write) }
-            count(kind, if (late) "late" else "lost")
+            val soon = if (keep == null) first.await() else numbered(kind, keep)
+            val late = soon || withTimeoutOrNull(LATEST_MS) { LATER_MS.any { wait -> delay(wait); numbered(kind, keep ?: write) } } == true
+            count(kind, if (!late) "lost" else if (keep == null) "late" else "kept")
         }
         withTimeoutOrNull(PATIENCE_MS) { first.join() }
     }
@@ -264,8 +266,10 @@ class BuildSyncSequenceRepository(
         private const val MAX_BACKOFF_MS = 200L
         /** How long a request waits for the number of what it stored. */
         private const val PATIENCE_MS = 3_000L
-        /** The waits between the background's tries: from a second to a minute, ten minutes in all, so the last sweep of an account's deletion comes after them. */
+        /** The waits between the background's tries: from a second to a minute, ten minutes in all. */
         private val LATER_MS = generateSequence(1_000L) { minOf(it * 2, 60_000L) }.take(15).toList()
+        /** The end of the background's tries, however long each took: the last sweep of an account's deletion, a quarter of an hour after it is asked for, comes after them. */
+        private const val LATEST_MS = 12 * 60_000L
         private const val CONDITIONAL_CHECK_FAILED = "ConditionalCheckFailed"
     }
 }

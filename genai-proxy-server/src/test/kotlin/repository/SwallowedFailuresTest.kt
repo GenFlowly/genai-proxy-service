@@ -8,11 +8,12 @@ import kotlin.test.assertTrue
 /**
  * A failed database call is an error, never "there is none": whoever asks would make an item again, share a deleted chat
  * or tell the Mac that its change is stored. So no repository method catches every failure and goes on, but for the ones
- * [KEPT] gives a reason for. Code is read by its indentation, as the formatter writes it.
+ * [KEPT] gives a reason for. The same goes for the [SERVICES] that answer from what they read themselves. Code is read by its indentation, as the formatter writes it.
  */
 class SwallowedFailuresTest {
 
-    private val sources = File("src/main/kotlin/repository").walkTopDown().filter { it.extension == "kt" }.sortedBy { it.name }.toList()
+    private val sources = File("src/main/kotlin/repository").walkTopDown().filter { it.extension == "kt" }.sortedBy { it.name }.toList() +
+        SERVICES.map { File("src/main/kotlin/service/$it.kt") }
 
     @Test
     fun `no repository method goes on after any failure, but for those with a reason`() {
@@ -106,7 +107,7 @@ class SwallowedFailuresTest {
         val CATCH = Regex("""\bcatch \(\w+: (?:[\w.]+\.)?(?:Exception|Throwable|RuntimeException|SdkException|SdkClientException|SdkServiceException|AwsServiceException|DynamoDbException)\) \{""")
         val RUN_CATCHING = Regex("""\brunCatching \{""")
         /** Reading a stored text, which no database call is part of. */
-        val PARSES = Regex("""^\s*(?:Instant\.parse|\w+\.valueOf|[\w.]*[jJ]son\.(?:decodeFromString|parseToJsonElement)|String\(Base64)""")
+        val PARSES = Regex("""^\s*(?:Instant\.parse|\w+\.valueOf|[\w.]*[jJ]son(?:Parser)?\.(?:decodeFromString|parseToJsonElement)|String\(Base64)""")
         val THROWS = Regex("""^(?:throw |(?:invalidInput|notFound|conflict)\()""")
         /** Of a class's own methods, or less: a function within one has its name. */
         const val MEMBER = 4
@@ -121,6 +122,9 @@ class SwallowedFailuresTest {
         )
         val RETURN = Regex("""\breturn\b""")
         val FUN = Regex("""\bfun (?:<[^>]*> )?(?:[\w.<>?]+\.)?(\w+)\(""")
+
+        /** What agents and helpers there are, which decides what can be changed and deleted. */
+        val SERVICES = listOf("GraphService", "HelperService", "ItemReaders", "MemoryCleanup")
 
         /** Without a reason, and to go. */
         val UNDUE = emptySet<String>()
@@ -144,10 +148,19 @@ class SwallowedFailuresTest {
             "CustomerCredentialsRepository.promoteStagedApiKey" to Kept("the failed write goes through; only taking its staged copy away failed as well"),
             "CustomerProfileRepository.getCustomerProfile" to Kept("the profile is read already; the next read makes its user name"),
             "DeveloperApiKeyRepository.updateDeveloperApiKeyLastUsed" to Kept("the time a key was last used, which must not refuse the call"),
+            "GraphService.instructionRefOf" to Kept("a stored step nobody can read names no instruction; no database call"),
+            "GraphService.systemAgents" to Kept("a person's own agents are listed without the built-in ones, which are read again with the next list; nothing is changed or deleted by it"),
+            "GraphService.nameOf" to Kept("only the name an agent's step shows for its instruction"),
+            "GraphService.usageOf" to Kept("only how often an agent was used, shown beside it", times = 2),
+            "ItemReaders.changed" to Kept("the change is stored; who has the item is read again until they are told (later)"),
+            "MemoryCleanup.begin" to Kept("the job is stored; the sweep runs it"),
+            "MemoryCleanup.allOf" to Kept("the first failure goes through once the rest was tried"),
+            "MemoryCleanup.deleteVectors" to Kept("goes through, from the escalation"),
             "MessageSequenceIndex.isFilled" to Kept("answers that the index isn't filled, and the messages are read without it"),
             "MessageSequenceIndex.heads" to Kept("reads the same messages without the index, and that failure goes through"),
             "MessageSequenceIndex.newest" to Kept("reads the same messages without the index, and that failure goes through"),
             "ProjectRepository.getProjectsPage" to Kept("a page mark nobody can read starts from the beginning; no database call"),
+            "PurgeRepository.deleteMemoryRuns" to Kept("a run whose time nobody can read counts as past; no database call"),
             "UsageRollupRepository.incrementLlmUsage" to Kept("a share of a reply's cost, each stored on its own; the reply stands", times = 2),
             "UsageRollupRepository.addCapUsage" to Kept("the same cost in the month's sum; the reply stands"),
         )

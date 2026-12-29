@@ -231,6 +231,14 @@ class AgentVersionsTest {
     }
 
     @Test
+    fun `test runs that can't be deleted fail the deletion, so it is asked for again`() = runTest {
+        val agent = createAgent()
+        io.mockk.coEvery { fixture.testRuns.deleteAll("CU1", agent.graphId) } throws IllegalStateException("busy")
+
+        assertFailsWith<IllegalStateException> { fixture.graphService.deleteAgent("CU1", agent.graphId) }
+    }
+
+    @Test
     fun `a draft that isn't an agent is refused without the parser's words (UA-715)`() = runTest {
         val agent = createAgent()
         val junk = Json.parseToJsonElement("""{"name":"x","nodes":"com.genflowly.secret-shape","edges":7}""")

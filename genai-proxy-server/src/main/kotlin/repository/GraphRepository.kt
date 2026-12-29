@@ -200,6 +200,10 @@ class GraphRepository(
     suspend fun nodeTypes(nodeIds: Collection<String>): List<Map<String, AttributeValue>> =
         liveRows(CUSTOMER_GRAPH_NODES_TABLE, NODE_ID_KEY, nodeIds, listOf(CUSTOMER_ID_KEY, NODE_TYPE_KEY)).filterNot { it.containsKey(DELETED_AT_KEY) }
 
+    /** The id, type and name of each of [nodeIds] that was ever saved, deleted ones too: what an agent was made of. */
+    suspend fun nodeTypesEverSaved(nodeIds: Collection<String>): List<Map<String, AttributeValue>> =
+        liveRows(CUSTOMER_GRAPH_NODES_TABLE, NODE_ID_KEY, nodeIds, listOf(NODE_TYPE_KEY, NODE_NAME_KEY))
+
     /** Every saved version of a node, newest first: a Query on the table key (PK nodeId, SK version). */
     suspend fun getCustomerGraphNodeVersions(nodeId: String): List<Map<String, AttributeValue>> =
         withContext(Dispatchers.IO) {
@@ -530,7 +534,7 @@ class GraphRepository(
     /** The rows of those of [graphIds] that are [customerId]'s, deleted ones too, without their edges and layout, read consistently. */
     suspend fun graphHeads(customerId: String, graphIds: Collection<String>): List<Map<String, AttributeValue>> = liveRows(
         CUSTOMER_GRAPHS_TABLE, GRAPH_ID_KEY, graphIds,
-        listOf(CUSTOMER_ID_KEY, GRAPH_CATEGORY_KEY, GRAPH_NODE_IDS_KEY, DynamoDBConstants.GRAPH_SYNC_CLIENT_ID_KEY, "createdAt", "updatedAt"),
+        listOf(CUSTOMER_ID_KEY, GRAPH_CATEGORY_KEY, GRAPH_NODE_IDS_KEY, DynamoDBConstants.GRAPH_SYNC_CLIENT_ID_KEY, DynamoDBConstants.SYNC_SEQ_KEY, "createdAt", "updatedAt"),
     ).filter { it[CUSTOMER_ID_KEY]?.s() == customerId }
 
     private fun livePages(
@@ -622,6 +626,25 @@ class GraphRepository(
                 .conditionExpression("attribute_exists(#id)")
                 .expressionAttributeNames(mapOf("#ss" to DynamoDBConstants.SYNC_SEQ_KEY, "#id" to GRAPH_ID_KEY))
                 .expressionAttributeValues(mapOf(":seq" to AttributeValue.builder().n(seq.toString()).build()))
+                .build()
+        ).build()
+
+    /** The write that deletes a graph and numbers it in one, so a Mac hears of every deletion there is; refused when it is deleted already. */
+    fun deleteNumbered(graphId: String, seq: Long): TransactWriteItem =
+        TransactWriteItem.builder().update(
+            Update.builder()
+                .tableName(CUSTOMER_GRAPHS_TABLE)
+                .key(mapOf(
+                    GRAPH_ID_KEY to AttributeValue.builder().s(graphId).build(),
+                    VERSION_KEY to AttributeValue.builder().n("0").build(),
+                ))
+                .updateExpression("SET #da = :now, #ss = :seq")
+                .conditionExpression("attribute_exists(#id) AND attribute_not_exists(#da)")
+                .expressionAttributeNames(mapOf("#da" to DELETED_AT_KEY, "#ss" to DynamoDBConstants.SYNC_SEQ_KEY, "#id" to GRAPH_ID_KEY))
+                .expressionAttributeValues(mapOf(
+                    ":now" to AttributeValue.builder().s(Instant.now().toString()).build(),
+                    ":seq" to AttributeValue.builder().n(seq.toString()).build(),
+                ))
                 .build()
         ).build()
 

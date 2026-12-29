@@ -69,14 +69,14 @@ class CreateGenerationAgentTest {
 
     @Test
     fun `deleteAgent removes the graph and its nodes`() = runTest {
-        coEvery { graphRepo.getCustomerGraph("GRP1") } returns mapOf(
+        coEvery { graphRepo.graphHeads("CU1", listOf("GRP1")) } returns listOf(mapOf(
             "customerId" to av("CU1"),
             com.genflowly.DynamoDBConstants.GRAPH_IS_DEFAULT_KEY to
                 software.amazon.awssdk.services.dynamodb.model.AttributeValue.builder().bool(false).build(),
             com.genflowly.DynamoDBConstants.GRAPH_NODE_IDS_KEY to
                 software.amazon.awssdk.services.dynamodb.model.AttributeValue.builder()
                     .l(av("NOD1"), av("NOD2")).build(),
-        )
+        ))
 
         service.deleteAgent("CU1", "GRP1")
 
@@ -89,15 +89,15 @@ class CreateGenerationAgentTest {
     fun `deleteAgent allows deleting an owned default graph and hides foreign graphs`() = runTest {
         // Deleting an owned default graph is a "reset to System default" now
         // that resolution falls back to the System-published graph.
-        coEvery { graphRepo.getCustomerGraph("GRP-default") } returns mapOf(
+        coEvery { graphRepo.graphHeads("CU1", listOf("GRP-default")) } returns listOf(mapOf(
             "customerId" to av("CU1"),
             com.genflowly.DynamoDBConstants.GRAPH_IS_DEFAULT_KEY to
                 software.amazon.awssdk.services.dynamodb.model.AttributeValue.builder().bool(true).build(),
-        )
+        ))
         service.deleteAgent("CU1", "GRP-default")
         coVerify { graphRepo.deleteCustomerGraph("GRP-default") }
 
-        coEvery { graphRepo.getCustomerGraph("GRP-foreign") } returns mapOf("customerId" to av("CU-other"))
+        coEvery { graphRepo.graphHeads("CU1", listOf("GRP-foreign")) } returns emptyList()
         assertFailsWith<IllegalStateException> { service.deleteAgent("CU1", "GRP-foreign") }
         coVerify(exactly = 0) { graphRepo.deleteCustomerGraph("GRP-foreign") }
     }
