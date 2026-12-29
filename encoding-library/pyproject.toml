@@ -5,15 +5,19 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "genflowly-encoding-library"
 version = "0.1.55"
-description = "Text encoding and chunking library."
+description = "Chunking, embedding, text and vector indexing, and hybrid search, behind ports."
+# The core (encoding_library.core) needs only httpx and tiktoken. Every driver is
+# an extra, imported by its adapter when the adapter is used. The rest is the
+# `legacy` extra again: the Lambdas and the engine install the published package
+# without naming an extra, and leave this list when they install it from here.
 dependencies = [
+    "httpx",
+    "tiktoken",
     "requests>=2.31.0",
     "boto3",
-    # Opens keys sealed on the device (utils.sealed_keys): AES-GCM is not in the stdlib.
     "cryptography",
     "pydantic",
     "langchain-text-splitters",
-    "tiktoken",
     "langchain-experimental",
     "langchain-openai",
     "langchain-voyageai",
@@ -23,20 +27,70 @@ dependencies = [
     # upgrade.
     "voyageai>=0.5.0,<0.6"
 ]
-requires-python = ">=3.9"
+requires-python = ">=3.11"
 
 [project.optional-dependencies]
+# Vendors (plain HTTPS through core.net.safe_client: no SDK).
+voyage = []
+openai = []
+# Local models: onnxruntime on the CPU, the model's own tokenizer.
+onnx = [
+    "onnxruntime",
+    # 1.0 removed the padding and truncation calls the vendor makes.
+    "tokenizers<1",
+    "numpy"
+]
+# Stores.
+zilliz = [
+    "pymilvus>=2.4.0"
+]
+sqlite = [
+    "numpy"
+]
+postgres = [
+    "psycopg[binary]>=3.2"
+]
+dynamo = [
+    "boto3"
+]
+s3vectors = [
+    "boto3"
+]
+# KMS and keys sealed on the device (utils.secrets_cache, utils.sealed_keys: AES-GCM is not in the stdlib).
+aws = [
+    "boto3",
+    "cryptography"
+]
+# What the earlier API (encoding_library.utils, .chunkers, .processors) imports.
+# The Lambdas and the engine install it until they call encoding_library.core.
+legacy = [
+    "requests>=2.31.0",
+    "boto3",
+    "cryptography",
+    "pydantic",
+    "langchain-text-splitters",
+    "langchain-experimental",
+    "langchain-openai",
+    "langchain-voyageai",
+    # voyageai 0.5.x: BaseClient.tokenizer is functools.lru_cache on an
+    # instance method — embedding_utils' client cache and per-instance
+    # tokenizer pinning are built around that layout; re-evaluate on a 0.6
+    # upgrade.
+    "voyageai>=0.5.0,<0.6"
+]
 # Prometheus metric backend for long-running services (the Lambda EMF backend
 # needs no extra dependency).
 prometheus = [
     "prometheus-client"
 ]
 dev = [
+    "genflowly-encoding-library[legacy,onnx,zilliz,sqlite,postgres,dynamo]",
     "pytest",
     "flake8",
-    # The shared-collection schema tests build real Milvus schemas (partition
-    # key declaration) — plain pymilvus, without the [model] extra's ML stack.
-    "pymilvus>=2.4.0"
+    # The chunker's parity test runs the port beside LangChain's splitter.
+    "langchain-text-splitters",
+    # The ONNX vendor's tests build tiny model graphs.
+    "onnx"
 ]
 # Local-embedding support (sentence-transformers pulls in torch, ~1GB RSS).
 # get_embedding_model imports langchain_huggingface lazily, so API-only

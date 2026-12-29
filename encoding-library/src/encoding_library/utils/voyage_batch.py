@@ -75,7 +75,7 @@ def upload_batch_file(jsonl_content: str, api_key: str) -> str:
     response.raise_for_status()
     file_id = response.json().get("id")
     if not file_id:
-        raise ValueError(f"Voyage file upload returned no id: {response.text[:500]}")
+        raise ValueError(f"Voyage file upload returned no id (status {response.status_code})")
     return file_id
 
 
@@ -104,7 +104,7 @@ def create_batch(input_file_id: str, model_name: str, api_key: str,
     response.raise_for_status()
     batch = response.json()
     if not batch.get("id"):
-        raise ValueError(f"Voyage batch creation returned no id: {response.text[:500]}")
+        raise ValueError(f"Voyage batch creation returned no id (status {response.status_code})")
     logger.info(f"Created Voyage batch {batch['id']} (model={model_name})")
     return batch
 
@@ -178,12 +178,13 @@ def parse_batch_results_itemized(
         try:
             record = json.loads(line)
         except json.JSONDecodeError:
-            logger.warning(f"Skipping unparseable batch result line: {line[:200]}")
+            logger.warning("Skipping an unparseable batch result line of %d characters", len(line))
             continue
         custom_id = record.get("custom_id")
         response = record.get("response") or {}
         if record.get("error") or response.get("status_code") != 200:
-            logger.warning(f"Batch request {custom_id} failed: {record.get('error') or response.get('status_code')}")
+            code = (record.get("error") or {}).get("code") if isinstance(record.get("error"), dict) else None
+            logger.warning("Batch request %s failed: status=%s code=%s", custom_id, response.get("status_code"), code)
             continue
         body = response.get("body") or {}
         data = body.get("data") or []

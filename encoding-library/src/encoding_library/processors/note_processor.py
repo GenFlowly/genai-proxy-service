@@ -98,7 +98,6 @@ class NoteProcessor(DataProcessor):
         Extract the raw text string for a Note.
         """
         note = NotesModel.from_dict(state.raw_data)
-        logger.info(f"Extracting text for note: {note.note_value[:100]}...")
         return f"{note.title or ''}\n\n{note.note_value}"
 
     def get_collection_name(self, state: MemoryRequestInternalState) -> str:

@@ -8,6 +8,10 @@ from collections import OrderedDict
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+# Loaded with this module, not in create_chunks: a host takes the text splitters'
+# import when it starts, never in its first request.
+from encoding_library.chunkers.enums import ChunkingType, RecursiveTechnique
+from encoding_library.chunkers.factory import ChunkerFactory
 from encoding_library.utils.paygo import LimitReached, NoPlatformKey
 from encoding_library.utils.platform_keys import REJECTED, classify_exception
 from encoding_library.utils.platform_keys import report_failure as report_platform_key_failure
@@ -326,9 +330,6 @@ def create_chunks(
     chunk_size/chunk_overlap (tokens) apply to recursive chunking only;
     semantic chunking derives boundaries from the embeddings instead.
     """
-    from encoding_library.chunkers.factory import ChunkerFactory
-    from encoding_library.chunkers.enums import ChunkingType, RecursiveTechnique
-
     resolved_type = chunking_type or ChunkingType.RECURSIVE.value
     size_kwargs = {}
     if resolved_type == ChunkingType.RECURSIVE.value:

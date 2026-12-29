@@ -1,0 +1,53 @@
+"""The tests import what they share by name (conformance, text_fixtures, ...),
+whether or not pytest takes this folder for a package.
+
+RAG_REQUIRE_SERVICES=1 (CI): a test that skips is a test that fails, so a
+service that did not start, or a variable that lost its name, cannot turn the
+service-backed tests off unseen.
+
+MAY_SKIP lists the reasons that say something else than "a service or a
+package is missing". A skip for any other reason fails, whoever adds it.
+"""
+import os
+import re
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+REQUIRED_ENV = "RAG_REQUIRE_SERVICES"
+MAY_SKIP = tuple(re.compile(reason) for reason in (
+    # The Mac app's model files are not in git.
+    r"the granite files are not in ",
+    # A conformance test that does not apply to the adapter it is run over.
+    r"this adapter emits no metrics",
+))
+
+
+def _reason(report) -> str:
+    longrepr = report.longrepr
+    return longrepr[2] if isinstance(longrepr, tuple) else str(longrepr)
+
+
+def _refuse_skip(report) -> None:
+    if os.environ.get(REQUIRED_ENV) != "1" or not report.skipped or hasattr(report, "wasxfail"):
+        return
+    reason = _reason(report)
+    if any(allowed.search(reason) for allowed in MAY_SKIP):
+        return
+    report.outcome = "failed"
+    report.longrepr = f"{REQUIRED_ENV}=1 and this was skipped: {reason}"
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    outcome = yield
+    _refuse_skip(outcome.get_result())
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_make_collect_report(collector):
+    """A module that skips as a whole (pytest.importorskip) is skipped here."""
+    outcome = yield
+    _refuse_skip(outcome.get_result())
