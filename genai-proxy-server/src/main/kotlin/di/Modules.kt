@@ -421,7 +421,7 @@ fun appModule(): Module = module {
         )
     }
     single { com.genflowly.service.ExchangeSideEffects(get(), get(), get()) }
-    single { com.genflowly.service.UnifiedSearchService(get(), get(), get(), get()) }
+    single { com.genflowly.service.UnifiedSearchService(get(), get(), get(), get(), instructions = get(), parts = get(), reads = get()) }
     single { com.genflowly.service.AgentSpaces(get()) }
     single { GenerationOrchestrator(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), entityVersions = get(), testRunStore = get(), activityDetails = get(), codingPreferences = get(), paygoCaps = get(), chatKeys = get(), agentSpaces = get(), contextSnapshots = get(), contextBudgetTokenCap = get<AppConfig>().contextBudgetTokenCap, reads = get()) }
     single { com.genflowly.service.ChatKeyResolver(get(), get(), get()) }
