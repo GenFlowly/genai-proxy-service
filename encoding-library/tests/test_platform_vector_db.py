@@ -129,8 +129,9 @@ class TenantGuardTests(unittest.TestCase):
             ]), inner)
         self.assert_refused(lambda: client.insert(collection_name="notes_m", data=[]), inner)
         client.insert(collection_name="notes_m", data=[{"id": "a", "customer_id": "CU1"}])
-        client.upsert(collection_name="notes_m", data={"id": "a", "customer_id": "CU1"})
-        self.assertEqual([c[0] for c in inner.calls], ["insert", "upsert"])
+        with self.assertRaises(TenantIsolationError):
+            client.upsert(collection_name="notes_m", data={"id": "a", "customer_id": "CU1"})
+        self.assertEqual([c[0] for c in inner.calls], ["insert"])
 
     def test_only_shared_collections_with_the_partition_key_are_created(self):
         from encoding_library.processors.note_processor import NoteProcessor
@@ -453,7 +454,7 @@ class ResolutionTests(ResolutionTestBase):
 
     def test_deletes_reach_both_the_own_and_the_platform_cluster(self):
         self.config["CU1"] = {"customerId": "CU1", "endpoint": "e", "token": "t", "platformClusterId": "SAKfree00000001"}
-        own, platform = get_milvus_clients_for_delete("CU1")
+        platform, own = get_milvus_clients_for_delete("CU1")
         self.assertFalse(is_platform_client(own))
         self.assertTrue(is_platform_client(platform))
         self.assertEqual(self.dynamo.transactions, [])

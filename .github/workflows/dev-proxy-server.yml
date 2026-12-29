@@ -373,7 +373,13 @@ jobs:
           # ENGINE_RELEASE pins DBOS's application_version to this commit, so
           # the new machines adopt the runs the old release left in flight
           # (genai-engine/development.md, "Releases, recovery and replay").
-          flyctl deploy --app $APP_NAME --local-only --yes --env ENGINE_RELEASE=${{ github.sha }}
+          # The registry can refuse a push for a moment. A release that fails is not tried again.
+          set -o pipefail; log=$(mktemp)
+          for try in 1 2 3; do
+            flyctl deploy --app $APP_NAME --local-only --yes --env ENGINE_RELEASE=${{ github.sha }} 2>&1 | tee "$log" && break
+            if [ "$try" = 3 ] || ! grep -q "failed to fetch an image or build from source" "$log"; then exit 1; fi
+            sleep 20
+          done
 
       - name: Deploy Proxy Server to Fly.io
         timeout-minutes: 30
@@ -417,7 +423,13 @@ jobs:
             flyctl secrets set --app "$APP_NAME" --stage AUTH0_MGMT_DOMAIN="$AUTH0_MGMT_DOMAIN" AUTH0_MGMT_CLIENT_ID="$AUTH0_MGMT_CLIENT_ID" AUTH0_MGMT_CLIENT_SECRET="$AUTH0_MGMT_CLIENT_SECRET"
           fi
 
-          flyctl deploy --app $APP_NAME --local-only --yes
+          # The registry can refuse a push for a moment. A release that fails is not tried again.
+          set -o pipefail; log=$(mktemp)
+          for try in 1 2 3; do
+            flyctl deploy --app $APP_NAME --local-only --yes 2>&1 | tee "$log" && break
+            if [ "$try" = 3 ] || ! grep -q "failed to fetch an image or build from source" "$log"; then exit 1; fi
+            sleep 20
+          done
 
       # After the proxy deploy, even when a step above failed: the configured mode goes back on the
       # engine once the new proxy is live and signs, the replaced key comes off it once the proxy
