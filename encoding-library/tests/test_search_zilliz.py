@@ -229,7 +229,8 @@ class ScopedSearchFakeTest(_ScopedSearch, unittest.TestCase):
 
         self.vectors.search = search
         with self.assertLogs("encoding_library.core.search.hybrid", level="WARNING") as logs:
-            self.assertEqual([i.key for i in self.search(scopes=["chat"]).items], ["near"])
+            result = self.search(scopes=["chat"])
+        self.assertEqual(([i.key for i in result.items], result.part_failed), (["near"], True))
         self.assertNotIn("private", "".join(logs.output))
         self.assertEqual(sink.total(metrics.ADAPTER_ERRORS, adapter="search", operation="vector_search_wider"), 1)
 

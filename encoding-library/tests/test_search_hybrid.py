@@ -459,8 +459,70 @@ class KeywordOnlyTest(HybridCase):
             def search(self, partitions, terms, **kw):
                 raise ConnectionError("postgres is down")
 
+        self.add(P1, "meaning", "hypertension at dawn", cosines=[0.9])
         with self.assertRaises(ConnectionError):
             self.search(rag=self.make_rag(text=Down()))
+
+
+class PartFailedTest(HybridCase):
+    """A host tells "nothing found" from "could not look" by `part_failed` alone."""
+    BOTH = {P1: TARGET, P2: EmbedTarget(SPEC_B.id, "key-two")}
+
+    def failing(self, error=None, **overrides) -> Rag:
+        return self.make_rag(vendors={"hash": self.vendor, "other": FailingVendor(error or EmbeddingError("unavailable"))},
+                             **overrides)
+
+    def outcome(self, **kw):
+        result = self.search(**kw)
+        return self.keys(result), result.mode, result.part_failed
+
+    def test_one_group_of_two_fails_and_nothing_is_found(self):
+        self.add(P2, "two", "a reading at night", spec=SPEC_B, cosines=[0.9])
+        with self.assertLogs(hybrid_module.logger, level="WARNING"):
+            self.assertEqual(self.outcome(partitions=(P1, P2), rag=self.failing(), targets=self.BOTH), ([], MODE_HYBRID, True))
+
+    def test_one_group_of_two_fails_and_the_other_finds(self):
+        self.add(P1, "one", "hypertension at dawn", cosines=[0.9])
+        self.add(P2, "two", "a reading at night", spec=SPEC_B, cosines=[0.9])
+        with self.assertLogs(hybrid_module.logger, level="WARNING"):
+            self.assertEqual(self.outcome(partitions=(P1, P2), rag=self.failing(), targets=self.BOTH),
+                             (["one"], MODE_HYBRID, True))
+
+    def test_the_vector_store_fails_for_the_first_group_or_the_second(self):
+        for model in (SPEC.id, SPEC_B.id):
+            class Down(RecordingVectors):
+                def search(self, partitions, spec, vector, **kw):
+                    if spec.id == model:
+                        raise ConnectionError("down")
+                    return super().search(partitions, spec, vector, **kw)
+
+            with self.subTest(model=model), self.assertLogs(hybrid_module.logger, level="WARNING"):
+                self.assertEqual(self.outcome(partitions=(P1, P2), rag=self.make_rag(vectors=Down()), targets=self.BOTH),
+                                 ([], MODE_HYBRID, True))
+
+    def test_every_group_fails(self):
+        rag = self.failing()
+        self.add(P2, "words", "blood pressure log", embed=False)
+        for partitions, found in (((P2,), ["words"]), ((P1,), [])):
+            with self.subTest(partitions=partitions), self.assertLogs(hybrid_module.logger, level="WARNING"):
+                self.assertEqual(self.outcome(partitions=partitions, rag=rag,
+                                              targets={partitions[0]: EmbedTarget(SPEC_B.id, "key-two")}),
+                                 (found, MODE_KEYWORD_ONLY, True))
+
+    def test_nothing_that_failed(self):
+        self.assertEqual(self.outcome(partitions=(P1, P2), targets=self.BOTH), ([], MODE_HYBRID, False))
+        self.assertEqual(self.outcome(query=" "), ([], MODE_KEYWORD_ONLY, False))
+
+    def test_a_missing_key_and_an_item_not_embedded_yet_are_no_failure(self):
+        self.add(P1, "waiting", "hypertension at dawn", embed=False)
+        self.assertEqual(self.outcome(), ([], MODE_HYBRID, False))
+        self.assertEqual(self.outcome(targets={}), ([], MODE_KEYWORD_ONLY, False))
+        self.assertEqual(self.outcome(rag=self.make_rag(vectors=None)), ([], MODE_KEYWORD_ONLY, False))
+        with self.assertLogs(hybrid_module.logger, level="WARNING"):
+            self.assertEqual(self.outcome(partitions=(P1, P2), rag=self.failing(EmbeddingError("key_missing")),
+                                          targets=self.BOTH), ([], MODE_HYBRID, False))
+        self.vendor.online = False
+        self.assertEqual(self.outcome(), ([], MODE_KEYWORD_ONLY, False))
 
 
 class EmptyQueryTest(HybridCase):
