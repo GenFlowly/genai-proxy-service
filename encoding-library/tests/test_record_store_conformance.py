@@ -2,7 +2,7 @@
 import unittest
 
 import records_fixtures as fx
-from conformance.record_store import CHILD, CREATED, ITEM, SCOPE, RecordStoreConformance
+from conformance.record_store import CHILD, CREATED, ITEM, OWNED, SCOPE, RecordStoreConformance
 from encoding_library.adapters.dynamo_records import DynamoRecords
 from encoding_library.adapters.memory import MemoryRecords
 from encoding_library.adapters.sqlite_records import SqliteRecords
@@ -50,6 +50,9 @@ class _Rows(RecordStoreConformance):
             self.sandbox.put("instruction", fx.instruction_row(partition, key, revision, title, text))
             self.versions.setdefault((partition, key), set()).add(revision)
             return
+        if kind == OWNED:
+            self.sandbox.put("memory", fx.memory_row(partition, key, text))
+            return
         updated = f"2026-12-20T10:00:{10 + revision}Z"
         self.sandbox.put("conversation", fx.conversation_row(partition, parent, title=title, updated=updated, space=scope))
         self.sandbox.put("message", fx.message_row(partition, parent, self._question(key), "user", "What was asked?"))
@@ -68,6 +71,9 @@ class _Rows(RecordStoreConformance):
         if kind == ITEM:
             for version in self.versions.pop((partition, key)):
                 self.sandbox.delete("instruction", {"instructionId": key, "version": version}, account=partition)
+            return
+        if kind == OWNED:
+            self.sandbox.delete("memory", {"customerId": partition, "memoryId": key}, account=partition)
             return
         self.sandbox.delete("message", {"conversationId": parent, "messageId": key}, account=partition)
         self.sandbox.delete("conversation", {"customerId": partition, "conversationId": parent}, account=partition)
