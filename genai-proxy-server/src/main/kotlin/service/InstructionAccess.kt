@@ -22,19 +22,24 @@ fun interface InstructionAccess {
 class ReadableInstructions(private val instructions: InstructionRepository, private val access: InstructionAccess? = null) {
 
     /** The newest version of [id] without its text, when [customerId] may read it. */
-    suspend fun head(customerId: String, id: String): ItemHead? {
-        val head = instructions.head(id)
+    suspend fun head(customerId: String, id: String, consistent: Boolean = false): ItemHead? {
+        val head = instructions.head(id, consistent)
         return head.takeIf { mayRead(customerId, id, head?.creator) }
     }
 
     /** What [id]'s [version], or its newest, is called, when [customerId] may read it. */
     suspend fun name(customerId: String, id: String, version: Int?): String? = named(customerId, id, version)?.name
 
+    /** Those of [ids] that [customerId] may read, one made a moment ago included. */
+    suspend fun readable(customerId: String, ids: Collection<String>): Set<String> = headsOf(customerId, ids, consistent = true).map { it.id }.toSet()
+
+    private suspend fun headsOf(customerId: String, ids: Collection<String>, consistent: Boolean = false): List<ItemHead> =
+        ids.distinct().mapConcurrently(PARALLEL_READS) { head(customerId, it, consistent) }.filterNotNull()
+
     /** What [show] makes of the newest version of each of [ids] that [customerId] may read, by id; about 1 MB of them is held at a time. */
     suspend fun <T : Any> newest(customerId: String, ids: Collection<String>, show: (Instruction) -> T?): Map<String, T> {
-        val heads = ids.distinct().mapConcurrently(PARALLEL_READS) { head(customerId, it) }.filterNotNull()
         val shown = HashMap<String, T>()
-        instructions.rowsOf(heads).collect { row -> show(row)?.let { shown[row.id] = it } }
+        instructions.rowsOf(headsOf(customerId, ids)).collect { row -> show(row)?.let { shown[row.id] = it } }
         return shown
     }
 

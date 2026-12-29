@@ -614,11 +614,18 @@ class PartService(
 
     /** What [show] makes of the latest version of each of [partIds] that [customerId] can see, by id; about 1 MB of them is held at a time. */
     suspend fun <T : Any> newest(customerId: String, partIds: Collection<String>, show: (Part) -> T?): Map<String, T> {
-        val reader = readerFor(customerId).also { it.load(partIds) }
-        val heads = partIds.distinct().mapNotNull { reader.latest(it) }.filter { reader.access(it) != null }
         val shown = HashMap<String, T>()
-        parts.rowsOf(heads).collect { part -> show(part)?.let { shown[part.id] = it } }
+        parts.rowsOf(headsSeenBy(customerId, partIds)).collect { part -> show(part)?.let { shown[part.id] = it } }
         return shown
+    }
+
+    /** Those of [partIds] that [customerId] can see, one made a moment ago included. */
+    suspend fun readable(customerId: String, partIds: Collection<String>): Set<String> =
+        headsSeenBy(customerId, partIds, consistent = true).map { it.id }.toSet()
+
+    private suspend fun headsSeenBy(customerId: String, partIds: Collection<String>, consistent: Boolean = false): List<ItemHead> {
+        val reader = readerFor(customerId).also { it.load(partIds, consistent) }
+        return partIds.distinct().mapNotNull { reader.latest(it) }.filter { reader.access(it) != null }
     }
 
     /** One reader's view of parts within a request (see [Reader]). */
@@ -637,10 +644,10 @@ class PartService(
         private val names = mutableMapOf<String, String?>()
         private val blockedCreators = mutableMapOf<String, Boolean>()
 
-        suspend fun load(partIds: Collection<String>) {
+        suspend fun load(partIds: Collection<String>, consistent: Boolean = false) {
             val unknown = partIds.distinct().filter { it !in latestHeads }
             if (unknown.isEmpty()) return
-            val found = parts.heads(unknown).associateBy { it.id }
+            val found = parts.heads(unknown, consistent).associateBy { it.id }
             unknown.forEach { latestHeads[it] = found[it] }
             val present = unknown.mapNotNull { found[it] }
             val gate = Semaphore(PARALLEL_READS)

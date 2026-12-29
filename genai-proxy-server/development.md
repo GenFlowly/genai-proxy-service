@@ -462,9 +462,9 @@ A PAYGO customer with no vector DB of their own gets a platform cluster (`encodi
 
 ### What a search shows, and what a Mac may push
 
-- **The index finds, DynamoDB shows.** A vector DB can hold a text its owner has changed since. `UnifiedSearchService` shows a hit only by its kind's rule, which reads the item as it is now. For an instruction or a part, `CurrentText` picks the passage out of the current text: where a line or a sentence of the found chunk still stands, else where all the query's words are. A hit with neither is left out. The service asks the engine for 50 hits more than the caller wants and looks them up only when others are left out.
+- **The index finds, DynamoDB shows.** `UnifiedSearchService` shows a hit only by its kind's rule, which reads the item as it is now. For an instruction or a part, `CurrentText` picks the passage out of the current text: where a line or a sentence of the found chunk still stands, else where all the query's words are. A hit with neither is left out. The service asks the engine for 50 hits more than the caller wants and looks them up only when others are left out.
 - **Instruction and part searches** (`searchInstructions`, `searchParts`) show the current rows too; the index only says which items and in what order.
-- **`POST /api/v1/sync/vectors`** takes instructions and parts only from the account that created them (`OwnItems`), and chats only with the `indexChats` preference. Rows it doesn't take are left out without a word: a released Mac app marks a push as sent on a 200, whatever `upserted` says, and sends it all again on any other answer. When it can't read whether it may take a row, it answers 503 and takes none.
+- **`POST /api/v1/sync/vectors`** takes the instructions and parts the account may read at that moment, its own and those shared with it (`ReadableItems`, by the check the search uses), and chats only with the `indexChats` preference. Rows it doesn't take are left out without a word: a released Mac app marks a push as sent on a 200, whatever `upserted` says, and sends it all again on any other answer. When it can't read whether it may take a row, it answers 503 and takes none.
 
 ### Platform keys in the proxy
 

@@ -33,9 +33,9 @@ import com.genflowly.repository.ShareRepository
 import com.genflowly.service.BlockService
 import com.genflowly.service.ContentFilter
 import com.genflowly.service.InstructionService
-import com.genflowly.service.OwnItems
 import com.genflowly.service.PartService
 import com.genflowly.service.ReadableInstructions
+import com.genflowly.service.ReadableItems
 import com.genflowly.service.SharedUsersResolver
 import com.genflowly.service.UnifiedSearchService
 import io.mockk.coEvery
@@ -75,11 +75,13 @@ class SearchAccessContractTest {
     private val conversations = mockk<ConversationRepository> { coEvery { getConversationById(any(), any()) } returns null }
     private val memories = mockk<MemoryRepository> { coEvery { getMemory(any(), any()) } returns null }
     private var found = emptyList<SearchVectorHit>()
+    private val readableInstructions = ReadableInstructions(instructionRows) { reader, id, creator -> instructions.canRead(reader, id, creator) }
+    private val parts = PartService(partRows, shares, blocks, ContentFilter(emptyList()), null, versions)
+    private val readableItems = ReadableItems.by(readableInstructions, parts)
     private val search = UnifiedSearchService(
         mockk<RetrievalServerClient> { coEvery { search(any(), any(), any(), any()) } answers { found } }, conversations, memories,
         mockk(relaxed = true),
-        instructions = ReadableInstructions(instructionRows) { reader, id, creator -> instructions.canRead(reader, id, creator) },
-        parts = PartService(partRows, shares, blocks, ContentFilter(emptyList()), null, versions),
+        instructions = readableInstructions, parts = parts,
     )
 
     @BeforeTest
@@ -151,21 +153,34 @@ class SearchAccessContractTest {
     }
 
     @Test
-    fun `an account's own items are those it created, not those shared with it or with everyone`(): Unit = runBlocking {
-        val own = OwnItems.storedIn(instructionRows, partRows)
-        store("1", "CU-owner", "Mine")
-        store("2", "CU-else", "Theirs")
-        share("2", "CU-owner")
-        store("3", "CU-else", "Everyone's")
-        share("3", "PUBLIC")
-
-        for ((kind, prefix) in listOf(OwnItems.INSTRUCTIONS to "INS", OwnItems.PARTS to "PRT")) {
-            val ids = listOf("$prefix-1", "$prefix-2", "$prefix-3", "$prefix-gone", "")
-            assertEquals(setOf("$prefix-1"), own.of("CU-owner", kind, ids), kind)
-            assertEquals(setOf("$prefix-2", "$prefix-3"), own.of("CU-else", kind, ids), kind)
-            assertEquals(emptySet(), own.of("CU-reader", kind, ids), kind)
+    fun `an account may have in its index what it may read now, and nothing else`(): Unit = runBlocking {
+        suspend fun readable(who: String) = listOf(ReadableItems.INSTRUCTIONS to "INS", ReadableItems.PARTS to "PRT").map { (kind, prefix) ->
+            readableItems.of(who, kind, listOf("$prefix-mine", "$prefix-theirs", "$prefix-gone", "")).map { it.removePrefix("$prefix-") }.toSet()
         }
-        assertEquals(emptySet(), own.of("CU-owner", OwnItems.PARTS, listOf("INS-1")))
+        fun each(vararg ids: String) = List(2) { ids.toSet() }
+        store("mine", "CU-owner", "Mine")
+        store("theirs", "CU-else", "Theirs")
+        assertEquals(each("mine"), readable("CU-owner"))
+        assertEquals(each("theirs"), readable("CU-else"))
+        assertEquals(each(), readable("CU-reader"))
+
+        for (with in listOf("CU-owner", "PUBLIC")) {
+            share("theirs", with)
+            assertEquals(each("mine", "theirs"), readable("CU-owner"), with)
+            unshare("theirs", with)
+            assertEquals(each("mine"), readable("CU-owner"), with)
+        }
+
+        share("theirs", "CU-owner")
+        blockRows.block(CustomerBlock("CU-else", "CU-owner", blockedUsername = null, blockedName = null, createdAt = "2026-12-28T00:00:00Z"))
+        assertEquals(each("mine"), readable("CU-owner"))
+        blockRows.unblock("CU-else", "CU-owner")
+        assertEquals(each("mine", "theirs"), readable("CU-owner"))
+
+        instructionRows.deleteInstruction("INS-theirs")
+        partRows.delete("PRT-theirs")
+        assertEquals(each("mine"), readable("CU-owner"))
+        assertEquals(emptySet(), readableItems.of("CU-owner", ReadableItems.PARTS, listOf("INS-mine")))
     }
 
     @Test
