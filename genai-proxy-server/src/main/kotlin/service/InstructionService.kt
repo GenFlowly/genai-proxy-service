@@ -27,6 +27,7 @@ import com.genflowly.models.api.DraftInfo
 import com.genflowly.repository.ItemHead
 import com.genflowly.utils.HeapWeight
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.mapNotNull
 import com.genflowly.models.api.PartFollowerEntry
 import com.genflowly.models.api.PartFollowerFailure
 import com.genflowly.models.api.PartFollowersResponse
@@ -770,10 +771,11 @@ class InstructionService(
      * index's search is hybrid (UA-637): words and vectors over the same
      * chunks, fused, so a customer without an embedding key still searches
      * by words. Hits are hydrated back from the accessible-latest set —
-     * content always comes from DDB; the index knows only chunk text and
-     * keys. A blank query returns all latest instructions. A customer without
-     * a vector DB gets [com.genflowly.providers.SearchNotConfiguredException]
-     * before anything is searched; other index failures propagate to the caller.
+     * content always comes from DDB, and only an instruction whose current
+     * text answers the query is a result ([IndexHits]). A blank query returns
+     * all latest instructions. A customer without a vector DB gets
+     * [com.genflowly.providers.SearchNotConfiguredException] before anything
+     * is searched; other index failures propagate to the caller.
      */
     suspend fun searchInstructions(customerId: String, query: String): GetCustomerInstructionListResponse = reads.leased(customerId) {
         val q = query.trim()
@@ -785,19 +787,21 @@ class InstructionService(
         val visible = gathered(customerId) { visibleTo(customerId, it) }
         val heads = visible.all.associateBy { it.id }
         customerEntitlementService.requireSearchable(customerId)
-        val found = retrievalServerClient
-            .search(
-                customerId,
-                q,
-                topN = SEMANTIC_SEARCH_TOP_N,
-                types = listOf("instructions"),
-                allowedKeys = mapOf("instructions" to heads.keys.toList())
-            )
-            .mapNotNull { heads[it.key] }
-            .distinctBy { it.id }
+        val found = retrievalServerClient.found(
+            customerId,
+            q,
+            limit = SEMANTIC_SEARCH_TOP_N,
+            types = listOf("instructions"),
+            allowedKeys = mapOf("instructions" to heads.keys.toList())
+        )
         val rows = gathered(customerId) { gathering ->
-            mutableListOf<Pair<com.genflowly.models.Instruction, ShareRole>>()
-                .also { instructionRepository.rowsOf(found).gatherInto(it, gathering, visible::roleOf) }
+            val answering = found.shown(SEMANTIC_SEARCH_TOP_N) { hits ->
+                val hitOf = hits.associateBy { it.key }
+                instructionRepository.rowsOf(hits.mapNotNull { heads[it.key] }).mapNotNull { row ->
+                    hitOf.getValue(row.id).answeredBy(row.currentText()) { row }
+                }
+            }
+            mutableListOf<Pair<com.genflowly.models.Instruction, ShareRole>>().also { answering.gatherInto(it, gathering, visible::roleOf) }
         }
         GetCustomerInstructionListResponse(responsesOf(customerId, rows))
     }

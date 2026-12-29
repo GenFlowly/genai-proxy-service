@@ -45,6 +45,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -296,9 +297,7 @@ class PartService(
         reads.gather(customerId, minOf(reads.limits.readHeapBytes, (reads.current()?.held ?: 0) + most), ::tooLarge) { gathering ->
             val rows = mutableListOf<Pair<Part, ShareRole>>()
             var read = 0
-            fun add(part: Part, role: ShareRole): Boolean = gathering.takeIfRoom(HeapWeight.ofPart(part)).also {
-                if (it) rows += part to role else if (rows.isEmpty()) throw tooLarge()
-            }
+            fun add(part: Part, role: ShareRole): Boolean = rows.addIfRoom(part, role, gathering)
             // Drafts and published parts are read apart, so each run of published ones is read together.
             for (run in listed.runs { it.head.version == 0 }) {
                 if (run.first().head.version == 0) {
@@ -322,6 +321,10 @@ class PartService(
             }
             Page(rows, read)
         }
+
+    /** Whether [part] still fits the answer, and is in it then; an answer not even the first fits is refused. */
+    private fun MutableList<Pair<Part, ShareRole>>.addIfRoom(part: Part, role: ShareRole, gathering: ConversationReads.Gathering): Boolean =
+        gathering.takeIfRoom(HeapWeight.ofPart(part)).also { if (it) this += part to role else if (isEmpty()) throw tooLarge() }
 
     /** This list cut where [kind] changes. */
     private fun <T> List<T>.runs(kind: (T) -> Boolean): List<List<T>> =
@@ -478,7 +481,8 @@ class PartService(
      * the allow-list of the scope's part ids, so sharing takes effect with
      * no index writes. The index's search is hybrid (UA-637): words and
      * vectors over the same chunks, fused, so a customer without an embedding
-     * key still searches by words. Content always comes from the Parts rows.
+     * key still searches by words. Content always comes from the Parts rows,
+     * and only a part whose current text answers [query] is a result ([IndexHits]).
      * A customer without a vector DB gets
      * [com.genflowly.providers.SearchNotConfiguredException] before anything
      * is searched; other index failures propagate.
@@ -486,20 +490,30 @@ class PartService(
     suspend fun searchParts(customerId: String, scope: PartScope, query: String, limit: Int): PartSearchResponse = reads.leased(customerId) {
         val size = limit.coerceIn(1, MAX_PAGE)
         val inScope = listed(customerId, scope).sortedWith(NEWEST_FIRST)
-        suspend fun answer(found: List<Listed>) = PartSearchResponse(responsesOf(pageOf(customerId, found, reads.limits.readHeapBytes).rows))
         val q = query.trim()
-        if (q.isEmpty()) return@leased answer(inScope.take(size))
+        if (q.isEmpty()) return@leased PartSearchResponse(responsesOf(pageOf(customerId, inScope.take(size), reads.limits.readHeapBytes).rows))
 
         entitlements?.requireSearchable(customerId)
-        if (inScope.isEmpty()) return@leased answer(emptyList())
+        if (inScope.isEmpty()) return@leased PartSearchResponse(emptyList())
         val byId = inScope.associateBy { it.head.id }
         val vectors = retrieval ?: error("No retrieval server to search parts with")
-        val found = vectors.search(
-            customerId, q, topN = size,
+        val found = vectors.found(
+            customerId, q, limit = size,
             types = listOf(VECTOR_TYPE),
             allowedKeys = mapOf(VECTOR_TYPE to inScope.map { it.head.id }),
-        ).mapNotNull { byId[it.key] }.distinctBy { it.head.id }.take(size)
-        answer(found)
+        )
+        val answering = found.shown(size) { hits ->
+            val hitOf = hits.associateBy { it.key }
+            parts.rowsOf(hits.mapNotNull { byId[it.key]?.head }).mapNotNull { part ->
+                hitOf.getValue(part.id).answeredBy(part.currentText()) { part }
+            }
+        }
+        val rows = reads.gather(customerId, tooLarge = ::tooLarge) { gathering ->
+            mutableListOf<Pair<Part, ShareRole>>().also { rows ->
+                answering.takeWhile { rows.addIfRoom(it, byId.getValue(it.id).role, gathering) }.collect()
+            }
+        }
+        PartSearchResponse(responsesOf(rows))
     }
 
     /**
