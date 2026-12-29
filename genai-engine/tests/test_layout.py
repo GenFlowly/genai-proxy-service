@@ -16,7 +16,8 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SOURCE_ROOTS = (ROOT / "engine", ROOT / "hosts" / "cloud")
-_COPY = re.compile(r"^COPY\s+(?!--from)(\S+)\s+(\S+)\s*$")
+# The image builds from the repository's root: the engine's sources start with genai-engine/ there.
+_COPY = re.compile(r"^COPY\s+genai-engine/(\S+)\s+(\S+)\s*$")
 
 
 def _copies() -> dict[str, pathlib.Path]:
@@ -183,8 +184,9 @@ class MacTreeRequirementsTest(unittest.TestCase):
         pinned = {_normalized(line.split("==")[0]) for line in _MAC_LOCK.read_text().splitlines()
                   if "==" in line and not line.startswith(("#", " "))}
         distributions = packages_distributions()
+        # encoding_library: the package build copies its source into the tree (desktop-app/scripts/engine/build.js).
         local = set(_local_names()) | {"engine", "ports", "hosts", "durable_runtime", "run_events", "run_cleanup",
-                                       "coding_jobs"}
+                                       "coding_jobs", "encoding_library"}
         folders = [ROOT / "engine", ROOT / "ports", ROOT / "hosts" / "mac"]
         missing = {}
         for folder in folders:

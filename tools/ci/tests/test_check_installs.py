@@ -295,9 +295,13 @@ class TreeTest(unittest.TestCase):
 # An install from an index, or one no hash covers, put back into each place that had it, in memory:
 # (file, the text that is there, the text put in its place).
 REINTRODUCED = [
+    ("genai-engine/requirements.txt", "../encoding-library[legacy,zilliz,prometheus]", "genflowly-encoding-library[prometheus]>=0.1.49"),
+    ("genai-engine/requirements.lock.txt", "httpx==0.28.1 \\", "genflowly-encoding-library==0.1.53 \\"),
+    ("genai-engine/Dockerfile", "--prefix=/install ./encoding-library", "--prefix=/install encoding-library"),
+    (".github/workflows/dev-proxy-server.yml", " ../encoding-library\n", " genflowly-encoding-library\n"),
+    (".github/workflows/prod-proxy-server.yml", "--no-index ", ""),
     (".github/workflows/dev-encoding-server.yml", "-q --require-hashes --no-deps --only-binary=:all: -r ../tools/ci/requirements-lint.lock.txt", "-q flake8 flake8-bugbear"),
     (".github/workflows/prod-proxy-server.yml", "-q --require-hashes --no-deps --only-binary=:all: -r ../tools/ci/requirements-lint.lock.txt", "-q flake8 flake8-bugbear"),
-    (".github/workflows/prod-proxy-server.yml", "pip install --require-hashes --no-deps --only-binary=:all: --find-links", "pip install --find-links"),
     (".github/workflows/prod-proxy-server.yml", "./.github/actions/flyctl\n", "superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1 # 1.6\n"),
     (".github/workflows/prod-proxy-server.yml", "node_modules/.bin/cdk deploy", "npx cdk deploy"),
     (".github/workflows/prod-support-api.yml", '"node_modules/.bin/ts-node', '"npx ts-node'),

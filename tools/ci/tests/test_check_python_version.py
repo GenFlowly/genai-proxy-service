@@ -182,8 +182,8 @@ class AllowlistTest(unittest.TestCase):
             self.assertIn(entry, used, f"covers nothing any more, remove it: {entry[0].pattern}")
 
     def test_a_pending_file_may_name_the_version_it_leaves_and_no_other(self):
-        self.assertEqual(refused("genai-engine/Dockerfile", "FROM python:3.11-slim\n"), [])
-        self.assertEqual(len(refused("genai-engine/Dockerfile", "FROM python:3.10-slim\n")), 1)
+        self.assertEqual(refused("desktop-app/README.md", "bin/python3.11\n"), [])
+        self.assertEqual(len(refused("desktop-app/README.md", "bin/python3.10\n")), 1)
 
     def test_every_allowlist_entry_says_why(self):
         for paths, _, reason in check.ALLOWED:
@@ -254,6 +254,9 @@ class TreeTest(unittest.TestCase):
 # A pin of another series put back into each place this repository pins Python, in memory:
 # (file, the text that is there, the text put in its place, the rule that must report it).
 REINTRODUCED = [
+    (".github/workflows/dev-proxy-server.yml", "python-version-file: .python-version", "python-version: '3.11'", "workflow python-version"),
+    ("genai-engine/Dockerfile", "FROM python:3.12-slim@", "FROM python:3.11-slim@", "python image"),
+    ("genai-engine/requirements.lock.txt", "--python-version 3.12", "--python-version 3.11", "--python-version"),
     ("encoding-server/Dockerfile.ingestion", "FROM public.ecr.aws/lambda/python:3.12", "FROM public.ecr.aws/lambda/python:3.11", "python image"),
     ("genai-proxy-server-cdk/lib/constants.ts", "Runtime.PYTHON_3_12", "Runtime.PYTHON_3_11", "CDK runtime"),
     ("tools/security/requirements.lock", "--python-version 3.12", "--python-version 3.11", "--python-version"),

@@ -13,6 +13,9 @@ on:
       - '!genai-proxy-server-cdk/lambda/support/**'
       - '!genai-proxy-server-cdk/bin/support.ts'
       - 'genai-engine/**'
+      # The engine's image installs the library from this checkout.
+      - 'encoding-library/**'
+      - '.dockerignore'
       - '.github/workflows/dev-proxy-server.yml'
       - '.github/actions/flyctl/**'
       - '.github/actions/github-packages-token/**'
@@ -113,39 +116,21 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
-          python-version: '3.11'
+          python-version-file: .python-version
           cache: 'pip'
           cache-dependency-path: |
             genai-engine/requirements.lock.txt
+            encoding-library/requirements-build.lock.txt
             tools/ci/requirements-lint.lock.txt
-
-      # The same push that bumps the encoding-library pin also publishes it
-      # (publish-encoding-library.yml) — pip here can race the PyPI upload
-      # and its CDN propagation, which failed this very deploy twice on
-      # 2026-10-30. Wait for the pinned version to be servable first, probing
-      # with pip itself: the JSON API lists a new version before the /simple/
-      # index pip reads, which the CDN caches for up to 10 minutes.
-      - name: Wait for the pinned encoding-library on PyPI
-        working-directory: genai-engine
-        run: |
-          VERSION=$(sed -n 's/^genflowly-encoding-library==\([^ \\]*\).*$/\1/p' requirements.lock.txt | head -1)
-          if [ -z "$VERSION" ]; then echo "::error::no encoding-library pin found in requirements.lock.txt"; exit 1; fi
-          for i in $(seq 1 60); do
-            if pip download -q --no-deps --no-cache-dir --only-binary :all: -d "$RUNNER_TEMP/encoding-library-probe" \
-                "genflowly-encoding-library==${VERSION}" > /dev/null 2>&1; then
-              echo "genflowly-encoding-library ${VERSION} is installable from PyPI"; exit 0
-            fi
-            echo "waiting for genflowly-encoding-library ${VERSION} on PyPI (${i}/60)"; sleep 10
-          done
-          echo "::error::genflowly-encoding-library ${VERSION} never became installable from PyPI"; exit 1
 
       - name: Test Retrieval Server
         timeout-minutes: 45
         working-directory: genai-engine
         run: |
-          # The library's wheel is the one the wait step downloaded: a fresh index lookup can land on a
-          # PyPI CDN edge that hasn't seen the publish yet. The lock's hash is tested on it like on the rest.
-          pip install --require-hashes --no-deps --only-binary=:all: --find-links "$RUNNER_TEMP/encoding-library-probe" -r requirements.lock.txt
+          pip install --require-hashes --no-deps --only-binary=:all: -r requirements.lock.txt
+          # The library from this checkout, built with its hash-pinned backend: nothing of it from an index.
+          pip install --require-hashes --no-deps --only-binary=:all: -r ../encoding-library/requirements-build.lock.txt
+          pip install --no-index --no-build-isolation --no-deps ../encoding-library
           # The lint's packages in an environment of their own, away from the ones the tests run with.
           python -m venv "$RUNNER_TEMP/lint"
           "$RUNNER_TEMP/lint/bin/pip" install -q --require-hashes --no-deps --only-binary=:all: -r ../tools/ci/requirements-lint.lock.txt
@@ -333,7 +318,6 @@ jobs:
             | flyctl secrets import --app "genai-proxy-server-$STAGE"
 
       - name: Deploy Retrieval Server to Fly.io
-        working-directory: genai-engine
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -365,17 +349,14 @@ jobs:
             flyctl secrets set --app "$APP_NAME" --stage DATABASE_SSL_ROOT_CERT="$SUPABASE_CA_CERT"
           fi
 
-          # --no-cache: an unpinned dependency (genflowly-encoding-library>=X)
-          # resolves differently over time on PyPI, but Fly's remote builder
-          # caches Docker layers by file content hash — a requirements.txt
-          # that hasn't changed text can silently reuse a pip-install layer
-          # resolved against a now-stale PyPI snapshot (2026-10-25 prod
-          # outage: a crash-looping image shipped with an old library wheel).
-          # Always rebuild from scratch so this class of staleness can't recur.
+          # From the repository's root: the image installs encoding-library/ from there, and
+          # .dockerignore there names what is sent. The Dockerfile is the one beside the config.
+          # --no-cache: Fly's remote builder caches layers, and a release must never ship one built
+          # from anything but this commit (2026-10-25 outage: a crash-looping image from a stale layer).
           # ENGINE_RELEASE pins DBOS's application_version to this commit, so
           # the new machines adopt the runs the old release left in flight
           # (genai-engine/development.md, "Releases, recovery and replay").
-          flyctl deploy --app $APP_NAME --no-cache --yes --env ENGINE_RELEASE=${{ github.sha }}
+          flyctl deploy --config genai-engine/fly.toml --app $APP_NAME --no-cache --yes --env ENGINE_RELEASE=${{ github.sha }}
 
       - name: Deploy Proxy Server to Fly.io
         id: deploy_proxy

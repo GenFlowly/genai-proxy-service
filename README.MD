@@ -22,7 +22,7 @@ Vite/React admin panel. Hosted on **Cloudflare Pages** (`genflowly-admin-panel` 
 The Cloudflare Worker attached to each public domain. Routes `/api/*` to the backend and everything else to the Cloudflare Pages site. One shared source serves all four routers (react app + admin panel, dev + prod) via per-environment vars.
 
 ### Python version
-The repository's Python is the series in the root `.python-version` (3.12). The ingestion Lambdas, the support Lambda and the workflows run it (`python-version-file: .python-version`); the engine's image and the Mac's engine still run 3.11. `python3 tools/ci/check-python-version.py .` fails on a pin that names another version, and its `PENDING` lists the ones that have yet to move.
+The repository's Python is the series in the root `.python-version` (3.12). The ingestion Lambdas, the support Lambda and the engine's image and the workflows run it (`python-version-file: .python-version`); the Mac's engine still runs 3.11. `python3 tools/ci/check-python-version.py .` fails on a pin that names another version, and its `PENDING` lists the ones that have yet to move.
 
 ## Section 2: How to setup and deploy
 
