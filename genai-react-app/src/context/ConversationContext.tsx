@@ -725,7 +725,9 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                         let acc = ''
                         let gotContent = false
                         let runFailed = false
+                        let isNotSaved = false
                         let stopped = false
+                        const fail = (error: string) => patch(m => ({ ...m, error }))
                         const finish = async () => {
                             // The run's stream is over: nothing is waiting on the person any more.
                             setAwaitingInputs(prev => withoutRequest(prev, targetId))
@@ -752,8 +754,13 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                                         generatedAttachments: saved.generatedAttachments ?? m.generatedAttachments,
                                         stopReason: saved.stopReason ?? m.stopReason,
                                     }))
+                                    else if (cursor.isLost) {
+                                        isNotSaved = true
+                                        fail(i18n.t('errors.ai.generateTextStreamFailed'))
+                                    }
                                 }
-                                try {
+                                // Under the id of a reply that isn't saved, the server has the one before.
+                                if (!isNotSaved) try {
                                     const metrics = await getAIUsageActivity(token, data.conversationId, targetId)
                                     if (metrics) patch(m => withUsage(m, metrics))
                                 } catch (e) { console.warn('Usage fetch after reattach failed', e) }
@@ -784,10 +791,8 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                             }
                             reportReplyRecoveryFailed(e)
                             runFailed = true
-                            patch(m => ({
-                                ...m,
-                                error: e instanceof StreamGenerationError ? e.message : i18n.t('errors.ai.generateTextStreamFailed'),
-                            }))
+                            isNotSaved = e instanceof StreamGenerationError && e.code === REPLY_NOT_SAVED
+                            fail(e instanceof StreamGenerationError ? e.message : i18n.t('errors.ai.generateTextStreamFailed'))
                         }).finally(finish)
                     }
 
@@ -1576,7 +1581,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                                     return { ...block, responseMessages: msgs }
                                 }))
                             } else {
-                                finishVendorMessage(err?.message || i18n.t('errors.ai.generateTextStreamFailed'))
+                                finishVendorMessage((!cursor.isLost && err?.message) || i18n.t('errors.ai.generateTextStreamFailed'))
                                 return
                             }
                         }

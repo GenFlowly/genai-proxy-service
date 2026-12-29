@@ -12,10 +12,11 @@ import { clearPaygoRefusal, recordPaygoRefusal } from '../stores/paygoStore';
 
 /**
  * Vendor failure relayed mid-stream by the proxy ({"t":"err"} chunk, or a {"t":"done","status":"error"} terminal frame).
- * `code` is the frame's server message code, when it carried one.
+ * `code` is the frame's server message code, when it carried one; `seq` is the last event of the run that came before
+ * it, and is missing when none of the run did.
  */
 export class StreamGenerationError extends Error {
-    constructor(message?: string, readonly code?: string | null) {
+    constructor(message?: string, readonly code?: string | null, readonly seq?: number) {
         super(message);
         // A name that survives minification: crash reports drop its text (observability/sentry.ts).
         this.name = "StreamGenerationError";
@@ -103,9 +104,9 @@ export interface StreamCallbacks {
 }
 
 /** The stream's error frame as the error the response card shows; a PAYGO refusal of the turn made with [token] is also remembered. */
-function streamError(message: ServerMessage, token: string | undefined): StreamGenerationError {
+function streamError(message: ServerMessage, token: string | undefined, seq?: unknown): StreamGenerationError {
     recordPaygoRefusal(message, token);
-    return new StreamGenerationError(serverMessageText(message, "Generation failed"), message.code);
+    return new StreamGenerationError(serverMessageText(message, "Generation failed"), message.code, typeof seq === "number" ? seq : undefined);
 }
 
 /**
@@ -182,7 +183,7 @@ export async function readNdjsonStream(response: Response, cb: StreamCallbacks, 
                 // Vendor failure mid-stream (quota exceeded, key rejected, ...)
                 // — the proxy relays the concise reason; surface it so the
                 // response card shows what actually happened.
-                throw streamError({ error: typeof msg.v === "string" ? msg.v : undefined, code: msg.c, params: msg.p, detail: msg.d }, token);
+                throw streamError({ error: typeof msg.v === "string" ? msg.v : undefined, code: msg.c, params: msg.p, detail: msg.d }, token, msg.s);
             }
             else if (msg.t === "done") {
                 // Terminal frame: the server's definitive word on how the
@@ -190,7 +191,7 @@ export async function readNdjsonStream(response: Response, cb: StreamCallbacks, 
                 doneFrameReceived = true;
                 if (msg.status === "cancelled") cb.onStopReason?.(STOP_REASON_CANCELLED);
                 if (msg.status === "error") {
-                    throw streamError({ error: typeof msg.m === "string" ? msg.m : undefined, code: msg.c, params: msg.p, detail: msg.d }, token);
+                    throw streamError({ error: typeof msg.m === "string" ? msg.m : undefined, code: msg.c, params: msg.p, detail: msg.d }, token, msg.s);
                 }
             }
             // other types (heartbeat, etc.) are silently ignored

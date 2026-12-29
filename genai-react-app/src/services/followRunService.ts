@@ -1,17 +1,18 @@
 import { ActivityEvent } from "@genflowly/component-library";
 import { reattachRun } from "./reattachRunService";
-import { StreamCallbacks, StreamGenerationError, StreamTruncatedError } from "./generateTextStreamService";
+import { REPLY_NOT_SAVED, StreamCallbacks, StreamGenerationError, StreamTruncatedError } from "./generateTextStreamService";
 
 /**
  * Where a reply's durable run has got to on this page: the run, and the last
  * event applied. A dropped stream reattaches after `lastSeq`, so nothing is
  * shown twice or lost. `active` turns false once a reattach finds the run over:
- * its reply is saved and nothing more will stream.
+ * its reply is saved and nothing more will stream. `isLost` says of such a run that its reply may not be saved either.
  */
 export interface RunCursor {
     runId?: string;
     lastSeq: number;
     active: boolean;
+    isLost?: boolean;
 }
 
 export const newRunCursor = (runId?: string): RunCursor => ({ runId, lastSeq: 0, active: true });
@@ -104,7 +105,13 @@ export async function followRun(
             return;
         } catch (error: any) {
             if (signal?.aborted || error?.name === "AbortError") throw new DOMException("Aborted", "AbortError");
-            if (error instanceof StreamGenerationError) throw error;
+            if (error instanceof StreamGenerationError) {
+                if (error.code !== REPLY_NOT_SAVED || error.seq !== undefined) throw error;
+                // Without an event number the server sent nothing of the run: what streamed isn't all of the reply.
+                cursor.active = false;
+                cursor.isLost = true;
+                return;
+            }
             if (typeof error?.status === "number" && error.status >= 400 && error.status < 500) throw error;
             if (error?.error === "login_required" || error?.error === "consent_required") throw error;
             if (canReachServer()) failures++;

@@ -127,7 +127,8 @@ fun Route.registerRunRoutes(
                     return@get
                 }
                 if (runId !in pending.runIds) {
-                    // To a client the 404 says that the reply is saved. One that isn't ends as its own stream did.
+                    // To a client the 404 says that the reply is saved. One that isn't ends as its own stream did,
+                    // without an event number: by that the apps know that nothing of the run came before it.
                     if (replySaves.isLost(runId, conversationId)) {
                         call.respondText(NdjsonFramer().done("error", replyNotSaved()), ContentType.Text.Plain)
                         return@get

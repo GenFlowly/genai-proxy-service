@@ -748,6 +748,16 @@ describe('readNdjsonStream, resuming a durable run', () => {
         expect(onDelta.mock.calls).toEqual([['The whole answer.']]);
     });
 
+    test.each([
+        ['has the number of its last event', ',"s":0', 0],
+        ['has none when nothing of the run came', '', undefined],
+    ])("the end of a reply that couldn't be saved %s", async (_, s, seq) => {
+        const error = await readNdjsonStream(responseOf([`{"t":"done","status":"error","m":"x","c":"TURN_REPLY_NOT_SAVED"${s}}`]), { onDelta: jest.fn() })
+            .catch(e => e);
+        expect(error.code).toBe(REPLY_NOT_SAVED);
+        expect(error.seq).toBe(seq);
+    });
+
     test('an unreachable model provider shows on the reply, in the app\'s words, and is no notice (UA-625)', async () => {
         const frame = '{"t":"done","status":"error","m":"x","c":"VENDOR_UNREACHABLE"}';
         await expect(readNdjsonStream(responseOf([frame]), { onDelta: jest.fn() }))

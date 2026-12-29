@@ -11,6 +11,7 @@ import {
 } from '../../services/generateTextStreamService';
 import { getConversation } from '../../services/conversationService';
 import { reattachRun } from '../../services/reattachRunService';
+import { getAIUsageActivity } from '../../services/getAIUsageService';
 import { createConversationTitle } from '../../services/createConversationTitleService';
 import { fetchWithRetry } from '../../utils/apiUtils';
 import { localTime } from '../../utils/serverMessage';
@@ -77,6 +78,7 @@ jest.mock('../../utils/apiUtils', () => ({
 const mockGenerate = generateTextStream as jest.Mock;
 const mockGetConversation = getConversation as jest.Mock;
 const mockReattach = reattachRun as jest.Mock;
+const mockUsage = getAIUsageActivity as jest.Mock;
 const mockCreateTitle = createConversationTitle as jest.Mock;
 const mockFetchWithRetry = fetchWithRetry as jest.Mock;
 const { generateTextStream: realGenerateTextStream } = jest.requireActual('../../services/generateTextStreamService');
@@ -627,7 +629,10 @@ describe('ConversationContext after a failed stream', () => {
     });
 
     describe("a reply that couldn't be saved", () => {
-        const notSaved = () => new StreamGenerationError("It couldn't be saved.", REPLY_NOT_SAVED);
+        const notSaved = () => new StreamGenerationError("It couldn't be saved.", REPLY_NOT_SAVED, 7);
+        const isOver = () => new StreamGenerationError("It couldn't be saved.", REPLY_NOT_SAVED);
+        const FAILED = 'Error generating text stream.';
+        const readsOfSaved = () => mockGetConversation.mock.calls.length;
         const pendingChat = {
             conversationId: 'c1',
             blocks: [{ conversationBlockId: 'b1', prompt: { prompt: 'hi' }, responseMessages: [{ messageId: 'rm1', text: '', isLoading: false }] }],
@@ -649,13 +654,15 @@ describe('ConversationContext after a failed stream', () => {
             expect(mockGetConversation).not.toHaveBeenCalled();
         });
 
+        const streamThatDrops = (partialText?: string) => mockGenerate.mockImplementation((...args: any[]) => {
+            args[3]?.({ conversationId: 'c1', messageId: 'u1', responseMessageId: 'rm1' });
+            args[args.length - 1].onRun('run-1');
+            if (partialText) args[2]?.(partialText);
+            return Promise.reject(new StreamTruncatedError('Connection lost'));
+        });
+
         test('says so on a stream picked up again after a dropped connection', async () => {
-            mockGenerate.mockImplementation((...args: any[]) => {
-                args[3]?.({ conversationId: 'c1', responseMessageId: 'rm1' });
-                args[args.length - 1].onRun('run-1');
-                args[2]?.('the new ');
-                return Promise.reject(new StreamTruncatedError('Connection lost'));
-            });
+            streamThatDrops('the new ');
             mockReattach.mockImplementation((...args: any[]) => {
                 args.find(a => a?.onDelta).onDelta('answer');
                 return Promise.reject(notSaved());
@@ -668,6 +675,8 @@ describe('ConversationContext after a failed stream', () => {
             expect(getByTestId('text').textContent).toBe('the new answer');
             expect(getByTestId('error').textContent).toBe("It couldn't be saved.");
             expect(getByTestId('loading')).toHaveTextContent('false');
+            expect(mockGetConversation).not.toHaveBeenCalled();
+            expect(mockUsage).not.toHaveBeenCalled();
         });
 
         test('says so when the chat was opened again while it was written', async () => {
@@ -685,6 +694,89 @@ describe('ConversationContext after a failed stream', () => {
             expect(getByTestId('error').textContent).toBe("It couldn't be saved.");
             expect(getByTestId('loading')).toHaveTextContent('false');
             expect(mockGetConversation).toHaveBeenCalledTimes(1);
+            expect(mockUsage).not.toHaveBeenCalled();
+        });
+
+        describe('its run was over before the page came back', () => {
+            beforeEach(() => mockReattach.mockImplementation(() => Promise.reject(isOver())));
+
+            describe.each([['a part of it', 'the ne'], ['nothing of it', undefined]])('%s had come', (_, part) => {
+                test('its save was only late: the page shows all of it', async () => {
+                    streamThatDrops(part);
+                    mockGetConversation.mockResolvedValue(saved('the new answer'));
+                    const { getByTestId } = renderTester();
+                    await act(async () => { getByTestId('stream').click(); });
+                    await pollIntervals(1);
+
+                    expect(getByTestId('text').textContent).toBe('the new answer');
+                    expect(getByTestId('error').textContent).toBe('');
+                    expect(getByTestId('loading')).toHaveTextContent('false');
+                    expect(mockUsage).toHaveBeenCalledTimes(1);
+                });
+
+                test('nothing is saved: the reply failed, and nobody is asked to copy it', async () => {
+                    streamThatDrops(part);
+                    mockGetConversation.mockResolvedValue({ blocks: [] });
+                    const { getByTestId } = renderTester();
+                    await act(async () => { getByTestId('stream').click(); });
+                    await pollIntervals(2);
+
+                    expect(getByTestId('text').textContent).toBe(part ?? '');
+                    expect(getByTestId('error').textContent).toBe(FAILED);
+                    expect(getByTestId('loading')).toHaveTextContent('false');
+                    expect(readsOfSaved()).toBe(1);
+                    expect(mockUsage).not.toHaveBeenCalled();
+                });
+            });
+
+            test('it was made again: the one before is not taken for it, nor is its usage', async () => {
+                mockGenerate.mockImplementationOnce((...args: any[]) => {
+                    args[3]?.({ conversationId: 'c1', messageId: 'u1', responseMessageId: 'rm1' });
+                    args[2]?.('the answer before');
+                    return Promise.resolve();
+                });
+                const { getByTestId } = renderTester();
+                await act(async () => { getByTestId('stream').click(); });
+                mockUsage.mockClear();
+
+                streamThatDrops('the ne');
+                mockGetConversation.mockResolvedValue({
+                    blocks: [{ prompt: { prompt: 'hi', messageId: 'u1' }, responseMessages: [{ messageId: 'rm1', previousMessageId: 'u1', text: 'the answer before' }] }],
+                });
+                await act(async () => { getByTestId('regenerate').click(); });
+                await pollIntervals(1);
+
+                expect(readsOfSaved()).toBeGreaterThan(0);
+                expect(getByTestId('text').textContent).toBe('the ne');
+                expect(getByTestId('error').textContent).toBe(FAILED);
+                expect(getByTestId('loading')).toHaveTextContent('false');
+                expect(mockUsage).not.toHaveBeenCalled();
+            });
+
+            test('a chat opened then shows the reply that is saved', async () => {
+                mockGetConversation.mockResolvedValueOnce(pendingChat).mockResolvedValue(saved('the saved answer'));
+                const { getByTestId } = renderTester();
+                await act(async () => { getByTestId('load').click(); });
+
+                expect(getByTestId('text').textContent).toBe('the saved answer');
+                expect(getByTestId('error').textContent).toBe('');
+                expect(getByTestId('loading')).toHaveTextContent('false');
+                expect(readsOfSaved()).toBe(2);
+                expect(mockUsage).toHaveBeenCalledTimes(1);
+            });
+
+            test('a chat opened then has no reply when none is saved: it says that the reply failed', async () => {
+                mockGetConversation.mockResolvedValueOnce(pendingChat).mockResolvedValue({ blocks: [] });
+                const { getByTestId } = renderTester();
+                await act(async () => { getByTestId('load').click(); });
+                await pollIntervals(2);
+
+                expect(getByTestId('text').textContent).toBe('');
+                expect(getByTestId('error').textContent).toBe(FAILED);
+                expect(getByTestId('loading')).toHaveTextContent('false');
+                expect(readsOfSaved()).toBe(2);
+                expect(mockUsage).not.toHaveBeenCalled();
+            });
         });
 
         test('is asked for again from its own prompt, and the new one takes its place without the message', async () => {
