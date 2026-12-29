@@ -60,7 +60,7 @@ export class S3Stack extends Stack {
         });
         acknowledgeNag(this.accessLogsBucket, 'HIPAA.Security-S3DefaultEncryptionKMS', 'S3 delivers server access logs only to SSE-S3 buckets');
         acknowledgeNag(this.accessLogsBucket, 'HIPAA.Security-S3BucketReplicationEnabled',
-            'A second copy of request logs; the audit trail\'s data events are the six-year record (UA-693)');
+            'Request logs, a second record beside production\'s audit trail (UA-693)');
         this.accessLogsBucket.addToResourcePolicy(new iam.PolicyStatement({
             principals: [new iam.ServicePrincipal('logging.s3.amazonaws.com')],
             actions: ['s3:PutObject'],
