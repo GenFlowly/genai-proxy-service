@@ -34,11 +34,18 @@ struct LaunchAccountTests {
         func delete(_ key: String) {}
     }
 
-    /// The first unlock comes right after the first question.
+    /// The unlock comes right after so many questions.
     private final class OpeningVault: TokenVault {
-        private var isOpen = false
-        func get(_ key: String) -> String? { defer { isOpen = true }; return isOpen ? "stored" : nil }
-        func isLocked(_ key: String) -> Bool { defer { isOpen = true }; return !isOpen }
+        var questionsUntilOpen: Int
+        init(after questions: Int) { questionsUntilOpen = questions }
+
+        private func isOpen() -> Bool {
+            defer { questionsUntilOpen -= 1 }
+            return questionsUntilOpen <= 0
+        }
+
+        func get(_ key: String) -> String? { isOpen() ? "stored" : nil }
+        func isLocked(_ key: String) -> Bool { !isOpen() }
         func set(_ value: String, for key: String) {}
         func delete(_ key: String) {}
     }
@@ -144,7 +151,7 @@ struct LaunchAccountTests {
     }
 
     @Test func aSessionThatOpensWhileTheAppLooksForItIsFound() {
-        withCachedAccount(nil) { #expect(store(OpeningVault()).isAuth0Authenticated) }
+        withCachedAccount(nil) { #expect(store(OpeningVault(after: 1)).isAuth0Authenticated) }
     }
 
     @Test func nobodyIsSignedInWhenThereIsNoSessionAfterAll() {
@@ -171,6 +178,20 @@ struct LaunchAccountTests {
             auth.restoreCachedAccount()
             #expect(auth.customerId == nil, "the cache still names the last person")
         }
+    }
+
+    /// Neither token could be read, and the next question finds the session: whichever comes first, it hasn't ended.
+    @Test(arguments: 2...4) func aSessionThatOpensWhileATokenIsAskedForIsNoEndedOne(questions: Int) async {
+        let vault = OpeningVault(after: .max)
+        let auth = store(vault)
+        auth.isAuth0Authenticated = true
+        vault.questionsUntilOpen = questions
+        do {
+            _ = try await auth.getAccessTokenSilently()
+            Issue.record("There was no token yet")
+        } catch {}
+        #expect(auth.isAuth0Authenticated)
+        #expect(auth.expiredSession == nil)
     }
 
     @Test func aSessionThatCanNotBeReadForAMomentIsNoEndedOne() async {
