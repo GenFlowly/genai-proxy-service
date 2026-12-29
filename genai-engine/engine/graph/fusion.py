@@ -14,9 +14,10 @@ MAX_KEYWORDS = 8
 
 
 def query_words(query: str, *, limit: int = MAX_KEYWORDS) -> list[str]:
-    """The query's words for a keyword leg, quotes and stars dropped, longest first, deduplicated."""
+    """The query's words for a keyword leg, longest first, deduplicated, without quotes, stars and a percent
+    sign at the end, which a `like` pattern can't ask for (escape_like)."""
     seen: dict[str, None] = {}
-    for word in (_QUOTE_OR_STAR.sub("", w).strip() for w in query.split()):
+    for word in (_QUOTE_OR_STAR.sub("", w).strip().rstrip("%") for w in query.split()):
         if len(word) >= MIN_KEYWORD_CHARS and word.lower() not in seen:
             seen[word.lower()] = None
     return sorted(seen, key=len, reverse=True)[:limit]
@@ -35,8 +36,11 @@ def reciprocal_rank_fusion(lists: list[list], k: int = RRF_K) -> list[tuple]:
 
 
 def escape_like(value: str) -> str:
-    """A literal for a Milvus `like` pattern: its own wildcards and quotes escaped."""
-    return value.replace("\\", "\\\\").replace('"', '\\"').replace("%", "\\%").replace("_", "\\_")
+    """A literal for a Milvus `like` pattern in a filter. In the pattern a backslash escapes a wildcard and is
+    itself anywhere else; the string the pattern is in then escapes every backslash and quote. Percent signs
+    at a pattern's end are a wildcard, escaped or not: the value must not end with one."""
+    pattern = value.replace("%", "\\%").replace("_", "\\_")
+    return pattern.replace("\\", "\\\\").replace('"', '\\"')
 
 
 def like_filter(field: str, words: Iterable[str]) -> str:
