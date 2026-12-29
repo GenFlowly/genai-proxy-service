@@ -18,6 +18,7 @@ EXPLICIT-ONLY (tools_runtime): a TOOL_EXECUTOR node must name it in its
 config's "tools" list. Lives in graph/ (not graph_tools/tools/) because it
 reads this server's DynamoDB tables through graph.visibility.
 """
+import asyncio
 import logging
 import os
 import re
@@ -113,7 +114,7 @@ class ReadConversationTurnTool(GraphTool):
             ))
 
         try:
-            rows = _read_messages(conversation_id, [ids["user"], ids["reply"]])
+            rows = await asyncio.to_thread(_read_messages, conversation_id, [ids["user"], ids["reply"]])
         except Exception as e:
             count("conversation_turn_read_total", status="error")
             logger.error("read_conversation_turn: read FAILED for conversation=%s turn=%s — %s", conversation_id, t, e)

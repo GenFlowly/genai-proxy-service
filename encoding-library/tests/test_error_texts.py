@@ -5,6 +5,7 @@ import json
 import logging
 import sys
 import unittest
+import uuid
 from unittest import mock
 
 from encoding_library.observability import JsonFormatter, describe_error
@@ -32,6 +33,12 @@ class DescribeErrorTest(unittest.TestCase):
                                 ({"code": True}, "Refused"), ({"code": lambda: 1}, "Refused")):
             with self.subTest(told=told):
                 self.assertEqual(describe_error(Refused(**told)), described)
+
+    def test_a_code_that_looks_like_a_key_or_an_id_is_not_told(self):
+        key = "".join(("sk", "-", "proj", "-", "a1B2" * 5))
+        for code in (key, key.replace("-", "_"), "a1B2" * 8, "QwErTyUiOpAsDfGh", uuid.uuid4().hex, str(uuid.uuid4()), "CU-20418", "conv_7f3a", "20260101120000", 20260101120000):
+            with self.subTest(code=code):
+                self.assertEqual(describe_error(Refused(code=code)), "Refused")
 
 
 class FormatterTest(unittest.TestCase):

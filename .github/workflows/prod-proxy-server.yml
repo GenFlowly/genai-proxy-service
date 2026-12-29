@@ -320,6 +320,7 @@ jobs:
             | fly_import "genai-proxy-server-$STAGE"
 
       - name: Deploy Retrieval Server to Fly.io
+        timeout-minutes: 30
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
           ENGINE_IMAGE: ${{ steps.images.outputs.engine }}
@@ -382,6 +383,7 @@ jobs:
           exit 1
 
       - name: Deploy Proxy Server to Fly.io
+        timeout-minutes: 30
         id: deploy_proxy
         working-directory: ${{ env.SERVICE_APP_PATH }}
         env:

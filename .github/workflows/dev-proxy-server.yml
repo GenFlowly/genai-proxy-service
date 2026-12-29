@@ -335,6 +335,7 @@ jobs:
             | flyctl secrets import --app "genai-proxy-server-$STAGE"
 
       - name: Deploy Retrieval Server to Fly.io
+        timeout-minutes: 30
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
           ENGINE_IMAGE: ${{ steps.images.outputs.engine }}
@@ -373,6 +374,7 @@ jobs:
           flyctl deploy --config genai-engine/fly.toml --app $APP_NAME --image "$ENGINE_IMAGE" --yes --env ENGINE_RELEASE=${{ github.sha }}
 
       - name: Deploy Proxy Server to Fly.io
+        timeout-minutes: 30
         id: deploy_proxy
         working-directory: ${{ env.SERVICE_APP_PATH }}
         env:

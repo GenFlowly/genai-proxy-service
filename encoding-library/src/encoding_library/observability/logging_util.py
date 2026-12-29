@@ -47,7 +47,8 @@ def request_id_from_lambda_event(event) -> str | None:
     return None
 
 
-_CODE = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+# A number, or a name as errors are given one: invalid_api_key, ENOENT, ThrottlingException. A key or an id isn't one.
+_CODE = re.compile(r"-?\d{1,6}|[a-z]{2,24}(?:_[a-z]{1,24}){0,5}|[A-Z]{2,24}(?:_[A-Z]{1,24}){0,5}|(?:[A-Z]{1,5}[a-z]{2,20}){1,6}")
 
 
 def describe_error(exc: BaseException) -> str:

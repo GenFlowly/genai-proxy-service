@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from encoding_library.observability import count, observe
+from graph import off_loop
 from graph.bounded_cache import BoundedCache
 from graph.entitlements import can_search_vectors
 from graph.state import RetrievalState
@@ -54,6 +55,10 @@ _RECALL_SEARCH_PARAMS = {"metric_type": "COSINE", "params": {"nprobe": 10}}
 # recall_recency_weight: 0 restores pure-cosine ranking.
 _DEFAULT_RECALL_RECENCY_WEIGHT = 0.2
 _DEFAULT_RECALL_HALF_LIFE_DAYS = 30.0
+
+# What a reply waits for its memories at most, then it goes on without them.
+_LOAD_SECONDS = 8.0
+_RECALL_SECONDS = 8.0
 
 _CACHE_TTL_SECONDS = 60
 _CACHE_MAX_SIZE = 256
@@ -222,6 +227,7 @@ def _embed_query(
     from graph.nodes.retrieval import customer_embedding_model
 
     encoder = customer_embedding_model(customer_id, model_type, model_name)
+    off_loop.check()
     embeddings = create_embeddings([query], encoder, customer_id=customer_id)
     if not embeddings:
         return None
@@ -261,9 +267,12 @@ def _memory_collections(client, customer_id: str, fallback_model: tuple) -> dict
             meta = parse_collection_description(client.describe_collection(name).get("description"))
             if meta:
                 model = resolve_model(meta.get("model_type"), meta.get("model_name"))
+        except off_loop.SearchOutOfTime:
+            raise
         except Exception as e:
             logger.warning("Could not read metadata for collection '%s': %s", name, e)
         grouped.setdefault(model, []).append(name)
+    off_loop.check()  # a model that wasn't read in time isn't kept
     _collection_cache.set(customer_id, grouped)
     return grouped
 
@@ -314,7 +323,7 @@ def _cloud_scores(state: RetrievalState, customer_id: str, query: str, recallabl
 
     customer_filter = cloud_module("encoding_library.utils.vector_db", "memory recall").customer_filter
 
-    client = _milvus_client(customer_id)
+    client = off_loop.limited(_milvus_client(customer_id))
     grouped = _memory_collections(
         client, customer_id, (state.get("model_type"), state.get("model_name"))
     )
@@ -462,7 +471,7 @@ def memory(node_id: Optional[str] = None):
         vector collections; hits at or above recall_min_score (raw cosine) are
         ranked by cosine + a bounded recency boost and the top recall_top_k
         are injected under a "possibly relevant" header. Recall is
-        best-effort — any failure degrades to the CORE-only block, never
+        best-effort — any failure, _RECALL_SECONDS running out included, degrades to the CORE-only block, never
         breaks generation.
 
     Governance stays upstream: the node is inert unless the request carries
@@ -503,7 +512,8 @@ def memory(node_id: Optional[str] = None):
         )
 
         try:
-            memories = _get_cached_memories(state["customer_id"])
+            memories = await asyncio.wait_for(
+                asyncio.to_thread(_get_cached_memories, state["customer_id"]), _LOAD_SECONDS)
         except Exception:
             # Memory must never break generation — but count the degradation:
             # without this, memory being silently down is invisible to alarms.
@@ -540,7 +550,10 @@ def memory(node_id: Optional[str] = None):
         # it needs both; without them only CORE memories apply.
         if recall_top_k > 0 and recallable_by_key and can_search_vectors(state.get("entitlements")):
             try:
-                recalled = _recall_episodic(
+                recalled = await off_loop.search(
+                    state["customer_id"],
+                    _RECALL_SECONDS,
+                    _recall_episodic,
                     state,
                     recallable_by_key,
                     recall_top_k,
