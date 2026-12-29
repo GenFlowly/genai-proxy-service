@@ -1,10 +1,13 @@
 """Milvus filter expressions over plain dict rows, for the tests' fake clients:
 the operators the engine writes. A field the row doesn't have meets no
 condition, not even a negated one, which is what Milvus does with a dynamic
-field; an expression outside this grammar is an error."""
+field; an expression outside this grammar is an error. That it reads them as
+Milvus does is held by tests/test_vector_store_contract.py."""
 import re
 
-_TOKEN = re.compile(r'\s*("(?:[^"\\]|\\.)*"|-?\d+|==|!=|<=|>=|<|>|[()\[\],]|[A-Za-z_]\w*)')
+# A string's own escapes come first, and only these are any; a `like` pattern's are in what is left.
+_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "a": "\a", "b": "\b", "f": "\f", "v": "\v"}
+_TOKEN = re.compile(r'\s*("(?:[^"\\\r\n]|\\["\'?abfnrtv\\])*"|-?\d+|==|!=|<=|>=|<|>|[()\[\],]|[A-Za-z_]\w*)')
 _COMPARE = {
     "==": lambda a, b: a == b, "!=": lambda a, b: a != b, "<": lambda a, b: a < b, "<=": lambda a, b: a <= b,
     ">": lambda a, b: a > b, ">=": lambda a, b: a >= b, "in": lambda a, b: a in b,
@@ -24,8 +27,12 @@ def _tokens(text: str) -> list[str]:
 
 
 def _like(pattern: str) -> str:
-    return "".join(re.escape(p[1]) if len(p) == 2 else ".*" if p == "%" else "." if p == "_" else re.escape(p)
-                   for p in re.findall(r"\\.|.", pattern, re.DOTALL))
+    """The pattern as a regular expression. A backslash escapes a wildcard and is itself anywhere else; percent
+    signs at the end are a wildcard, also behind a backslash."""
+    text = pattern.rstrip("%")
+    parts = [re.escape(p[1]) if len(p) == 2 else ".*" if p == "%" else "." if p == "_" else re.escape(p)
+             for p in re.findall(r"\\[%_]|.", text, re.DOTALL)]
+    return "".join(parts) + (".*" if text != pattern else "")
 
 
 class _Filter:
@@ -47,8 +54,9 @@ class _Filter:
             if token != "]":
                 raise AssertionError(f"not a filter this fake knows: {self._text}")
             return values
-        # A `like` pattern keeps the escapes of its own wildcards.
-        return re.sub(r'\\(["\\])', r"\1", token[1:-1]) if token.startswith('"') else int(token)
+        if token.startswith('"'):
+            return re.sub(r"\\(.)", lambda found: _ESCAPES.get(found[1], found[1]), token[1:-1])
+        return int(token)
 
     def _term(self):
         if self._left[:1] == ["("]:

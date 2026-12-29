@@ -19,6 +19,7 @@ import logging
 import re
 import time
 
+from content_logging import redact
 from graph_tools.base import UNAVAILABLE_TOOLS_KEY, GraphTool, Source, ToolContext, ToolResult
 
 logger = logging.getLogger(__name__)
@@ -308,7 +309,7 @@ class WebSearchTool(GraphTool):
 
         logger.info(
             "web_search: customer=%s topic=%s search_depth=%s max_results=%d query='%s'",
-            context.customer_id, topic, search_depth, max_results, query[:100],
+            context.customer_id, topic, search_depth, max_results, redact(query, 100),
         )
         started = time.perf_counter()
         try:
@@ -325,7 +326,7 @@ class WebSearchTool(GraphTool):
             # customer itself: the INFO line above never reaches them.
             logger.error(
                 "web_search: FAILED for customer=%s — %s%s [%s]",
-                context.customer_id, e, f" — provider says: {reason}" if reason else "",
+                context.customer_id, e, f" — provider says: {redact(reason)}" if reason else "",
                 _payload_shape(payload), exc_info=True,
             )
             # Tavily's auth/quota statuses are terminal for the whole turn —
