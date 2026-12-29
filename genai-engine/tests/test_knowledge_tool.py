@@ -101,17 +101,6 @@ class SearchKnowledgeBaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(out.sources[0].ref, {"type": "conversation", "key": "conv-9"})
         self.assertTrue(out.sources[0].content.startswith("Past conversation"))
 
-    async def test_an_email_hit_is_titled_by_its_subject_and_refs_the_message(self):
-        out, _ = await self._run({"query": "q"}, results=[{
-            "id": "cust-1:<abc@mail.example>", "distance": 0.7, "source_collection": "email_voyage_4_large",
-            "entity": {"subject": "Invoice March"},
-        }])
-
-        source = out.sources[0]
-        self.assertEqual(source.title, "Invoice March")
-        self.assertEqual(source.ref, {"type": "email", "key": "<abc@mail.example>"})
-        self.assertEqual(source.content, "Email · similarity 0.70")
-
     async def test_a_hit_without_its_key_has_no_ref(self):
         out, _ = await self._run({"query": "q"}, results=[{
             "id": "n1_0", "distance": 0.8, "source_collection": "notes_voyage_4_large",

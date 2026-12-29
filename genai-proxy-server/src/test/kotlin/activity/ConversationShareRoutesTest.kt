@@ -44,7 +44,7 @@ class ConversationShareRoutesTest {
     private val editor = "CU-EDITOR"
 
     private val conversationRepo = mockk<ConversationRepository>(relaxed = true).also {
-        coEvery { it.getConversationById(conv) } returns Conversation(conversationId = conv, customerId = owner, client = "web")
+        coEvery { it.getConversationById(conv, any()) } returns Conversation(conversationId = conv, customerId = owner, client = "web")
         coEvery { it.isConversationArchived(conv, owner) } returns false
         it.opens(conv, emptyList())
     }

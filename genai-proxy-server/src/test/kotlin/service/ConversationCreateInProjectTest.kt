@@ -68,7 +68,7 @@ class ConversationCreateInProjectTest {
 
     @Test
     fun `projectId is ignored when continuing an existing conversation`() = runTest {
-        coEvery { conversationRepo.getConversationById("conv-9") } returns
+        coEvery { conversationRepo.getConversationById("conv-9", any()) } returns
             Conversation(conversationId = "conv-9", customerId = cust, client = client)
 
         val id = service.resolveWritableConversationId(cust, client, conversationId = "conv-9", projectId = proj)

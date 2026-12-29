@@ -54,7 +54,7 @@ class CodingAuditRepositoryTest {
         owners.forEach { (conversation, owner) ->
             client.putItem { it.tableName(CONVERSATION_TABLE).item(mapOf("customerId" to AttributeValue.fromS(owner), "conversationId" to AttributeValue.fromS(conversation))) }
         }
-        audit = CodingAuditRepository(client, KotlinLogging.logger {}, { owners[it] }) { clock }
+        audit = CodingAuditRepository(client, KotlinLogging.logger {}, { id, _ -> owners[id] }) { clock }
     }
 
     private fun job(jobId: String, runId: String = "run_1", conversationId: String? = "C1") = Json.parseToJsonElement(
@@ -201,7 +201,7 @@ class CodingAuditRepositoryTest {
                 throw InternalServerErrorException.builder().message("DynamoDB is down").build()
             }
             try { method.invoke(client, *args.orEmpty()) } catch (e: InvocationTargetException) { throw e.targetException }
-        } as DynamoDbClient, KotlinLogging.logger {}, { null })
+        } as DynamoDbClient, KotlinLogging.logger {}, { _, _ -> null })
     }
 
     @Test

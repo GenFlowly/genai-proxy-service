@@ -1201,10 +1201,10 @@ class RetrievalServerClient(
 
     /**
      * Unified semantic search over the customer's vector collections via
-     * /search — conversations, memories, emails and future data types.
+     * /search — of the [types] named: conversation, memory, instructions, parts.
      * Returns chunk hits already grouped to one entry per source item (best
-     * snippet + score). Pass [types] to restrict the searched data types;
-     * null searches everything. [allowedKeys] maps a data type to the exact
+     * snippet + score). A hit isn't checked: whoever asks for a type says who
+     * may see its items. [allowedKeys] maps a data type to the exact
      * group-key values the caller may see (e.g. "instructions" to accessible
      * instruction ids): that type is then matched by key instead of by the
      * customer's partition, so items indexed under OTHER customers (shared
@@ -1219,7 +1219,7 @@ class RetrievalServerClient(
         customerId: String,
         query: String,
         topN: Int,
-        types: List<String>? = null,
+        types: List<String>,
         allowedKeys: Map<String, List<String>>? = null
     ): List<SearchVectorHit> {
         val response = httpClient.post("$retrievalServerUrl/search") {
@@ -1511,7 +1511,7 @@ private data class SearchPayload(
     val customer_id: String,
     val query: String,
     val top_n: Int,
-    val types: List<String>? = null,
+    val types: List<String>,
     val allowed_keys: Map<String, List<String>>? = null
 )
 

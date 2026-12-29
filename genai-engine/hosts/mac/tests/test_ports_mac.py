@@ -191,7 +191,8 @@ class StorageTest(_Folder):
         self.assertEqual(self.store.conversation_lineage("local", "C2"), ["C2", "C1"])
         hits = [{"text": "a", "data_type": "conversation", "item_id": "C2"},
                 {"text": "b", "data_type": "conversation", "item_id": "GONE"},
-                {"text": "c", "data_type": "notes", "item_id": "N1"}]
+                {"text": "c", "data_type": "notes", "item_id": "N1"},
+                {"text": "d", "data_type": "instructions", "item_id": "INS-1"}]
         self.store.put_item("local", "CustomerNotes", {"noteKey": "N1"})
         kept = self.store.visible_results("local", hits)
         self.assertEqual([h["text"] for h in kept], ["a", "c"])

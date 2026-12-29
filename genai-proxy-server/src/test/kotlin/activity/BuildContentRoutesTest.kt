@@ -86,7 +86,7 @@ class BuildContentRoutesTest {
 
     init {
         for ((conv, space) in listOf(CHAT to Space.CHAT, BUILD to Space.BUILD)) {
-            coEvery { conversations.getConversationById(conv) } returns
+            coEvery { conversations.getConversationById(conv, any()) } returns
                 Conversation(conversationId = conv, customerId = owner, client = "REACT_APP", space = space)
             coEvery { conversations.getMessage(conv, REPLY) } returns reply(conv)
             coEvery { conversations.getPendingRuns(owner, conv) } returns
@@ -234,7 +234,7 @@ class BuildContentRoutesTest {
 
         answers(CHAT, Caller.BROWSER, listOf(ACTIVITY_DETAIL, REATTACH, RESUME))
 
-        coVerify(exactly = 3) { conversations.getConversationById(CHAT) }
+        coVerify(exactly = 3) { conversations.getConversationById(CHAT, any()) }
     }
 
     @Test
@@ -243,10 +243,10 @@ class BuildContentRoutesTest {
 
         answers(BUILD, Caller.MAC_APP, listOf(USAGE, LEARNED_FACTS))
         answers(BUILD, Caller.DEVELOPER_KEY, listOf(USAGE))
-        coVerify(exactly = 0) { conversations.getConversationById(any()) }
+        coVerify(exactly = 0) { conversations.getConversationById(any(), any()) }
 
         answers(CHAT, Caller.BROWSER, listOf(USAGE, LEARNED_FACTS))
-        coVerify(exactly = 2) { conversations.getConversationById(CHAT) }
+        coVerify(exactly = 2) { conversations.getConversationById(CHAT, any()) }
     }
 
     private companion object {
