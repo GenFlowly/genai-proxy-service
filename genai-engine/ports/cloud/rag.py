@@ -12,10 +12,13 @@ search_memories, `recall`: the MEMORY node) say what it is for in a deployment:
   numbers. It takes no part of the answer's time, and embeds nothing: it uses
   the vectors the answer was made with, so no vendor is paid twice.
 
-Without either, nothing here is built or imported. A use that is named while
-the RAG_* environment cannot be used is answered as before, and check() says so
-when the server starts. Once it is built, a store that fails is an error of the
-search: it is never "nothing found".
+Without either, nothing here is built or imported. A use that is named is
+answered as before until the index was built and its text table answered once.
+What is in the way is logged as rag_not_ready when the server starts, and again
+when it changes; a database that is away or has no table yet is asked again
+every CHECK_AGAIN_SECONDS. Nobody who asks for a search waits for any of it.
+From then on a store that fails is an error of the search: it is never "nothing
+found".
 
 Who may see what is the caller's to say: a customer's own partition, and the
 items it names by the customer who holds them (Shared).
@@ -100,33 +103,29 @@ def _named(variable: str) -> list[str]:
 
 
 def answers(use: str) -> bool:
-    """Whether this deployment answers a use from the unified index."""
-    return use in _named(ANSWERS) and _built(ANSWERS) is not None
+    """Whether this deployment answers a use from the unified index now. Reads no store and builds nothing."""
+    return use in _named(ANSWERS) and _ready(ANSWERS) is not None
 
 
 def compares(use: str) -> bool:
-    return use in _named(COMPARES) and use not in _named(ANSWERS) and _built(COMPARES) is not None
+    return use in _named(COMPARES) and use not in _named(ANSWERS) and _ready(COMPARES) is not None
 
 
 def check() -> None:
-    """What the server says at its start about the uses that are switched on.
-    Never raises."""
-    named = {variable: _named(variable) for variable in (ANSWERS, COMPARES)}
-    for variable, uses in named.items():
+    """Builds what the switched-on uses need, asks its text table for a row,
+    and logs what came of it. Blocks: the server runs it on a thread when it
+    starts. Never raises."""
+    for variable in (ANSWERS, COMPARES):
+        uses = _named(variable)
         if any(use not in USES for use in uses):
             _not_ready(variable, "unknown_use")
-        if not uses or (rag := _built(variable)) is None:
-            continue
-        try:
-            rag.text.version(_NOBODY, CONVERSATION, _NOBODY)
-            logger.info("rag_ready variable=%s uses=%s", variable, ",".join(uses))
-        except Exception as e:
-            _not_ready(variable, code_of(e))
+        if uses:
+            _switch(variable).check()
 
 
 def _not_ready(variable: str, code: str) -> None:
     count("rag_not_ready_total", source=variable, code=code)
-    logger.error("rag_not_ready variable=%s code=%s", variable, code)
+    logger.error("rag_not_ready variable=%s code=%s: these uses are answered as before", variable, code)
 
 
 # The code of a search of which a part failed and the rest found nothing.
@@ -149,35 +148,92 @@ def code_of(error: Exception) -> str:
 
 # --- the index -------------------------------------------------------------------
 _lock = threading.Lock()
-# By switch: the Rag, or None when it could not be built. The one that compares has its own connections, so that it
-# never holds one an answer waits for.
-_rags: dict[str, Any] = {}
+CHECK_AGAIN_SECONDS = 60.0
+# What the server says of a text index whose table or schema is not there.
+TABLE_MISSING = "text_table_missing"
+_NO_SUCH_TABLE = frozenset({"postgres_failed_42P01", "postgres_failed_3F000"})
 
 
-def _built(variable: str):
-    if variable not in _rags:
+class _Switch:
+    """The index behind one of the two variables. The one that compares has
+    its own connections, so that it never holds one an answer waits for."""
+
+    def __init__(self, variable: str):
+        self._variable = variable
+        self._checking = threading.Lock()
+        self._built: Any = None
+        self._again_at: Optional[float] = 0.0
+        self._said: Optional[str] = None
+        self._thread: Optional[threading.Thread] = None
+        # Set once, when the text index has answered.
+        self.rag: Any = None
+
+    def check(self) -> None:
+        with self._checking:
+            if self.rag is not None or self._again_at is None:
+                return
+            try:
+                if self._built is None:
+                    # What the environment lacks it lacks until the next start.
+                    self._again_at = None
+                    self._built = _build(compare=self._variable == COMPARES)
+                self._again_at = time.monotonic() + CHECK_AGAIN_SECONDS
+                self._built.text.version(_NOBODY, CONVERSATION, _NOBODY)
+            except Exception as e:
+                code = code_of(e)
+                self._say(TABLE_MISSING if code in _NO_SUCH_TABLE else code)
+                return
+            self.rag = self._built
+            logger.info("rag_ready variable=%s uses=%s", self._variable, ",".join(_named(self._variable)))
+
+    def check_soon(self) -> None:
+        """check() on a thread, when it is time for it and none runs."""
+        if self._again_at is None or time.monotonic() < self._again_at or self._checking.locked():
+            return
         with _lock:
-            if variable not in _rags:
-                try:
-                    _rags[variable] = _build(compare=variable == COMPARES)
-                except Exception as e:
-                    _not_ready(variable, code_of(e))
-                    _rags[variable] = None
-    return _rags[variable]
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(target=self.check, name="unified-search-check", daemon=True)
+                self._thread.start()
+
+    def _say(self, code: str) -> None:
+        if code != self._said:
+            self._said = code
+            _not_ready(self._variable, code)
+
+    def close(self) -> None:
+        if self._thread is not None:
+            self._thread.join()
+        with self._checking:
+            if self._built is not None and hasattr(self._built.text, "close"):
+                self._built.text.close()
+
+
+_switches: dict[str, _Switch] = {}
+
+
+def _switch(variable: str) -> _Switch:
+    with _lock:
+        return _switches.setdefault(variable, _Switch(variable))
+
+
+def _ready(variable: str):
+    switch = _switch(variable)
+    if switch.rag is None:
+        switch.check_soon()
+    return switch.rag
 
 
 def reset() -> None:
     """For the tests."""
     global _comparing
     with _lock:
-        rags, comparing = list(_rags.values()), _comparing
-        _rags.clear()
+        switches, comparing = list(_switches.values()), _comparing
+        _switches.clear()
         _comparing = None
     if comparing is not None:
         comparing.pool.shutdown(wait=True)
-    for rag in rags:
-        if rag is not None and hasattr(rag.text, "close"):
-            rag.text.close()
+    for switch in switches:
+        switch.close()
 
 
 def _quiet_logs() -> None:
@@ -427,7 +483,9 @@ def search(customer_id: str, query: str, *, use: str, kinds: Sequence[str], top_
 
     if not (query or "").strip():
         return Answer([])
-    rag = _built(ANSWERS)
+    rag = _ready(ANSWERS)
+    if rag is None:
+        raise SearchFailed("not_ready")
     token = _platform_keys.set({})
     try:
         target, unreadable = _readable_target(customer_id, use)
@@ -550,7 +608,7 @@ def _compare(slots: _Comparing, customer_id: str, query: str, before: list[Befor
     until = time.monotonic() + _compare_seconds()
     try:
         with time_limit(lambda: until - time.monotonic()):
-            _count_differences(_built(COMPARES), customer_id, query, before, use, embedded, asked)
+            _count_differences(_ready(COMPARES), customer_id, query, before, use, embedded, asked)
         count("rag_compare_total", policy=use, result="ok" if time.monotonic() < until else "late", code="")
     except Exception as e:
         count("rag_compare_total", policy=use, result="failed", code=code_of(e))

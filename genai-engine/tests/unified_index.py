@@ -67,6 +67,7 @@ class Index:
                 patch.object(unified_search, "_earlier", lambda customer, spec: self._earlier(customer, spec))):
             patched.start()
             test.addCleanup(patched.stop)
+        unified_search.check()
         return self
 
     def _earlier(self, customer, spec):

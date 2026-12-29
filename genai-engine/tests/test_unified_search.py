@@ -12,6 +12,7 @@ import unittest
 from datetime import datetime
 from unittest.mock import MagicMock, patch
 
+from encoding_library.adapters.text_common import TextIndexError
 from encoding_library.adapters.zilliz import ZillizVectors
 from encoding_library.core import EmbedTarget, RagConfig
 from encoding_library.core.embed.protocol import EmbeddingError
@@ -65,7 +66,9 @@ class SwitchTest(_Environment):
         self.assertEqual((done.returncode, done.stdout.strip()), (0, "[]"), done.stderr)
 
     def test_each_use_is_switched_on_by_itself(self):
-        os.environ.update({**READY, ANSWERS: "search, Recall", COMPARES: "tool,search"})
+        os.environ.update({ANSWERS: "search, Recall", COMPARES: "tool,search"})
+        with patch.object(unified_search, "_build", return_value=MagicMock()):
+            unified_search.check()
         self.assertEqual([unified_search.answers(use) for use in (SEARCH, TOOL, RECALL)], [True, False, True])
         self.assertEqual([unified_search.compares(use) for use in (SEARCH, TOOL, RECALL)], [False, True, False])
 
@@ -92,16 +95,71 @@ class SwitchTest(_Environment):
             unified_search.check()
         self.assertEqual(self.counts.of("rag_not_ready_total"), [(1, {"source": ANSWERS, "code": "unknown_use"})])
 
-    def test_a_database_that_does_not_answer_at_the_start_is_said_and_stays_a_failure_of_the_search(self):
-        rag = MagicMock()
-        rag.text.version.side_effect = ConnectionError(REMOTE)
-        os.environ[ANSWERS] = "search"
-        with patch.object(unified_search, "_build", return_value=rag), \
-                self.assertLogs(unified_search.logger, logging.ERROR) as logs:
+    def test_a_text_index_that_is_not_there_yet_is_said_once_and_the_answers_stay_as_before_until_it_is(self):
+        for failure, code in ((ConnectionError(REMOTE), "ConnectionError"),
+                              (TextIndexError("postgres_failed_42P01"), unified_search.TABLE_MISSING),
+                              (TextIndexError("postgres_failed_3F000"), unified_search.TABLE_MISSING),
+                              (TextIndexError("postgres_failed_42501"), "postgres_failed_42501")):
+            with self.subTest(code=code):
+                unified_search.reset()
+                self.counts.seen.clear()
+                rag, os.environ[ANSWERS] = MagicMock(), "search"
+                rag.text.version.side_effect = failure
+                with patch.object(unified_search, "_build", return_value=rag) as build, \
+                        patch.object(unified_search, "CHECK_AGAIN_SECONDS", 0.0), \
+                        self.assertLogs(unified_search.logger, logging.INFO) as logs:
+                    for _ in range(3):
+                        unified_search.check()
+                        self.assertFalse(unified_search.answers(SEARCH))
+                    rag.text.version.side_effect = None
+                    unified_search.check()
+                    self.assertTrue(unified_search.answers(SEARCH))
+                self.assertEqual(build.call_count, 1)
+                self.assertEqual(self.counts.of("rag_not_ready_total"), [(1, {"source": ANSWERS, "code": code})])
+                self.assertEqual([line.split()[0].split(":")[-1] for line in logs.output], ["rag_not_ready", "rag_ready"])
+                self.assertNotIn(PASSWORD, "".join(logs.output))
+
+    def test_whoever_asks_first_waits_for_nothing(self):
+        """answers() is called on the event loop."""
+        started, go_on = threading.Event(), threading.Event()
+        self.addCleanup(go_on.set)
+
+        def build(compare):
+            started.set()
+            go_on.wait(10)
+            return MagicMock()
+
+        os.environ.update({ANSWERS: "search", COMPARES: "tool"})
+        with patch.object(unified_search, "_build", side_effect=build) as built:
+            before = time.monotonic()
+            self.assertEqual([unified_search.answers(SEARCH) for _ in range(50)], [False] * 50)
+            self.assertFalse(unified_search.compares(TOOL))
+            self.assertLess(time.monotonic() - before, 1.0)
+            self.assertTrue(started.wait(10))
+            self.assertFalse(unified_search.answers(SEARCH))
+            go_on.set()
+            until = time.monotonic() + 10
+            while not (unified_search.answers(SEARCH) and unified_search.compares(TOOL)) and time.monotonic() < until:
+                time.sleep(0.01)
+            self.assertEqual((unified_search.answers(SEARCH), unified_search.compares(TOOL), built.call_count), (True, True, 2))
+
+    def test_a_database_that_is_away_is_asked_again_only_after_a_while(self):
+        rag, os.environ[ANSWERS] = MagicMock(), "search"
+        rag.text.version.side_effect = ConnectionError()
+        with patch.object(unified_search, "_build", return_value=rag), self.assertLogs(unified_search.logger, logging.ERROR):
             unified_search.check()
+            for _ in range(20):
+                self.assertFalse(unified_search.answers(SEARCH))
+        self.assertEqual(rag.text.version.call_count, 1)
+
+    def test_a_database_that_goes_away_later_is_a_failure_of_the_search(self):
+        rag, os.environ[ANSWERS] = MagicMock(), "search"
+        with patch.object(unified_search, "_build", return_value=rag), patch.object(unified_search, "_target", return_value=None):
+            unified_search.check()
+            rag.search.side_effect = ConnectionError()
             self.assertTrue(unified_search.answers(SEARCH))
-        self.assertEqual(self.counts.of("rag_not_ready_total"), [(1, {"source": ANSWERS, "code": "ConnectionError"})])
-        self.assertNotIn(PASSWORD, "".join(logs.output))
+            with self.assertRaises(unified_search.SearchFailed):
+                unified_search.search(ME, "plan", use=SEARCH, kinds=["memory"], top_n=5)
 
     def test_the_certificate_of_the_database_is_checked_against_the_ca_that_is_given(self):
         os.environ.update({"RAG_POSTGRES_DSN": f"{REMOTE}?sslmode=verify-full", "RAG_POSTGRES_SSL_ROOT_CERT": "a CA's PEM"})
