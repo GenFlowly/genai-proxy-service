@@ -283,6 +283,7 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
     userData: deps.userData,
     dataDir,
     modelsDir,
+    downloadedModelsDir: downloadedModels,
     prepare: async (progress) => {
       snapshotBuildStoreOnce(deps.store, dataDir, deps.log);
       if (source) return { root: source.root, packaged: false, python: source.python };

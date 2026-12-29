@@ -69,6 +69,8 @@ export const PRELOAD_CHANNELS = {
   pauseIndexing: 'unbiase:pause-indexing',
   resumeIndexing: 'unbiase:resume-indexing',
   setActiveModel: 'unbiase:set-active-model',
+  getEmbeddingSetting: 'unbiase:get-embedding-setting',
+  setEmbeddingSetting: 'unbiase:set-embedding-setting',
   codingModels: 'unbiase:coding-models',
   device: 'unbiase:device',
   engineState: 'unbiase:engine-state',

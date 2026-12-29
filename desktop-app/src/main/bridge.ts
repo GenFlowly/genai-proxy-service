@@ -13,7 +13,7 @@ import type { ListedApproval } from '../runner/mcp-bridge/localApproval';
 import type { TestOutcome } from '../runner/mcp-bridge/localServer';
 import type { SecretNames } from '../runner/secrets';
 import type { Workspaces } from '../runner/workspaces';
-import type { PauseReason, SearchStatus } from '../engine/search';
+import type { EmbeddingSetting, PauseReason, SearchStatus } from '../engine/search';
 import type { ModelDownloadState, ModelPackage } from '../models/modelDownloader';
 import type { InstalledModel } from '../models/types';
 import type { AttachOffer, PartitionInfo, SyncStatus } from '../sync/syncEngine';
@@ -93,6 +93,8 @@ export const BRIDGE_CHANNELS = {
   pauseIndexing: 'unbiase:pause-indexing',
   resumeIndexing: 'unbiase:resume-indexing',
   setActiveModel: 'unbiase:set-active-model',
+  getEmbeddingSetting: 'unbiase:get-embedding-setting',
+  setEmbeddingSetting: 'unbiase:set-embedding-setting',
   codingModels: 'unbiase:coding-models',
   device: 'unbiase:device',
   engineState: 'unbiase:engine-state',
@@ -232,6 +234,9 @@ export interface SettingsBridgeDeps {
     pause(reason: PauseReason): void;
     resume(reason: PauseReason): void;
     setActiveModel(id: string): Promise<SearchStatus>;
+    /** The signed-in account's; null for This Mac, which has no such switch. */
+    embeddingSetting(): Promise<EmbeddingSetting | null>;
+    setEmbeddingSetting(useAccountKey: boolean): Promise<EmbeddingSetting>;
   };
   /** The embedding models: the ones installed, the ones the feed offers, and their downloads (UA-475). Absent, the page gets none. */
   models?: ModelsBridgeDeps;
@@ -718,6 +723,13 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
       if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/.test(id)) throw new Error('Not a model.');
       deps.log('search model asked', { model: id });
       return service.setActiveModel(id);
+    },
+    getEmbeddingSetting: async () => search().embeddingSetting(),
+    setEmbeddingSetting: async (on) => {
+      if (typeof on !== 'boolean') throw new Error('Say on or off.');
+      const service = search();
+      deps.log('embedding setting asked', { on });
+      return service.setEmbeddingSetting(on);
     },
     codingModels: async () => (deps.codingModels ? deps.codingModels() : {}),
     device: async () => ({ id: deps.device.id, name: deps.device.name }),

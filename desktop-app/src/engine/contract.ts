@@ -16,6 +16,8 @@ export interface LaunchMessage {
   hostSocket: string;
   dataDir: string;
   modelsDir: string;
+  /** The models the person downloaded, beside the bundled ones. */
+  downloadedModelsDir?: string;
   /** The version the app is paired with: the health route must answer it, or the sidecar is `failed`. */
   engineVersion: string;
   /** The person's "Send crash reports" setting at launch: the sidecar's SDK starts only when it is on. */

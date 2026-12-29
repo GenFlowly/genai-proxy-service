@@ -734,8 +734,12 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     dir: path.join(app.getPath('userData'), 'models'),
     feedUrl: `${config.apiOrigin}/api/v1/desktop/releases`,
     log: (event, fields) => log.write(event, fields ?? {}),
-    removable: (id) => id !== ENGINE_EMBEDDING_MODEL,
+    removable: (id) => id !== ENGINE_EMBEDDING_MODEL && id !== search.activeModel,
   });
+  const signedInAccount = (): string | null => {
+    const partition = partitionOf(identityService.state);
+    return partition === LOCAL_PARTITION ? null : partition;
+  };
   // The recall tools' searcher (UA-477, UA-620, UA-619): the sidecar's hybrid search over the agent data folder, and the partition's learned memories from the item layer.
   const recallSearcher = (partition: string) => engineSearcher(agentDataStore, search, undefined, memoryRecall(items, partition));
   const jobPartition = (jobId: string): string => localJobs.partitionFor(jobId) ?? partitionOf(identityService.state) ?? LOCAL_PARTITION;
@@ -1096,10 +1100,19 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       pause: (reason: PauseReason) => search.pause(reason),
       resume: (reason: PauseReason) => search.resume(reason),
       setActiveModel: (id: string) => search.setActiveModel(id),
+      embeddingSetting: async () => {
+        const account = signedInAccount();
+        return account ? search.embeddingSetting(account) : null;
+      },
+      setEmbeddingSetting: async (useAccountKey: boolean) => {
+        const account = signedInAccount();
+        if (!account) throw new Error('Not signed in.');
+        return search.setEmbeddingSetting(account, useAccountKey);
+      },
     },
     models: {
       installed: () => modelsOnThisMac(),
-      activeId: () => ENGINE_EMBEDDING_MODEL,
+      activeId: () => search.activeModel,
       available: () => downloader.available(),
       status: () => downloader.status(),
       partialBytes: (id) => downloader.partialBytes(id),
@@ -1134,7 +1147,10 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     },
     log: (event, fields) => log.write(event, fields),
   }), (event, call) => bridgeCallAllowed(event, call, mainWindow?.webContents ?? null, config.appOrigins));
-  connectivity.onChange((state) => sendConnectivity(mainWindow?.webContents ?? null, state, config.appOrigins));
+  connectivity.onChange((state) => {
+    sendConnectivity(mainWindow?.webContents ?? null, state, config.appOrigins);
+    search.setOffline(!state.internet);
+  });
   connectivity.start();
   engine?.supervisor.onState((state) => sendEngineState(mainWindow?.webContents ?? null, state, config.appOrigins));
   search.onStatus((status) => sendSearchStatus(mainWindow?.webContents ?? null, status, config.appOrigins));

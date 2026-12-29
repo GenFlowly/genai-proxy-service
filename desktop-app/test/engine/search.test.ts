@@ -74,11 +74,57 @@ describe('search through the engine sidecar (UA-620)', () => {
     await expect(search.query('x', { limit: 5 })).rejects.toThrow('The engine is not running.');
   });
 
-  it('refuses a model other than the one the sidecar embeds with', async () => {
-    const { caller } = fakeEngine({ 'GET /engine/search/status': () => SIDECAR_STATUS() });
+  it('switches to any model that is on this Mac, and to no other', async () => {
+    const SECOND = { ...MODEL, id: 'qwen3-embedding-0.6b', dims: 1024, origin: 'downloaded' as const };
+    let model = MODEL.id;
+    const { caller, requests } = fakeEngine({
+      'PUT /engine/search/model': (request) => {
+        model = (JSON.parse(String(request.body)) as { id: string }).id;
+        return { ...SIDECAR_STATUS(), model: { id: model, dims: 1024, ready: false }, semantic: 'rebuilding' };
+      },
+    });
+    const search = new EngineSearch({ engine: () => caller, models: () => [MODEL, SECOND], log: () => undefined });
+    expect(search.activeModel).toBe(MODEL.id);
+    await expect(search.setActiveModel('nope')).rejects.toThrow('No embedding model "nope" is installed.');
+    expect(requests).toEqual([]);
+    await expect(search.setActiveModel(SECOND.id)).resolves.toMatchObject({ model: { id: SECOND.id, active: true, ready: false }, semantic: 'rebuilding' });
+    expect(search.activeModel).toBe(SECOND.id);
+    await expect(search.setActiveModel(MODEL.id)).resolves.toMatchObject({ model: { id: MODEL.id, active: true } });
+  });
+
+  it('tells the sidecar when the Mac goes offline and comes back, and again when a restarted one lost it', async () => {
+    let told: { reasons: string[]; offline: boolean } = { reasons: [], offline: false };
+    const { caller } = fakeEngine({
+      'GET /engine/search/status': () => ({ ...SIDECAR_STATUS(told.reasons), offline: told.offline, semantic: told.offline ? 'paused_offline' : 'ready' }),
+      'POST /engine/search/pause': (request) => {
+        told = JSON.parse(String(request.body)) as typeof told;
+        return { ...SIDECAR_STATUS(told.reasons), offline: told.offline };
+      },
+    });
     const search = new EngineSearch({ engine: () => caller, models: () => [MODEL], log: () => undefined });
-    await expect(search.setActiveModel('qwen3-embedding-0.6b')).rejects.toThrow();
-    await expect(search.setActiveModel(MODEL.id)).resolves.toMatchObject({ model: { id: MODEL.id } });
+    const settled = () => new Promise((resolve) => setImmediate(resolve));
+    search.setOffline(true);
+    await settled();
+    expect(told).toEqual({ reasons: [], offline: true });
+    expect(await search.status()).toMatchObject({ semantic: 'paused_offline', pausedBy: [] });
+    told = { reasons: [], offline: false };
+    await search.status();
+    await settled();
+    expect(told.offline).toBe(true);
+    search.setOffline(false);
+    await settled();
+    expect(told.offline).toBe(false);
+  });
+
+  it("reads and sets an account's embedding switch on its own path", async () => {
+    const { caller, requests } = fakeEngine({
+      'GET /engine/partitions/cus_1/embedding': () => ({ useAccountKey: false, hasKey: true }),
+      'PUT /engine/partitions/cus_1/embedding': (request) => ({ ...(JSON.parse(String(request.body)) as object), hasKey: true }),
+    });
+    const search = new EngineSearch({ engine: () => caller, models: () => [MODEL], log: () => undefined });
+    expect(await search.embeddingSetting('cus_1')).toEqual({ useAccountKey: false, hasKey: true });
+    expect(await search.setEmbeddingSetting('cus_1', true)).toEqual({ useAccountKey: true, hasKey: true });
+    expect(JSON.parse(String(requests[1].body))).toEqual({ useAccountKey: true });
   });
 
   it('ranks notes by path from the hits, once each', async () => {

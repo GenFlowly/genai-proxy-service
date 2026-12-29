@@ -22,7 +22,7 @@ const SYNC_STATUS: SyncStatus = {
 
 const SEARCH_STATUS: SearchStatus = {
   phase: 'idle', pausedBy: [], chunks: { indexed: 0, total: 0, byKind: { turn: { indexed: 0, total: 0 }, message: { indexed: 0, total: 0 }, note: { indexed: 0, total: 0 } } },
-  model: null, models: [], progress: null, lastIndexedAt: null, lastError: null,
+  model: null, models: [], progress: null, lastIndexedAt: null, lastError: null, semantic: 'ready',
 };
 
 function setup(overrides: Partial<SettingsBridgeDeps> = {}) {
@@ -62,6 +62,8 @@ function setup(overrides: Partial<SettingsBridgeDeps> = {}) {
       pause: jest.fn(),
       resume: jest.fn(),
       setActiveModel: jest.fn(async () => SEARCH_STATUS),
+      embeddingSetting: jest.fn(async () => null),
+      setEmbeddingSetting: jest.fn(async (useAccountKey: boolean) => ({ useAccountKey, hasKey: true })),
     },
     device: { id: 'runner-1', name: 'Neel’s MacBook Pro' },
     log,

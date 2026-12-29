@@ -8,6 +8,15 @@ export type SearchPhase = 'idle' | 'indexing' | 'embedding' | 'paused';
 /** Why the indexer stands still: the person asked, a coding job runs, or the Mac is on battery. */
 export type PauseReason = 'user' | 'job' | 'battery';
 
+/** Whether a search goes by meaning too: `rebuilding` while a changed model embeds everything anew, `paused_offline` while a vendor's model can't be reached. */
+export type SemanticState = 'ready' | 'rebuilding' | 'paused_offline';
+
+/** The account's "Use my embedding key on this Mac": the switch, and whether this Mac holds a key it could use. */
+export interface EmbeddingSetting {
+  useAccountKey: boolean;
+  hasKey: boolean;
+}
+
 /** How a search was answered: with vectors, or by words alone while there are none yet. */
 export type SearchMode = 'semantic' | 'keyword';
 
@@ -36,6 +45,7 @@ export interface SearchStatus {
   progress: { done: number; total: number; ratePerMinute: number | null; etaSeconds: number | null } | null;
   lastIndexedAt: string | null;
   lastError: string | null;
+  semantic: SemanticState;
 }
 
 /** A turn or a note of the agent-data folder, as the sidecar indexes it. `rev` says whether it changed since. */
@@ -101,7 +111,7 @@ export class EngineSearchUnavailable extends Error {
   }
 }
 
-/** The model the sidecar embeds with on this Mac (I-9 rule 30): granite, bundled with the app. */
+/** The model the sidecar embeds with until the person chooses another one: granite, bundled with the app. */
 export const ENGINE_EMBEDDING_MODEL = 'granite-embedding-small-english-r2';
 const EMPTY_KIND = { indexed: 0, total: 0 };
 
@@ -113,17 +123,21 @@ interface SidecarStatus {
   progress: { done: number; total: number; ratePerMinute: number | null; etaSeconds: number | null } | null;
   lastIndexedAt: string | null;
   lastError: string | null;
+  semantic?: SemanticState;
+  /** What `setOffline` last told it. */
+  offline?: boolean;
 }
 
 /**
  * Search through the engine sidecar (UA-620): the sidecar holds the one index and makes the
  * vectors; this side feeds it the agent-data folder, tells it when to stand still (on battery,
  * during a coding job, when the person pauses it) and asks it for the recall tools, the context
- * pack and the Imported page. The pause reasons live here and are sent again whenever the
- * sidecar's differ, so a restarted sidecar keeps them.
+ * pack and the Imported page. The pause reasons and whether the Mac is offline live here and are
+ * sent again whenever the sidecar's differ, so a restarted sidecar keeps them.
  */
 export class EngineSearch {
   private readonly paused = new Set<PauseReason>();
+  private offline = false;
   private readonly listeners: ((status: SearchStatus) => void)[] = [];
   private timer: ReturnType<typeof setInterval> | null = null;
   private last = '';
@@ -194,13 +208,20 @@ export class EngineSearch {
     void this.sendPause();
   }
 
+  /** Without the internet a vendor's model can't embed: only the partitions that use one stand still. */
+  setOffline(offline: boolean): void {
+    if (offline === this.offline) return;
+    this.offline = offline;
+    void this.sendPause();
+  }
+
   get pausedBy(): PauseReason[] {
     return [...this.paused].sort();
   }
 
   private async sendPause(): Promise<void> {
     try {
-      this.accept(await this.call<SidecarStatus>('POST', '/engine/search/pause', { reasons: this.pausedBy }));
+      this.accept(await this.call<SidecarStatus>('POST', '/engine/search/pause', { reasons: this.pausedBy, offline: this.offline }));
     } catch {
       // The next status read sends them again.
     }
@@ -211,10 +232,23 @@ export class EngineSearch {
     await this.call('POST', '/engine/search/reindex');
   }
 
-  /** The sidecar searches with granite alone (I-9 rule 30); any other model is refused. */
+  /** The sidecar embeds everything anew in the background and searches the old vectors until that is done. */
   async setActiveModel(id: string): Promise<SearchStatus> {
-    if (id !== ENGINE_EMBEDDING_MODEL) throw new Error('Search on this Mac uses the bundled model.');
-    return this.status();
+    if (!this.options.models().some((model) => model.id === id)) throw new Error(`No embedding model "${id}" is installed.`);
+    return this.accept(await this.call<SidecarStatus>('PUT', '/engine/search/model', { id }));
+  }
+
+  /** The model in use, or the default until the sidecar has said. */
+  get activeModel(): string {
+    return this.lastStatus?.model?.id ?? ENGINE_EMBEDDING_MODEL;
+  }
+
+  async embeddingSetting(account: string): Promise<EmbeddingSetting> {
+    return this.call('GET', `/engine/partitions/${encodeURIComponent(account)}/embedding`);
+  }
+
+  async setEmbeddingSetting(account: string, useAccountKey: boolean): Promise<EmbeddingSetting> {
+    return this.call('PUT', `/engine/partitions/${encodeURIComponent(account)}/embedding`, { useAccountKey });
   }
 
   // The status
@@ -222,7 +256,8 @@ export class EngineSearch {
   async status(): Promise<SearchStatus> {
     try {
       const raw = await this.call<SidecarStatus>('GET', '/engine/search/status');
-      if ([...raw.pausedBy].sort().join(',') !== this.pausedBy.join(',')) void this.sendPause();
+      const toldOffline = raw.offline === undefined || raw.offline === this.offline;
+      if ([...raw.pausedBy].sort().join(',') !== this.pausedBy.join(',') || !toldOffline) void this.sendPause();
       return this.accept(raw);
     } catch {
       return this.lastStatus ?? this.view(null);
@@ -256,6 +291,7 @@ export class EngineSearch {
       progress: raw?.progress ?? null,
       lastIndexedAt: raw?.lastIndexedAt ?? null,
       lastError: raw?.lastError ?? null,
+      semantic: raw?.semantic ?? 'ready',
     };
   }
 

@@ -77,6 +77,7 @@ export interface SupervisorOptions {
   userData: string;
   dataDir: string;
   modelsDir: string;
+  downloadedModelsDir?: string;
   /** Puts the paired engine in place and checks it, reporting a download's progress; throws EngineUnavailableError. */
   prepare(progress: (received: number, total: number | null) => void): Promise<PreparedEngine>;
   host: HostSocket;
@@ -559,6 +560,7 @@ export class EngineSupervisor {
       hostSocket: sockets.host,
       dataDir: this.options.dataDir,
       modelsDir: this.options.modelsDir,
+      ...(this.options.downloadedModelsDir && { downloadedModelsDir: this.options.downloadedModelsDir }),
       engineVersion: this.options.version,
       crashReports: this.options.crashReports?.() ?? false,
       ...(this.wakingFromSleep && { wokeFromSleep: true }),
