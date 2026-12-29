@@ -57,6 +57,8 @@ final class AuthStore: ObservableObject {
     var onLogout: (() -> Void)?
     /// Replaced in tests: the device's data is every other test's too.
     var wipeDevice: () -> Void = { LocalSessionData.wipe() }
+    /// Replaced in tests of pages: what a page starts by itself doesn't run on the test's own server.
+    lazy var sync: () async -> Void = { [weak self] in await self?.onboard() }
 
     /// Strict authentication: Auth0 session AND onboarded customerId.
     var isAuthenticated: Bool { isAuth0Authenticated && customerId != nil }
@@ -492,7 +494,7 @@ final class AuthStore: ObservableObject {
     /// Runs the onboard sync again, after a change that makes the cached key statuses stale
     /// (AuthContext.resyncAccount).
     func resyncAccount() {
-        Task { await onboard() }
+        Task { await sync() }
     }
 
     func updateVendorApiKeyStatus(_ status: AIVendorAPIKeyStatus) {

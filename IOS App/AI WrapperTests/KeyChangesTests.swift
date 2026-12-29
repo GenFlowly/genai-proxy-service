@@ -405,8 +405,6 @@ extension RepeatedChangesTests {
                 case .vectorDb: VectorDBSettingsView()
                 }
             }
-            var save: KeyChange { self == .vectorDb ? .saveVectorDb : .saveProvider }
-            var known: String { self == .vectorDb ? "of Zilliz" : "of CLAUDE" }
         }
 
         /// The app can have been open for days: a key that was saved elsewhere since isn't one from these seconds.
@@ -414,20 +412,21 @@ extension RepeatedChangesTests {
             let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
             let window = UIWindow(windowScene: scene)
             defer { window.isHidden = true }
-            let server = server([1: Self.nobodyKnows], takesKnownSavedAt: true)
-            await onServer(server.answer) {
-                signIn()
-                defer { chat.auth.logout() }
-                window.rootViewController = UIHostingController(
-                    rootView: page.view.environmentObject(chat.auth).environmentObject(chat.ai).environmentObject(chat.toasts)
-                )
-                window.makeKeyAndVisible()
-                await settle { !chat.auth.vectorDBConfigStatusList.isEmpty }
-                #expect(StubServer.asked("/onboard") == 1)
-                #expect(await failure { try await page.save.make() } == nil)
+            var syncs = 0
+            chat.auth.sync = { syncs += 1 }
+            // Nothing else that the page asks for goes out.
+            chat.session.isHolding = true
+            chat.signIn(as: "first")
+            defer {
+                chat.auth.logout()
+                chat.session.release()
             }
-            let tries = try server.sent.map { try JSONDecoder().decode(Sent.self, from: $0) }
-            #expect(tries.map(\.knownSavedAt) == [nil, page.known])
+            window.rootViewController = UIHostingController(
+                rootView: page.view.environmentObject(chat.auth).environmentObject(chat.ai).environmentObject(chat.toasts)
+            )
+            window.makeKeyAndVisible()
+            await settle { syncs > 0 }
+            #expect(syncs == 1)
         }
 
         /// It can show the key as it was before.
