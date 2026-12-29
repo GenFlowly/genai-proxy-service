@@ -70,12 +70,12 @@ class UnifiedSearchServiceTest {
     }
 
     @Test
-    fun `every kind the engine can return has a rule, but for notes`() {
+    fun `every kind the engine can return has a rule, but for notes, which no app has, and emails, which no table has`() {
         val named = Regex("KNOWN_TYPE_TOKENS = \\(([^)]*)\\)")
         for (list in listOf("../genai-engine/ports/cloud/vectors.py", "../encoding-library/src/encoding_library/utils/vector_db.py")) {
             val kinds = named.find(File(list).readText())!!.groupValues[1].split(',').map { it.trim().trim('"') }.filter { it.isNotEmpty() }
 
-            assertEquals(kinds.toSet() - "notes", service.kinds, "A kind in $list needs its rule in UnifiedSearchService")
+            assertEquals(kinds.toSet() - "notes" - "email", service.kinds, "A kind in $list needs its rule in UnifiedSearchService")
         }
     }
 
@@ -84,7 +84,7 @@ class UnifiedSearchServiceTest {
         ownConversation("C1", "Taxes 2026")
         val asked = mutableListOf<List<String>?>()
         coEvery { retrieval.search(any(), any(), any(), captureNullable(asked)) } returns
-            listOf(hit("notes", "N1", 0.9), hit("calendar", "E1", 0.9), hit("conversation", "C1", 0.8))
+            listOf(hit("notes", "N1", 0.9), hit("email", "E1", 0.9), hit("calendar", "D1", 0.9), hit("conversation", "C1", 0.8))
 
         assertEquals(listOf("C1"), service.search("CU1", "taxes", 10, listOf("notes", "conversation")).map { it.key })
         assertEquals(listOf("C1"), service.search("CU1", "taxes", 10).map { it.key })
@@ -96,7 +96,7 @@ class UnifiedSearchServiceTest {
     fun `a kind without a rule is an empty answer, with or without a vector DB`() = runTest {
         for (hasVectorDb in listOf(true, false)) {
             entitlements = ALL_ENTITLEMENTS.copy(isVectorDbStoringEnabled = hasVectorDb)
-            assertEquals(emptyList(), service.search("CU1", "taxes", 10, listOf("notes", "calendar")))
+            assertEquals(emptyList(), service.search("CU1", "taxes", 10, listOf("notes", "email", "calendar")))
         }
         coVerify(exactly = 0) { retrieval.search(any(), any(), any(), any()) }
     }

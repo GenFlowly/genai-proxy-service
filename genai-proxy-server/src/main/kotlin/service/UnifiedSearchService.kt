@@ -11,7 +11,7 @@ import org.slf4j.LoggerFactory
 
 /**
  * Unified search across everything the customer has saved — conversations,
- * memories, instructions, parts and emails. The engine's search is
+ * memories, instructions and parts. The engine's search is
  * hybrid (UA-637, I-9 rule 31): words and vectors over the one chunker's
  * chunks, fused by reciprocal rank, so an item comes once, as a semantic hit
  * with its score or as a keyword-only hit without one; without an embedding
@@ -21,8 +21,9 @@ import org.slf4j.LoggerFactory
  * A chunk can outlive what it was made of, so a hit is shown only by its kind's
  * [rules] entry, which asks DynamoDB what the customer may open now and takes the
  * title from there. A kind without an entry is neither searched nor shown: one
- * the engine learns to index needs its rule here first. Notes have none: no app
- * has them, but vectors made from old ones can still be in a vector DB.
+ * the engine learns to index needs its rule here first. Two have none, though old
+ * vectors of them can still be in a vector DB: no app has notes, and emails are in
+ * no table that says which of them the customer still has.
  */
 class UnifiedSearchService(
     private val retrievalServerClient: RetrievalServerClient,
@@ -55,8 +56,6 @@ class UnifiedSearchService(
             instructions.names(customerId, hits.map { it.key }).mapValues { (_, name) -> Shown(name.take(MAX_TITLE_CHARS)) }
         },
         "parts" to Rule { customerId, hits, _ -> parts.seenBy(customerId, hits.map { it.key }).mapValues { (_, part) -> Shown(part.name) } },
-        // An email is in no table: the customer's own partition of the index, which the engine searches, is all there is of it.
-        "email" to Rule { _, hits, _ -> hits.associate { it.key to Shown(it.title) } },
     )
 
     /** The kinds a search finds. */

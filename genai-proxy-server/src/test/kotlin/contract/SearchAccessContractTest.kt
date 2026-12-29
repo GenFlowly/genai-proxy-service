@@ -1,11 +1,21 @@
 package com.genflowly.contract
 
+import com.genflowly.DynamoDBConstants.CONVERSATION_TABLE
 import com.genflowly.DynamoDBConstants.CUSTOMER_BLOCKS_TABLE
 import com.genflowly.DynamoDBConstants.ENTITY_VERSIONS_TABLE
 import com.genflowly.DynamoDBConstants.INSTRUCTION_TABLE
+import com.genflowly.DynamoDBConstants.MESSAGE_TABLE
 import com.genflowly.DynamoDBConstants.PART_TABLE
 import com.genflowly.DynamoDBConstants.SHARED_INSTRUCTIONS_TABLE
+import com.genflowly.config.ConversationLimits
+import com.genflowly.config.ConversationReads
+import com.genflowly.messages.ConversationRefusedException
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.models.AIConfig
+import com.genflowly.models.AIVendor
+import com.genflowly.models.Conversation
 import com.genflowly.models.Instruction
+import com.genflowly.models.Message
 import com.genflowly.models.Part
 import com.genflowly.models.ShareRole
 import com.genflowly.models.Space
@@ -29,13 +39,19 @@ import com.genflowly.service.SharedUsersResolver
 import com.genflowly.service.UnifiedSearchService
 import io.mockk.coEvery
 import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import mu.KotlinLogging
 import org.junit.jupiter.api.Tag
+import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import java.time.Instant
+import java.util.UUID
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertNull
+import kotlin.test.assertFailsWith
+import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * Search on DynamoDB Local: whatever the index still holds, an instruction or a part is shown only
@@ -132,10 +148,10 @@ class SearchAccessContractTest {
     }
 
     @Test
-    fun `a hit whose item is gone is no result, but for an email, which is in no table`(): Unit = runBlocking {
-        val kinds = search.kinds + "notes" + "calendar"
+    fun `a hit whose item is gone is no result, whatever its kind`(): Unit = runBlocking {
+        val kinds = search.kinds + listOf("notes", "email", "calendar")
 
-        assertEquals(listOf("email" to "indexed title"), shownTo("CU-owner", *kinds.map { it to "gone" }.toTypedArray()).map { it.type to it.title })
+        assertEquals(emptyList(), shownTo("CU-owner", *kinds.map { it to "gone" }.toTypedArray()).map { it.type })
     }
 
     @Test
@@ -150,11 +166,74 @@ class SearchAccessContractTest {
     @Test
     fun `an instruction named by its whole text gets a title of the index's length`(): Unit = runBlocking {
         instructionRows.saveInstruction(Instruction(id = "INS-1", creator = "CU-owner", name = "a".repeat(5_000), instructions = "text", version = 1))
-        instructionRows.saveInstruction(Instruction(id = "INS-2", creator = "CU-owner", name = "", instructions = "text", version = 1))
 
-        val shown = shownTo("CU-owner", "instructions" to "INS-1", "instructions" to "INS-2")
+        assertEquals(512, shownTo("CU-owner", "instructions" to "INS-1").single().title?.length)
+    }
 
-        assertEquals(512, shown[0].title?.length)
-        assertNull(shown[1].title)
+    @Test
+    fun `an instruction without a name is found without a title, and by nobody else`(): Unit = runBlocking {
+        instructionRows.saveInstruction(Instruction(id = "INS-blank", creator = "CU-owner", name = "", instructions = "text", version = 1))
+        instructionRows.saveInstruction(Instruction(id = "INS-none", creator = "CU-owner", name = "x", instructions = "text", version = 1))
+        ddb.updateItem {
+            it.tableName(INSTRUCTION_TABLE).key(mapOf("instructionId" to AttributeValue.fromS("INS-none"), "version" to AttributeValue.fromN("1")))
+                .updateExpression("REMOVE #n").expressionAttributeNames(mapOf("#n" to "name"))
+        }
+        val both = arrayOf("instructions" to "INS-blank", "instructions" to "INS-none")
+
+        assertEquals(listOf("INS-blank" to null, "INS-none" to null), shownTo("CU-owner", *both).map { it.key to it.title })
+        assertEquals(emptyList(), shownTo("CU-reader", *both))
+    }
+
+    @Test
+    fun `whose the found chats are is asked on the person's own share`(): Unit = runBlocking {
+        DynamoDbLocal.recreate(CONVERSATION_TABLE, MESSAGE_TABLE)
+        val reads = ConversationReads(ConversationLimits(wait = 20.milliseconds))
+        fun rows() = ConversationRepository(ddb, logger, mockk(relaxed = true), null, reads)
+        val chats = (1..10).map { chatWithTwoRows(rows(), "CU-owner", "Chat $it") }
+        // Another instance each time: the first remembers whose a chat is.
+        suspend fun titles() = UnifiedSearchService(
+            mockk<RetrievalServerClient> { coEvery { search(any(), any(), any(), any()) } returns chats.map { hit("conversation", it) } }, rows(), memories,
+            mockk(relaxed = true), instructions = mockk(), parts = mockk(), reads = reads,
+        ).search("CU-owner", "plan", 50, null, Space.CHAT).map { it.title }
+        suspend fun whileFull(client: String, block: suspend () -> Unit) {
+            val full = CompletableDeferred<Unit>()
+            val done = CompletableDeferred<Unit>()
+            val crowd = launch { reads.leased(client) { reads.current()!!.hold(reads.limits.clientBudgetBytes); full.complete(Unit); done.await() } }
+            full.await()
+            try {
+                block()
+            } finally {
+                done.complete(Unit)
+                crowd.join()
+            }
+        }
+
+        whileFull(ConversationReads.PUBLIC_CLIENT) { assertEquals((1..10).map { "Chat $it" }, titles()) }
+        whileFull("CU-owner") { assertEquals(GeneralMessage.SERVER_BUSY, assertFailsWith<ConversationRefusedException> { titles() }.serverMessage) }
+        assertEquals((1..10).map { "Chat $it" }, titles())
+        assertEquals(0, reads.inUse)
+    }
+
+    /** A chat of [owner]'s that somebody else has a row of too: only its messages say whose it is. */
+    private suspend fun chatWithTwoRows(rows: ConversationRepository, owner: String, title: String): String {
+        val id = UUID.randomUUID().toString()
+        rows.createConversation(Conversation(conversationId = id, customerId = owner, client = "REACT_APP"))
+        rows.updateConversationTitle(id, owner, title)
+        rows.createMessage(
+            Message(
+                messageId = UUID.randomUUID().toString(), conversationId = id, text = "text", client = "REACT_APP", role = "user", customerId = owner,
+                systemPrompt = "", aiConfig = listOf(AIConfig(AIVendor.CLAUDE, "claude-haiku")), previousMessageId = "",
+            )
+        )
+        val before = "2020-01-01T00:00:00Z"
+        ddb.putItem { put ->
+            put.tableName(CONVERSATION_TABLE).item(
+                mapOf(
+                    "customerId" to "CU-else", "conversationId" to id, "client" to "MAC_APP", "title" to "Theirs",
+                    "createdAt" to before, "updatedAt" to Instant.now().toString(), "syncUpdatedAt" to before,
+                ).mapValues { AttributeValue.fromS(it.value) }
+            )
+        }
+        return id
     }
 }

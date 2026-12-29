@@ -4,9 +4,8 @@ A chunk can outlive its source in the vector DB: a delete that hasn't
 reached the customer's cluster yet, or rows from before deletes were
 permanent (archived conversations, soft-deleted notes). So every
 conversation and note hit is checked against its DynamoDB row, the source
-of truth, before it can reach a prompt. Email has no source table: the
-customer's own partition of the index is all there is of it. A hit of any
-other type can't be checked and is dropped.
+of truth, before it can reach a prompt. A hit of any other type can't be
+checked and is dropped.
 """
 import hashlib
 import logging
@@ -28,9 +27,6 @@ def collection_data_type(name: str):
 
 CONVERSATION_TABLE_NAME = os.environ.get("CONVERSATION_TABLE", "Conversation")
 NOTES_TABLE_NAME = os.environ.get("CUSTOMER_NOTES_TABLE", "CustomerNotes")
-
-# The types whose hits need no row (see above). Every other type needs a check in visible_results.
-_WITHOUT_A_ROW = frozenset({"email"})
 
 # BatchGetItem's per-request key limit.
 _BATCH_SIZE = 100
@@ -158,10 +154,10 @@ def visible_results(customer_id: str, results: list[dict], dynamodb=None) -> lis
     if dynamodb is None and (store := ports.installed("storage")) is not None:
         return store.visible_results(customer_id, results)
     typed = [(result, *_source_key(result)) for result in results]
-    if all(data_type in _WITHOUT_A_ROW for _, data_type, _ in typed):
-        return results
     conversation_keys = {key for _, data_type, key in typed if data_type == "conversation" and key}
     note_keys = {key for _, data_type, key in typed if data_type == "notes" and key}
+    if not conversation_keys and not note_keys:
+        return []
 
     dynamodb = dynamodb or _resource()
     visible = {
@@ -172,7 +168,7 @@ def visible_results(customer_id: str, results: list[dict], dynamodb=None) -> lis
     kept = [
         {**result, "conversation_title": titles[key]} if data_type == "conversation" and titles[key] else result
         for result, data_type, key in typed
-        if data_type in _WITHOUT_A_ROW or key in visible.get(data_type, ())
+        if key in visible.get(data_type, ())
     ]
     if len(kept) < len(results):
         logger.info(
