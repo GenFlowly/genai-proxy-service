@@ -19,10 +19,24 @@ tracked in UA-694, UA-697, UA-716, UA-717 and UA-722.
   script: pass them through the step's `env:` and quote them (`"$NAME"`). `${{ env.NAME }}` of
   such a value is the value itself: use `"$NAME"`. Semgrep `workflow-secret-in-run`, zizmor
   `template-injection` and the workflow policy check (which follows env vars) check this.
-- Installs come from the lock: `npm ci`, never `npm install` (semgrep `npm-install-in-ci`); a
-  global CLI with every package at an exact x.y.z; a deliberate bump only as
-  `npm install "$PACKAGE@$VERSION" --ignore-scripts` with `PACKAGE` set to an `@genflowly/` name
-  in the workflow; Python with `--require-hashes` where the lock has hashes.
+- Everything an index, a registry or a release serves is checked against a hash this repository
+  holds, before the step that has a credential (`tools/ci/check-installs.py`):
+  - npm: `npm ci` from a committed lock, then `node_modules/.bin/<tool>`. No `npx` (it downloads
+    what isn't installed), no `npm install` (semgrep `npm-install-in-ci`). A CLI a job needs is a
+    dependency of the folder it deploys (`aws-cdk` in the CDK apps, `wrangler` in
+    `cloudflare/router-worker`) or has a folder in `tools/ci/npm/`. A deliberate bump only as
+    `npm install "$PACKAGE@$VERSION" --ignore-scripts` with `PACKAGE` set to an `@genflowly/` name
+    in the workflow.
+  - Python: `pip install --require-hashes --no-deps --only-binary=:all: -r <lock>` with the pip the
+    interpreter came with (without the last flag a source distribution's build fetches its backend
+    unchecked). The lint's lock is `tools/ci/requirements-lint.lock.txt`.
+  - A release's file: its version and sha256 in the step's `env:`, `sha256sum -c` right after the
+    `curl` (`.github/actions/flyctl`). Never a download into a shell.
+  - An action that downloads a tool gets its exact `version:`; an image is named by digest.
+  - What doesn't meet this yet is in the check's `PENDING`, line by line, with what ends it. Nothing
+    is added there: an entry goes with the change that ends it, and the tests fail on one left behind.
+- A job that sets up Python names `python-version-file: .python-version`
+  (`tools/ci/check-python-version.py`; its own `PENDING` lists what still runs 3.11).
 - Cloud access through OIDC (`aws-actions/configure-aws-credentials` with a role), not stored
   keys; `id-token: write` only on the job that consumes it.
 - Production jobs run only from `main`: `if: github.ref == 'refs/heads/main'` plus the

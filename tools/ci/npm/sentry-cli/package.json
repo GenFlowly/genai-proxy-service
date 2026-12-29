@@ -1,0 +1,8 @@
+{
+  "name": "ci-sentry-cli",
+  "description": "The Sentry CLI that uploads the web app's source maps.",
+  "private": true,
+  "dependencies": {
+    "@sentry/cli": "3.8.2"
+  }
+}

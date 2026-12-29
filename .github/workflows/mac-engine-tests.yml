@@ -87,7 +87,7 @@ jobs:
           DECOY_LEAK: '1'
           GENFLOWLY_HIDDEN: '1'
           GENFLOWLY_ENGINE_SOURCE: ${{ github.workspace }}/genai-engine
-        run: GENFLOWLY_ENGINE_PYTHON="$(python -c 'import sys; print(sys.executable)')" npx jest test/security/decoyLeak.test.ts --forceExit
+        run: GENFLOWLY_ENGINE_PYTHON="$(python -c 'import sys; print(sys.executable)')" node_modules/.bin/jest test/security/decoyLeak.test.ts --forceExit
 
       - name: Cache the engine build's downloads
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0

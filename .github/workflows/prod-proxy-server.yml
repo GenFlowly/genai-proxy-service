@@ -14,6 +14,7 @@ on:
       - '!genai-proxy-server-cdk/bin/support.ts'
       - 'genai-engine/**'
       - '.github/workflows/prod-proxy-server.yml'
+      - '.github/actions/flyctl/**'
       - '.github/actions/github-packages-token/**'
   workflow_dispatch:
 
@@ -96,7 +97,9 @@ jobs:
         with:
           python-version: '3.11'
           cache: 'pip'
-          cache-dependency-path: genai-engine/requirements.lock.txt
+          cache-dependency-path: |
+            genai-engine/requirements.lock.txt
+            tools/ci/requirements-lint.lock.txt
 
       # The same push that bumps the encoding-library pin also publishes it
       # (publish-encoding-library.yml) — pip here can race the PyPI upload
@@ -122,18 +125,14 @@ jobs:
         timeout-minutes: 45
         working-directory: genai-engine
         run: |
-          python -m pip install --upgrade pip
-          # The pinned library from the wheel the wait step downloaded: a fresh
-          # index lookup can land on a PyPI CDN edge that hasn't seen the publish
-          # yet. The lock install below then finds the pin already satisfied.
-          pip install --no-deps "$RUNNER_TEMP"/encoding-library-probe/genflowly_encoding_library-*.whl
-          pip install -r requirements.lock.txt
-          pip install -q flake8 flake8-bugbear
-          flake8 . --count --select=E9,F63,F7,F82,B019 --show-source --statistics
+          # The library's wheel is the one the wait step downloaded: a fresh index lookup can land on a
+          # PyPI CDN edge that hasn't seen the publish yet. The lock's hash is tested on it like on the rest.
+          pip install --require-hashes --no-deps --only-binary=:all: --find-links "$RUNNER_TEMP/encoding-library-probe" -r requirements.lock.txt
+          # The lint's packages in an environment of their own, away from the ones the tests run with.
+          python -m venv "$RUNNER_TEMP/lint"
+          "$RUNNER_TEMP/lint/bin/pip" install -q --require-hashes --no-deps --only-binary=:all: -r ../tools/ci/requirements-lint.lock.txt
+          "$RUNNER_TEMP/lint/bin/flake8" . --count --select=E9,F63,F7,F82,B019 --show-source --statistics
           python -m unittest discover -s tests -t . -v
-
-      - name: Install CDK
-        run: npm install -g aws-cdk@2.1152.0
 
       # The stage's OIDC deploy role (GitHubOidcStack), named by the repository variable
       # AWS_DEPLOY_ROLE_ARN_<STAGE>; no workflow holds an AWS access key (UA-694).
@@ -146,11 +145,11 @@ jobs:
 
       - name: Deploy KMS stack
         working-directory: ${{ env.CDK_APP_PATH }}
-        run: cdk deploy gen-ai-proxy-service-KmsStack --require-approval never
+        run: node_modules/.bin/cdk deploy gen-ai-proxy-service-KmsStack --require-approval never
 
       - name: Deploy DynamoDB stack
         working-directory: ${{ env.CDK_APP_PATH }}
-        run: cdk deploy gen-ai-proxy-service-DynamoDBStack --require-approval never
+        run: node_modules/.bin/cdk deploy gen-ai-proxy-service-DynamoDBStack --require-approval never
 
       # DynamoDBStack can report success while a table it never re-applied stays on the
       # AWS-owned key or without PITR (the drift behind UA-692). Report every table of the
@@ -182,7 +181,7 @@ jobs:
       # Must deploy before FlyioIamStack, which imports the bucket ARN
       - name: Deploy S3 stack
         working-directory: ${{ env.CDK_APP_PATH }}
-        run: cdk deploy gen-ai-proxy-service-S3Stack --require-approval never
+        run: node_modules/.bin/cdk deploy gen-ai-proxy-service-S3Stack --require-approval never
 
       # No output of this stack carries a secret (UA-678): the Fly apps' keys are in Secrets Manager.
       # A rotation adds a key generation while the old keys keep working, and drops the old
@@ -190,10 +189,10 @@ jobs:
       # always safe.
       - name: Deploy FlyioIamStack
         working-directory: ${{ env.CDK_APP_PATH }}
-        run: cdk deploy gen-ai-proxy-service-FlyioIamStack --require-approval never
+        run: node_modules/.bin/cdk deploy gen-ai-proxy-service-FlyioIamStack --require-approval never
 
       - name: Set up Fly.io CLI
-        uses: superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1 # 1.6
+        uses: ./.github/actions/flyctl
 
       # UA-679: the engine refuses an unsigned call when it enforces the proxy's signature, and the
       # engine deploys before the proxy, so an engine that enforced ahead of a proxy that doesn't
@@ -453,4 +452,4 @@ jobs:
       # a release; after the S3 stack, whose access-logs bucket it logs to.
       - name: Deploy the audit trail
         working-directory: ${{ env.CDK_APP_PATH }}
-        run: cdk deploy gen-ai-proxy-service-AuditStack --require-approval never
+        run: node_modules/.bin/cdk deploy gen-ai-proxy-service-AuditStack --require-approval never

@@ -78,12 +78,37 @@ updates:
       npm-minor-and-patch:
         update-types: [minor, patch]
 
+  # The command line tools the workflows run.
+  - package-ecosystem: npm
+    directories:
+      - /cloudflare/router-worker
+      - /tools/ci/npm/*
+    target-branch: development
+    schedule:
+      interval: weekly
+      day: monday
+    # A release must be a week old before an update proposes it, so a hijacked
+    # version is usually caught and pulled before it reaches a pull request.
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: ci(deps)
+    ignore:
+      # Pages deploys need v3 (tools/ci/npm/pages); the workers move to a new major by hand.
+      - dependency-name: wrangler
+        update-types: ["version-update:semver-major"]
+    groups:
+      npm-minor-and-patch:
+        update-types: [minor, patch]
+
   - package-ecosystem: pip
     directories:
       - /genai-engine
       - /genai-engine/hosts/mac
       - /encoding-server
       - /encoding-library
+      - /tools/ci
     target-branch: development
     schedule:
       interval: weekly

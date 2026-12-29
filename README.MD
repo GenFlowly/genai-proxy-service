@@ -21,6 +21,9 @@ Vite/React admin panel. Hosted on **Cloudflare Pages** (`genflowly-admin-panel` 
 ### 9. cloudflare/router-worker
 The Cloudflare Worker attached to each public domain. Routes `/api/*` to the backend and everything else to the Cloudflare Pages site. One shared source serves all four routers (react app + admin panel, dev + prod) via per-environment vars.
 
+### Python version
+The repository's Python is the series in the root `.python-version` (3.12). The ingestion Lambdas, the support Lambda and the workflows run it (`python-version-file: .python-version`); the engine's image and the Mac's engine still run 3.11. `python3 tools/ci/check-python-version.py .` fails on a pin that names another version, and its `PENDING` lists the ones that have yet to move.
+
 ## Section 2: How to setup and deploy
 
 ### 1. AWS Setup (Database, KMS & IAM Layer)
@@ -79,10 +82,11 @@ The Cloudflare Worker attached to each public domain. Routes `/api/*` to the bac
 1. Create an API token at dash.cloudflare.com → My Profile → API Tokens with two permissions: **Account → Cloudflare Pages → Edit** and **Account → Workers Scripts → Edit** (`CLOUDFLARE_API_TOKEN`). Copy your **Account ID** from the dashboard sidebar (`CLOUDFLARE_ACCOUNT_ID`).
 2. Create the Pages projects. Pin wrangler to v3 — in v4 the `pages` commands deploy to Workers instead of classic Pages:
    ```bash
-   npx wrangler@3 pages project create genflowly-react-app --production-branch=main
-   npx wrangler@3 pages project create genflowly-admin-panel --production-branch=main
+   npm ci --prefix tools/ci/npm/pages
+   tools/ci/npm/pages/node_modules/.bin/wrangler pages project create genflowly-react-app --production-branch=main
+   tools/ci/npm/pages/node_modules/.bin/wrangler pages project create genflowly-admin-panel --production-branch=main
    ```
-3. CI builds the apps in GitHub Actions (env vars baked in at build time) and uploads with `wrangler@3 pages deploy`. `--branch=main` becomes the production deployment (`<project>.pages.dev`); `--branch=development` gets the stable dev alias (`development.<project>.pages.dev`).
+3. CI builds the apps in GitHub Actions (env vars baked in at build time) and uploads with the same `wrangler pages deploy`. `--branch=main` becomes the production deployment (`<project>.pages.dev`); `--branch=development` gets the stable dev alias (`development.<project>.pages.dev`).
 4. The public domains are served by the router workers in `cloudflare/router-worker/`, deployed by `dev-workers-deploy.yml` / `prod-workers-deploy.yml`. The workers' domain/route attachments are managed in the Cloudflare dashboard and are not touched by deploys.
 
 ### 5. Auth0 Setup (Authentication)

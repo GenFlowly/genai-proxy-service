@@ -1,0 +1,23 @@
+name: Fly CLI
+description: >-
+  Puts flyctl on the PATH, at one release checked against its published sha256
+  (flyctl_<version>_checksums.txt beside it). To move it, take a release at least a week old and
+  change both values together. For Linux x86_64 runners.
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        FLYCTL_VERSION: 0.5.38
+        FLYCTL_SHA256: 14803c114f6fa127b84040e674bb59c59a0b02a6c4b028de522a6a7530ed3940
+      run: |
+        set -euo pipefail
+        dir="$(mktemp -d)"
+        curl -fsSL -o "$dir/flyctl.tar.gz" \
+          "https://github.com/superfly/flyctl/releases/download/v${FLYCTL_VERSION}/flyctl_${FLYCTL_VERSION}_Linux_x86_64.tar.gz"
+        echo "$FLYCTL_SHA256  $dir/flyctl.tar.gz" | sha256sum -c -
+        tar -xzf "$dir/flyctl.tar.gz" -C "$dir" flyctl
+        sudo install -m 0755 "$dir/flyctl" /usr/local/bin/flyctl
+        rm -r "$dir"
+        flyctl version
