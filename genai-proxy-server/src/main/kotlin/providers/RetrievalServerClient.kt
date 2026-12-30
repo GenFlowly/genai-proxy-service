@@ -16,6 +16,8 @@ import io.ktor.http.*
 import io.ktor.utils.io.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flowOn
@@ -1204,7 +1206,7 @@ class RetrievalServerClient(
      * [SearchUnavailableException] on an error response, and when the engine
      * can't be reached or doesn't answer in time. Asked once: someone waits for the answer, the engine
      * tries its vendors again by itself, and one without an index says so at
-     * once.
+     * once. A caller that is gone cancels it, whatever ended the call.
      */
     @UncheckedHits
     suspend fun search(
@@ -1236,8 +1238,10 @@ class RetrievalServerClient(
                 )
             }
         } catch (e: IOException) {
+            currentCoroutineContext().ensureActive()
             throw searchUnanswered(customerId, e)
         } catch (e: UnresolvedAddressException) {
+            currentCoroutineContext().ensureActive()
             throw searchUnanswered(customerId, e)
         }
         if (!response.status.isSuccess()) {

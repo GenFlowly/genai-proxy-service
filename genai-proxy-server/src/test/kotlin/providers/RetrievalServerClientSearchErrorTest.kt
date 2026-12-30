@@ -14,13 +14,11 @@ import java.io.IOException
 import java.net.ConnectException
 import java.nio.channels.UnresolvedAddressException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import mu.KotlinLogging
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -101,12 +99,17 @@ class RetrievalServerClientSearchErrorTest {
 
     @Test
     fun `a search whose caller is gone is cancelled, not failed`() = runTest {
-        val (client, _) = failing { awaitCancellation() }
-        var outcome: Throwable? = null
-        val search = launch(Dispatchers.Default) { outcome = runCatching { client.search() }.exceptionOrNull() }
-        withContext(Dispatchers.Default) { delay(100) }
-        search.cancelAndJoin()
-        assertTrue(outcome is CancellationException, outcome.toString())
+        // Ktor hands over the cause of a cancellation in its place.
+        for (cause in listOf(CancellationException("gone"), CancellationException("gone", IOException("connection closed")))) {
+            val begun = CompletableDeferred<Unit>()
+            val (client, _) = failing { begun.complete(Unit); awaitCancellation() }
+            var outcome: Throwable? = null
+            val search = launch(Dispatchers.Default) { outcome = runCatching { client.search() }.exceptionOrNull() }
+            begun.await()
+            search.cancel(cause)
+            search.join()
+            assertTrue(outcome is CancellationException, outcome.toString())
+        }
     }
 
     @Test

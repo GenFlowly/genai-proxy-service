@@ -196,8 +196,9 @@ struct InstructionsMenuContent: View {
         guard value.count >= Self.serverSearchMinChars, auth.isAuthenticated else { return }
         searchTask = Task {
             try? await Task.sleep(for: .milliseconds(300))
-            guard !Task.isCancelled, let token = try? await auth.getAccessTokenSilently() else { return }
+            guard !Task.isCancelled else { return }
             do {
+                let token = try await auth.getAccessTokenSilently()
                 let results = try await InstructionService.searchInstructions(token: token, query: value)
                 if !Task.isCancelled {
                     found = results.instructions

@@ -154,8 +154,10 @@ struct InstructionPickerModal: View {
     @State private var query = ""
     @State private var recent: [InstructionResponse] = []
     @State private var results: [InstructionResponse] = []
-    @State private var isLoading = false
-    @State private var hasError = false
+    @State private var recentLoading = false
+    @State private var recentFailed = false
+    @State private var searchLoading = false
+    @State private var searchFailed = false
     @State private var notice: String?
     @State private var searchTask: Task<Void, Never>?
     @State private var tilesHeight: CGFloat = 0
@@ -181,9 +183,9 @@ struct InstructionPickerModal: View {
             if isSearching && !auth.isAuthenticated {
                 stateText(L("conversation.instructionPicker.signInToSearch"))
                     .accessibilityIdentifier("instruction-picker-sign-in")
-            } else if hasError {
+            } else if isSearching ? searchFailed : recentFailed {
                 stateText(L(isSearching ? "layout.mobileMenu.searchFailed" : "conversation.instructionPicker.error"))
-            } else if isLoading && shown.isEmpty {
+            } else if (isSearching ? searchLoading : recentLoading) && shown.isEmpty {
                 stateText(L("conversation.instructionPicker.loading"))
             } else if shown.isEmpty {
                 stateText(isSearching ? L("conversation.instructionPicker.noResults") : L("conversation.instructionPicker.noRecent"))
@@ -215,15 +217,15 @@ struct InstructionPickerModal: View {
         let key = auth.customerId.map { StorageSuffix.customerKey($0, StorageSuffix.recentInstructions) }
         let cached = key.flatMap { CacheStore.shared.read([InstructionResponse].self, key: $0) }
         if let cached { recent = cached }
-        isLoading = true
-        defer { isLoading = false }
+        recentLoading = true
+        defer { recentLoading = false }
         guard let answer = await auth.ask({ try await InstructionService.recentInstructions(token: $0, limit: 3) }) else { return }
         do {
             let response = try answer.get()
             recent = response
             if let key { CacheStore.shared.write(response, key: key) }
         } catch {
-            if cached == nil { hasError = true }
+            if cached == nil { recentFailed = true }
         }
     }
 
@@ -232,16 +234,17 @@ struct InstructionPickerModal: View {
         notice = nil
         let term = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !term.isEmpty else {
-            hasError = false
+            searchLoading = false
+            searchFailed = false
             return
         }
         guard auth.isAuthenticated else { return }
         searchTask = Task {
             try? await Task.sleep(nanoseconds: 300_000_000)
             guard !Task.isCancelled else { return }
-            isLoading = true
-            hasError = false
-            defer { isLoading = false }
+            searchLoading = true
+            searchFailed = false
+            defer { if !Task.isCancelled { searchLoading = false } }
             do {
                 let token = try await auth.getAccessTokenSilently()
                 let found = try await InstructionService.searchInstructions(token: token, query: term)
@@ -250,7 +253,7 @@ struct InstructionPickerModal: View {
                 notice = found.notice
             } catch {
                 guard !Task.isCancelled else { return }
-                hasError = true
+                searchFailed = true
             }
         }
     }
