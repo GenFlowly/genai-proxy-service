@@ -47,8 +47,7 @@ class SafeDetailTests(unittest.TestCase):
         self.assertLess(len(detail["detail"]), 1000)
 
     def test_every_code_it_uses_is_in_the_catalog(self):
-        for code in ("ENGINE_REQUEST_FAILED", "ENGINE_GRAPH_FAILED", "SEARCH_EMBEDDING_KEY_MISSING",
-                     "SEARCH_VECTOR_DB_NOT_CONFIGURED", "VOICE_WEBHOOK_UNSUPPORTED"):
+        for code in ("ENGINE_REQUEST_FAILED", "ENGINE_GRAPH_FAILED", "VOICE_WEBHOOK_UNSUPPORTED"):
             self.assertIn(code, messages.ENGLISH)
 
 

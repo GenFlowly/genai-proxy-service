@@ -2,14 +2,13 @@
 Nothing a reply waits for stops the event loop, which writes everybody's replies (UA-913).
 
   * no `async def` of the engine makes a blocking call itself (blocking_calls reads the source)
-  * the memory step, the memory and knowledge tools, the search bar, the Mac's vectors, the grouping of texts, the
+  * the memory step, the memory and knowledge tools, the search bar, the grouping of texts, the
     scratch files, a tool host's address and a step's key: while each waits, the loop goes on
   * a search ends in time: the reply goes on without it, it is counted, and its thread stops before the next step;
     the search bar's is an error, never an empty answer
   * one customer's slow calls, and the slow names they chose, leave threads to the others
 """
 import asyncio
-import contextlib
 import math
 import pathlib
 import threading
@@ -17,7 +16,7 @@ import time
 import unittest
 from collections import OrderedDict
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 from fastapi import HTTPException
 
@@ -29,8 +28,9 @@ from graph.nodes import llm_node, memory as memory_mod, retrieval
 from graph.similarity_tool import SimilarityTool
 from graph_tools.base import ToolContext
 from graph_tools.providers import mcp_tool, safe_client
-from ports.cloud import lazy
-from routes import search as search_route, vectors as vectors_route
+from ports.cloud import lazy, rag
+from ports.cloud.rag import Answer, Found
+from routes import search as search_route
 from tests.blocking_calls import Program
 from tests.service_auth_support import signed_call
 
@@ -112,8 +112,8 @@ def _memory(key="MEM#a", kind="EPISODIC", text="Worked at a bakery."):
     return {"memoryId": key, "kind": kind, "text": text, "updatedAt": "2026-10-01T12:00:00Z"}
 
 
-_COLLECTIONS = {("voyage", "voyage-4"): ["memory_voyage_4"]}
-_HITS = [[{"id": "1", "distance": 0.9, "entity": {"memory_key": "MEM#a"}}]]
+def _found(kind="memory", key="MEM#a", parent=None):
+    return Answer([Found("cust-1", kind, key, parent, "", "Closed on Mondays.", "", 0.9, "semantic", "", {})], "semantic_only")
 
 
 def _state():
@@ -130,7 +130,6 @@ def _context(**runtime):
 class _Case(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         memory_mod._memory_cache.clear()
-        memory_mod._collection_cache.clear()
 
     def with_(self, target, name, value):
         patcher = patch.object(target, name, value)
@@ -138,13 +137,10 @@ class _Case(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(patcher.stop)
         return value
 
-    def memories(self, search=None, embed=None, load=None):
+    def memories(self, search=None, load=None):
         self.with_(memory_mod, "_load_memories", load or MagicMock(return_value=[
             _memory(), _memory("MEM#core", "CORE", "Lives in Oslo.")]))
-        self.with_(memory_mod, "_milvus_client", MagicMock(return_value=MagicMock(
-            search=search or MagicMock(return_value=_HITS))))
-        self.with_(memory_mod, "_memory_collections", MagicMock(return_value=_COLLECTIONS))
-        self.with_(memory_mod, "_embed_query", embed or MagicMock(return_value=[0.1]))
+        self.with_(rag, "search", search or MagicMock(return_value=_found()))
         self.with_(memory_mod, "record_usage", MagicMock())
 
     async def goes_on(self, slow, work):
@@ -156,41 +152,18 @@ class _Case(unittest.IsolatedAsyncioTestCase):
         return result
 
 
-@contextlib.contextmanager
-def _collections(**waits):
-    """One collection of conversations behind POST /search, whose steps are `waits`."""
-    row = {"conversation_key": "C1", "note_value": "Closed on Mondays."}
-    client = MagicMock()
-    steps = {"get_milvus_client": client, "create_embeddings": [{"vector": [0.1]}], "customer_embedding_model": None,
-             "list_collections": ["conversation_voyage_4"], "describe_collection": {"description": None},
-             "query": [], "search": [[{"id": "1", "distance": 0.9, "entity": row}]]}
-    calls = {name: waits.get(name) or MagicMock(return_value=result) for name, result in steps.items()}
-    if isinstance(calls["get_milvus_client"], _Slow):
-        calls["get_milvus_client"].result = client
-    for name in ("list_collections", "describe_collection", "query", "search"):
-        setattr(client, name, calls[name])
-    with patch.multiple(search_route, **{name: calls[name] for name in
-                                         ("get_milvus_client", "create_embeddings", "customer_embedding_model")}):
-        yield calls
-
-
 def _ask(customer_id="cust-1"):
     return signed_call(search_route.search, search_route.SearchRequest(customer_id=customer_id, query="hours"))
 
 
 class TheLoopGoesOnTests(_Case):
     async def test_the_search_bar(self):
-        for where, result in {"get_milvus_client": None, "list_collections": ["conversation_voyage_4"],
-                              "describe_collection": {"description": None}, "query": [], "customer_embedding_model": None,
-                              "create_embeddings": [{"vector": [0.1]}],
-                              "search": [[{"id": "1", "distance": 0.9, "entity": {"conversation_key": "C1"}}]]}.items():
-            with self.subTest(where):
-                slow = _Slow(result)
-                with _collections(**{where: slow}):
-                    found = await self.goes_on(slow, _ask())
-                self.assertEqual([hit["key"] for hit in found["results"]], ["C1"])
+        slow = _Slow(_found("conversation", "M1", "C1"))
+        with patch.object(rag, "search", slow):
+            found = await self.goes_on(slow, _ask())
+        self.assertEqual([hit["key"] for hit in found["results"]], ["C1"])
 
-    _MEMORY_WAITS = {"load": [_memory()], "embed": [0.1], "search": _HITS}
+    _MEMORY_WAITS = {"load": [_memory()], "search": _found()}
 
     async def test_the_memory_step(self):
         for where, result in self._MEMORY_WAITS.items():
@@ -211,26 +184,15 @@ class TheLoopGoesOnTests(_Case):
                 self.assertIn("Worked at a bakery.", out.content)
 
     async def test_the_knowledge_tool(self):
-        hit = {"id": "1", "distance": 0.9, "entity": {"note_value": "Closed on Mondays.", "conversation_key": "c"}}
-        client = MagicMock()
-        results = {"get_milvus_client": client, "create_embeddings": [{"vector": [0.1]}], "search": [[hit]],
-                   "visible_results": [{**hit, "source_collection": "conversation_m"}]}
-        self.with_(retrieval, "_discover_collections", MagicMock(return_value={("v", "m"): ["conversation_m"]}))
-        self.with_(retrieval, "customer_embedding_model", MagicMock())
-        for where in results:
-            with self.subTest(where):
-                waits = {name: _Slow(result) if name == where else MagicMock(return_value=result)
-                         for name, result in results.items()}
-                client.search = waits["search"]
-                for name in ("get_milvus_client", "create_embeddings", "visible_results"):
-                    self.with_(retrieval, name, waits[name])
-                out = await self.goes_on(waits[where], SearchKnowledgeBaseTool().run({"query": "hours"}, _context()))
-                self.assertIn("1 match", out.content)
+        slow = _Slow(_found("conversation", "M1", "C1"))
+        with patch.object(rag, "search", slow):
+            out = await self.goes_on(slow, SearchKnowledgeBaseTool().run({"query": "hours"}, _context()))
+        self.assertIn("1 match", out.content)
 
     async def test_the_conversations_a_chat_was_forked_from(self):
         slow = _Slow(["c"])
         with patch("graph.visibility.conversation_lineage", slow), \
-                patch.object(retrieval, "_search_collections", MagicMock(return_value=[])):
+                patch.object(rag, "search", MagicMock(return_value=Answer([]))):
             await self.goes_on(slow, SearchKnowledgeBaseTool().run(
                 {"query": "hours", "scope": "this_conversation"}, _context(context_window={"conversation_id": "c"})))
 
@@ -253,19 +215,6 @@ class TheLoopGoesOnTests(_Case):
                 with patch.object(safe_client.socket, "getaddrinfo", slow), \
                         patch.object(safe_client, "pinned_transport", MagicMock(side_effect=ConnectionError)):
                     await self.goes_on(slow, until_it_connects())
-
-    async def test_the_macs_vectors(self):
-        rows = [{"id": "message:M1#0", "itemId": "M1", "chunk": 0, "dataType": "conversation", "text": "t", "vector": [0.1]}]
-        for name, route, result in (("upsert", vectors_route.upsert, 1), ("delete", vectors_route.delete, 1)):
-            with self.subTest(name):
-                slow = _Slow(result)
-                with patch.object(vectors_route._vectors, name, slow), \
-                        patch.object(vectors_route, "_customer", return_value="cust-1"), \
-                        patch.object(vectors_route, "_body", AsyncMock(return_value={
-                            "model": "voyage/voyage-4", "rows": rows, "itemIds": ["M1"]})), \
-                        patch.object(asyncio, "to_thread", side_effect=AssertionError("the pool everybody shares")):
-                    answer = await self.goes_on(slow, route(MagicMock()))
-                self.assertIn(1, answer.values())
 
     async def test_the_grouping_of_texts(self):
         vectors, seen = [{"vector": [1.0, 0.0]}], []
@@ -342,82 +291,33 @@ class InTimeTests(_Case):
         count.assert_called_once_with("memory_recall_failure_total", source="tool")
 
     async def test_a_slow_knowledge_search_tells_the_model(self):
-        with patch.object(retrieval, "_SEARCH_SECONDS", 0.05), patch.object(retrieval, "get_milvus_client", self.never):
+        with patch.object(retrieval, "_SEARCH_SECONDS", 0.05), patch.object(rag, "search", self.never):
             out = await SearchKnowledgeBaseTool().run({"query": "hours"}, _context())
         self.assertIn("Knowledge base search failed", out.content)
 
     async def test_a_slow_search_of_the_search_bar_is_an_error(self):
-        for where in ("get_milvus_client", "list_collections", "describe_collection", "query", "create_embeddings", "search"):
-            with self.subTest(where), _collections(**{where: self.never}), \
-                    patch.object(search_route, "_SEARCH_SECONDS", 0.05), self.assertRaises(HTTPException) as refused:
-                await _ask()
-            self.assertEqual(refused.exception.status_code, 504)
+        with patch.object(rag, "search", self.never), patch.object(search_route, "_SEARCH_SECONDS", 0.05), \
+                self.assertRaises(HTTPException) as refused:
+            await _ask()
+        self.assertEqual(refused.exception.status_code, 504)
 
-    async def test_an_embedding_vendor_has_what_the_search_has_left_and_a_save_no_limit(self):
+    async def test_an_embedding_vendor_has_what_the_search_has_left_and_another_call_no_limit(self):
         from encoding_library.core.net.time_limit import seconds_left
-        from encoding_library.utils.model_registry import build_collection_description
 
-        self.with_(retrieval, "get_embedding_model_for_customer", MagicMock())
         given = []
 
         def create(*_, **__):
             given.append(seconds_left())
             return [{"vector": [0.1]}]
 
-        real, embed_query = retrieval.customer_embedding_model, memory_mod._embed_query
-        self.memories(embed=embed_query)
+        self.with_(retrieval, "get_embedding_model_for_customer", MagicMock())
         with patch("encoding_library.utils.embedding_utils.create_embeddings", create), \
-                patch.object(retrieval, "create_embeddings", create), \
-                patch.object(retrieval, "get_milvus_client", MagicMock()), \
-                patch.object(retrieval, "_discover_collections", MagicMock(return_value={("voyage", "voyage-4"): ["notes_voyage_4"]})), \
-                patch("graph.similarity_tool.embedding_model_of", MagicMock(return_value=("voyage", "voyage-4"))), \
-                _collections(customer_embedding_model=real, create_embeddings=create, describe_collection=MagicMock(return_value={
-                    "description": build_collection_description("voyage", "voyage-4", 1)})):
-            for work, seconds in (
-                    (_ask, search_route._SEARCH_SECONDS),
-                    (lambda: memory_mod.memory()(_state()), memory_mod._RECALL_SECONDS),
-                    (lambda: SearchMemoriesTool().run({"query": "job"}, _context(memory_enabled=True)), 20.0),
-                    (lambda: SearchKnowledgeBaseTool().run({"query": "hours"}, _context()), retrieval._SEARCH_SECONDS),
-                    (lambda: SimilarityTool().run({"texts": [{"id": "a", "text": "one"}]}, _context()), 120.0)):
-                given.clear()
-                await work()
-                self.assertEqual(len(given), 1)
-                self.assertTrue(seconds - 2 < given[0] < seconds, given)
-            given.clear()
-            retrieval.create_embeddings(["a"], real("cust-1", "voyage", "voyage-4"))
-            self.assertEqual(given, [math.inf])
-
-    async def test_a_leg_of_the_search_bar_that_runs_out_of_time_is_no_failed_leg(self):
-        for where in ("query", "search"):
-            def refused_late(*args, **kwargs):
-                self.release.wait(5)
-                raise RuntimeError("the vector DB gave up")
-
-            self.release.clear()
-            with self.subTest(where), _collections(**{where: refused_late}), \
-                    patch.object(search_route, "_SEARCH_SECONDS", 0.1), patch.object(search_route, "count") as count, \
-                    self.assertNoLogs(search_route.logger, "ERROR"):
-                with self.assertRaises(HTTPException) as refused:
-                    await _ask()
-                self.release.set()
-                while off_loop._running:
-                    await asyncio.sleep(0.005)
-                self.assertEqual(refused.exception.status_code, 504)
-                count.assert_not_called()
-
-    async def test_the_search_bar_makes_no_further_call_out_of_time(self):
-        for where in ("describe_collection", "query"):
-            waited = MagicMock(side_effect=lambda *_, **__: self.release.wait(5))
-            with self.subTest(where), _collections(**{where: waited}) as calls:
-                self.release.clear()
-                with patch.object(search_route, "_SEARCH_SECONDS", 0.2), self.assertRaises(HTTPException):
-                    await _ask()
-                self.release.set()
-                while off_loop._running:
-                    await asyncio.sleep(0.005)
-                waited.assert_called_once()
-                calls["create_embeddings"].assert_not_called()
-                calls["search"].assert_not_called()
+                patch("graph.similarity_tool.embedding_model_of", MagicMock(return_value=("voyage", "voyage-4"))):
+            await SimilarityTool().run({"texts": [{"id": "a", "text": "one"}]}, _context())
+        create()
+        self.assertEqual(len(given), 2)
+        self.assertTrue(118 < given[0] < 120, given)
+        self.assertEqual(given[1], math.inf)
 
     async def test_a_host_whose_name_is_not_found_in_time_is_refused(self):
         with patch.object(safe_client.socket, "getaddrinfo", self.never), \
@@ -434,8 +334,8 @@ class InTimeTests(_Case):
 
         def work():
             try:
-                off_loop.limited(client).describe()
-                off_loop.limited(client).search()
+                off_loop.limited_tries(client).describe()
+                off_loop.limited_tries(client).search()
             finally:
                 ended.set()
 
@@ -473,9 +373,9 @@ class InTimeTests(_Case):
         client = MagicMock()
 
         def work():
-            off_loop.limited(client).search(data=[1])
+            off_loop.limited_tries(client).search(data=[1])
             time.sleep(0.05)
-            off_loop.limited(client).search(data=[1])
+            off_loop.limited_tries(client).search(data=[1])
 
         await off_loop.search("cust-1", 10, work)
         first, second = (call.kwargs["timeout"] for call in client.search.call_args_list)
@@ -526,24 +426,9 @@ class InTimeTests(_Case):
         first, second = (call.kwargs["timeout"] for call in refused.call_args_list)
         self.assertLess(second, first - 0.2)
 
-    async def test_a_collections_model_that_was_not_read_in_time_is_not_kept(self):
-        import encoding_library.utils.vector_db  # noqa: F401  (its first import takes longer than the search may)
-
-        describe = MagicMock(side_effect=self.never)
-        client = MagicMock(list_collections=lambda **_: ["memory_voyage_4", "conversation_voyage_4"], describe_collection=describe)
-        for discover in (lambda: memory_mod._memory_collections(off_loop.limited(client), "cust-1", (None, None)),
-                         lambda: retrieval._discover_collections(off_loop.limited(client), (None, None))):
-            with self.assertRaises(off_loop.SearchOutOfTime):
-                await off_loop.search("cust-1", 0.2, discover)
-        self.assertEqual(describe.call_count, 2)
-        self.release.set()
-        while off_loop._running:
-            await asyncio.sleep(0.005)
-        self.assertIsNone(memory_mod._collection_cache.get("cust-1"))
-
     async def test_outside_a_search_a_client_is_called_as_it_is(self):
         client = MagicMock()
-        off_loop.limited(client).search(data=[1])
+        off_loop.limited_tries(client).search(data=[1])
         client.search.assert_called_once_with(data=[1])
 
 

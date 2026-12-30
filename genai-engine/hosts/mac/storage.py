@@ -273,30 +273,6 @@ class SqliteStorage:
             current = parent
         return lineage
 
-    def visible_results(self, account_id, results):
-        from graph.visibility import unique_texts
-
-        kept = []
-        for result in unique_texts(results):
-            data_type = result.get("data_type")
-            metadata = result.get("metadata") or {}
-            key = metadata.get("conversation_key") or metadata.get("note_key") or result.get("item_id")
-            if data_type == "conversation":
-                row = self.get_item(account_id, "Conversation", {"conversationId": key}) if key else None
-                if row is None or row.get("is_delete") or row.get("archived"):
-                    continue
-                if row.get("title"):
-                    result = {**result, "conversation_title": row["title"]}
-            elif data_type == "notes":
-                row = self.get_item(account_id, "CustomerNotes", {"noteKey": key}) if key else None
-                if row is None or row.get("is_delete") is True:
-                    continue
-            else:
-                # No other type has a check here.
-                continue
-            kept.append(result)
-        return kept
-
     # --- partitions (I-9 rule 20) ----------------------------------------------
     # Callers refuse both while any run is pending (api.py, 409 PARTITION_BUSY):
     # a run's input, checkpoints and finalizer name its partition.

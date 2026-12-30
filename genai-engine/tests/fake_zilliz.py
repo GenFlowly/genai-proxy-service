@@ -7,7 +7,6 @@ import math
 import threading
 import zlib
 
-from ports.cloud import vectors as cloud_vectors
 from tests import row_filter
 
 # What Milvus makes of a collection with a partition key, unless it is told another number.
@@ -199,7 +198,3 @@ class FakeMilvus:
             rows = {self._key(row): row for row in self._matching(collection_name, filter)}.values()
             hits = [{"id": r["id"], "distance": _cosine(data[0], r["vector"]), "entity": self._fields(r, output_fields or ())} for r in rows]
             return [sorted(hits, key=lambda h: -h["distance"])[:limit]]
-
-
-def fake_vectors(client: FakeMilvus) -> cloud_vectors.ZillizVectors:
-    return cloud_vectors.ZillizVectors(client_for=lambda customer_id: client)

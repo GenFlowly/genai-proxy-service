@@ -29,39 +29,29 @@ A venv for the cloud suite: `pip install --require-hashes --no-deps -r requireme
 for the vectors, DynamoDB for what an item is now. The Lambdas write it (encoding-server); the engine only reads.
 encoding-library's README has the search itself, its settings and its `rag_*` metrics.
 
-Both stages name every use (`fly.toml`, `fly.production.toml`; `tests/test_deploys_agree.py` holds them to it). They count only
-while `RAG_INDEX_FED` is `on`: the live proxy sends the index what people save. No file sets that. `deploy/index_switch.py`, which
-the proxy workflows run around the proxy's deploy, does. It switches a stage over by itself once the steps of
-`encoding-server/postgres/README.md` are done, the proxy first and the engine after it, and it takes the engine back before a
-proxy that stops feeding the index. It then also sets `RAG_INDEX_BEHIND`, a secret that the engine does not read: while it is
-there, the deploy does not switch the engine to the index again. A process without these settings, a local one for example, builds and imports nothing of it.
-
-**The emergency brake** is `RAG_SEARCH_USES = ""` in the stage's file and a deploy: every use is then answered as it was before
-the unified index.
+It answers every search in the cloud: `POST /search`, `search_knowledge_base` and `search_memories`, and the MEMORY
+node's recall. There is no other search and no switch. Until its database is set up (`encoding-server/postgres/README.md`),
+and while it is away, `POST /search` is a 503 with `SEARCH_UNAVAILABLE`, the tools say that search isn't available, and a
+turn goes on with the CORE memories only. Nobody waits for it: a search is refused at once.
 
 What was last saved before the index took its text has a vector and no words there. In an account with an embedding key and a
 vector database it is found by its meaning, under every use; its words alone do not find it.
 
 | Env var | Default | Meaning |
 |---|---|---|
-| `RAG_SEARCH_USES` | none | What it answers: any of `search` (`POST /search`), `tool` (`search_knowledge_base`, `search_memories`), `recall` (the MEMORY node). |
-| `RAG_INDEX_FED` | none | `on` while the live proxy feeds the index. A Fly secret that only the deploy sets and removes. Without it the uses above are answered as before, and the log says `rag_not_fed`. |
-| `RAG_COMPARE_USES` | none | What is answered as before and compared with it: the same names. |
 | `RAG_TEXT_INDEX`, `RAG_VECTORS`, `RAG_RECORDS` | none | `postgres`, `zilliz`, `dynamo`. |
 | `RAG_POSTGRES_DSN` | none | The address of the text index. A secret. Its role may only read: `rag_reader`, in encoding-library's README. A server elsewhere needs `sslmode=verify-full`. On Supabase it must be the transaction pooler, port 6543: another port is refused at the start with `DATABASE_TRANSACTION_POOLER_REQUIRED` (see [the connection budget](#rag-connections)). |
 | `RAG_POSTGRES_SSL_ROOT_CERT` | none | The PEM of the CA that signed the server's certificate, unless the DSN has an `sslrootcert`. |
-| `RAG_POSTGRES_MAX_CONNECTIONS` | 4 | How many connections the searches of a process may open. The comparison has `RAG_COMPARE_PARALLEL` more of its own. |
-| `RAG_FLOORS` | none | The least similarity by use: `search:0.5,recall:0.6`. |
-| `RAG_COMPARE_SECONDS` | 5 | How long a comparison may take. |
-| `RAG_COMPARE_PARALLEL` | 2 | How many run at a time, on as many connections of their own. One more is left out. |
+| `RAG_POSTGRES_MAX_CONNECTIONS` | 4 | How many connections the searches of a process may open. |
+| `RAG_FLOORS` | none | The least similarity by use (`search`, `tool`, `recall`): `search:0.5,recall:0.6`. |
 
-A use that is named is answered as before until the index is ready: built from these settings, and its text table has
-answered. What is in the way is logged as `rag_not_ready` with a code when the server starts, and counted in
-`rag_not_ready_total`: `text_table_missing` until the table is made (`ensure_schema()`), `ConfigError` or a
-`DATABASE_...` code for a setting. A setting is read again at the next start only. A database that is away, or without
-the table, is asked again every minute, and so is one that this stage's Lambdas never signed in to (`index_of_another_stage`: the
-address of the wrong stage). `rag_ready` says when the uses were switched over. From then on a store that
-fails is an error of the search, never an empty answer.
+The index is ready once it is built from these settings and its text table has answered. What is in the way is logged as
+`rag_not_ready` with a code, and counted in `rag_not_ready_total`: `text_table_missing` until the table is made, `ConfigError`
+or a `DATABASE_...` code for a setting. A setting is read again at the next start only. A database that is away, or without
+the table, is asked again every 15 seconds while there are searches, on a thread, and so is one that this stage's Lambdas never
+signed in to (`index_of_another_stage`: the address of the wrong stage). `rag_ready` says that it answers. A search that loses
+the database fails, and the ones after it at once, until it is back. A store that fails is an error of the search, never an
+empty answer.
 
 A customer without an embedding key or a cluster of their own is answered by words: `mode` is `keyword_only`. So is one whose key,
 model or cluster setting cannot be read (`rag_target_unreadable_total`); when the words find nothing either, that is an
@@ -75,19 +65,10 @@ where a connection takes a place in the database only while a statement runs:
 | | per machine | two machines | over |
 |---|---|---|---|
 | durable runs, checkpoints | 4 + 3 = 7 | 14 | session pooler (5432), 15 places |
-| searches, comparisons | 4 + 2 = 6 | 12 | transaction pooler (6543), 200 clients, 15 places of its own for the role `rag_reader` |
+| searches | 4 | 8 | transaction pooler (6543), 200 clients, 15 places of its own for the role `rag_reader` |
 
 Give the text index its own role: Supabase counts places by role and database. Its statements need no session: nothing
 is prepared, and every setting is made inside the transaction it is for.
-
-**To compare, with the brake on:** name the uses in `RAG_COMPARE_USES`; one that `RAG_SEARCH_USES` names too is not compared.
-A comparison runs beside the answer, embeds nothing, and counts:
-
-| Metric | Labels | Says |
-|---|---|---|
-| `rag_compare_hits_total` | `policy` (the use), `result` | results in both (`kept`), only in today's because of the floor (`below_floor`) or for another reason (`lost`), only in the new one (`added`) |
-| `rag_compare_first_total` | `policy`, `result` | the same of today's first result |
-| `rag_compare_total` | `policy`, `result`, `code` | comparisons that ended (`ok`), took too long (`late`), were left out (`skipped`) or failed |
 
 ## Observability: metrics & logging
 
@@ -160,8 +141,7 @@ Every turn streams an activity log next to its content: `{"activity": <event>}` 
 Every outbound call to a third-party API MUST go through `encoding_library.utils.retry` (`@retry`, `retry_call`, or a `RetryingProxy`-wrapped client). Each retry emits `retry_attempt_total{operation}`; giving up emits `retry_exhausted_total{operation}`.
 
 - **Milvus/Zilliz**: `get_milvus_client()` already returns a retry-wrapped client — use it, never construct `MilvusClient` directly.
-- **The vector store in tests** is `tests/fake_zilliz.py`. `tests/test_vector_store_contract.py` runs the same tests on it and on a real Milvus 2.6 in a container (`tests/real_milvus.py`; skipped without Docker, `RAG_TEST_MILVUS_URI` names a running server instead). A deploy tests with the stand-in only, so run them before a push that changes what the engine asks of Milvus: `RAG_TEST_MILVUS_REQUIRED=true .venv/bin/python -m unittest tests.test_vector_store_contract` (about two minutes; it fails, not skips, when there is no Milvus). Something new the engine relies on goes into those tests first, then into the stand-in.
-- **A row's id** in the shared collections comes from `row_id` (`ports/cloud/vectors.py`, the library's `utils/vector_db.py`) and nowhere else.
+- **The vector store in tests** of the deletions is `tests/fake_zilliz.py`. `tests/test_vector_store_contract.py` runs the same tests on it and on a real Milvus 2.6 in a container (`tests/real_milvus.py`; skipped without Docker, `RAG_TEST_MILVUS_URI` names a running server instead). A deploy tests with the stand-in only, so run them before a push that changes what the engine asks of Milvus: `RAG_TEST_MILVUS_REQUIRED=true .venv/bin/python -m unittest tests.test_vector_store_contract` (about two minutes; it fails, not skips, when there is no Milvus). Something new the engine relies on goes into those tests first, then into the stand-in.
 - **Embeddings**: `create_embeddings()` retries internally, never on a refused key or exhausted credits (`EmbeddingKeyRejected`).
 - **HTTP calls**: pass `retry_if=is_transient_http_error` so only connection errors, 429 and 5xx retry — a 401/404 must fail fast. Call `raise_for_status()` *inside* the retried function, or 429/5xx responses won't trigger a retry.
 - **LLM chat calls are the exception**: they retry inside the vendor SDKs (`max_retries` in `graph/llm_factory.py`), not through this util — re-issuing a generation from our layer can double-bill when the original request actually succeeded server-side. Same for key validation (SDK-level; auth errors must not retry).
@@ -311,8 +291,7 @@ every customer can select); the TS mirror of the template lives in
 `admin-panel/src/constants/agentTemplates.ts` — keep the two in sync.
 
 The bridge between the shapes is `search_knowledge_base`
-(`graph/knowledge_tool.py`): the RETRIEVAL node's exact search core
-(`graph.nodes.retrieval.search_knowledge`) exposed as a built-in tool, so the
+(`graph/knowledge_tool.py`), a built-in tool, so the
 model writes its own queries and can refine them after reading results —
 multi-hop retrieval a feed-forward pipeline cannot express. It is
 **explicit-only**: excluded from the all-built-ins enablement default

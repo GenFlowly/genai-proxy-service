@@ -23,11 +23,18 @@ import logging
 from collections.abc import Iterator
 from urllib.parse import urlsplit
 
+from content_logging import without_error_texts
 from graph import off_loop
 from graph.messages import CodedMessage
 from graph_tools.providers.safe_client import UnsafeRequestError, resolve_public_addresses
 
 logger = logging.getLogger(__name__)
+
+# pymilvus prints a failed request with its whole filter, which names a customer and their items; the error it
+# raises comes to the caller all the same. A filter, for pymilvus sets its loggers' levels when it is imported,
+# which can be later than this. The library logs each attempt that failed, with that error.
+logging.getLogger("pymilvus.decorators").addFilter(lambda record: record.levelno < logging.ERROR)
+logging.getLogger("encoding_library.utils.retry").addFilter(without_error_texts)
 
 ALLOWED_PORTS = frozenset({443, 19530})
 REFUSED_CODE = "VECTOR_DB_ENDPOINT_REFUSED"

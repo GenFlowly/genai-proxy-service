@@ -1,10 +1,10 @@
 """A unified index in memory (encoding_library's own test adapters), for the
 tests of what the engine asks it. Every item is an invented one."""
-import unittest
 from dataclasses import replace
 from unittest.mock import patch
 
 from encoding_library.adapters.memory import HashVendor, MemoryRecords, MemoryText, MemoryVectors
+from encoding_library.adapters.text_common import TextIndexError
 from encoding_library.core import Doc, EmbedTarget, ModelSpec, Rag, RagConfig, StaticRegistry, VectorRow
 from encoding_library.core.types import Chunk
 from ports.cloud import rag as unified_search
@@ -34,6 +34,14 @@ class FailingText(MemoryText):
         raise ConnectionError("the text index is away")
 
 
+def not_ready(test) -> None:
+    """For the rest of the test the database is not set up: its text table is not there."""
+    index = Index()
+    index.text.version = lambda *_: (_ for _ in ()).throw(TextIndexError("postgres_failed_42P01"))
+    with test.assertLogs(unified_search.logger, "ERROR"):
+        index.installed(test)
+
+
 class Index:
     """`targets`: {customer: EmbedTarget}; a customer without one has no key."""
 
@@ -56,13 +64,12 @@ class Index:
     def key_for(self, customer, model="voyage/voyage-4-large"):
         self.targets[customer] = EmbedTarget(model, f"{customer}-key")
 
-    def installed(self, test, answers="", compares=""):
-        """Puts this index behind the switches for the rest of the test."""
+    def installed(self, test):
+        """Makes this the engine's index for the rest of the test."""
         unified_search.reset()
         test.addCleanup(unified_search.reset)
         for patched in (
-                patch.dict("os.environ", {unified_search.ANSWERS: answers, unified_search.COMPARES: compares, unified_search.FED: "on"}),
-                patch.object(unified_search, "_build", lambda compare: self.rag),
+                patch.object(unified_search, "_build", lambda: self.rag),
                 patch.object(unified_search, "_require_own_stage"),
                 patch.object(unified_search, "_target", self.targets.get),
                 patch.object(unified_search, "_earlier", lambda customer, spec: self._earlier(customer, spec))):
@@ -74,18 +81,3 @@ class Index:
     def _earlier(self, customer, spec):
         target = self.targets.get(customer)
         return EmbedTarget(spec.id, target.key) if target is not None else None
-
-
-class Counted(unittest.IsolatedAsyncioTestCase):
-    """What the unified index counts, kept in `counted`."""
-
-    def setUp(self):
-        self.counted = []
-        patched = patch.object(unified_search, "count", lambda name, value=1, **labels: self.counted.append((name, value, labels)))
-        patched.start()
-        self.addCleanup(patched.stop)
-
-    def compared(self) -> dict[str, int]:
-        unified_search._comparing.pool.shutdown(wait=True)
-        self.assertEqual([labels["result"] for name, _, labels in self.counted if name == "rag_compare_total"], ["ok"])
-        return {labels["result"]: value for name, value, labels in self.counted if name == "rag_compare_hits_total"}

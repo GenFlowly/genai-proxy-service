@@ -30,9 +30,7 @@ kill_timeout = 150
   # Off in production unless it is said here (engine/graph/tools_runtime.py). A document loads nothing from
   # outside itself: tests/test_generate_pdf_safety.py.
   PDF_TOOL_ENABLED = "true"
-  # The unified index answers these uses once the deploy has switched the stage over (development.md). Named as in fly.toml.
-  # The emergency brake: RAG_SEARCH_USES = "" here, and a deploy.
-  RAG_SEARCH_USES = "search,tool,recall"
+  # What the unified index, which answers every search, is made of (development.md).
   RAG_TEXT_INDEX = "postgres"
   RAG_VECTORS = "zilliz"
   RAG_RECORDS = "dynamo"
