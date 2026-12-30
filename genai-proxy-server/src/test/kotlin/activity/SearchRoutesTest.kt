@@ -35,9 +35,8 @@ import kotlin.test.assertEquals
 
 /**
  * GET /search and GET /instructions/search over HTTP: a search that couldn't
- * run answers 409 or 502 with a machine-readable code, never 200 with an
- * empty list (L2-001), and a PAYGO refusal reaches the app with the code the
- * apps show (LIMIT_REACHED 429, NO_PLATFORM_KEY 503).
+ * run answers 502 with a machine-readable code, never 200 with an empty list
+ * (L2-001).
  */
 class SearchRoutesTest {
 

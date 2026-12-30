@@ -22,7 +22,7 @@ struct InstructionsMenuContent: View {
     @State private var searchTask: Task<Void, Never>?
 
     private var trimmed: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var serverSearch: Bool { trimmed.count >= Self.serverSearchMinChars }
+    private var serverSearch: Bool { auth.isAuthenticated && trimmed.count >= Self.serverSearchMinChars }
     private var agentCounts: [String: Int] { InstructionLabels.agentCounts(ai.agents) }
 
     /// The route's instruction, the row marked as open.
