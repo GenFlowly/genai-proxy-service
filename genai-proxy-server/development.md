@@ -563,7 +563,7 @@ Someone signed in to an account can name any address and any key of that account
 
 ## Observability — metrics & logging conventions
 
-All services follow ONE set of metric-naming and dimension conventions, pinned here and implemented for Python in `encoding-library/src/encoding_library/observability/`. Dashboards and alarms live in Grafana (fed by Fly Prometheus for the Fly apps and CloudWatch for the lambdas), so a metric must mean the same thing no matter which service emitted it.
+All services follow ONE set of metric-naming and dimension conventions, pinned here and implemented for Python in `encoding-library/src/encoding_library/observability/`. Dashboards and alarms live in Grafana (fed by Fly Prometheus for the Fly apps, and for the lambdas by the JSON lines they log, which CloudWatch Logs Insights adds up), so a metric must mean the same thing no matter which service emitted it.
 
 Dashboard JSONs live in `observability/grafana/`. All charts share a global status color scheme (green = success/2xx, yellow = warnings, red = errors/4xx/5xx) defined once in `observability/grafana/color-scheme.json` and stamped into every panel by `apply_color_scheme.py` — see the README there; never hand-edit colors in the dashboard JSONs.
 
@@ -589,7 +589,7 @@ Rules for every log line you add:
 
 ### API metrics & dashboards (proxy server)
 
-Every proxy API automatically emits success/failure and latency metrics — the `MicrometerMetrics` plugin records each request on the `ktor_http_server_requests_seconds` timer with `route`, `method` and `status` labels (counts + duration histogram buckets). Nothing needs to be emitted by hand for a new route.
+Every proxy API automatically emits success/failure and latency metrics — the `MicrometerMetrics` plugin records each request on the `ktor_http_server_requests_seconds` timer with `route`, `method` and `status` labels (counts and the duration's quantiles). Nothing needs to be emitted by hand for a new route.
 
 **Route naming convention: resource ids go in query parameters, never in the path.** A path-embedded id gives every request its own metric identity and fragments the per-API dashboards (`/api/v1/chat/84b6da46-...` instead of one `/api/v1/chat` series).
 
@@ -636,7 +636,7 @@ and commit the regenerated dashboard JSONs. The script discovers proxy routes fr
 
 Only these dimension keys are allowed: `operation`, `status`, `vendor`, `model`, `data_type`, `tool`, `direction`, `source`, `result` (+ an automatic `service`). The Kotlin util also allows `kind` (a platform key's kind), `category` (a usage category) and `path` (which code ran a turn: `kotlin` or `engine`); the Python util silently drops anything not in the first list.
 
-**Never add `customer_id` (or any per-customer / per-request value) as a metric dimension.** Per-customer label values explode Prometheus series cardinality and CloudWatch per-metric billing. Customer context belongs in *logs* (structured field + request id), not metrics — per-customer cost/usage questions are answered from DynamoDB, not from dashboards.
+**Never add `customer_id` (or any per-customer / per-request value) as a metric dimension.** Per-customer label values explode Prometheus series cardinality. Customer context belongs in *logs* (structured field + request id), not metrics — per-customer cost/usage questions are answered from DynamoDB, not from dashboards.
 
 ### Canonical metrics (emit these names, don't invent variants)
 
@@ -693,6 +693,7 @@ Only these dimension keys are allowed: `operation`, `status`, `vendor`, `model`,
 | `kms_decrypt_total` | result (`hit`\|`miss`\|`error`) | Kotlin proxy (`SecretsCache`), retrieval-server and encoding lambdas (`encoding_library.utils.secrets_cache`) — one per read of a KMS-encrypted secret: `hit` = served from the in-process cache (including a caller that joined an in-flight Decrypt), `miss` = a Decrypt call made, `error` = a Decrypt that failed. `miss` + `error` is the KMS traffic |
 | `service_auth_unsigned_total` | operation (route template) | retrieval-server `service_auth.py` — requests without a signature let through under `ENGINE_SERVICE_AUTH=report`; zero before switching to `enforce` |
 | `service_auth_rejected_total` | result (`unsigned`\|`malformed`\|`stale`\|`bad_signature`\|`replayed`\|`customer_mismatch`\|`not_configured`) | retrieval-server `service_auth.py` — requests refused before any route ran |
+| `rag_database_unreachable` (gauge) | — | retrieval-server (`ports/cloud/rag.py`) — 1 while the search database gives no answer, 0 else, so also while the stage has none; alerted on |
 | `secrets_cache_entries` (gauge) | — | Kotlin proxy, retrieval-server — decrypted secrets held in memory right now |
 | `paygo_cap_check_total` | result (`allowed`\|`limit_reached`\|`error`), source (`cached`\|`read`) | Kotlin proxy (`PaygoCapService`), retrieval-server and encoding lambdas (`encoding_library.utils.paygo`) — one per FREE cap check of a PAYGO FREE customer (other classes are never checked); `source="read"` are the counter reads, `error` a failed read that let the request through |
 | `platform_key_pool_refresh_total` | status (`ok`\|`error`) | Kotlin proxy (`PlatformKeyPool`), retrieval-server and encoding lambdas (`encoding_library.utils.platform_keys`, per kind loaded) — one per reload of the platform key pool (every 60 s, and when the SYSTEM_KEYS version moves) |
@@ -704,7 +705,7 @@ Only these dimension keys are allowed: `operation`, `status`, `vendor`, `model`,
 | `admin_guard_total` | status (`allowed` or the refusal reason) | Kotlin proxy (`AdminGuardPlugin`) — one per admin request, before its handler |
 | `admin_audit_write_total` | status (`ok`\|`error`) | Kotlin proxy (`AdminAuditService`) — one per audit row written after an admin mutation |
 
-The admin and secrets paths reuse these names rather than add their own: admin request counts and latency are `ktor_http_server_requests_seconds` narrowed to `route=~".*/api/v1/admin/.*"` (count by `status`, p95 from the `_bucket` series, by `method`); auth cache hits are `auth_identity_total{status="cached"}` (see "Resolving a token is cached"); KMS decrypts are `kms_decrypt_total{result}`; a platform key a vendor rejected is `platform_key_invalidated_total` (401) and `platform_key_rate_limited_total` (429). They are charted in the "Admin and platform keys" and "Secrets cache (KMS)" rows of the Backend Services dashboard (`fly-backend-*.json`), with the latency budgets as threshold lines: admin GETs 250 ms, admin writes 300 ms (adding, validating and rotating a key and the catalog refresh, which wait on a vendor, are left out), customer usage 400 ms (p95, server time). `observability/grafana/alerts/alerts-production.json` alerts on a platform key going INVALID, any KMS decrypt failure or usage write failure in 5 minutes, and an admin class over its p95 budget for 10 minutes.
+The admin and secrets paths reuse these names rather than add their own: admin request counts and latency are `ktor_http_server_requests_seconds` narrowed to `route=~".*/api/v1/admin/.*"` (count by `status`, p95 from the series with `quantile="0.95"`, by `method`: the proxy writes quantiles, no buckets); auth cache hits are `auth_identity_total{status="cached"}` (see "Resolving a token is cached"); KMS decrypts are `kms_decrypt_total{result}`; a platform key a vendor rejected is `platform_key_invalidated_total` (401) and `platform_key_rate_limited_total` (429). They are charted in the "Admin and platform keys" and "Secrets cache (KMS)" rows of the Backend Services dashboard (`fly-backend-*.json`), with the latency budgets as threshold lines: admin GETs 250 ms, admin writes 300 ms (adding, validating and rotating a key and the catalog refresh, which wait on a vendor, are left out), customer usage 400 ms (p95, server time). `observability/grafana/alerts/alerts-production.json` alerts on a platform key going INVALID, any KMS decrypt failure or usage write failure in 5 minutes, and an admin class over its p95 budget for 10 minutes.
 
 ### Python services (retrieval-server, encoding lambdas)
 

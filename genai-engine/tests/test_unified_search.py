@@ -222,6 +222,35 @@ class ReadyTest(_Environment):
                     self.until_ready()
                 self.assertEqual(self.ask().found, [])
 
+    def test_the_gauge_says_that_the_database_is_away_and_that_it_is_back_without_a_search(self):
+        read = {}
+        with patch.object(unified_search, "gauge", read.__setitem__), patch.object(unified_search, "CHECK_AGAIN_SECONDS", 0.05):
+            rag = self.built()
+            unified_search.check()
+            unreachable = read[unified_search.DATABASE_UNREACHABLE]
+            self.assertEqual(unreachable(), 0.0)
+            rag.search.side_effect = rag.text.version.side_effect = TextIndexError("postgres_unavailable")
+            with self.assertLogs(unified_search.logger, logging.WARNING):
+                self.refused()
+                self.assertEqual(unreachable(), 1.0)
+                rag.text.version.side_effect = None
+                until = time.monotonic() + 10
+                while unreachable() and time.monotonic() < until:
+                    time.sleep(0.01)
+            self.assertEqual(unreachable(), 0.0)
+
+    def test_the_gauge_is_quiet_while_the_stage_has_no_database_yet(self):
+        read = {}
+        with patch.object(unified_search, "gauge", read.__setitem__), self.assertLogs(unified_search.logger, logging.ERROR):
+            with patch.dict("os.environ", {}):
+                unified_search.check()
+            self.assertEqual(read[unified_search.DATABASE_UNREACHABLE](), 0.0)
+            for failure in ("postgres_failed_42P01", "postgres_failed_3F000"):
+                unified_search.reset()
+                self.built(TextIndexError(failure))
+                unified_search.check()
+                self.assertEqual(read[unified_search.DATABASE_UNREACHABLE](), 0.0)
+
     def test_another_failure_is_that_searchs_alone(self):
         rag = self.built()
         unified_search.check()

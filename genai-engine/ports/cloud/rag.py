@@ -25,7 +25,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Collection, Mapping, NamedTuple, Optional, Sequence
 from urllib.parse import urlsplit
 
-from encoding_library.observability import count
+from encoding_library.observability import count, gauge
 from ports.cloud.lazy import cloud_module
 
 logger = logging.getLogger(__name__)
@@ -96,6 +96,9 @@ CHECK_AGAIN_SECONDS = 15.0
 CONNECT_SECONDS = 3
 # The code of a search that was not begun, for the index is not set up or its database is away.
 NOT_READY = "not_ready"
+# 1 while the search database gives no answer, 0 else, so also while there is none; an alert rule reads it
+# (observability/grafana/alerts).
+DATABASE_UNREACHABLE = "rag_database_unreachable"
 # What the server says of a text index whose table or schema is not there.
 TABLE_MISSING = "text_table_missing"
 _NO_SUCH_TABLE = frozenset({"postgres_failed_42P01", "postgres_failed_3F000"})
@@ -145,6 +148,12 @@ class _Index:
                     self._thread.start()
         return self.rag
 
+    def unreachable(self) -> bool:
+        """Whether the database gave no answer when it was last asked. False while the stage has none.
+
+        Whoever reads this has it asked again, so that it is known to be back without a search."""
+        return self.ready() is None and bool(_NO_DATABASE.fullmatch(self._said or ""))
+
     def failed(self, error: Exception) -> None:
         """After a search that `error` ended: without a database the ones after it do not wait for one."""
         code = code_of(error)
@@ -173,6 +182,7 @@ _index = _Index()
 def check() -> None:
     """Builds the index and asks its text table for a row, and logs what came
     of it. Blocks: the server runs it on a thread when it starts. Never raises."""
+    gauge(DATABASE_UNREACHABLE, lambda: float(_index.unreachable()))
     _index.check()
 
 
