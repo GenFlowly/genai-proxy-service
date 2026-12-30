@@ -547,14 +547,54 @@ extension RepeatedChangesTests {
                 StubServer.release()
                 StubServer.isHolding = true
                 await sync.value
-                #expect(chat.auth.aiVendorAPIKeyStatusList.isEmpty && chat.auth.vectorDBConfigStatusList.isEmpty)
+                #expect(chat.auth.aiVendorAPIKeyStatusList.isEmpty && chat.auth.vectorDBConfigStatusList == nil)
                 await settle { StubServer.asked("/onboard") == 2 }
                 #expect(StubServer.asked("/onboard") == 2)
                 StubServer.release()
-                await settle { !chat.auth.vectorDBConfigStatusList.isEmpty }
+                await settle { chat.auth.vectorDBConfigStatusList != nil }
                 #expect(chat.auth.aiVendorAPIKeyStatusList.count == 2)
                 #expect(StubServer.asked("/onboard") == 2)
             }
+        }
+
+        /// The list as the server gave it, last. The app says nothing of a database that nobody knows of.
+        @Test(arguments: [(["null"], nil), (["[]"], false), ([KeyServer.vectorDbs], true), ([KeyServer.vectorDbs, "null"], true), (["null", "[]"], false)] as [([String], Bool?)])
+        func aDatabaseThatTheServerCantTellOfIsNotCalledNotConnected(lists: [String], isConnected: Bool?) async {
+            #expect(chat.auth.hasVectorDB == nil, "before the first answer")
+            for list in lists {
+                await onServer(KeyServer(publicKey: "", vectorDbs: list).answer) {
+                    signIn()
+                    await chat.auth.onboard()
+                }
+            }
+            #expect(chat.auth.aiVendorAPIKeyStatusList.count == 2)
+            #expect(chat.auth.hasVectorDB == isConnected)
+            let text = isConnected.map { $0 ? "Connected" : "Not connected" }
+            #expect(VectorDBSettingsView.statusText(connected: chat.auth.hasVectorDB) == text)
+            #expect(SearchIndexSettingsView.setUpPage(databaseReady: chat.auth.hasVectorDB, searchKeyReady: true) == (isConnected == false ? .vectorDb : nil))
+            #expect(SearchIndexSettingsView.setUpPage(databaseReady: chat.auth.hasVectorDB, searchKeyReady: false) == (isConnected == false ? .vectorDb : .embeddingKeys))
+            chat.auth.logout()
+            #expect(chat.auth.hasVectorDB == nil, "the next person's isn't known")
+        }
+
+        /// The server may not know of the database right after, and the app mustn't go on calling it connected.
+        @Test(arguments: [KeyRemoval.gone, .mayComeBack, nil]) func removedKeysAreNoLongerShown(removal: KeyRemoval?) async {
+            await onServer(server().answer) {
+                signIn()
+                await chat.auth.onboard()
+                #expect(chat.auth.hasVectorDB == true && chat.auth.hasOwnKeys)
+            }
+            await onServer(KeyServer(publicKey: "", vectorDbs: nil).answer) {
+                StubServer.isHolding = true
+                chat.auth.keysWereRemoved(removal)
+                #expect(chat.auth.hasVectorDB == nil)
+                #expect(chat.auth.hasOwnKeys == (removal != .gone))
+                await settle { StubServer.asked("/onboard") == 1 }
+                StubServer.release()
+                await settle { !chat.auth.isOnboarding }
+                #expect(chat.auth.hasVectorDB == nil)
+            }
+            chat.auth.logout()
         }
 
         /// The answer to the first question can show the key as it was before.

@@ -309,9 +309,7 @@ private struct StepZillizConfig: View {
     @State private var message: String?
     @State private var messageKind: WebMessageKind?
 
-    private var alreadyConfigured: Bool {
-        auth.vectorDBConfigStatusList.contains { $0.vendor == "Zilliz" && $0.status == "PRESENT" }
-    }
+    private var alreadyConfigured: Bool { auth.hasVectorDB == true }
 
     var body: some View {
         OnboardingStepShell(

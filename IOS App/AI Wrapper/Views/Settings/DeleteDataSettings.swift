@@ -344,7 +344,7 @@ struct DeleteKeysDialog: View {
             try await AccountService.deleteAllCredentials(token: $0, customerId: auth.customerId)
         } done: { count, removal in
             ai.modelsByVendor = [:]
-            auth.resyncAccount()
+            auth.keysWereRemoved(removal)
             if let notice = removal.noticeOfAll {
                 toasts.showToast(notice, duration: KeyRemoval.noticeDuration)
                 return nil
@@ -354,7 +354,7 @@ struct DeleteKeysDialog: View {
                 : L("settingsPage.profileSettings.deleteData.keysDeletedNone")
         }
         // Some may be gone all the same: the pages show what is stored.
-        if error != nil { auth.resyncAccount() }
+        if error != nil { auth.keysWereRemoved(nil) }
     }
 }
 

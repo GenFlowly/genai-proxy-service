@@ -373,7 +373,8 @@ struct AISettingsView: View {
             }
         }
         .settingsPage(
-            status: L("settingsPage.llmKeys.setCount", ["count": setCount]),
+            // The server lists the main vendors, with or without a key: none means that it hasn't said yet.
+            status: auth.aiVendorAPIKeyStatusList.isEmpty ? nil : L("settingsPage.llmKeys.setCount", ["count": setCount]),
             knowledge: [
                 KnowledgeItem(title: L("settingsPage.llmKeys.whichTitle"), text: L("settingsPage.llmKeys.whichText")),
                 KnowledgeItem(title: L("settingsPage.llmKeys.priorityTitle"), text: L("settingsPage.llmKeys.priorityText")),
@@ -565,23 +566,23 @@ struct VectorDBSettingsView: View {
     @State private var token = ""
     @State private var isSaving = false
 
-    private var connected: Bool {
-        auth.vectorDBConfigStatusList.contains { $0.vendor.lowercased() == "zilliz" && $0.status == "PRESENT" }
+    static func statusText(connected: Bool?) -> String? {
+        connected.map { $0 ? L("settingsPage.vectorDb.connected") : L("settingsPage.vectorDb.notConnected") }
     }
 
     var body: some View {
-        let statusText = connected ? L("settingsPage.vectorDb.connected") : L("settingsPage.vectorDb.notConnected")
+        let connected = auth.hasVectorDB == true, statusText = Self.statusText(connected: auth.hasVectorDB)
         VStack(alignment: .leading, spacing: 12) {
             if connected {
                 SettingsCard(title: L("dbSettings.databaseConnectionsSettingsWidget.milvusCloud")) {
-                    StatusPill(kind: .ok, text: statusText)
+                    if let statusText { StatusPill(kind: .ok, text: statusText) }
                 } content: {
                     SettingsRow(label: L("settingsPage.vectorDb.tokenRow"), description: L("settingsPage.vectorDb.tokenSaved"))
                 }
                 .accessibilityIdentifier("vector-db-connected")
             }
             CredentialCard(title: connected ? L("settingsPage.vectorDb.replaceCard") : L("dbSettings.databaseConnectionsSettingsWidget.milvusCloud")) {
-                if !connected { StatusPill(kind: .unset, text: statusText) }
+                if !connected, let statusText { StatusPill(kind: .unset, text: statusText) }
             } content: {
                 VStack(spacing: 16) {
                     InputTextWithHint(
