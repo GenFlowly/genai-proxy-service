@@ -13,6 +13,8 @@ on:
       # and against the iPhone app's texts for them.
       - 'genai-proxy-server/src/main/kotlin/messages/**'
       - 'genai-proxy-server/src/main/kotlin/models/api/SearchModels.kt'
+      - 'genai-engine/engine/graph/messages.py'
+      - 'genai-engine/engine/graph_tools/messages.py'
       - 'desktop-app/src/sync/syncError.ts'
       - 'desktop-app/src/runner/mcp-bridge/host.ts'
       - 'IOS App/AI Wrapper/en.lproj/Localizable.strings'
