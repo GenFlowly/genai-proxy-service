@@ -189,7 +189,7 @@ jobs:
         working-directory: ${{ env.CDK_APP_PATH }}
         run: node_modules/.bin/cdk deploy gen-ai-proxy-service-S3Stack --require-approval never
 
-      # No output of this stack carries a secret (UA-678): the Fly apps' keys are in Secrets Manager.
+      # No output of this stack carries a secret (UA-678): the Fly apps' keys are in Parameter Store.
       # A rotation adds a key generation while the old keys keep working, and drops the old
       # generation in a later deploy (FLY_ACCESS_KEY_GENERATIONS), so staging the keys below is
       # always safe.
@@ -218,7 +218,7 @@ jobs:
       # on a device. Both apps get ENGINE_SERVICE_KEY, which the proxy signs its engine requests
       # with and the engine checks them by, and ENGINE_SERVICE_AUTH: enforce, or report while a
       # rollout still lets unsigned requests through (the engine gets the mode the step above
-      # chose, the proxy the configured one) (UA-679). Every value is read from Secrets Manager and
+      # chose, the proxy the configured one) (UA-679). Every value is read from Parameter Store and
       # masked before any other use; a missing or empty one stops the job before any `flyctl
       # secrets` call.
       # Staged: each app's `flyctl deploy` below applies them in its release.
@@ -237,39 +237,33 @@ jobs:
           # read these secrets with its own AWS credentials anyway: the environment's branch rules
           # are what keep such a job from running.
           masked() { require "$1" "$2"; printf '::add-mask::%s\n' "$2"; } # nosemgrep: unsafe-add-mask-workflow-command -- a job that can stop workflow commands can read these secrets with its own credentials; the mask only guards against accidental prints (UA-678)
-          output() {
-            aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-FlyioIamStack \
-              --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text
-          }
+          parameter() { printf 'gen-ai-proxy-service-%s-%s' "$STAGE" "$1"; }
           # The stack deploy above creates this read grant, and IAM can take seconds to apply it.
           secret() {
-            local arn
-            arn=$(output "$1") || fail "cannot read the $1 output"
-            require "$1" "$arn"
             for _ in 1 2 3 4 5 6; do
-              aws secretsmanager get-secret-value --secret-id "$arn" --query SecretString --output text && return 0
+              aws ssm get-parameter --name "$(parameter "$1")" --with-decryption --query Parameter.Value --output text && return 0
               sleep 10
             done
-            fail "cannot read the secret $1 names"
+            fail "cannot read the parameter $1"
           }
           field() { printf '%s' "$2" | jq -r --arg k "$1" '.[$k] // empty | strings' 2>/dev/null || true; }
           fly_import() { flyctl secrets import --app "$1" --stage; }
 
-          PROXY_KEY=$(secret ProxyAwsAccessKeySecretArn) || fail "no proxy AWS key"
+          PROXY_KEY=$(secret proxy-aws-access-key) || fail "no proxy AWS key"
           masked "the proxy AWS key" "$PROXY_KEY"
           PROXY_SECRET_ACCESS_KEY=$(field secretAccessKey "$PROXY_KEY")
           masked "the proxy secretAccessKey" "$PROXY_SECRET_ACCESS_KEY"
           PROXY_ACCESS_KEY_ID=$(field accessKeyId "$PROXY_KEY")
           require "the proxy accessKeyId" "$PROXY_ACCESS_KEY_ID"
 
-          RETRIEVAL_KEY=$(secret RetrievalAwsAccessKeySecretArn) || fail "no retrieval AWS key"
+          RETRIEVAL_KEY=$(secret retrieval-aws-access-key) || fail "no retrieval AWS key"
           masked "the retrieval AWS key" "$RETRIEVAL_KEY"
           RETRIEVAL_SECRET_ACCESS_KEY=$(field secretAccessKey "$RETRIEVAL_KEY")
           masked "the retrieval secretAccessKey" "$RETRIEVAL_SECRET_ACCESS_KEY"
           RETRIEVAL_ACCESS_KEY_ID=$(field accessKeyId "$RETRIEVAL_KEY")
           require "the retrieval accessKeyId" "$RETRIEVAL_ACCESS_KEY_ID"
 
-          ENGINE_SERVICE_KEY=$(secret EngineServiceKeySecretArn) || fail "no engine service key"
+          ENGINE_SERVICE_KEY=$(secret engine-service-key) || fail "no engine service key"
           masked "the engine service key" "$ENGINE_SERVICE_KEY"
           for mode in "$ENGINE_SERVICE_AUTH" "$ENGINE_MODE"; do
             case "$mode" in
@@ -282,17 +276,16 @@ jobs:
             fail "report mode needs its end, ENGINE_SERVICE_AUTH_REPORT_UNTIL"
           fi
 
-          # A key replaced in Secrets Manager within 7 days: the engine also verifies with the one it
+          # A key replaced in Parameter Store within 7 days: the engine also verifies with the one it
           # replaced (nothing signs with it), for 2 hours, since the live proxy signs with that one
           # until its own deploy; "Restore the engine's auth settings" removes it once that is live.
-          KEY_ARN=$(output EngineServiceKeySecretArn) || fail "cannot read the EngineServiceKeySecretArn output"
-          KEY_SINCE=$(aws secretsmanager get-secret-value --secret-id "$KEY_ARN" --query CreatedDate --output text) || KEY_SINCE=""
+          KEY_VERSIONS=$(aws ssm get-parameter-history --name "$(parameter engine-service-key)" --with-decryption --output json) || KEY_VERSIONS='{}'
+          KEY_SINCE=$(jq -r '.Parameters // [] | max_by(.Version) | .LastModifiedDate // empty' <<<"$KEY_VERSIONS")
           PREVIOUS_UNTIL=$(KEY_SINCE="$KEY_SINCE" bash .github/scripts/engine_auth_mode.sh grace)
           ENGINE_SERVICE_KEY_PREVIOUS=""
           if [ -n "$PREVIOUS_UNTIL" ]; then
-            ENGINE_SERVICE_KEY_PREVIOUS=$(aws secretsmanager get-secret-value --secret-id "$KEY_ARN" \
-              --version-stage AWSPREVIOUS --query SecretString --output text 2>/dev/null) || ENGINE_SERVICE_KEY_PREVIOUS=""
-            if [ -z "$ENGINE_SERVICE_KEY_PREVIOUS" ] || [ "$ENGINE_SERVICE_KEY_PREVIOUS" = "None" ] \
+            ENGINE_SERVICE_KEY_PREVIOUS=$(jq -r '.Parameters // [] | sort_by(.Version) | if length > 1 then .[-2].Value else "" end' <<<"$KEY_VERSIONS")
+            if [ -z "$ENGINE_SERVICE_KEY_PREVIOUS" ] \
               || [ "$ENGINE_SERVICE_KEY_PREVIOUS" = "$ENGINE_SERVICE_KEY" ]; then
               echo "the engine service key replaced no other within 7 days"
               ENGINE_SERVICE_KEY_PREVIOUS=""
