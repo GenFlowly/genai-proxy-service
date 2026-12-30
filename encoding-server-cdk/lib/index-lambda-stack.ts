@@ -83,11 +83,7 @@ export class IndexLambdaStack extends cdk.Stack {
 
         // The queue's policy believes this role by its name.
         this.indexerLambda = this.function('index-events', 'handlers.index_events_lambda.handler', {
-            role: new iam.Role(this, 'IndexerRole', {
-                roleName: names.indexerRole,
-                assumedBy: new iam.ServicePrincipal('lambda.amazonaws.com'),
-                managedPolicies: [iam.ManagedPolicy.fromAwsManagedPolicyName('service-role/AWSLambdaBasicExecutionRole')],
-            }),
+            role: this.namedRole('IndexerRole', names.indexerRole),
             timeout: INDEXER_TIMEOUT,
             memorySize: 1024,
             environment: { ...this.indexEnvironment(), INDEX_EVENTS_QUEUE_URL: props.eventsQueue.queueUrl },
@@ -122,8 +118,16 @@ export class IndexLambdaStack extends cdk.Stack {
         this.workerLambdas = {
             sweep: this.worker('sweep', props.sweepIntervalMinutes),
             poll: this.worker('poll', props.pollIntervalMinutes),
-            embed: this.worker('embed', props.embedIntervalMinutes),
+            embed: this.worker('embed', props.embedIntervalMinutes, {
+                role: this.namedRole('EmbedRole', names.embedRole),
+                environment: { ...this.indexEnvironment(), INDEX_EVENTS_QUEUE_URL: props.eventsQueue.queueUrl },
+            }),
         };
+        // It has the indexer say that it takes events, by which the deploy knows that the stage is set up.
+        this.workerLambdas.embed.addToRolePolicy(new iam.PolicyStatement({
+            actions: ['sqs:SendMessage'],
+            resources: [props.eventsQueue.queueArn],
+        }));
 
         this.statusLambda = this.status(names.proxyUser);
 
@@ -250,6 +254,15 @@ export class IndexLambdaStack extends cdk.Stack {
         });
     }
 
+    /** For a Lambda that the queue's policy believes by the name of its role. */
+    private namedRole(id: string, roleName: string): iam.Role {
+        return new iam.Role(this, id, {
+            roleName,
+            assumedBy: new iam.ServicePrincipal('lambda.amazonaws.com'),
+            managedPolicies: [iam.ManagedPolicy.fromAwsManagedPolicyName('service-role/AWSLambdaBasicExecutionRole')],
+        });
+    }
+
     private tableArn(table: string): string {
         return this.formatArn({ service: 'dynamodb', resource: 'table', resourceName: table });
     }
@@ -273,7 +286,7 @@ export class IndexLambdaStack extends cdk.Stack {
      * item twice. A run that finds the one before it still going is dropped, and nothing is run again:
      * the next one takes what is left.
      */
-    private worker(name: 'sweep' | 'poll' | 'embed', everyMinutes: number): lambda.Function {
+    private worker(name: 'sweep' | 'poll' | 'embed', everyMinutes: number, more: Partial<lambda.DockerImageFunctionProps> = {}): lambda.Function {
         const fn = this.function(`index-${name}`, `handlers.index_workers_lambda.${name}`, {
             timeout: cdk.Duration.minutes(15),
             memorySize: 2048,
@@ -281,6 +294,7 @@ export class IndexLambdaStack extends cdk.Stack {
             retryAttempts: 0,
             maxEventAge: cdk.Duration.minutes(1),
             environment: this.indexEnvironment(),
+            ...more,
         });
         this.grantIndex(fn);
         new events.Rule(this, `Index-${name}-schedule`, {

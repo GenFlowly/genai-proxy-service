@@ -209,6 +209,15 @@ describe('serverMessages in translation.json', () => {
         )
     })
 
+    it("is the iPhone app's text too, code for code", () => {
+        const strings = fs.readFileSync(path.join(repo, 'IOS App/AI Wrapper/en.lproj/Localizable.strings'), 'utf8')
+        const iPhone = Array.from(strings.matchAll(/^"serverMessages\.([A-Z0-9_]+)" = "((?:[^"\\]|\\.)*)";$/gm), ([, code, text]) => [
+            code,
+            text.replace(/\\(.)/g, (_, escaped) => (escaped === 'n' ? '\n' : escaped)),
+        ])
+        expect(Object.fromEntries(iPhone)).toEqual(en.serverMessages)
+    })
+
     it('has no text for a code the server no longer sends', () => {
         const codes = new Set(serverCodes())
         expect(translated.filter((code) => !codes.has(code))).toEqual([])

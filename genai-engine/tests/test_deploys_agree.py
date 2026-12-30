@@ -7,8 +7,11 @@ import pathlib
 import re
 import tomllib
 import unittest
+from unittest.mock import patch
 
 import yaml
+
+from ports.cloud import rag
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 _NAME = r"([A-Z][A-Z0-9_]+)="
@@ -44,6 +47,14 @@ class DeploysAgreeTest(unittest.TestCase):
     def test_both_configurations_of_the_engine_name_the_same_settings(self):
         names = [set(tomllib.loads((ROOT / "genai-engine" / file).read_text())["env"]) for file in ("fly.toml", "fly.production.toml")]
         self.assertEqual(*names)
+
+    def test_both_configurations_answer_every_use_from_the_unified_index(self):
+        for file in ("fly.toml", "fly.production.toml"):
+            env = tomllib.loads((ROOT / "genai-engine" / file).read_text())["env"]
+            with self.subTest(file), patch.dict("os.environ", env, clear=True):
+                self.assertEqual(sorted(rag._named(rag.ANSWERS)), sorted(rag.USES))
+                self.assertEqual([env[name] for name in ("RAG_TEXT_INDEX", "RAG_VECTORS", "RAG_RECORDS")],
+                                 ["postgres", "zilliz", "dynamo"])
 
 
 if __name__ == "__main__":

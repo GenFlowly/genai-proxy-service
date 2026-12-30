@@ -74,13 +74,18 @@ class IndexEventTest {
     }
 
     @Test
-    fun `a stage without the queue's address has no index, and one with half its settings doesn't start`() {
-        val set = mapOf("INDEX_EVENTS_QUEUE" to " events ", "INDEX_QUEUE_TABLE" to "table", "AWS_REGION" to "us-east-1", "AWS_ACCOUNT_ID" to "111111111111")
+    fun `a stage has an index once it is set up, and one with half its settings doesn't start`() {
+        val set = mapOf("INDEX_SET_UP" to "done", "INDEX_EVENTS_QUEUE" to " events ", "INDEX_QUEUE_TABLE" to "table", "AWS_REGION" to "us-east-1", "AWS_ACCOUNT_ID" to "111111111111")
         val on = IndexConfig("https://sqs.us-east-1.amazonaws.com/111111111111/events", "table")
         assertEquals(on, IndexConfig.fromEnv(set::get))
         assertNull(IndexConfig.fromEnv { null })
         assertNull(IndexConfig.fromEnv((set + ("INDEX_EVENTS_QUEUE" to ""))::get))
-        for (name in set.keys - "INDEX_EVENTS_QUEUE") assertFailsWith<IllegalStateException>(name) { IndexConfig.fromEnv((set - name)::get) }
+        for (notYet in listOf(set - "INDEX_SET_UP", set + ("INDEX_SET_UP" to " "))) {
+            assertNull(IndexConfig.fromEnv(notYet::get))
+            assertNull(IndexConfig.fromEnv((notYet + ("INDEX_SAVES" to "on"))::get), "the queue is named and nothing is sent")
+        }
+        for (other in listOf("Done", "true", "no")) assertFailsWith<IllegalStateException>(other) { IndexConfig.fromEnv((set + ("INDEX_SET_UP" to other))::get) }
+        for (name in set.keys - setOf("INDEX_SET_UP", "INDEX_EVENTS_QUEUE")) assertFailsWith<IllegalStateException>(name) { IndexConfig.fromEnv((set - name)::get) }
 
         val back = IndexConfig.fromEnv((set + ("INDEX_SAVES" to "off"))::get)
         assertEquals(on.copy(takesSaves = false), back)
@@ -88,12 +93,14 @@ class IndexEventTest {
         assertFailsWith<IllegalStateException> { IndexConfig.fromEnv((set + ("INDEX_SAVES" to "of"))::get) }
     }
 
-    /** A stage names its own queue or none; the names are those of encoding-server-cdk/lib/index-data-stack.ts. */
+    /** A stage names its own queue; the names are those of encoding-server-cdk/lib/index-data-stack.ts. */
     @Test
     fun `each stage's file names its own queue and table`() {
         for ((stage, file) in mapOf("development" to "fly.toml", "production" to "fly.production.toml")) {
             val set = Regex("""(?m)^  (INDEX_\w+) = "(.*)"$""").findAll(File(file).readText()).associate { it.groupValues[1] to it.groupValues[2] }
-            assertTrue(set["INDEX_EVENTS_QUEUE"] in setOf("", "encoding-service-$stage-index-events"), file)
+            assertEquals("encoding-service-$stage-index-events", set["INDEX_EVENTS_QUEUE"], file)
+            assertTrue(set["INDEX_SAVES"] in setOf("on", "off"), file)
+            assertFalse("INDEX_SET_UP" in set, "$file: only a deploy that has proven the index says so")
             assertEquals("encoding-service-$stage-embedding-queue", set["INDEX_QUEUE_TABLE"], file)
         }
     }

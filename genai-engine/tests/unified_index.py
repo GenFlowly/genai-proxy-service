@@ -61,8 +61,9 @@ class Index:
         unified_search.reset()
         test.addCleanup(unified_search.reset)
         for patched in (
-                patch.dict("os.environ", {unified_search.ANSWERS: answers, unified_search.COMPARES: compares}),
+                patch.dict("os.environ", {unified_search.ANSWERS: answers, unified_search.COMPARES: compares, unified_search.FED: "on"}),
                 patch.object(unified_search, "_build", lambda compare: self.rag),
+                patch.object(unified_search, "_require_own_stage"),
                 patch.object(unified_search, "_target", self.targets.get),
                 patch.object(unified_search, "_earlier", lambda customer, spec: self._earlier(customer, spec))):
             patched.start()

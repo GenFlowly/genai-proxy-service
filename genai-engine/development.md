@@ -29,11 +29,23 @@ A venv for the cloud suite: `pip install --require-hashes --no-deps -r requireme
 for the vectors, DynamoDB for what an item is now. The Lambdas write it (encoding-server); the engine only reads.
 encoding-library's README has the search itself, its settings and its `rag_*` metrics.
 
-It is off until a deployment names what it is for. Without the first two variables nothing of it is built or imported.
+Both stages name every use (`fly.toml`, `fly.production.toml`; `tests/test_deploys_agree.py` holds them to it). They count only
+while `RAG_INDEX_FED` is `on`: the live proxy sends the index what people save. No file sets that. `deploy/index_switch.py`, which
+the proxy workflows run around the proxy's deploy, does. It switches a stage over by itself once the steps of
+`encoding-server/postgres/README.md` are done, the proxy first and the engine after it, and it takes the engine back before a
+proxy that stops feeding the index. It then also sets `RAG_INDEX_BEHIND`, a secret that the engine does not read: while it is
+there, the deploy does not switch the engine to the index again. A process without these settings, a local one for example, builds and imports nothing of it.
+
+**The emergency brake** is `RAG_SEARCH_USES = ""` in the stage's file and a deploy: every use is then answered as it was before
+the unified index.
+
+What was last saved before the index took its text has a vector and no words there. In an account with an embedding key and a
+vector database it is found by its meaning, under every use; its words alone do not find it.
 
 | Env var | Default | Meaning |
 |---|---|---|
 | `RAG_SEARCH_USES` | none | What it answers: any of `search` (`POST /search`), `tool` (`search_knowledge_base`, `search_memories`), `recall` (the MEMORY node). |
+| `RAG_INDEX_FED` | none | `on` while the live proxy feeds the index. A Fly secret that only the deploy sets and removes. Without it the uses above are answered as before, and the log says `rag_not_fed`. |
 | `RAG_COMPARE_USES` | none | What is answered as before and compared with it: the same names. |
 | `RAG_TEXT_INDEX`, `RAG_VECTORS`, `RAG_RECORDS` | none | `postgres`, `zilliz`, `dynamo`. |
 | `RAG_POSTGRES_DSN` | none | The address of the text index. A secret. Its role may only read: `rag_reader`, in encoding-library's README. A server elsewhere needs `sslmode=verify-full`. On Supabase it must be the transaction pooler, port 6543: another port is refused at the start with `DATABASE_TRANSACTION_POOLER_REQUIRED` (see [the connection budget](#rag-connections)). |
@@ -47,7 +59,8 @@ A use that is named is answered as before until the index is ready: built from t
 answered. What is in the way is logged as `rag_not_ready` with a code when the server starts, and counted in
 `rag_not_ready_total`: `text_table_missing` until the table is made (`ensure_schema()`), `ConfigError` or a
 `DATABASE_...` code for a setting. A setting is read again at the next start only. A database that is away, or without
-the table, is asked again every minute, and `rag_ready` says when the uses were switched over. From then on a store that
+the table, is asked again every minute, and so is one that this stage's Lambdas never signed in to (`index_of_another_stage`: the
+address of the wrong stage). `rag_ready` says when the uses were switched over. From then on a store that
 fails is an error of the search, never an empty answer.
 
 A customer without an embedding key or a cluster of their own is answered by words: `mode` is `keyword_only`. So is one whose key,
@@ -67,7 +80,8 @@ where a connection takes a place in the database only while a statement runs:
 Give the text index its own role: Supabase counts places by role and database. Its statements need no session: nothing
 is prepared, and every setting is made inside the transaction it is for.
 
-**Compare before you switch.** A comparison runs beside the answer, embeds nothing, and counts:
+**To compare, with the brake on:** name the uses in `RAG_COMPARE_USES`; one that `RAG_SEARCH_USES` names too is not compared.
+A comparison runs beside the answer, embeds nothing, and counts:
 
 | Metric | Labels | Says |
 |---|---|---|

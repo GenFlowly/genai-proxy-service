@@ -120,9 +120,13 @@
       "name": "a conversation was restored while it was being deleted: a reindex of its exchanges",
       "sender": "indexer",
       "message": {"v": 1, "event": "reindex", "customerId": "CU-1a2b3c", "kind": "conversation", "parentKey": "conv-0001", "occurredAt": "2026-12-27T17:00:00+00:00"}
-    }
+    },
+    {"name": "the indexer is asked to say that it takes events", "sender": "embed", "message": {"v": 1, "event": "sign-in", "occurredAt": "2026-12-27T17:00:00Z"}}
   ],
   "refused": [
+    {"code": "unknown_field", "message": {"v": 1, "event": "sign-in", "customerId": "CU-1a2b3c", "occurredAt": "2026-12-27T17:00:00Z"}},
+    {"code": "unknown_field", "message": {"v": 1, "event": "sign-in", "kind": "memory", "occurredAt": "2026-12-27T17:00:00Z"}},
+    {"code": "bad_occurredAt", "message": {"v": 1, "event": "sign-in"}},
     {"code": "unknown_version", "message": {"v": 2, "event": "upsert", "customerId": "CU-1a2b3c", "kind": "memory", "itemKey": "MEM#0001", "occurredAt": "2026-12-27T17:00:00Z"}},
     {"code": "unknown_version", "message": {"event": "upsert", "customerId": "CU-1a2b3c", "kind": "memory", "itemKey": "MEM#0001", "occurredAt": "2026-12-27T17:00:00Z"}},
     {"code": "unknown_event", "message": {"v": 1, "event": "archive", "customerId": "CU-1a2b3c", "kind": "memory", "itemKey": "MEM#0001", "occurredAt": "2026-12-27T17:00:00Z"}},

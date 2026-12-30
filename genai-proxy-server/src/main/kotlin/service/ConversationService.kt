@@ -132,6 +132,13 @@ class ConversationService(
     suspend fun getPendingRuns(customerId: String, conversationId: String): List<PendingRun> =
         conversationRepository.getPendingRuns(customerId, conversationId)
 
+    /** The id of the reply that [runId] writes in [customerId]'s own conversation; null when it isn't pending there or can't be read now. */
+    suspend fun replyOfRun(customerId: String, conversationId: String, runId: String): String? = try {
+        getPendingRuns(customerId, conversationId).find { it.runId == runId }?.responseMessageId
+    } catch (e: SdkException) {
+        null
+    }
+
     /**
      * The run ids currently pending for [conversationId] IF [callerCustomerId] may
      * access it (owner or share recipient); throws ConversationAccessDeniedException
