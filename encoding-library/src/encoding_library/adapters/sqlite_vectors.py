@@ -28,6 +28,7 @@ from typing import Optional, Sequence
 
 from encoding_library.adapters.sqlite_db import SqliteDatabase, overwriting
 from encoding_library.core import metrics
+from encoding_library.core.index.vectors import COSINE_STEPS
 from encoding_library.core.registry import ModelSpec
 from encoding_library.core.types import ChunkRef, CollectionInfo, VectorHit, VectorRow
 
@@ -284,6 +285,8 @@ class SqliteVectors:
                 return []
             rows = loaded["rows"]
             scores = loaded["matrix"] @ query
+            # core.index.vectors.nearness, over the whole matrix at once.
+            steps = np.rint(scores.astype(np.float64) * COSINE_STEPS)
             if filtered:
                 candidates = np.fromiter(
                     (i for i, r in enumerate(rows)
@@ -295,10 +298,10 @@ class SqliteVectors:
                 candidates = np.arange(len(rows))
             if len(candidates) > top_k:
                 # Everything as near as the top_k-th, so the sort sees few rows and still every tie.
-                near = scores[candidates]
+                near = steps[candidates]
                 candidates = candidates[near >= np.partition(near, len(near) - top_k)[len(near) - top_k]]
-            # Rows are loaded in (key, n) order and the sort is stable: equal cosines answer in that order.
-            order = candidates[np.argsort(-scores[candidates], kind="stable")][:top_k]
+            # Rows are loaded in the order a tie is broken in, and the sort is stable.
+            order = candidates[np.argsort(-steps[candidates], kind="stable")][:top_k]
             return [VectorHit(ChunkRef(partition, row[0], row[1], row[2]), float(scores[i]), row[3], row[4],
                               json.loads(row[5]) if row[5] else {})
                     for i in order for row in (rows[i],)]
