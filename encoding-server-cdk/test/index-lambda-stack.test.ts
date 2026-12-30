@@ -114,6 +114,7 @@ for (const stage of [STAGES.BETA, STAGES.PROD]) {
         kms: { '<KMSKeyArn>': ['Decrypt'], '<SealingKMSKeyArn>': ['Decrypt'] },
         secretsmanager: { [`<${names.postgresWriterSecret}>`]: ['GetSecretValue'] },
         ...(name === 'events' && { sqs: queue }),
+        ...(name === 'embed' && { sqs: { [`<${names.eventsQueue}>`]: CALLS.embed.sqs['-'] } }),
       });
     });
   }
@@ -162,6 +163,10 @@ for (const stage of [STAGES.BETA, STAGES.PROD]) {
   test(`${stage}: the indexer takes the events under the role the queue believes, and gives back only what failed`, () => {
     const fn = functions.get('events')!;
     assert.equal(resources[fn.Role['Fn::GetAtt'][0]].Properties.RoleName, names.indexerRole);
+    // The embedding worker asks it to sign in, under the other name the queue believes.
+    const embed = functions.get('embed')!;
+    assert.equal(resources[embed.Role['Fn::GetAtt'][0]].Properties.RoleName, names.embedRole);
+    assert.deepEqual(embed.Environment.Variables.INDEX_EVENTS_QUEUE_URL, fn.Environment.Variables.INDEX_EVENTS_QUEUE_URL);
     const [[, mapping], ...others] = ofType('AWS::Lambda::EventSourceMapping');
     assert.equal(others.length, 0);
     assert.equal(plain(mapping.Properties.EventSourceArn), `<${names.eventsQueue}>`);

@@ -342,6 +342,65 @@ struct RepeatedChangesTests {
         }
     }
 
+    private static let limit = (body: #"{"code":"CONVERSATION_FORK_LIMIT","params":{"minutes":"12"},"error":"Later"}"#, text: "You've copied a lot of long chats in a short time. Try again in 12 minutes.")
+
+    @Test func aRefusedForkSaysWhy() async {
+        let (chat, _) = signedIn()
+        await chat.store.loadConversation("a")
+        await onServer({ _ in .status(409, Self.limit.body) }) {
+            await chat.store.forkFromMessage("a-r60")
+            #expect(chat.toasts.toasts.map(\.message) == [Self.limit.text])
+        }
+    }
+
+    @Test func aRefusedChangeOfTheListOfChatsSaysWhy() async {
+        let (chat, history) = signedIn()
+        let item = ConversationSummary(conversationId: "c"), project = Project(projectId: "p", name: "Mine")
+        await onServer({ _ in .status(409, Self.limit.body) }) {
+            await history.pin(item)
+            await history.unpin(item)
+            await history.move(item, to: project)
+            await history.removeFromProject(item)
+            #expect(await history.renameProject(project, to: "Other") == false)
+            #expect(await history.createProject(name: "Mine") == false)
+        }
+        #expect(chat.toasts.toasts.map(\.message) == Array(repeating: Self.limit.text, count: 6))
+    }
+
+    /// The reason is the app's own wording: what the answer says beside its code may hold the key.
+    @Test func aRefusedKeySaysWhyButNothingElseOfTheAnswer() async {
+        let body = #"{"code":"KEY_STORE_UNAVAILABLE","error":"sk-1","detail":"sk-1"}"#
+        await onServer({ _ in .status(503, body) }) {
+            let errors = [
+                await failure { try await StoreConfigService.storeVendorConfig(token: "t", request: .init(aiVendor: "CLAUDE", model: "m", priority: 1)) },
+                await failure { _ = try await EmbeddingService.deleteKey(token: "t", vendor: "HUGGINGFACE") },
+            ]
+            #expect(errors.map { $0?.localizedDescription } == Array(repeating: "Keys can't be read right now. Try again shortly.", count: 2))
+        }
+    }
+
+    @Test(arguments: [
+        (400, #"{"error":"No"}"#, "own", "own"),
+        (400, "", "own", "own"),
+        (409, #"{"code":"NEW_ONE","error":"Too many of them."}"#, "Too many of them.", "own"),
+        (404, #"{"code":"NEW_ONE"}"#, "own", "own"),
+        (400, #"{"code":"INVALID_REQUEST_BODY","error":"Invalid request body"}"#, "own", "own"),
+        (403, #"{"code":"CONVERSATION_PIN_FORBIDDEN","params":{"customerId":"1","conversationId":"2"},"error":"Customer 1 cannot"}"#, "own", "own"),
+        (403, #"{"code":"NEW_ONE","params":{"id":"1"},"error":"1 cannot"}"#, "own", "own"),
+        (403, #"{"code":"NEW_ONE","params":{"ids":"1, 2"},"error":"1, 2 cannot"}"#, "own", "own"),
+        (403, #"{"code":"NEW_ONE","params":{"factIds":"1, 2"},"error":"1, 2 cannot"}"#, "own", "own"),
+        (400, #"{"code":"NEW_ONE","params":{"valid":"no","kids":"2"},"error":"Not valid."}"#, "Not valid.", "own"),
+        (401, #"{"code":"RATE_LIMITED","error":"Later"}"#, "own", "own"),
+        (500, #"{"code":"MEMORY_DELETE_FAILED","error":"Failed"}"#, "own", "own"),
+        (429, #"{"code":"RATE_LIMITED","error":"Later"}"#, "Too many requests. Try again shortly.", "Too many requests. Try again shortly."),
+        (400, #"{"code":"PROJECT_NAME_TOO_LONG","params":{"max":"80"},"error":"Long","detail":"x"}"#, "Project name must be at most 80 characters: x", "own"),
+        (400, #"{"code":"KEY_MODEL_BLANK","error":"Blank","detail":"x"}"#, "Model must not be blank: x", "Model must not be blank"),
+    ]) func aRefusalIsToldInTheServersWordsOnlyWhenTheyAreForAPerson(status: Int, body: String, change: String, key: String) {
+        let error = APIClient.failure(status: status, body: Data(body.utf8))
+        #expect(error.changeFailure("own") == change)
+        #expect(error.keyFailure("own") == key)
+    }
+
     @Test func aChatIsForkedOnceAndThePersonHearsThatItMayExist() async {
         let (chat, _) = signedIn()
         await chat.store.loadConversation("a")

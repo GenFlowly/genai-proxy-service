@@ -7,12 +7,18 @@ package com.genflowly.config
 data class IndexConfig(val eventsQueueUrl: String, val progressTable: String, val takesSaves: Boolean = true) {
     companion object {
         /**
-         * INDEX_EVENTS_QUEUE and INDEX_QUEUE_TABLE, by name, and INDEX_SAVES ("on" unless it says "off"). Null without the
-         * first: the stage has no index, and nothing is sent. With it and without the rest the server doesn't start.
+         * INDEX_EVENTS_QUEUE and INDEX_QUEUE_TABLE, by name, and INDEX_SAVES ("on" unless it says "off"). Null until
+         * INDEX_SET_UP is "done", which only a deploy that has proven the stage's index sets, and without a queue: the stage
+         * has no index, and nothing is sent. With both and without the rest, or with another value, the server doesn't start.
          */
         fun fromEnv(env: (String) -> String? = System::getenv): IndexConfig? {
             fun value(name: String) = env(name)?.trim()?.takeIf { it.isNotEmpty() }
             fun needed(name: String) = value(name) ?: error("INDEX_EVENTS_QUEUE is set and $name isn't")
+            when (val setUp = value("INDEX_SET_UP")) {
+                null -> return null
+                "done" -> Unit
+                else -> error("INDEX_SET_UP is \"done\" or not set, not \"$setUp\"")
+            }
             val queue = value("INDEX_EVENTS_QUEUE") ?: return null
             return IndexConfig(
                 "https://sqs.${needed("AWS_REGION")}.amazonaws.com/${needed("AWS_ACCOUNT_ID")}/$queue", needed("INDEX_QUEUE_TABLE"),

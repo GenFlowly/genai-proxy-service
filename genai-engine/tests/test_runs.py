@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock, patch
 import run_events
 import runs
 from graph import approvals
+from graph.ask_user_tool import NO_REPLY
 from models import RunRequest
 from tests.event_fakes import published_through
 
@@ -181,6 +182,45 @@ class ApprovalWaitTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertIn({"awaiting_input": {**_ApprovalGraph.request, "run_id": "run_x"}}, published)
         self.assertEqual(len(graph.inputs), 2)
+        self.assertEqual(graph.inputs[1].resume, approvals.NO_REPLY_ANSWER)
+
+    async def test_a_coding_jobs_end_is_never_the_persons_answer_and_the_wait_goes_on_with_the_time_it_has_left(self):
+        for request, no_answer in ((_ApprovalGraph.request, approvals.NO_REPLY_ANSWER),
+                                   ({"type": "ask_user", "request_id": "q", "prompt": "Which day?"}, NO_REPLY),
+                                   ({"type": "human_input", "request_id": "H", "prompt": "Deploy it?"}, None)):
+            for answer in ({"request_id": request["request_id"], "reply": "Monday", "decision": "approve"}, None):
+                with self.subTest(type=request["type"], answered=answer is not None):
+                    graph = _ApprovalGraph()
+                    graph.request = request
+                    now = [1000.0]
+                    messages = [{"coding_job": "job_1", "status": "finished", "result": {"diff": "--- a"}},
+                                {"coding_job": "job_2", "status": "failed", "code": "CODING_AGENT_FAILED"}, answer]
+                    waits = []
+
+                    async def recv(topic, timeout_seconds):
+                        if timeout_seconds == 0:
+                            return None
+                        waits.append(timeout_seconds)
+                        now[0] += 100
+                        return messages.pop(0)
+
+                    with patch.object(runs.time, "monotonic", lambda: now[0]):
+                        await self._run(graph, recv)
+                    whole = runs._RESUME_TIMEOUT_SEC
+                    self.assertEqual(waits, [whole, whole - 100, whole - 200])
+                    self.assertEqual([i.resume for i in graph.inputs[1:]], [a for a in [answer or no_answer] if a])
+
+    async def test_coding_jobs_that_keep_ending_dont_hold_a_wait_open_past_its_time(self):
+        graph, now = _ApprovalGraph(), [1000.0]
+
+        async def recv(topic, timeout_seconds):
+            if timeout_seconds == 0:
+                return None
+            now[0] += runs._RESUME_TIMEOUT_SEC / 2
+            return {"coding_job": "job_1", "status": "finished"}
+
+        with patch.object(runs.time, "monotonic", lambda: now[0]):
+            await self._run(graph, recv)
         self.assertEqual(graph.inputs[1].resume, approvals.NO_REPLY_ANSWER)
 
     async def test_an_answer_that_arrives_after_stop_resumes_nothing(self):

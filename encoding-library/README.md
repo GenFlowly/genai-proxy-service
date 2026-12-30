@@ -124,7 +124,7 @@ Before each of these sends a text or stores a vector, it asks the host whether t
 
 ### The read path
 
-The search is built. The engine does not use it yet (project 3).
+The Mac searches with it, and so does the cloud engine where its settings name it (`genai-engine/development.md`).
 
 ```
 query

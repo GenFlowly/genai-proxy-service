@@ -170,6 +170,7 @@ class IndexCase(unittest.TestCase):
         cls.addClassCleanup(session.stop)
         # DynamoDB Local keeps the tables of each access key apart.
         cls.environment = {
+            "APP_ENV": "development",
             "AWS_ACCESS_KEY_ID": f"test{uuid.uuid4().hex[:12]}", "AWS_SECRET_ACCESS_KEY": "none",
             "AWS_SESSION_TOKEN": "", "AWS_REGION": "us-east-1", "AWS_DEFAULT_REGION": "us-east-1",
             "AWS_ENDPOINT_URL": "http://127.0.0.1:9", "AWS_ENDPOINT_URL_DYNAMODB": DYNAMODB_ENDPOINT,
@@ -228,6 +229,8 @@ class IndexCase(unittest.TestCase):
 
         cls.postgres.run(cls.postgres.ADMIN, index_schema_lambda.GRANTS.with_name("setup.sql").read_text())
         index_schema_lambda.ensure_schema(cls.postgres.dsn("rag_owner"))
+        # The indexer has said that it takes events, so no worker asks it to.
+        cls.postgres.run("rag_writer", "INSERT INTO rag.rag_sign_ins VALUES ('development', 'indexer', now())")
 
     # --- one test ------------------------------------------------------------
     def setUp(self):

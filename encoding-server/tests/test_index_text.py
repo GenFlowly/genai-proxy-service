@@ -1,5 +1,6 @@
 """How the Lambdas reach the text index: from a secret, with the server
 verified, and with what each role may do there and no more."""
+import importlib.util
 import json
 import os
 import stat
@@ -14,6 +15,7 @@ from services import index_text
 from tests.index_env import HostedPostgres, needs_index_packages, needs_postgres
 
 SETUP = Path(index_schema_lambda.GRANTS).with_name("setup.sql")
+SWITCH = Path(__file__).resolve().parents[2] / "genai-engine" / "deploy" / "index_switch.py"
 SETTINGS = {"RAG_TEXT_INDEX": "postgres", "RAG_VECTORS": "zilliz", "RAG_RECORDS": "dynamo",
             index_text.SECRET_ENV: "the-secret"}
 PASSWORD = "pw-that-must-not-show"
@@ -152,6 +154,46 @@ class RolesTest(unittest.TestCase):
                 with self.subTest(role, statement=statement), self.assertRaises(psycopg.errors.InsufficientPrivilege):
                     self.hosted.run(role, statement)
         self.assertEqual(writer.remove("CU-1", "memory", "MEM#1"), 1)
+
+    def test_each_stages_lambdas_note_their_sign_in_and_the_deploy_reads_it_as_the_reader(self):
+        import psycopg
+
+        spec = importlib.util.spec_from_file_location("index_switch", SWITCH)
+        switch = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(switch)
+
+        def asked(stage, role="rag_reader"):
+            with mock.patch.dict(os.environ, STAGE=stage):
+                return [int(number) for number in self.hosted.run(role, switch.sign_ins())[0][0].split()]
+
+        def signs_in(stage, who, role="rag_writer"):
+            with mock.patch.dict(os.environ, APP_ENV=stage):
+                return index_text.sign_in(self.hosted.dsn(role), who)
+
+        self.hosted.run(self.hosted.ADMIN, SETUP.read_text())
+        with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+            asked("development")
+        self.set_up()
+        self.assertEqual(asked("development"), [-1, -1, 0])
+        self.assertIsNone(signs_in("development", index_text.WORKER))
+        self.assertEqual(asked("development")[1:], [-1, 0])
+        self.assertLess(signs_in("development", index_text.INDEXER), 10)
+        self.assertLess(signs_in("development", index_text.WORKER), 10)
+        worker, indexer, others = asked("development")
+        self.assertTrue(0 <= worker < 10 and 0 <= indexer < 10 and others == 0)
+        # The other stage was given this one's address.
+        self.assertEqual(asked("production"), [-1, -1, 2])
+        self.assertIsNone(signs_in("production", index_text.WORKER))
+        self.assertEqual((asked("development")[2], asked("production")[2]), (1, 2))
+        self.hosted.superuser("UPDATE rag.rag_sign_ins SET at = now() - interval '3 hours' WHERE stage = 'production'")
+        self.assertEqual(asked("development")[2], 0)
+        self.assertGreater(asked("production")[0], switch.LATELY_SECONDS)
+
+        with self.assertRaisesRegex(TextIndexError, "^postgres_sign_in_failed_42501$"):
+            signs_in("development", index_text.WORKER, role="rag_reader")
+        for role in ("rag_reader", "rag_writer"):
+            with self.subTest(role), self.assertRaises(psycopg.errors.InsufficientPrivilege):
+                self.hosted.run(role, "DELETE FROM rag.rag_sign_ins")
 
     def test_no_other_role_reads_the_words(self):
         import psycopg

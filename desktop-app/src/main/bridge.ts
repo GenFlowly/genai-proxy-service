@@ -177,7 +177,8 @@ export interface SyncBridge {
   offerAttach(): Promise<void>;
   attachLocalData(): Promise<{ rows: number }>;
   dismissAttachOffer(): void;
-  removeAccountData(accountId: string): Promise<void>;
+  /** `later`: what the engine keeps of it goes only at the engine's next start. */
+  removeAccountData(accountId: string): Promise<{ later: boolean } | void>;
   /** Waits until what was removed can't be read in the engine's file any more, for a while at most. */
   erased?(): Promise<void>;
   partitions(withinMs?: number): PartitionInfo[] | Promise<PartitionInfo[]>;
@@ -287,7 +288,7 @@ export interface ModelsBridgeDeps {
 const REMOVAL_ANSWER_MS = 3_000;
 
 /** What the person reads before an account's data leaves this Mac: what goes, its keys with it, and what of it the cloud doesn't have, which takes its own yes (UA-830). */
-function removalRequest({ displayName, counts, current, unsynced }: PartitionInfo, leaving: readonly KeyLeaving[]): ConfirmRequest {
+function removalRequest({ displayName, counts, current, unsynced }: PartitionInfo, leaving: readonly KeyLeaving[], engineFailed: boolean): ConfirmRequest {
   const name = displayName ? named(displayName) : 'this account';
   const { message: typeAgain, details } = toTypeAgain(leaving);
   const goes = counts
@@ -296,7 +297,7 @@ function removalRequest({ displayName, counts, current, unsynced }: PartitionInf
   const keys = leaving.length ? `, and ${theKeys(leaving.length)} this Mac keeps for the account too` : '';
   const request = {
     title: `Remove ${name}'s data from this Mac?`,
-    message: `${goes}${keys}.${typeAgain} ${unsynced === 0 ? "What is in Unbiase AI's cloud stays." : "Only what is in Unbiase AI's cloud stays."}${current ? ' You are signed out.' : ''}`,
+    message: `${goes}${keys}.${typeAgain} ${unsynced === 0 ? "What is in Unbiase AI's cloud stays." : "Only what is in Unbiase AI's cloud stays."}${engineFailed ? " The engine can't start right now, so what it keeps is deleted as soon as it starts again." : ''}${current ? ' You are signed out.' : ''}`,
     ...(details && { details }),
     action: 'Remove',
   };
@@ -689,6 +690,7 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
       const id = idArg(accountId, 'an account');
       deps.log('remove account data asked', { account: id });
       const held = async () => (await deps.sync.partitions(REMOVAL_ANSWER_MS)).find((p) => p.id === id);
+      let removed: { later: boolean } | void = undefined;
       await (deps.apart ?? ((step) => step()))(async () => {
         // Asked again while what goes changed under the question: a yes to removing what the cloud has too is none to deleting the only copy, of data or of a key.
         let asked: { partition: PartitionInfo; keys: KeyLeaving[] } | null = null;
@@ -696,14 +698,15 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
           const lossAgreed: PartitionInfo | null = asked && asked.partition.unsynced !== 0 ? asked.partition : null;
           const [partition, keys]: [PartitionInfo | undefined, KeyLeaving[]] = await Promise.all([lossAgreed ?? held(), deps.keysLeaving?.(id) ?? []]);
           if (!partition || (asked && allNamed(asked.keys, keys) && (lossAgreed || partition.unsynced === 0))) break;
-          await confirmed(removalRequest(partition, keys), 'account data removal', { account: id, unsynced: partition.unsynced ?? 'unknown', keys: keys.length });
+          await confirmed(removalRequest(partition, keys, deps.engine?.state().kind === 'failed'), 'account data removal', { account: id, unsynced: partition.unsynced ?? 'unknown', keys: keys.length });
           asked = { partition, keys };
         }
-        await deps.sync.removeAccountData(id);
+        removed = await deps.sync.removeAccountData(id);
         await deps.addresses?.forgetPartition(id);
       });
       await pruneServerApprovals().catch(() => undefined);
       await deps.sync.erased?.();
+      return removed;
     },
     partitions: async () => deps.sync.partitions(),
     searchStatus: async () => search().status(),

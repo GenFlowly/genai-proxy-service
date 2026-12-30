@@ -409,7 +409,10 @@ fun Application.configureRouting(
             call.respondText("Hello World!")
         }
 
-        registerHealthRoute(com.genflowly.providers.EngineServiceAuth.signs(appConfig.engineServiceKey?.value))
+        registerHealthRoute(
+            com.genflowly.providers.EngineServiceAuth.signs(appConfig.engineServiceKey?.value),
+            indexSaves = appConfig.index?.let { com.genflowly.service.EmbeddingPath(it).byTheIndex },
+        )
 
         // The generated OpenAPI spec, Swagger UI and the Scalar docs page: public when served,
         // and served only when API_DOCS_ENABLED=true (off by default on every stage).
@@ -438,7 +441,7 @@ fun Application.configureRouting(
             conversationTitles = conversationManagementService,
         )
         registerCancelGenerationRoute(generationOrchestrator, customerProfileService, engineRelay)
-        registerRunRoutes(runsClient, customerProfileService, conversationService, engineRelay, generationOrchestrator.replySaves)
+        registerRunRoutes(runsClient, customerProfileService, conversationService, engineRelay, generationOrchestrator.replySaves, exchangeSideEffects)
         registerDesktopRunnerRoutes(codingJobsClient, customerProfileService, codingAudit, codingPreferenceService, desktopReleases)
         desktopReleases?.let { registerDesktopReleaseRoutes(it) }
         buildSync?.let { registerBuildSyncRoutes(it, customerProfileService, desktopReleases, conversationReads) }
@@ -536,13 +539,16 @@ fun Application.configureRouting(
 /**
  * Liveness probe. A proxy that signs its engine calls says so in
  * X-Engine-Calls-Signed: the deploy workflows keep the engine in report mode
- * until the live proxy does (UA-679).
+ * until the live proxy does (UA-679). One whose stage has its index says in
+ * X-Index-Saves whether that embeds what is saved, by which the deploys order
+ * the switch of the engine's search.
  */
-fun Route.registerHealthRoute(signsEngineCalls: Boolean) {
+fun Route.registerHealthRoute(signsEngineCalls: Boolean, indexSaves: Boolean? = null) {
     get("/health") {
         if (signsEngineCalls) {
             call.response.header(com.genflowly.providers.EngineServiceAuth.SIGNS_HEADER, com.genflowly.providers.EngineServiceAuth.SIGNS_VERSION)
         }
+        indexSaves?.let { call.response.header("X-Index-Saves", if (it) "on" else "off") }
         call.respondText("""{"status":"healthy"}""", ContentType.Application.Json)
     }
 }

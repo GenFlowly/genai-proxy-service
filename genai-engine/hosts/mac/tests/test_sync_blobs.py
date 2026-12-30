@@ -52,7 +52,7 @@ class BlobSyncTest(unittest.IsolatedAsyncioTestCase):
         previous = blob_sync.installed()
         if previous is not None:
             self.h.client.appliers.remove(previous.applier)
-            self.h.storage._listeners.remove(previous.changed)
+            self.h.storage._markers.remove(previous.changed)
         self.addCleanup(blob_sync.install, None)
         return blob_sync.install(self.h.client, **limits)
 
@@ -112,6 +112,26 @@ class BlobSyncTest(unittest.IsolatedAsyncioTestCase):
         await h.synced()
         self.assertEqual(len(h.server.blob_puts), 2, "a blob goes up once")
         self.assertEqual(len(self.put_asks()), 1, "nothing to ask for once everything is up")
+
+    async def test_a_message_and_its_attachments_wait_for_the_sync_in_the_same_write(self):
+        """A stop of the engine right after the write leaves both, or neither."""
+        seen = []
+
+        class Stopped(BaseException):
+            pass
+
+        def stop(account_id, table, pk, fields=None):
+            if table == "Message":
+                seen.append([r[0] for r in self.h.database.conn().execute("SELECT key FROM blob_sync")])
+                raise Stopped
+
+        key = self.blob()
+        conversation = self.h.conversation("Photos")
+        self.h.storage.add_marker(stop)
+        with self.assertRaises(Stopped):
+            self.h.message(conversation, "user", "look", attachments=[ref(key)])
+        self.assertEqual(seen, [[key]], "marked before the message's write ended")
+        self.assertIsNone(self.sync.marks.row(P, key), "and not without the message")
 
     async def test_a_blob_the_cloud_already_has_is_marked_without_an_upload(self):
         h = self.h

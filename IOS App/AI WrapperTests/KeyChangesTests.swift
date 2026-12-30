@@ -50,7 +50,7 @@ private nonisolated final class KeyServer: @unchecked Sendable {
     private static let isSaved = #"{"apiKeyStatus":{"aiVendor":"CLAUDE","updateSuccessful":true,"savedAt":"new"},"#
         + #""keyStatus":{"vendor":"HUGGINGFACE","isAPIKeyValid":true,"status":"","updateSuccessful":true,"savedAt":"new"},"#
         + #""configStatus":{"vendor":"Zilliz","updateSuccessful":true,"savedAt":"new"},"#
-        + #""toolCredentialStatus":{"toolType":"TOOL","connected":true,"savedAt":"new"}}"#
+        + #""toolCredentialStatus":{"toolType":"TOOL","connected":true,"savedAt":"new"},"deleted":1}"#
 
     static let spec = "https://api.example.com/spec"
     /// Two calls of the connector read its key by names of their own, and one of another connector by a third.
@@ -146,6 +146,112 @@ extension RepeatedChangesTests {
                 let error = await first.value
                 return (changes, error)
             }
+        }
+
+        // MARK: Only the app's own words
+
+        /// As long as the shortest real one.
+        private nonisolated static let key = "made-up-0123456789-0123456789-01234"
+        private nonisolated static func refusal(_ code: String, params: [String]) -> String {
+            let params = params.map { "\"\($0)\":\"\(key)\"" }.joined(separator: ",")
+            return #"{"code":"\#(code)","error":"\#(key)","detail":"\#(key)","params":{\#(params)}}"#
+        }
+
+        /// Everything the app asks the server about keys.
+        private static let calls: [(name: String, make: () async throws -> Void)] =
+            KeyChange.allCases.map { change in (change.rawValue, { try await change.make() }) } + [
+                ("listTools", { _ = try await ToolsService.getCredentialStatuses(token: "t") }),
+                ("listEmbedding", { _ = try await EmbeddingService.getKeys(token: "t") }),
+                ("listDeveloper", { _ = try await DeveloperApiKeysService.listKeys(token: "t") }),
+                ("createDeveloper", { _ = try await DeveloperApiKeysService.createKey(token: "t", name: "n") }),
+                ("revokeDeveloper", { try await DeveloperApiKeysService.revokeKey(token: "t", keyId: "k") }),
+            ]
+
+        @Test(arguments: [
+            (400, refusal("KEY_STORE_UNAVAILABLE", params: ["vendor", "field"]), "Keys can't be read right now. Try again shortly."),
+            (404, refusal("KEY_VENDOR_KEY_MISSING", params: ["vendor"]), nil),
+            (400, refusal("KEY_SEALED_INVALID", params: ["field", "name"]), nil),
+            (409, refusal("NEW_ONE", params: ["name"]), nil),
+            (429, refusal("RATE_LIMITED", params: ["name", "limit"]), "Too many requests. Try again shortly."),
+            (400, refusal("PROJECT_NAME_TOO_LONG", params: ["max"]), nil),
+            (400, refusal(key, params: []), nil),
+            (400, key, nil),
+            (500, refusal("KEY_DELETE_ALL_FAILED", params: ["model"]), nil),
+        ]) func noKeyActionShowsAnythingOfTheAnswer(status: Int, body: String, words: String?) async {
+            for call in Self.calls {
+                // A change can be refused itself, or what is read for it.
+                for refusesReads in call.name.hasPrefix("list") ? [true] : [true, false] {
+                    ToolsService.forgetSealingKey()
+                    let server = server()
+                    await onServer({ $0.httpMethod == "GET" && !refusesReads ? server.answer($0) : .status(status, body) }) {
+                        chat.signIn(as: "first")
+                        defer { chat.auth.logout() }
+                        guard let error = await failure(call.make) else {
+                            Issue.record("\(call.name) didn't fail")
+                            return
+                        }
+                        let shown = error.keyFailure("own")
+                        #expect(!shown.isEmpty && !shown.contains(Self.key) && !shown.contains("{{"), "\(call.name): \(shown)")
+                        #expect(!error.localizedDescription.contains(Self.key), "\(call.name)")
+                        let kept = (error as? APIError)?.body.map { String(decoding: $0, as: UTF8.self) } ?? ""
+                        #expect(!kept.contains(Self.key), "\(call.name): \(kept)")
+                        if let words { #expect(shown == words, "\(call.name)") }
+                    }
+                }
+            }
+        }
+
+        @Test func aNameIsSaidOnlyWhenItCanBeOne() {
+            func text(_ code: String, _ params: [String: String]) -> String? { ServerMessage(code: code, params: params).textAboutKeys() }
+            #expect(text("KEY_VENDOR_KEY_MISSING", ["vendor": "OpenAI"]) == "No API key stored for vendor OpenAI")
+            #expect(text("KEY_VENDOR_KEY_MISSING", ["vendor": Self.key]) == nil)
+            #expect(text("KEY_VENDOR_KEY_MISSING", [:]) == nil)
+            #expect(text("KEY_ADDRESS_INVALID", ["address": "a"]) == nil)
+            #expect(text("PROJECT_NAME_TOO_LONG", ["max": "80"]) == nil && text("NEW_ONE", [:]) == nil)
+            #expect(text("RATE_LIMITED", [:]) == "Too many requests. Try again shortly.")
+        }
+
+        /// Not as the answer gives them.
+        @Test func aRefusedAddressIsShownAsItWasTyped() async {
+            let server = server([1: .status(400, Self.refusal("KEY_ADDRESS_INVALID", params: ["address"]))])
+            let request = StoreToolCredentialsRequest(toolType: "T", authType: "api_key", credentials: ["k": "typed"], addresses: ["https://10.0.0.1/a"])
+            await onServer(server.answer) {
+                let error = await failure { try await ToolsService.storeCredentials(token: "t", customerId: "first", request: request, name: "T") }
+                #expect(error?.localizedDescription == L("serverMessages.KEY_ADDRESS_INVALID", ["address": "https://10.0.0.1/a"]))
+            }
+        }
+
+        /// A save that was accepted, or refused, in an answer of its own.
+        @Test func whatIsSaidBesideASavedKeyIsTheAppsToo() {
+            func message(_ code: String?, _ params: [String: String]) -> String? { VendorKeySaveResult(success: false, code: code, params: params).message }
+            #expect(message("KEY_REJECTED", ["vendor": Self.key]) == L("serverMessages.KEY_REJECTED"))
+            #expect(message(Self.key, [:]) == nil && message(nil, [:]) == nil)
+        }
+
+        /// Without a provider's key a database or a tool's key can still be stored.
+        @Test func allKeysCanBeRemovedAlsoWithoutAProvidersKey() {
+            func height(_ keys: [AIVendorAPIKeyStatus]) -> CGFloat {
+                chat.auth.aiVendorAPIKeyStatusList = keys
+                let page = DeleteDataSettingsView().environmentObject(chat.auth).environmentObject(SettingsDialogCenter())
+                return UIHostingController(rootView: page.frame(width: 390)).sizeThatFits(in: CGSize(width: 390, height: CGFloat.greatestFiniteMagnitude)).height
+            }
+            let without = height([])
+            let with = height([AIVendorAPIKeyStatus(aiVendor: "CLAUDE", isAPIKeyValid: true)])
+            // The two lines about keys of what deleting the account removes, but not a card.
+            #expect(with - without < 100)
+        }
+
+        @Test(arguments: ["", "{}", "<html>"]) func anUnreadableAnswerToTheRemovalOfAllKeysIsUnknown(body: String) async {
+            await onServer({ _ in .status(200, body) }) {
+                let error = await failure { try await KeyChange.removeAll.make() }
+                #expect(error?.isAnswerLost == true)
+                #expect(error?.keyFailure("own") == lostText)
+            }
+        }
+
+        @Test(arguments: [KeyChange.saveProvider, .saveEmbedding, .saveVectorDb, .saveTool]) func anUnreadableAnswerToASaveIsUnknown(save: KeyChange) async {
+            let server = server([1: .status(200, "<html>")])
+            await onServer(server.answer) { #expect(await failure { try await save.make() }?.keyFailure("own") == lostText) }
         }
 
         // MARK: The last word
@@ -547,14 +653,54 @@ extension RepeatedChangesTests {
                 StubServer.release()
                 StubServer.isHolding = true
                 await sync.value
-                #expect(chat.auth.aiVendorAPIKeyStatusList.isEmpty && chat.auth.vectorDBConfigStatusList.isEmpty)
+                #expect(chat.auth.aiVendorAPIKeyStatusList.isEmpty && chat.auth.vectorDBConfigStatusList == nil)
                 await settle { StubServer.asked("/onboard") == 2 }
                 #expect(StubServer.asked("/onboard") == 2)
                 StubServer.release()
-                await settle { !chat.auth.vectorDBConfigStatusList.isEmpty }
+                await settle { chat.auth.vectorDBConfigStatusList != nil }
                 #expect(chat.auth.aiVendorAPIKeyStatusList.count == 2)
                 #expect(StubServer.asked("/onboard") == 2)
             }
+        }
+
+        /// The list as the server gave it, last. The app says nothing of a database that nobody knows of.
+        @Test(arguments: [(["null"], nil), (["[]"], false), ([KeyServer.vectorDbs], true), ([KeyServer.vectorDbs, "null"], true), (["null", "[]"], false)] as [([String], Bool?)])
+        func aDatabaseThatTheServerCantTellOfIsNotCalledNotConnected(lists: [String], isConnected: Bool?) async {
+            #expect(chat.auth.hasVectorDB == nil, "before the first answer")
+            for list in lists {
+                await onServer(KeyServer(publicKey: "", vectorDbs: list).answer) {
+                    signIn()
+                    await chat.auth.onboard()
+                }
+            }
+            #expect(chat.auth.aiVendorAPIKeyStatusList.count == 2)
+            #expect(chat.auth.hasVectorDB == isConnected)
+            let text = isConnected.map { $0 ? "Connected" : "Not connected" }
+            #expect(VectorDBSettingsView.statusText(connected: chat.auth.hasVectorDB) == text)
+            #expect(SearchIndexSettingsView.setUpPage(databaseReady: chat.auth.hasVectorDB, searchKeyReady: true) == (isConnected == false ? .vectorDb : nil))
+            #expect(SearchIndexSettingsView.setUpPage(databaseReady: chat.auth.hasVectorDB, searchKeyReady: false) == (isConnected == false ? .vectorDb : .embeddingKeys))
+            chat.auth.logout()
+            #expect(chat.auth.hasVectorDB == nil, "the next person's isn't known")
+        }
+
+        /// The server may not know of the database right after, and the app mustn't go on calling it connected.
+        @Test(arguments: [KeyRemoval.gone, .mayComeBack, nil]) func removedKeysAreNoLongerShown(removal: KeyRemoval?) async {
+            await onServer(server().answer) {
+                signIn()
+                await chat.auth.onboard()
+                #expect(chat.auth.hasVectorDB == true && chat.auth.hasOwnKeys)
+            }
+            await onServer(KeyServer(publicKey: "", vectorDbs: nil).answer) {
+                StubServer.isHolding = true
+                chat.auth.keysWereRemoved(removal)
+                #expect(chat.auth.hasVectorDB == nil)
+                #expect(chat.auth.hasOwnKeys == (removal != .gone))
+                await settle { StubServer.asked("/onboard") == 1 }
+                StubServer.release()
+                await settle { !chat.auth.isOnboarding }
+                #expect(chat.auth.hasVectorDB == nil)
+            }
+            chat.auth.logout()
         }
 
         /// The answer to the first question can show the key as it was before.

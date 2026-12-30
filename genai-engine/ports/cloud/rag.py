@@ -6,7 +6,9 @@ only.
 Two lists of uses (`search`: POST /search, `tool`: search_knowledge_base and
 search_memories, `recall`: the MEMORY node) say what it is for in a deployment:
 
-* RAG_SEARCH_USES: these are answered by it.
+* RAG_SEARCH_USES: these are answered by it, while RAG_INDEX_FED is on. The
+  deploy sets that once the live proxy sends the index what people save, and
+  takes it away before the proxy stops (deploy/index_switch.py).
 * RAG_COMPARE_USES: these are answered as before. Beside the answer, and never
   before it, the same question is asked here and the two are compared in
   numbers. It takes no part of the answer's time, and embeds nothing: it uses
@@ -39,7 +41,7 @@ logger = logging.getLogger(__name__)
 
 SEARCH, TOOL, RECALL = "search", "tool", "recall"
 USES = (SEARCH, TOOL, RECALL)
-ANSWERS, COMPARES = "RAG_SEARCH_USES", "RAG_COMPARE_USES"
+ANSWERS, COMPARES, FED = "RAG_SEARCH_USES", "RAG_COMPARE_USES", "RAG_INDEX_FED"
 
 CONVERSATION, MEMORY, INSTRUCTION, PART = "conversation", "memory", "instruction", "part"
 KINDS = (CONVERSATION, MEMORY, INSTRUCTION, PART)
@@ -98,9 +100,13 @@ def _named(variable: str) -> list[str]:
     return [name.strip().lower() for name in os.environ.get(variable, "").split(",") if name.strip()]
 
 
+def _fed() -> bool:
+    return os.environ.get(FED, "").strip().lower() == "on"
+
+
 def answers(use: str) -> bool:
     """Whether this deployment answers a use from the unified index now. Reads no store and builds nothing."""
-    return use in _named(ANSWERS) and _ready(ANSWERS) is not None
+    return use in _named(ANSWERS) and _fed() and _ready(ANSWERS) is not None
 
 
 def compares(use: str) -> bool:
@@ -115,7 +121,10 @@ def check() -> None:
         uses = _named(variable)
         if any(use not in USES for use in uses):
             _not_ready(variable, "unknown_use")
-        if uses:
+        if uses and variable == ANSWERS and not _fed():
+            # Production logs warnings only, and what answers its searches is said there too.
+            logger.warning("rag_not_fed variable=%s: these uses are answered as before", variable)
+        elif uses:
             _switch(variable).check()
 
 
@@ -175,12 +184,13 @@ class _Switch:
                     self._built = _build(compare=self._variable == COMPARES)
                 self._again_at = time.monotonic() + CHECK_AGAIN_SECONDS
                 self._built.text.version(_NOBODY, CONVERSATION, _NOBODY)
+                _require_own_stage(self._built.config.postgres_dsn)
             except Exception as e:
                 code = code_of(e)
                 self._say(TABLE_MISSING if code in _NO_SUCH_TABLE else code)
                 return
             self.rag = self._built
-            logger.info("rag_ready variable=%s uses=%s", self._variable, ",".join(_named(self._variable)))
+            logger.warning("rag_ready variable=%s uses=%s", self._variable, ",".join(_named(self._variable)))
 
     def check_soon(self) -> None:
         """check() on a thread, when it is time for it and none runs."""
@@ -274,6 +284,29 @@ def _dsn() -> Optional[str]:
         _require_transaction_pooler(dsn)
     return tls_checked_url(dsn, required=not local, root_cert_pem=os.environ.get("RAG_POSTGRES_SSL_ROOT_CERT"),
                            name="RAG_POSTGRES_DSN", cert_name="RAG_POSTGRES_SSL_ROOT_CERT")
+
+
+class NotOurIndex(RuntimeError):
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+def _require_own_stage(dsn: str) -> None:
+    """The Lambdas of this stage have signed in to the index (encoding-server/postgres/grants.sql). An address that was
+    given to the wrong stage has none of theirs, and what it holds is other people's words. An index on this machine
+    has no Lambdas."""
+    if urlsplit(dsn).hostname in _LOCAL_HOSTS:
+        return
+    psycopg = cloud_module("psycopg", "the unified search")
+    try:
+        with psycopg.connect(dsn, connect_timeout=10, prepare_threshold=None) as conn:
+            conn.execute("SELECT set_config('statement_timeout', '10s', true)")
+            found = conn.execute("SELECT 1 FROM rag.rag_sign_ins WHERE stage = %s LIMIT 1", (os.environ.get("APP_ENV", ""),)).fetchone()
+    except psycopg.Error as e:
+        raise NotOurIndex(f"postgres_failed_{e.sqlstate or 'connection'}") from None
+    if found is None:
+        raise NotOurIndex("index_of_another_stage")
 
 
 def _tables():

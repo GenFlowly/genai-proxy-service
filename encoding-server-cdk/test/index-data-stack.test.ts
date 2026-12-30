@@ -98,7 +98,7 @@ for (const stage of [STAGES.BETA, STAGES.PROD]) {
     assert.deepEqual(onEvents.Principal, { AWS: '*' });
     assert.equal(onEvents.Action, 'sqs:SendMessage');
     assert.deepEqual(onEvents.Condition, { ArnNotEquals: { 'aws:PrincipalArn': [
-      arn(`user/gen-ai-proxy-service-${stage}-flyio-user`), arn(`role/${names.indexerRole}`),
+      arn(`user/gen-ai-proxy-service-${stage}-flyio-user`), arn(`role/${names.indexerRole}`), arn(`role/${names.embedRole}`),
     ] } });
     const [onDlq] = send(dlq.id);
     assert.equal(onDlq.Effect, 'Deny');
@@ -147,6 +147,6 @@ test('the operator who redrives the dead letter queue is one more sender, when n
   const senders = ofType('AWS::SQS::QueuePolicy')
     .flatMap((p) => p.Properties.PolicyDocument.Statement)
     .flatMap((s: any) => s.Condition?.ArnNotEquals?.['aws:PrincipalArn'] ?? []);
-  assert.equal(senders.length, 3);
-  assert.equal(senders[2], OPERATOR);
+  assert.equal(senders.length, 4);
+  assert.equal(senders[3], OPERATOR);
 });

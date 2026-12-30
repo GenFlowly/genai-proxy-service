@@ -63,12 +63,14 @@ Note: these are call-level retries. The Step Functions tasks themselves have no 
 
 ## The unified index: the write path
 
-It replaces the pipeline above. Where the proxy's stage file names the queue, the proxy
+It replaces the pipeline above. On a stage that is switched over, the proxy
 sends its events here and nothing to `/encode-*` (`genai-proxy-server/development.md`,
 "Telling the index"), so each text is embedded once; elsewhere it is the other way round.
-The vectors go into the same
-collections as before, and items saved earlier keep theirs. A stage has the index only
-once its owner has switched it on (`postgres/README.md`). The design is in
+The vectors go into the same collections as before, and items saved earlier keep theirs. The
+owner sets a stage up (`postgres/README.md`), and the next deploy of the proxy workflow switches
+the proxy and the engine's search over by itself. Each run of a worker notes in `rag.rag_sign_ins`
+that it reaches the database, and about every half an hour the embedding worker sends the indexer the event `sign-in`, for
+which it notes the same; that is how the deploy knows. The design is in
 `encoding-library/README.md`; the Lambdas here (`handlers/index_*_lambda.py`) wire it up.
 
 ```
@@ -221,7 +223,7 @@ with `encoding-service-<stage>-`:
    times, no texts.
 2. Find the code in the log by the message's id, and repair the cause. Without that they fail again within 80 minutes.
 3. "Start DLQ redrive", to the source queue. AWS sends as you, and the queue takes messages only from the proxy, the
-   indexer and the identity in `INDEX_EVENTS_OPERATOR_ARN` (`postgres/README.md`, step 1).
+   indexer, the embedding worker and the identity in `INDEX_EVENTS_OPERATOR_ARN` (`postgres/README.md`, step 1).
 
 The order does not matter, and neither does an event that has been overtaken: the indexer reads what is there now. Only an
 old `delete-vectors` still deletes, also vectors made since. The next `queue-missing` brings those back.

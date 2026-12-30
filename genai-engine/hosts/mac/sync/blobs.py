@@ -59,7 +59,7 @@ def install(client, **limits) -> Optional["BlobSync"]:
     client.appliers.append(_sync.applier)
     client.again[FILES] = _sync.mark_named
     client.after_kept.append(_sync.schedule)
-    client._storage.add_listener(_sync.changed)
+    client._storage.add_marker(_sync.changed)
     return _sync
 
 
@@ -203,8 +203,8 @@ class BlobSync:
         return ports.installed("blobs")
 
     # --- what the sync tells us ---------------------------------------------------------
-    def changed(self, account_id: str, table: str, pk: str) -> None:
-        """A message row written through the storage port, on the writer's thread: the
+    def changed(self, account_id: str, table: str, pk: str, fields: Optional[set] = None) -> None:
+        """A message row written through the storage port, inside that write (storage.add_marker): the
         attachments it names that this Mac holds go up when the account next syncs."""
         if table != MESSAGE_TABLE or account_id in UNSYNCED_PARTITIONS:
             return

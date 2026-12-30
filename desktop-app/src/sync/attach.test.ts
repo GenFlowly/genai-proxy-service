@@ -360,6 +360,7 @@ describe('attaching the local Build data on the first sign-in (UA-459)', () => {
         keysQuiet: jest.fn(async () => undefined),
         keySet: jest.fn(async () => undefined),
         keyAddress: jest.fn(async () => null),
+        removeLater: jest.fn(() => false),
       };
       return { engine, calls };
     }

@@ -559,7 +559,7 @@ struct ConnectorsSettingsView: View {
             }
             connectors = listed
         } catch {
-            toasts.showToast(error.localizedDescription)
+            toasts.showToast(error.keyFailure(L("settingsPage.connectorsSettings.loadErrorToast")))
         }
     }
 
@@ -762,7 +762,7 @@ struct ConnectorsSettingsView: View {
             toasts.showToast(L("settingsPage.connectorsSettings.keySavedToast"))
             await load()
         } catch {
-            toasts.showToast(error.localizedDescription)
+            toasts.showToast(error.keyFailure(L("settingsPage.toolsSettings.credentialErrorToast")))
         }
     }
 }

@@ -16,7 +16,7 @@ from encoding_library.adapters.zilliz import ZillizVectors
 from encoding_library.core import EmbedTarget, RagConfig
 from encoding_library.utils.vector_db import VectorDBNotConfigured
 from ports.cloud import rag as unified_search
-from ports.cloud.rag import COMPARES, RECALL, SEARCH, TOOL, ANSWERS, Before
+from ports.cloud.rag import COMPARES, FED, RECALL, SEARCH, TOOL, ANSWERS, Before
 from tests.unified_index import LARGE, SMALL, FailingText, Index, at
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -40,18 +40,81 @@ class _Counts:
         return [(value, labels) for seen, value, labels in self.seen if seen == name]
 
 
+class OwnStageTest(unittest.TestCase):
+    """The address of another stage's index is refused, whatever else is right about it."""
+
+    def asked(self, dsn=REMOTE, *, row=None, failure=None):
+        class Error(Exception):
+            sqlstate = "42P01"
+
+        conn = MagicMock()
+        conn.__enter__.return_value = conn
+        conn.execute.return_value.fetchone.return_value = row
+        self.psycopg = MagicMock(Error=Error)
+        self.psycopg.connect.return_value = conn
+        if failure:
+            self.psycopg.connect.side_effect = Error(REMOTE)
+        with patch.object(unified_search, "cloud_module", return_value=self.psycopg), patch.dict("os.environ", {"APP_ENV": "production"}):
+            unified_search._require_own_stage(dsn)
+        return conn.execute.call_args_list[-1].args if self.psycopg.connect.called else None
+
+    def test_only_a_sign_in_of_this_stage_lets_it_answer(self):
+        statement, parameters = self.asked(row=(1,))
+        self.assertIn("WHERE stage = %s", statement)
+        self.assertEqual(parameters, ("production",))
+        with self.assertRaises(unified_search.NotOurIndex) as refused:
+            self.asked()
+        self.assertEqual(unified_search.code_of(refused.exception), "index_of_another_stage")
+
+    def test_a_database_without_the_sign_ins_is_said_by_a_code(self):
+        with self.assertRaises(unified_search.NotOurIndex) as failed:
+            self.asked(failure=True)
+        self.assertEqual((failed.exception.code, failed.exception.__cause__), ("postgres_failed_42P01", None))
+        self.assertNotIn(PASSWORD, str(failed.exception))
+
+    def test_an_index_on_this_machine_has_no_stage(self):
+        self.assertIsNone(self.asked("postgresql://reader@127.0.0.1:5432/rag"))
+
+
 class _Environment(unittest.TestCase):
     def setUp(self):
         unified_search.reset()
         self.addCleanup(unified_search.reset)
         self.counts = _Counts(self)
         kept = {name: value for name, value in os.environ.items() if not name.startswith("RAG_")}
-        patched = patch.dict("os.environ", kept, clear=True)
+        patched = patch.dict("os.environ", {**kept, FED: "on"}, clear=True)
         patched.start()
         self.addCleanup(patched.stop)
+        own = patch.object(unified_search, "_require_own_stage")
+        self.own_stage = own.start()
+        self.addCleanup(own.stop)
 
 
 class SwitchTest(_Environment):
+    def test_an_index_that_this_stages_lambdas_never_signed_in_to_answers_nothing(self):
+        os.environ[ANSWERS] = "search"
+        self.own_stage.side_effect = unified_search.NotOurIndex("index_of_another_stage")
+        with patch.object(unified_search, "_build", return_value=MagicMock()), self.assertLogs(unified_search.logger, logging.ERROR) as logs:
+            unified_search.check()
+            self.assertFalse(unified_search.answers(SEARCH))
+        self.assertIn("code=index_of_another_stage", logs.output[0])
+
+    def test_while_the_proxy_does_not_feed_the_index_every_use_is_answered_as_before(self):
+        os.environ[ANSWERS] = "search,tool,recall"
+        for fed in ("", "off", "done"):
+            with self.subTest(fed), patch.object(unified_search, "_build", return_value=MagicMock()) as build, \
+                    self.assertLogs(unified_search.logger, logging.INFO) as logs:
+                os.environ[FED] = fed
+                unified_search.check()
+                self.assertFalse(any(unified_search.answers(use) for use in unified_search.USES))
+                build.assert_not_called()
+                self.assertIn("rag_not_fed", logs.output[0])
+        self.assertEqual(self.counts.seen, [])
+        os.environ[FED] = "on"
+        with patch.object(unified_search, "_build", return_value=MagicMock()):
+            unified_search.check()
+        self.assertTrue(all(unified_search.answers(use) for use in unified_search.USES))
+
     def test_without_the_environment_nothing_of_it_is_built_or_imported(self):
         code = ("import sys; from ports.cloud import rag; rag.check();"
                 "assert not any(rag.answers(use) or rag.compares(use) for use in rag.USES);"

@@ -3,7 +3,7 @@ import Foundation
 /// A message the server wrote for a person: its English text (`error`), the code the app
 /// translates it by, the code's params, and `detail` — text the server didn't write (a vendor's
 /// or an exception's), shown after it as is. Mirrors genai-react-app/src/utils/serverMessage.ts.
-nonisolated struct ServerMessage: Decodable, Equatable {
+nonisolated struct ServerMessage: Codable, Equatable {
     var error: String?
     var code: String?
     var params: [String: String]?
@@ -43,6 +43,25 @@ nonisolated struct ServerMessage: Decodable, Equatable {
             params: Self.strings(json["error_params"]),
             detail: json["error_detail"]?.string
         )
+    }
+
+    /// What may be kept of an answer about keys. A key can be in any of its texts, also in one that should be a code or a name:
+    /// a real one is longer than `longestName`.
+    var withoutKeys: ServerMessage {
+        ServerMessage(
+            code: code.flatMap { $0.wholeMatch(of: /[A-Z_]+/) == nil ? nil : $0 },
+            params: params?.filter { Self.paramsBesideKeys.contains($0.key) && $0.value.count <= Self.longestName }
+        )
+    }
+
+    private static let paramsBesideKeys: Set<String> = ["vendor", "model", "name"]
+    private static let longestName = 30
+
+    /// The app's own wording of the code, on a page about keys. Nil when the app doesn't know the code, or misses a value in
+    /// its text. `typed` has values from the page itself, which count more than the answer's.
+    func textAboutKeys(typed: [String: String] = [:]) -> String? {
+        let text = serverMessageText(ServerMessage(code: code, params: (withoutKeys.params ?? [:]).merging(typed) { _, typed in typed }))
+        return text.isEmpty || text.contains("{{") ? nil : text
     }
 
     @MainActor private static func strings(_ object: JSONValue?) -> [String: String]? {

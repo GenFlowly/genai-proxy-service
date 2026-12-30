@@ -19,6 +19,7 @@ on:
       - 'encoding-library/src/**'
       - 'encoding-library/tests/conformance/**'
       - 'encoding-library/tests/services.sh'
+      - 'genai-engine/deploy/index_switch.py'
       - '.github/workflows/index-lambdas-tests.yml'
   workflow_dispatch:
 

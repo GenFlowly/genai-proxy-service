@@ -144,6 +144,7 @@ fun appModule(): Module = module {
             get(),
             config.index?.let { com.genflowly.providers.IndexEventQueue(com.genflowly.providers.IndexEventQueue.client(config.awsRegion), it.eventsQueueUrl) },
             get(), get(), undecided = { get<com.genflowly.service.OlderItems>().undecided(it) },
+            beingWritten = { owner, conversationId, replyId -> get<ConversationRepository>().isBeingWritten(owner, conversationId, replyId) },
         )
     }
 

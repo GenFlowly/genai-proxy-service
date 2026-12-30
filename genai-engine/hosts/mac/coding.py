@@ -35,6 +35,7 @@ DIFF_CHUNK_CHARS = env_int("ENGINE_CODING_DIFF_CHUNK_CHARS", 256 * 1024)
 QUEUED, RUNNING, FINISHED, FAILED, STOPPED = "queued", "running", "finished", "failed", "stopped"
 ENDED = frozenset({FINISHED, FAILED, STOPPED})
 DISCONNECTED_CODE = "CODING_AGENT_DISCONNECTED"
+RESULT_FIELDS = ("finalAnswer", "exitStatus", "usage", "git", "filesChanged", "diffTruncated")
 _RECONNECT_DELAYS = (0.5, 1, 2, 5, 10)
 APP_TAKES_S = 10.0  # how long the app may take over a stop or an answer
 
@@ -230,11 +231,13 @@ async def publish_question(job: dict, request: dict) -> None:
             logger.exception("Could not ask about job %s (run %s)", job.get("jobId"), job.get("runId"))
 
 
-async def _end(job_id: str, status: str, code: Optional[str] = None, result: Optional[dict] = None) -> None:
+async def _end(job_id: str, status: str, code: Optional[str] = None, result: Optional[dict] = None,
+               params: Optional[dict] = None) -> None:
     """The job ended: the record takes the status and (finished) the result's fields as the
     cloud's recordEnd keeps them, the diff beside it in chunks."""
-    outcome = {k: v for k, v in (result or {}).items() if k in ("finalAnswer", "exitStatus", "usage", "git", "filesChanged",
-                                                                "diffTruncated")}
+    outcome = {k: v for k, v in (result or {}).items() if k in RESULT_FIELDS}
+    if params:
+        outcome["errorParams"] = params
     diff = result.get("diff") if result and isinstance(result.get("diff"), str) else ""
     chunks = [diff[at:at + DIFF_CHUNK_CHARS] for at in range(0, len(diff), DIFF_CHUNK_CHARS)]
 
@@ -255,10 +258,11 @@ async def _end(job_id: str, status: str, code: Optional[str] = None, result: Opt
 
 
 async def _notify_run(run_id: str, message: dict) -> None:
+    """Tells a run how its job ended, once: DBOS keeps the message by its key, read or not, and takes no second."""
     from dbos import DBOS
 
     try:
-        await DBOS.send_async(run_id, message, topic="resume")
+        await DBOS.send_async(run_id, message, topic="resume", idempotency_key=f"end:{message['coding_job']}")
     except Exception:
         logger.exception("Could not tell run %s about its coding job", run_id)
 
@@ -276,6 +280,24 @@ async def resume_watchers() -> None:
         "SELECT job_id FROM coding_jobs WHERE status IN (?, ?)", (QUEUED, RUNNING)).fetchall())
     for row in rows:
         _watch(row["job_id"])
+    await _tell_waiting_runs()
+
+
+async def _tell_waiting_runs() -> None:
+    """A stop of the engine between a job's end and the word of it leaves its run waiting until the step's time
+    limit. So every run that isn't over is told of its ended jobs again (_notify_run: one that was told isn't)."""
+    rows = await asyncio.to_thread(lambda: _db().conn().execute(
+        "SELECT j.* FROM coding_jobs j JOIN workflow_status w ON w.workflow_uuid = j.run_id"
+        " WHERE j.status IN (?, ?) AND w.status IN ('PENDING', 'ENQUEUED')", (FINISHED, FAILED)).fetchall())
+    for row in rows:
+        record = json.loads(row["record"])
+        message = {"coding_job": row["job_id"], "status": row["status"]}
+        if row["status"] == FINISHED:
+            diff = "".join(c["text"] for c in await asyncio.to_thread(diff_chunks_of, _db(), row["job_id"]))
+            message["result"] = {**{k: record[k] for k in RESULT_FIELDS if k in record}, "diff": diff}
+        else:
+            message.update(code=record.get("errorCode"), params=record.get("errorParams") or {})
+        await _notify_run(row["run_id"], message)
 
 
 async def stop_watchers() -> None:
@@ -407,6 +429,6 @@ async def _advance(job_id: str, seq: Optional[int], status: str) -> None:
 
 
 async def _fail(row, code: str, params: dict) -> None:
-    await _end(row["job_id"], FAILED, code)
+    await _end(row["job_id"], FAILED, code, params=params)
     await _notify_run(row["run_id"], {"coding_job": row["job_id"], "status": FAILED, "code": code,
                                       "params": params})

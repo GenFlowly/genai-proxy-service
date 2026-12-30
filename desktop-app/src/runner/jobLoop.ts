@@ -279,6 +279,11 @@ function stringParams(params: Record<string, unknown>): Record<string, string> {
   return Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined && v !== null).map(([k, v]) => [k, String(v)]));
 }
 
+/** A failed run's params as they leave this Mac: the CLI itself can name the reason and its version, and only a short name of either is kept. */
+function failureParams(params: Record<string, unknown>): Record<string, string> {
+  return Object.fromEntries(Object.entries(stringParams(params)).filter(([key, value]) => (key !== 'reason' && key !== 'version') || /^[A-Za-z0-9_.-]{1,64}$/.test(value)));
+}
+
 /**
  * The runner's jobs, one at a time: it long-polls for the next one, finds the workspace's folder
  * (asking the first time), gets the permission level (asking when our app has none), runs the
@@ -935,7 +940,7 @@ export class JobLoop {
       return;
     }
     if (result.status === 'failed') {
-      return this.fail(job, result.error?.code ?? 'CODING_AGENT_FAILED', stringParams(result.error?.params ?? {}));
+      return this.fail(job, result.error?.code ?? 'CODING_AGENT_FAILED', failureParams(result.error?.params ?? {}));
     }
     const git = await outcome(folder, before);
     const reply = await this.options.api.finish(this.options.runnerId, job.jobId, {

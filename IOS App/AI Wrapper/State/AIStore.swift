@@ -218,11 +218,11 @@ final class AIStore: ObservableObject {
 
     /// Picking an agent makes it the default — stored locally and pushed to the account
     /// preferences so it follows the user across devices.
-    func selectAgent(id: String, onFailure: @escaping () -> Void) {
+    func selectAgent(id: String, onFailure: @escaping (Error) -> Void) {
         selectedAgentId = id
         persistSelections()
         Task {
-            if case .failure? = await auth?.ask({ try await SaveAIConfigService.savePreferences(token: $0, preferredAgentId: id) }) { onFailure() }
+            if case .failure(let error)? = await auth?.ask({ try await SaveAIConfigService.savePreferences(token: $0, preferredAgentId: id) }) { onFailure(error) }
         }
     }
 

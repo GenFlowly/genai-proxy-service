@@ -29,7 +29,7 @@ struct APIError: Error, LocalizedError {
         status == 401 || (status == 403 && (code ?? "").isEmpty)
     }
 
-    /// `response.statusText`. Credential saves show this, never the response body.
+    /// `response.statusText`: the system's words for the status, nothing of the answer.
     var statusText: String {
         HTTPURLResponse.localizedString(forStatusCode: status).capitalized(with: Locale(identifier: "en_US"))
     }
@@ -125,7 +125,7 @@ enum APIClient {
                     followsUnknown = followsUnknown || outcome == .unknown
                     continue
                 }
-                var failed = failure(status: http.statusCode, body: data)
+                var failed = failure(status: http.statusCode, body: data, isAboutKeys: Endpoints.isAboutKeys(url))
                 failed.followsUnknown = followsUnknown
                 throw failed
             } catch let error where error is APIError || error.isReplaced || error is MayBeUndone {
@@ -166,8 +166,13 @@ enum APIClient {
     }
 
     /// A failed response: the server's message for a person, or the status. The body is kept for
-    /// callers that read a code from it, and never becomes text, which toasts and telemetry show.
-    static func failure(status: Int, body: Data) -> APIError {
+    /// callers that read a code from it, and never becomes text, which toasts and telemetry show. Of an answer about keys
+    /// only `ServerMessage.withoutKeys` is left.
+    static func failure(status: Int, body: Data, isAboutKeys: Bool = false) -> APIError {
+        if isAboutKeys {
+            let message = ServerMessage(body: body)?.withoutKeys
+            return APIError(status: status, message: message?.textAboutKeys() ?? "Request failed: \(status)", body: message.flatMap { try? JSONEncoder().encode($0) })
+        }
         let shown = serverMessageText(ServerMessage(body: body))
         return APIError(status: status, message: shown.isEmpty ? "Request failed: \(status)" : shown, body: body)
     }

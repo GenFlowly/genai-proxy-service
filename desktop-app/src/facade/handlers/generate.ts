@@ -1,3 +1,4 @@
+import { REPLY_NOT_SAVED } from '../orchestrator/messages';
 import type { LocalOrchestrator } from '../orchestrator/orchestrator';
 import type { Handler } from '../types';
 import { isForward } from './agentNeeds';
@@ -17,9 +18,10 @@ export function generateHandlers(orchestrator: LocalOrchestrator): Record<string
     'generate.text': async (request) => {
       const streamed = await orchestrator.generate(request);
       if (isForward(streamed) || !streamed.ok || !streamed.body) return streamed;
-      const { text, done } = await readTurn(streamed);
-      if (done && done.status !== 'ok') {
-        return json({ error: done.m ?? 'The turn failed.', code: done.c ?? 'TURN_FAILED', params: done.p ?? null }, done.status === 'cancelled' ? 409 : 500);
+      const { text, done, stopped } = await readTurn(streamed);
+      const notSaved = done?.c === REPLY_NOT_SAVED;
+      if (done && done.status !== 'ok' && (stopped || !notSaved)) {
+        return json({ error: done.m ?? 'The turn failed.', code: done.c ?? 'TURN_FAILED', params: done.p ?? null }, stopped ? 409 : 500);
       }
       return json({
         text,
@@ -39,6 +41,7 @@ export function generateHandlers(orchestrator: LocalOrchestrator): Record<string
         usageByModel: null,
         stopReason: null,
         error: null,
+        ...(notSaved && { code: REPLY_NOT_SAVED }),
       });
     },
 
@@ -58,8 +61,9 @@ interface DoneFrame {
   p?: Record<string, string> | null;
 }
 
-/** Reads a turn's stream to its end: the reply's text (the `c` frames) and the `done` frame. */
-async function readTurn(response: Response): Promise<{ text: string; done: DoneFrame | null }> {
+/** Reads a turn's stream to its end: the reply's text (the `c` frames), the `done` frame, and whether it was stopped, which its step says when the `done` frame names a reply that wasn't saved. */
+async function readTurn(response: Response): Promise<{ text: string; done: DoneFrame | null; stopped: boolean }> {
+  let stopped = false;
   let text = '';
   let done: DoneFrame | null = null;
   for (const line of (await response.text()).split('\n')) {
@@ -72,7 +76,8 @@ async function readTurn(response: Response): Promise<{ text: string; done: DoneF
       continue;
     }
     if (frame.t === 'c' && typeof frame.v === 'string') text += frame.v;
+    else if (frame.t === 'ac' && (frame.v as { interrupted?: boolean } | null)?.interrupted) stopped = true;
     else if (frame.t === 'done' && typeof frame.status === 'string') done = { status: frame.status, m: frame.m, c: frame.c, p: frame.p };
   }
-  return { text, done };
+  return { text, done, stopped: stopped || done?.status === 'cancelled' };
 }

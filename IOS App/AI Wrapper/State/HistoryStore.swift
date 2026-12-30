@@ -294,7 +294,7 @@ final class HistoryStore: ObservableObject {
         } catch {
             pinned.removeAll { $0.conversationId == conversation.conversationId }
             patchProjectItems(conversation.conversationId) { $0.pinnedAt = nil }
-            toasts?.showToast(L("conversation.conversationHistory.pinFailed"))
+            toasts?.showToast(error.changeFailure(L("conversation.conversationHistory.pinFailed")))
         }
     }
 
@@ -317,7 +317,7 @@ final class HistoryStore: ObservableObject {
         } catch {
             pinned = previous
             patchProjectItems(conversation.conversationId) { $0.pinnedAt = conversation.pinnedAt }
-            toasts?.showToast(L("conversation.conversationHistory.unpinFailed"))
+            toasts?.showToast(error.changeFailure(L("conversation.conversationHistory.unpinFailed")))
         }
     }
 
@@ -347,7 +347,7 @@ final class HistoryStore: ObservableObject {
             try answer.get()
         } catch {
             AppObservability.capture(error, context: ["where": "renameProject"])
-            toasts?.showToast(L("conversation.conversationHistory.renameProjectFailed"))
+            toasts?.showToast(error.changeFailure(L("conversation.conversationHistory.renameProjectFailed")))
             return false
         }
         applyProjectRename(project.projectId, name: trimmed)
@@ -422,7 +422,7 @@ final class HistoryStore: ObservableObject {
             persist()
         } catch {
             applyProjectLocally(conversation, projectId: previous.0, projectName: previous.1)
-            toasts?.showToast(L("conversation.conversationHistory.moveToProjectFailed"))
+            toasts?.showToast(error.changeFailure(L("conversation.conversationHistory.moveToProjectFailed")))
         }
     }
 
@@ -436,7 +436,7 @@ final class HistoryStore: ObservableObject {
             persist()
         } catch {
             applyProjectLocally(conversation, projectId: previous.0, projectName: previous.1)
-            toasts?.showToast(L("conversation.conversationHistory.removeFromProjectFailed"))
+            toasts?.showToast(error.changeFailure(L("conversation.conversationHistory.removeFromProjectFailed")))
         }
     }
 

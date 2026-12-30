@@ -317,7 +317,7 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
     ready: (ms) => supervisor.whenReady(ms),
     open: (request, onResponse) => supervisor.open(request, onResponse),
   };
-  const partitions = enginePartitions({ link, request: (request) => supervisor.request(request), log: deps.log });
+  const partitions = enginePartitions({ link, request: (request) => supervisor.request(request), log: deps.log, dataDir });
   return {
     pin,
     supervisor,
