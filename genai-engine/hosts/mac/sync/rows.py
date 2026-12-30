@@ -678,16 +678,32 @@ def apply_page(storage, state: sync_state.SyncState, account: str, page: dict, b
     whatever its time. Nothing is left pending but what differs from the cloud. Each row is compared
     and written in one write, so nothing written here falls in between. Returns what was written, per table."""
     counts = {"projects": 0, "conversations": 0, "pins": 0, "messages": 0, "tombstones": 0}
-    apply = {"projects": lambda row: _apply_project(storage, state, account, row, began),
-             "conversations": lambda row: _apply_conversation(storage, state, account, row, began),
-             "pins": lambda row: _apply_pin(storage, state, account, row, began),
-             "messages": lambda row: _apply_message(storage, account, row),
-             "tombstones": lambda row: _apply_tombstone(storage, state, account, row)}
-    with applying():
-        for table in counts:
-            for row in _dicts(page.get(table)):
-                counts[table] += storage.db.write(lambda _conn: apply[table](row))
+    apply = appliers(storage, state, account, began)
+    for table in counts:
+        for row in _dicts(page.get(table)):
+            if table != "tombstones" or str(row.get("table")) not in items.KIND_OF_BODY:
+                counts[table] += state.gaps.apply(account, table, row, lambda: apply[table](row))
     return counts
+
+
+def appliers(storage, state: sync_state.SyncState, account: str, began: int) -> dict:
+    """What writes one pulled row, each in one write, by the page's name for its kind."""
+    def one(fn):
+        def apply(row: dict) -> int:
+            with applying():
+                return storage.db.write(lambda _conn: fn(row))
+
+        return apply
+
+    return {"projects": one(lambda row: _apply_project(storage, state, account, row, began)),
+            "conversations": one(lambda row: _apply_conversation(storage, state, account, row, began)),
+            "pins": one(lambda row: _apply_pin(storage, state, account, row, began)),
+            "messages": one(lambda row: _apply_message(storage, account, row)),
+            "tombstones": one(lambda row: _apply_tombstone(storage, state, account, row))}
+
+
+def of_a_deleted_chat(storage, account: str, row: dict) -> bool:
+    return _tombstoned(storage, account, CONVERSATION, str(row.get("conversationId")))
 
 
 def _apply_project(storage, state, account: str, pulled: dict, began: int) -> int:

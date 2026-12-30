@@ -566,23 +566,32 @@ def apply_page(storage, state, account: str, page: dict, began: int) -> dict:
     updatedAt, but for an item written here after the run `began`, which stays; nothing written is left
     pending. Each item is compared and written in one write, so nothing written here falls in between.
     Returns what was written, per kind."""
+    counts = {"parts": 0, "instructions": 0, "agents": 0, "tombstones": 0}
+    apply = appliers(storage, state, account, began)
+    for table in counts:
+        for row in page.get(table) or []:
+            if isinstance(row, dict) and (table != "tombstones" or str(row.get("table")) in KIND_OF_BODY):
+                counts[table] += state.gaps.apply(account, table, row, lambda: apply[table](row))
+    return counts
+
+
+def appliers(storage, state, account: str, began: int) -> dict:
+    """What writes one pulled item, each in one write, by the page's name for its kind."""
     from hosts.mac.sync.state import applying
 
-    counts = {"parts": 0, "instructions": 0, "agents": 0, "tombstones": 0}
-    with applying():
-        for kind in (PART, INSTRUCTION):
-            for pulled in page.get(BODY[kind]) or []:
-                if isinstance(pulled, dict):
-                    counts[BODY[kind]] += write_whole(storage, lambda _conn: _apply_item(storage, state, account, kind, pulled, began))
-        for pulled in page.get(BODY[AGENT]) or []:
-            if isinstance(pulled, dict):
-                counts["agents"] += write_whole(storage, lambda _conn: _apply_agent(storage, state, account, pulled, began))
-        for tombstone in page.get("tombstones") or []:
-            kind = KIND_OF_BODY.get(str((tombstone or {}).get("table"))) if isinstance(tombstone, dict) else None
-            if kind and _text(tombstone.get("id")):
-                counts["tombstones"] += write_whole(storage, lambda _conn: _apply_tombstone(
-                    storage, state, account, kind, tombstone["id"], _text(tombstone.get("deletedAt"))))
-    return counts
+    def one(fn):
+        def apply(row: dict) -> int:
+            with applying():
+                return write_whole(storage, lambda _conn: fn(row))
+
+        return apply
+
+    def tombstone(row: dict) -> int:
+        kind = KIND_OF_BODY[row["table"]]
+        return _apply_tombstone(storage, state, account, kind, row["id"], _text(row.get("deletedAt"))) if _text(row.get("id")) else 0
+
+    return {**{BODY[kind]: one(lambda row, kind=kind: _apply_item(storage, state, account, kind, row, began)) for kind in (PART, INSTRUCTION)},
+            BODY[AGENT]: one(lambda row: _apply_agent(storage, state, account, row, began)), "tombstones": one(tombstone)}
 
 
 def _after(a, b) -> bool:

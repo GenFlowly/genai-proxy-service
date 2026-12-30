@@ -28,6 +28,7 @@ from hosts.mac.blobs import sniff
 from hosts.mac.config import env_float, env_int
 from hosts.mac.sync import wire
 from hosts.mac.sync.engine import UNSYNCED_PARTITIONS
+from hosts.mac.sync.gaps import FILES
 from hosts.mac.sync.state import iso
 from hosts.mac.threads import in_thread
 
@@ -56,6 +57,7 @@ def install(client, **limits) -> Optional["BlobSync"]:
         return None
     _sync = BlobSync(client, **limits)
     client.appliers.append(_sync.applier)
+    client.again[FILES] = _sync.mark_named
     client._storage.add_listener(_sync.changed)
     return _sync
 
@@ -217,12 +219,19 @@ class BlobSync:
         """A pull page applied: a pulled message's attachment is either here (to go up) or
         wanted; then the pass that moves them, once the run's pages are in."""
         blobs = self._blobs()
-        named = [key for message in page.get("messages") or [] if isinstance(message, dict) for key in attachment_keys(account_id, message)]
-        if blobs is not None and named:
-            await in_thread(self._mark, account_id, blobs, named)
+        naming = [{name: message.get(name) for name in ("id", "conversationId", "attachments")}
+                  for message in page.get("messages") or [] if isinstance(message, dict) and message.get("attachments")]
+        if blobs is not None and naming:
+            await in_thread(self._mark, account_id, naming)
         self.schedule(account_id)
 
-    def _mark(self, account_id: str, blobs, keys: list[str]) -> None:
+    def _mark(self, account_id: str, messages: list[dict]) -> None:
+        self.marks.db.write(lambda _conn: [self._client._state.gaps.apply(account_id, FILES, message, lambda: self.mark_named(account_id, message))
+                                           for message in messages])
+
+    def mark_named(self, account_id: str, message: dict) -> int:
+        """The files one pulled message names."""
+        blobs, keys = self._blobs(), attachment_keys(account_id, message)
         held = {key for key in keys if blobs.size(key) is not None}
 
         def write(_conn):
@@ -230,6 +239,7 @@ class BlobSync:
             self.marks.want(account_id, [key for key in keys if key not in held])
 
         self.marks.db.write(write)
+        return 0
 
     # --- the pass ------------------------------------------------------------------------
     def schedule(self, account_id: str) -> None:

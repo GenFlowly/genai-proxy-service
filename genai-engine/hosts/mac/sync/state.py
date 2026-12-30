@@ -3,6 +3,7 @@ row the cloud doesn't have as it is here (`sync_marks`: pending, or `refused`
 with the code until the row changes again) and one `sync_state` row
 per account (cursor, last push and pull, last error, settings hash, halted,
 whether the memory history has been pulled once, the usage rows' last number).
+The rows a pull couldn't apply are beside them (gaps.py).
 
 A mark's number (`marked_at`) is later than every one before it, whatever the
 clock says, so what a person writes while a run is under way is never taken for
@@ -23,6 +24,7 @@ import threading
 import time
 from typing import Iterable, Optional
 
+from hosts.mac.sync.gaps import Gaps
 from ports.storage import TABLE_KEYS
 
 TOMBSTONES_TABLE = "ItemTombstones"
@@ -111,6 +113,7 @@ def _number(after: int = 0) -> int:
 class SyncState:
     def __init__(self, db):
         self.db = db
+        self.gaps = Gaps(db)
         self._overtaken: dict[tuple[str, str, str], tuple[int, int]] = {}
         # What went up and hasn't come back since: the cloud gave it a time that isn't known here.
         self._went: set[tuple[str, str, str]] = set()
@@ -315,6 +318,7 @@ class SyncState:
         def remove(conn):
             conn.execute("DELETE FROM sync_marks WHERE account_id = ?", (account_id,))
             conn.execute("DELETE FROM sync_state WHERE account_id = ?", (account_id,))
+            conn.execute("DELETE FROM sync_gaps WHERE account_id = ?", (account_id,))
             conn.execute("DELETE FROM usage_sync WHERE account_id = ?", (account_id,))
 
         self.db.write(remove)

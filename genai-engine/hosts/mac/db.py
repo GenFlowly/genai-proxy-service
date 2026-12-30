@@ -186,6 +186,21 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     CREATE INDEX items_by_conversation ON items (account_id, tbl, json_extract(body, '$.conversationId'));
     CREATE INDEX items_by_previous_message ON items (account_id, tbl, json_extract(body, '$.previousMessageId'));
     """),
+    # The rows a pull brought that couldn't be applied (hosts/mac/sync/gaps.py), each as it came: `id` and `about` are
+    # digests of the names in it, `next_at` is when it is tried again, none once it was tried often enough.
+    (11, """
+    CREATE TABLE sync_gaps (
+        account_id TEXT    NOT NULL,
+        kind       TEXT    NOT NULL,
+        id         TEXT    NOT NULL,
+        about      TEXT    NOT NULL,
+        body       TEXT    NOT NULL,
+        attempts   INTEGER NOT NULL,
+        next_at    REAL,
+        engine     TEXT    NOT NULL,
+        PRIMARY KEY (account_id, kind, id)
+    );
+    """),
 )
 
 SCHEMA_VERSION = MIGRATIONS[-1][0]
@@ -196,8 +211,8 @@ INDEX_DUE = "index_due:"
 # engine_meta, one per attach or removal under way: the files that follow its rows (storage.SqliteStorage.finish_files).
 FILES_DUE = "files_due:"
 # Our tables that hold account rows. The search index's are encoding_library's (hosts/mac/rag.py).
-ACCOUNT_TABLES = ("runs", "run_events", "items", "coding_jobs", "coding_job_events", "coding_job_diffs", "sync_marks", "sync_state", "blob_sync",
-                  "usage_sync")
+ACCOUNT_TABLES = ("runs", "run_events", "items", "coding_jobs", "coding_job_events", "coding_job_diffs", "sync_marks", "sync_state", "sync_gaps",
+                  "blob_sync", "usage_sync")
 
 
 def prepare_file(path: str) -> None:

@@ -338,7 +338,7 @@ class SqliteStorage:
                 elif table == "blob_sync":
                     out[table] = BlobMarks.move(conn, from_account, to_account)
                     continue
-                elif table in ("sync_marks", "sync_state"):
+                elif table in ("sync_marks", "sync_state", "sync_gaps"):
                     # This Mac's partition is never synced: whatever it holds here is dropped, the account's kept.
                     cur = conn.execute(f"DELETE FROM {table} WHERE account_id = ?", (from_account,))
                     if table == "sync_marks":
