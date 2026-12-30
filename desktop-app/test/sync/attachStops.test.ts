@@ -185,7 +185,7 @@ class Mac {
           return { rows: moved.length };
         },
       } as unknown as EnginePartitions,
-      store: { upsertAccount: () => undefined, attachPartition: (_from: string, to: string) => this.write(() => { this.storeRows = to; return { rows: 0 }; }) } as unknown as BuildStore,
+      store: { upsertAccount: () => undefined, accounts: () => [], attachPartition: (_from: string, to: string) => this.write(() => { this.storeRows = to; return { rows: 0 }; }) } as unknown as BuildStore,
       attachable: { keys: [kind, vendorKind], addresses: attachableAddresses(approvals, gate, now, { connector: (partition, id) => connectors(partition).find((c) => c.id === id) ?? null }) },
       attachEnded: (partition) => { if (!this.stopped) void uploader.upload(partition); },
       vendorKeysHere: () => vendorKeysOf(vault, L).length,
