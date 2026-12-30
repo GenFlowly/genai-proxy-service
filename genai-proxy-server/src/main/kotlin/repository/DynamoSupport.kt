@@ -8,7 +8,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
-import com.genflowly.messages.DatabaseBusyException
+import com.genflowly.config.databaseBusy
+import com.genflowly.config.requestHasStored
 import com.genflowly.models.AIConfig
 import software.amazon.awssdk.core.exception.SdkException
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
@@ -70,9 +71,10 @@ internal fun attributeValueToAiConfig(attributeValue: AttributeValue): List<AICo
 /**
  * BatchWriteItem with retry of unprocessed (throttled) items — up to 3
  * attempts with linear backoff. One that is still partial then fails with
- * [DatabaseBusyException]: the rows it did store are stored the same way again.
+ * [databaseBusy]: the rows it did store are stored the same way again.
  */
 internal suspend fun DynamoDbClient.batchWriteWithRetry(requestItems: Map<String, List<WriteRequest>>) {
+    val storedBefore = requestHasStored()
     var request = BatchWriteItemRequest.builder().requestItems(requestItems).build()
     var response = batchWriteItem(request)
     var retries = 0
@@ -82,13 +84,13 @@ internal suspend fun DynamoDbClient.batchWriteWithRetry(requestItems: Map<String
         request = BatchWriteItemRequest.builder().requestItems(response.unprocessedItems()).build()
         response = batchWriteItem(request)
     }
-    if (response.hasUnprocessedItems() && response.unprocessedItems().isNotEmpty()) throw DatabaseBusyException()
+    if (response.hasUnprocessedItems() && response.unprocessedItems().isNotEmpty()) throw databaseBusy(storedBefore)
 }
 
 /**
  * BatchGetItem with chunking (100-key API limit) and retry of unprocessed
  * (throttled) keys — up to 3 attempts with linear backoff. Keys left over then
- * fail the read with [DatabaseBusyException]: a row left out would read as gone.
+ * fail the read with [databaseBusy]: a row left out would read as gone.
  */
 internal suspend fun DynamoDbClient.batchGetWithRetry(
     tableName: String,
@@ -115,7 +117,7 @@ internal suspend fun DynamoDbClient.batchGetWithRetry(
             results.addAll(response.responses()[tableName].orEmpty())
             val unprocessed = response.unprocessedKeys()[tableName]?.keys().orEmpty()
             if (unprocessed.isEmpty()) break
-            if (retries >= 3) throw DatabaseBusyException()
+            if (retries >= 3) throw databaseBusy()
             retries++
             delay(200L * retries)
             requestKeys = unprocessed
