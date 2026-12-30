@@ -145,6 +145,22 @@ class OlderItemsContractTest {
     }
 
     @Test
+    fun `a change of family while saves are turned back waits for the customer once they are on again`() = runBlocking {
+        with(Server(byTheIndex = false)) {
+            key(EmbeddingVendor.OPENAI)
+            key(EmbeddingVendor.VOYAGE)
+            assertNull(older.offer(ada), "the index embeds nothing now")
+            assertFalse(older.embedAgain(ada))
+            assertTrue(older.undecided(ada))
+        }
+        with(Server()) {
+            key(EmbeddingVendor.VOYAGE)
+            assertEquals(emptyList(), heard())
+            assertEquals("voyage-4-large", older.offer(ada)?.modelName)
+        }
+    }
+
+    @Test
     fun `whatever has missing vectors queued holds back while a change of family is open`() = runBlocking {
         val triggers = mapOf<String, suspend Server.() -> Unit>(
             "a key" to { key(EmbeddingVendor.VOYAGE) }, "the other vendor's key" to { key(EmbeddingVendor.OPENAI) },

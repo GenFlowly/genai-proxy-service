@@ -177,13 +177,24 @@ class IndexEventsContractTest {
         events.expectReply({ ada }, "C1", "m1")
         backgroundWorkDone()
 
-        repeat(6) { later(Duration.ofHours(6)); assertEquals(1, rows().size) }
+        later(Duration.ofMinutes(30))
+        assertEquals(listOf("upsert m1"), heard(), "told of early, there is no reply yet")
+        repeat(12) { later(Duration.ofMinutes(30)); assertEquals(1, rows().size) }
         assertEquals(setOf("upsert m1"), heard().toSet())
 
         // The engine stores the reply, then takes its run out of the conversation.
         assertTrue(conversations.removePendingRun(ada, "C1", run))
-        later(Duration.ofHours(6))
+        later(Duration.ofMinutes(30))
         assertEquals(listOf("upsert m1"), heard())
+        assertEquals(emptyList(), rows())
+
+        // One whose run never took itself out isn't looked for without end.
+        events.expectReply({ ada }, "C1", "m2")
+        backgroundWorkDone()
+        later(Duration.ofDays(6))
+        assertEquals(1, rows().size)
+        later(Duration.ofDays(2))
+        assertEquals(listOf("upsert m2", "upsert m2"), heard())
         assertEquals(emptyList(), rows())
 
         // A deleted conversation takes no reply, though it still names the run.

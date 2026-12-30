@@ -144,7 +144,7 @@ class IndexEvents(
 
     /**
      * Says that a reply is being written elsewhere: when nobody calls [saved] with it, the sweep has the index look for it,
-     * for as long as its run goes on and once after that.
+     * every half hour at least while its run goes on ([LONGEST_RUN] at most) and once after that.
      */
     fun expectReply(owner: suspend () -> String?, conversationId: String, replyId: String): ExpectedReply? {
         if (!saves.on || conversationId.isBlank() || replyId.isBlank()) return null
@@ -184,8 +184,12 @@ class IndexEvents(
         // Asked before the event goes: a reply that is stored in between is looked for again.
         val more = replyToCome(event)
         val left = queue?.send(listOf(event)) ?: listOf(event)
-        return if (left.isEmpty() && !more) PurgeOutcome.Done
-        else PurgeOutcome.WaitUntil(clock().plusSeconds(PurgeJobRunner.retryDelaySeconds(job.attempts)))
+        val wait = Duration.ofSeconds(PurgeJobRunner.retryDelaySeconds(job.attempts))
+        return when {
+            left.isNotEmpty() -> PurgeOutcome.WaitUntil(clock().plus(wait))
+            more -> PurgeOutcome.WaitUntil(clock().plus(minOf(wait, PurgeJobRunner.LEASE)))
+            else -> PurgeOutcome.Done
+        }
     }
 
     private suspend fun store(event: IndexEvent, dueIn: Duration): PurgeJob {
@@ -211,7 +215,9 @@ class IndexEvents(
     /** `queue-missing` also queues what has vectors of another family, at the customer's cost: theirs to decide. */
     private suspend fun withheld(event: IndexEvent): Boolean = event.type == IndexEventType.QUEUE_MISSING && undecided(event.customerId)
 
+    /** Longer than any run lasts, with all the answers it may wait for: a run still named after that never took itself out. */
     private suspend fun replyToCome(event: IndexEvent): Boolean {
+        if (event.occurredAt.plus(LONGEST_RUN) < clock()) return false
         if (event.type != IndexEventType.UPSERT || event.kind != IndexKind.CONVERSATION) return false
         return beingWritten(event.customerId, event.parentKey ?: return false, event.itemKey ?: return false)
     }
@@ -236,6 +242,7 @@ class IndexEvents(
 
     private companion object {
         const val BATCH = 100
+        val LONGEST_RUN: Duration = Duration.ofDays(7)
         val RETRY_IN: Duration = Duration.ofMinutes(1)
         val STOP_WITHIN: Duration = Duration.ofSeconds(5)
     }

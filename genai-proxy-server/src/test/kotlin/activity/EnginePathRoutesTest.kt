@@ -73,6 +73,7 @@ class EnginePathRoutesTest {
     private val relay = EngineTurnRelay(engine, runs)
     private val memoryExtraction = mockk<com.genflowly.service.MemoryExtractionService>(relaxed = true)
     private val indexing = mockk<com.genflowly.service.ConversationIndexingService>(relaxed = true)
+    private val conversations = mockk<com.genflowly.service.ConversationService>(relaxed = true)
     private val index = mockk<com.genflowly.service.IndexEvents>(relaxed = true)
     private val sideEffects = ExchangeSideEffects(memoryExtraction, indexing, AppScope(), index)
     private var engineRunStarts = true
@@ -121,7 +122,7 @@ class EnginePathRoutesTest {
                 registerGenerateTextStreamRoutes(orchestrator, mockk(relaxed = true), sideEffects, enginePath = switch, engineRelay = relay)
                 registerGenerateTextRoutes(orchestrator, mockk(relaxed = true), sideEffects, enginePath = switch, engineRelay = relay)
                 registerCancelGenerationRoute(orchestrator, mockk(relaxed = true), relay)
-                registerRunRoutes(runs, profiles, mockk(relaxed = true), relay)
+                registerRunRoutes(runs, profiles, conversations, relay, exchangeSideEffects = sideEffects)
             }
         }
     }
@@ -297,6 +298,29 @@ class EnginePathRoutesTest {
         assertEquals(HttpStatusCode.OK, resumed.status)
         assertEquals(HttpStatusCode.NotFound, client.post("/api/v1/runs/$theirs/resume") { bearerAuth("gfy_test"); setBody("{}") }.status)
         coVerify(exactly = 1) { runs.resumeRun(customer, mine, "{}") }
+    }
+
+    @Test
+    fun `whoever watches a run to its end has the index told of its reply`() = testApplication {
+        val mine = EngineRuns.newRunId(customer)
+        app(onEngine, session = true)
+        coEvery { conversations.replyOfRun(any(), any(), any()) } returns null
+        coEvery { conversations.replyOfRun(customer, "CONV-E", mine) } returns "RESP-E"
+        suspend fun watch(end: String, conversation: String = "?conversationId=CONV-E") {
+            coEvery { engine.reattach(any(), any(), any()) } returns EngineStream(emptyMap(), flowOf(end))
+            assertEquals(HttpStatusCode.OK, client.get("/api/v1/runs/$mine/stream$conversation") { bearerAuth("gfy_test") }.also { it.bodyAsText() }.status)
+        }
+        fun told(times: Int) {
+            coVerify(exactly = times) { index.expectReply(any(), "CONV-E", "RESP-E") }
+            coVerify(exactly = times) { index.saved(any()) }
+        }
+        watch("{\"t\":\"c\",\"v\":\"broken off\"}\n")
+        watch("{\"t\":\"done\",\"status\":\"error\"}\n")
+        watch("{\"t\":\"done\",\"status\":\"ok\"}\n", conversation = "")
+        watch("{\"t\":\"done\",\"status\":\"ok\"}\n", conversation = "?conversationId=another")
+        told(0)
+        watch("{\"t\":\"done\",\"status\":\"ok\"}\n")
+        told(1)
     }
 
     /** The real checks: the orchestrator's own validation, with a real GenerationRequestValidator. */
