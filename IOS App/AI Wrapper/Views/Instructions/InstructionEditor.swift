@@ -740,13 +740,12 @@ struct PartPickerSheet: View {
     @State private var query = ""
     @State private var library: [PartResponse]?
     @State private var libraryFailed = false
-    @State private var found: [PartScope: [PartResponse]]?
-    @State private var searchTask: Task<Void, Never>?
+    @StateObject private var search = PartPickerSearch()
 
     private var trimmed: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private func listed(_ scope: PartScope) -> [PartResponse]? {
-        if !trimmed.isEmpty, let found { return found[scope] ?? [] }
+        if !trimmed.isEmpty, let found = search.found { return found[scope] ?? [] }
         let source: [PartResponse]?
         switch scope {
         case .mine: source = auth.myParts
@@ -781,6 +780,12 @@ struct PartPickerSheet: View {
                 .accessibilityIdentifier("part-picker-search")
             ScrollView {
                 VStack(alignment: .leading, spacing: 4) {
+                    if search.hasFailed {
+                        Text(L("layout.mobileMenu.searchFailed"))
+                            .webText(13.5).foregroundStyle(AppTheme.textMuted)
+                            .padding(.horizontal, 12).frame(minHeight: 36, alignment: .leading)
+                            .accessibilityIdentifier("part-picker-search-failed")
+                    }
                     group(.mine, title: L("instructionsPage.picker.mine"), empty: L("instructionsPage.picker.emptyMine"))
                     group(.shared, title: L("instructionsPage.picker.shared"), empty: L("instructionsPage.picker.emptyShared"))
                     group(.library, title: L("instructionsPage.picker.library"), empty: L("instructionsPage.picker.emptyLibrary"))
@@ -812,7 +817,7 @@ struct PartPickerSheet: View {
         }
         .background(AppTheme.surface)
         .onAppear { query = initialQuery }
-        .onChange(of: trimmed) { _, value in schedule(value) }
+        .onChange(of: trimmed) { _, value in search.ask(value) { try await auth.getAccessTokenSilently() } }
         .task {
             await auth.refreshParts()
             guard let token = try? await auth.getAccessTokenSilently() else { return }
@@ -824,11 +829,20 @@ struct PartPickerSheet: View {
         }
     }
 
+    /// After a failed search, a group without a match on the device isn't shown: the server may have had one.
     @ViewBuilder
     private func group(_ scope: PartScope, title: String, empty: String) -> some View {
-        MenuCardLabel(title: title)
-            .padding(.horizontal, 4)
-        if let parts = listed(scope) {
+        let parts = listed(scope)
+        if !(search.hasFailed && parts?.isEmpty == true) {
+            MenuCardLabel(title: title)
+                .padding(.horizontal, 4)
+            items(parts, scope, empty: empty)
+        }
+    }
+
+    @ViewBuilder
+    private func items(_ parts: [PartResponse]?, _ scope: PartScope, empty: String) -> some View {
+        if let parts {
             if parts.isEmpty {
                 Text(trimmed.isEmpty ? empty : L("instructionsPage.picker.noMatches"))
                     .webText(13.5).foregroundStyle(AppTheme.textMuted)
@@ -863,25 +877,34 @@ struct PartPickerSheet: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
     }
+}
 
-    /// Mine, Shared with me and the Library each searched on their own, so a part lands in the
-    /// group that decides how it's placed. A search that isn't there or set up leaves the lists
-    /// filtered here.
-    private func schedule(_ value: String) {
-        searchTask?.cancel()
+/// The server's search behind the picker: Mine, Shared with me and the Library each on their own,
+/// so a part lands in the group that decides how it's placed. Until it answers, and beside the
+/// word that it failed, the picker shows its lists filtered on the device.
+@MainActor
+final class PartPickerSearch: ObservableObject {
+    @Published private(set) var found: [PartScope: [PartResponse]]?
+    @Published private(set) var hasFailed = false
+    private(set) var task: Task<Void, Never>?
+
+    func ask(_ query: String, token: @escaping () async throws -> String) {
+        task?.cancel()
         found = nil
-        guard !value.isEmpty else { return }
-        searchTask = Task {
+        hasFailed = false
+        guard !query.isEmpty else { return }
+        task = Task {
             try? await Task.sleep(for: .milliseconds(200))
-            guard !Task.isCancelled, let token = try? await auth.getAccessTokenSilently() else { return }
+            guard !Task.isCancelled else { return }
             do {
-                async let mine = PartService.search(token: token, query: value, scope: .mine)
-                async let shared = PartService.search(token: token, query: value, scope: .shared)
-                async let library = PartService.search(token: token, query: value, scope: .library)
+                let token = try await token()
+                async let mine = PartService.search(token: token, query: query, scope: .mine)
+                async let shared = PartService.search(token: token, query: query, scope: .shared)
+                async let library = PartService.search(token: token, query: query, scope: .library)
                 let (own, others, everyone) = try await (mine, shared, library)
                 if !Task.isCancelled { found = [.mine: own.parts, .shared: others.parts, .library: everyone.parts] }
             } catch {
-                // The lists stay filtered on the device.
+                if !Task.isCancelled { hasFailed = true }
             }
         }
     }

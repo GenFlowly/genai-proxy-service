@@ -34,19 +34,13 @@ data class SearchResponse(
     val notice: String? = null,
 )
 
-/**
- * A search that couldn't run. code is SEARCH_NOT_CONFIGURED (409: the
- * customer must add the setting named by reason, VECTOR_DB_NOT_CONFIGURED or
- * EMBEDDING_KEY_MISSING; retrying won't help) or SEARCH_UNAVAILABLE (502).
- */
+/** A search that couldn't run (502). It never reads as one that found nothing. */
 @Serializable
 data class SearchErrorResponse(
     val error: String,
-    val code: String,
-    val reason: String? = null
+    val code: String
 ) {
     companion object {
-        const val NOT_CONFIGURED = "SEARCH_NOT_CONFIGURED"
         const val UNAVAILABLE = "SEARCH_UNAVAILABLE"
     }
 }

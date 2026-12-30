@@ -9,8 +9,7 @@ import com.genflowly.models.api.MemorySourceType
 import com.genflowly.models.api.SearchResultItem
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.SearchAnswer
-import com.genflowly.providers.SearchNotConfiguredException
-import com.genflowly.providers.SearchSetupReason
+import com.genflowly.providers.SearchUnavailableException
 import com.genflowly.providers.SearchVectorHit
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.MemoryRepository
@@ -172,10 +171,10 @@ class UnifiedSearchServiceTest {
     }
 
     @Test
-    fun `what the engine can't search without is passed on, never answered as nothing found`() = runTest {
+    fun `a search that couldn't run is passed on, never answered as nothing found`() = runTest {
         entitlements = CustomerEntitlements()
-        coEvery { retrieval.search(any(), any(), any(), any()) } throws SearchNotConfiguredException(SearchSetupReason.VECTOR_DB, "No vector DB")
+        coEvery { retrieval.search(any(), any(), any(), any()) } throws SearchUnavailableException(503, "Search failed: 503")
 
-        assertEquals(SearchSetupReason.VECTOR_DB, assertThrows<SearchNotConfiguredException> { service.search("CU1", "x", 10) }.reason)
+        assertThrows<SearchUnavailableException> { service.search("CU1", "x", 10) }
     }
 }

@@ -40,6 +40,8 @@ struct APIError: Error, LocalizedError {
 enum APIClient {
     static let defaultRetries = 3
     static let retryOnStatuses: Set<Int> = [429, 500, 502, 503, 504]
+    /// Answers that a try within seconds won't change: a search that failed, or that has no index yet. The person asks again.
+    static let askedOnceCodes: Set<String> = ["SEARCH_UNAVAILABLE"]
     static let browserFetchTimeout: TimeInterval = 300
 
     /// API responses hold account data, and the app caches what it needs in `CacheStore`, which
@@ -119,7 +121,8 @@ enum APIClient {
                 change?.end(call, isDone: outcome != .unknown || http.statusCode == 500)
                 if !mayRepeat, outcome == .unknown { throw answerLost(status: http.statusCode) }
                 // A FREE cap or no provider for the plan: a retry within seconds can't change it.
-                if mayRepeat || outcome == .nothingDone, retryOnStatuses.contains(http.statusCode), attempt < retries, !PaygoStore.isRefusal(refusal) {
+                if mayRepeat || outcome == .nothingDone, retryOnStatuses.contains(http.statusCode), attempt < retries, !PaygoStore.isRefusal(refusal),
+                   !askedOnceCodes.contains(refusal?.code ?? "") {
                     try await transport.wait(pow(2, Double(attempt)))
                     attempt += 1
                     followsUnknown = followsUnknown || outcome == .unknown

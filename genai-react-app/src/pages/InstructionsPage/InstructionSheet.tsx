@@ -200,7 +200,7 @@ const instructionItem = (instruction: InstructionResponse): PartPickerItem => ({
     preview: instruction.instruction.slice(0, PREVIEW_CHARS),
 })
 
-/** The lists filtered on the page, for an account whose search isn't set up. */
+/** The lists filtered on the page, for a host that refuses the search. */
 const filterParts = (parts: PartResponse[] | undefined, query: string) => {
     if (!parts) return undefined
     const needle = query.trim().toLowerCase()
@@ -281,8 +281,8 @@ export default function InstructionSheet({
     const library = usePartsList('library', !!picker && !accountHint)
     const query = pickerQuery.trim() !== '' ? pickerQuery : ''
     const search = usePartSearch(query, !!picker && query !== '')
-    // Searched, unless the account's search isn't set up (null) or the host refuses it: then filtered here.
-    const searching = query !== '' && search.data !== null && hostRefusalText(search.error) === null
+    // Searched, unless the host refuses it: then filtered here.
+    const searching = query !== '' && hostRefusalText(search.error) === null
     const listed = useMemo(() => {
         const byGroup: Record<PartPickerGroupKey, PartResponse[] | undefined> = searching
             ? { mine: search.data?.mine, shared: search.data?.shared, library: search.data?.library }
@@ -303,7 +303,7 @@ export default function InstructionSheet({
                 items,
                 loading: pickerLoading(key),
                 empty: !pickerLoading(key) && !failed && items.length === 0,
-                hint: failed ? t('instructionsPage.sheet.partsFailed') : undefined,
+                hint: failed ? t(searching ? 'layout.mobileMenu.searchFailed' : 'instructionsPage.sheet.partsFailed') : undefined,
             }
         }
         return { mine: group('mine'), shared: group('shared'), library: group('library') }

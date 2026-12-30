@@ -288,8 +288,6 @@
 "common.pillButtonGroup.toggleOption" = "Toggle {{label}}";
 "common.vendorModelSelect.chooseModel" = "Choose a model";
 "common.vendorModelSelect.noModelsAvailable" = "No models available";
-"common.search.notSetUpVectorDb" = "Search isn't set up. Connect a vector DB to search.";
-"common.search.notSetUpEmbeddingKey" = "Search isn't set up. Add an embedding key to search.";
 "common.search.openSettings" = "Open Settings";
 "conversation.activity.panelLabel" = "Agent activity";
 "conversation.activity.header.thinking" = "Thinking";

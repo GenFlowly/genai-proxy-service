@@ -516,17 +516,16 @@ describe('parts on the sheet', () => {
         }
     })
 
-    test('a search the account can\'t run filters the lists already loaded, with no error', async () => {
-        ;(partService.searchParts as jest.Mock).mockRejectedValue(new ServerMessageError('Search is not set up', 409, 'SEARCH_NOT_CONFIGURED'))
+    test('a search that failed says so in the picker, and not that no part matches', async () => {
+        ;(partService.searchParts as jest.Mock).mockRejectedValue(new ServerMessageError('Unavailable', 502, 'SEARCH_UNAVAILABLE'))
         renderAt('/instructions/INS-GPA')
         await userEvent.click(await screen.findByTestId('instruction-sheet-add-part'))
         const picker = await screen.findByTestId('part-picker')
         await waitFor(() => expect(within(picker).getByTestId('part-picker-option-mine-PRT-OUT')).toBeInTheDocument())
         await userEvent.type(within(picker).getByRole('combobox'), 'markdown')
-        await waitFor(() => expect(partService.searchParts).toHaveBeenCalled())
-        await waitFor(() => expect(within(picker).queryByTestId('part-picker-option-mine-PRT-CIT')).not.toBeInTheDocument())
-        expect(within(picker).getByTestId('part-picker-option-mine-PRT-OUT')).toBeInTheDocument()
+        await waitFor(() => expect(picker).toHaveTextContent('Search failed. Try again.'))
         expect(picker).not.toHaveTextContent("Couldn't load the parts.")
+        expect(within(picker).queryByTestId('part-picker-option-mine-PRT-OUT')).not.toBeInTheDocument()
     })
 
     test('a part sent from the Library lands at the end, pinned as asked', async () => {

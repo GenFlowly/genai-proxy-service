@@ -1,11 +1,9 @@
 import React from 'react'
-import { useNavigate } from 'react-router'
 import { useTranslation } from 'react-i18next'
-import { SidebarWidget, SidebarListLoadMore, sidebarListPanelStyles as panelStyles } from '@genflowly/component-library'
+import { SidebarWidget, sidebarListPanelStyles as panelStyles } from '@genflowly/component-library'
 import { useAuth } from '../../../context/AuthContext'
 import { useContentSearch } from '../../../hooks/queries/useContentSearch'
 import { SearchDataType, SearchResultItem } from '../../../services/searchService'
-import { isSearchNotConfigured, searchSetupMessageKey, searchSetupPath } from '../../../services/searchError'
 import SearchNotice from '../../common/SearchNotice/SearchNotice'
 import { Space } from '../../../models/conversationHistory.models'
 
@@ -36,11 +34,9 @@ export default function MenuSearchResults({
     touch = true,
 }: MenuSearchResultsProps): React.ReactElement {
     const { t } = useTranslation()
-    const navigate = useNavigate()
     const { isSignedOut } = useAuth()
-    const { data, isFetching, isError, error } = useContentSearch(query, types, space)
+    const { data, isFetching, isError } = useContentSearch(query, types, space)
     const results = data?.results ?? []
-    const notConfigured = isSearchNotConfigured(error) ? error : null
 
     return (
         <SidebarWidget
@@ -63,21 +59,10 @@ export default function MenuSearchResults({
                     : [],
                 isLoading: !isSignedOut && (isFetching || (data === undefined && !isError)),
                 hasError: isError,
-                errorText: notConfigured
-                    ? t(searchSetupMessageKey(notConfigured.reason))
-                    : t('layout.mobileMenu.searchFailed'),
+                errorText: t('layout.mobileMenu.searchFailed'),
                 emptyText: isSignedOut ? t('layout.mobileMenu.pleaseLogInFirst') : t('layout.mobileMenu.noSearchResults'),
                 listAriaLabel: t('layout.mobileMenu.searchResults'),
-                footer: notConfigured && !isFetching ? (
-                    <SidebarListLoadMore
-                        label={t('common.search.openSettings')}
-                        onClick={() => {
-                            navigate(searchSetupPath(notConfigured.reason))
-                            onLeave()
-                        }}
-                        testId="menu-search-open-settings"
-                    />
-                ) : data?.notice && !isFetching ? (
+                footer: data?.notice && !isFetching ? (
                     <SearchNotice notice={data.notice} onLeave={onLeave} />
                 ) : undefined,
             }}
