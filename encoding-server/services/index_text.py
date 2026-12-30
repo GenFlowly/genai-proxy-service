@@ -86,3 +86,16 @@ def open_text(config: RagConfig) -> PostgresText:
         config.postgres_dsn, max_connections=config.postgres_max_connections,
         wait_seconds=config.postgres_wait_seconds, idle_seconds=config.postgres_idle_seconds,
         max_age_seconds=config.postgres_max_age_seconds)
+
+
+def sign_in(dsn: str) -> None:
+    """Notes in the database that this role has signed in, by the database's own clock (postgres/grants.sql)."""
+    import psycopg
+
+    try:
+        with psycopg.connect(dsn, prepare_threshold=None, connect_timeout=10) as conn:
+            conn.execute("SELECT set_config('statement_timeout', '10s', true)")
+            conn.execute("INSERT INTO rag.rag_sign_ins (role, at) VALUES (current_user, now())"
+                         " ON CONFLICT (role) DO UPDATE SET at = excluded.at")
+    except psycopg.Error as e:
+        raise TextIndexError(f"postgres_sign_in_failed_{e.sqlstate or 'connection'}") from None

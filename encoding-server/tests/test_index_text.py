@@ -1,5 +1,6 @@
 """How the Lambdas reach the text index: from a secret, with the server
 verified, and with what each role may do there and no more."""
+import importlib.util
 import json
 import os
 import stat
@@ -14,6 +15,7 @@ from services import index_text
 from tests.index_env import HostedPostgres, needs_index_packages, needs_postgres
 
 SETUP = Path(index_schema_lambda.GRANTS).with_name("setup.sql")
+SWITCH = Path(__file__).resolve().parents[2] / "genai-engine" / "deploy" / "index_switch.py"
 SETTINGS = {"RAG_TEXT_INDEX": "postgres", "RAG_VECTORS": "zilliz", "RAG_RECORDS": "dynamo",
             index_text.SECRET_ENV: "the-secret"}
 PASSWORD = "pw-that-must-not-show"
@@ -152,6 +154,28 @@ class RolesTest(unittest.TestCase):
                 with self.subTest(role, statement=statement), self.assertRaises(psycopg.errors.InsufficientPrivilege):
                     self.hosted.run(role, statement)
         self.assertEqual(writer.remove("CU-1", "memory", "MEM#1"), 1)
+
+    def test_the_writer_notes_its_sign_in_and_the_deploy_reads_it_as_the_reader(self):
+        import psycopg
+
+        spec = importlib.util.spec_from_file_location("index_switch", SWITCH)
+        switch = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(switch)
+        with self.assertRaises(psycopg.Error) as before_the_setup:
+            self.hosted.superuser(switch.LAST_SIGN_IN)
+        self.assertEqual(before_the_setup.exception.sqlstate, "42P01")
+        self.set_up()
+        asked = lambda: self.hosted.run("rag_reader", switch.LAST_SIGN_IN)[0][0]  # noqa: E731
+        self.assertEqual(asked(), -1)
+        for _ in range(2):
+            index_text.sign_in(self.hosted.dsn("rag_writer"))
+        self.assertIn(asked(), range(10))
+        with self.assertRaisesRegex(TextIndexError, "^postgres_sign_in_failed_42501$"):
+            index_text.sign_in(self.hosted.dsn("rag_reader"))
+        for role, statement in (("rag_reader", "DELETE FROM rag.rag_sign_ins"), ("rag_writer", "DELETE FROM rag.rag_sign_ins"),
+                                ("rag_writer", "INSERT INTO rag.rag_sign_ins VALUES ('rag_reader', now())")):
+            with self.subTest(statement, role=role), self.assertRaises(psycopg.errors.InsufficientPrivilege):
+                self.hosted.run(role, statement)
 
     def test_no_other_role_reads_the_words(self):
         import psycopg

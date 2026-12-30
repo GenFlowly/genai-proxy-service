@@ -16,7 +16,7 @@ from encoding_library.adapters.zilliz import ZillizVectors
 from encoding_library.core import EmbedTarget, RagConfig
 from encoding_library.utils.vector_db import VectorDBNotConfigured
 from ports.cloud import rag as unified_search
-from ports.cloud.rag import COMPARES, RECALL, SEARCH, TOOL, ANSWERS, Before
+from ports.cloud.rag import COMPARES, FED, RECALL, SEARCH, TOOL, ANSWERS, Before
 from tests.unified_index import LARGE, SMALL, FailingText, Index, at
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -46,12 +46,28 @@ class _Environment(unittest.TestCase):
         self.addCleanup(unified_search.reset)
         self.counts = _Counts(self)
         kept = {name: value for name, value in os.environ.items() if not name.startswith("RAG_")}
-        patched = patch.dict("os.environ", kept, clear=True)
+        patched = patch.dict("os.environ", {**kept, FED: "on"}, clear=True)
         patched.start()
         self.addCleanup(patched.stop)
 
 
 class SwitchTest(_Environment):
+    def test_while_the_proxy_does_not_feed_the_index_every_use_is_answered_as_before(self):
+        os.environ[ANSWERS] = "search,tool,recall"
+        for fed in ("", "off", "done"):
+            with self.subTest(fed), patch.object(unified_search, "_build", return_value=MagicMock()) as build, \
+                    self.assertLogs(unified_search.logger, logging.INFO) as logs:
+                os.environ[FED] = fed
+                unified_search.check()
+                self.assertFalse(any(unified_search.answers(use) for use in unified_search.USES))
+                build.assert_not_called()
+                self.assertIn("rag_not_fed", logs.output[0])
+        self.assertEqual(self.counts.seen, [])
+        os.environ[FED] = "on"
+        with patch.object(unified_search, "_build", return_value=MagicMock()):
+            unified_search.check()
+        self.assertTrue(all(unified_search.answers(use) for use in unified_search.USES))
+
     def test_without_the_environment_nothing_of_it_is_built_or_imported(self):
         code = ("import sys; from ports.cloud import rag; rag.check();"
                 "assert not any(rag.answers(use) or rag.compares(use) for use in rag.USES);"

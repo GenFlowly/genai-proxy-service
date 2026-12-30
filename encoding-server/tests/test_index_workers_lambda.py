@@ -241,6 +241,24 @@ class RunTest(WorkersCase):
         self.work("sweep")
         self.assertEqual({"submitted": 2}, self.states(customer))
 
+    def test_every_run_tells_the_deploy_that_the_lambdas_reach_the_index(self):
+        last = "SELECT role::text FROM rag.rag_sign_ins"
+        self.postgres.run("rag_owner", "DELETE FROM rag.rag_sign_ins")
+        for name in ("sweep", "poll", "embed"):
+            self.work(name)
+            self.assertEqual([("rag_writer",)], self.postgres.run("rag_reader", last))
+            self.postgres.run("rag_owner", "DELETE FROM rag.rag_sign_ins")
+
+    def test_a_sign_in_that_cannot_be_noted_stops_no_run(self):
+        from services import index_text
+
+        self.memories(customer := self.customer(), 1)
+        with mock.patch.object(index_text, "sign_in", side_effect=RuntimeError("a secret")), \
+                self.assertLogs("handlers.index_workers_lambda", "WARNING") as logs:
+            self.assertEqual("done", self.work("sweep")["result"])
+        self.assertEqual({"submitted": 1}, self.states(customer))
+        self.assertNotIn("a secret", "".join(logs.output))
+
     def test_before_the_secret_has_a_value_there_is_nothing_to_do(self):
         self.secrets.clear()
         for name in ("sweep", "poll", "embed"):

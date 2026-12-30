@@ -29,8 +29,11 @@ A venv for the cloud suite: `pip install --require-hashes --no-deps -r requireme
 for the vectors, DynamoDB for what an item is now. The Lambdas write it (encoding-server); the engine only reads.
 encoding-library's README has the search itself, its settings and its `rag_*` metrics.
 
-Both stages name every use (`fly.toml`, `fly.production.toml`; `tests/test_deploys_agree.py` holds them to it). A process whose
-environment names none, a local one for example, builds and imports nothing of it.
+Both stages name every use (`fly.toml`, `fly.production.toml`; `tests/test_deploys_agree.py` holds them to it). They count only
+while `RAG_INDEX_FED` is `on`: the live proxy sends the index what people save. No file sets that. `deploy/index_switch.py`, which
+the proxy workflows run around the proxy's deploy, does. It switches a stage over by itself once the steps of
+`encoding-server/postgres/README.md` are done, the proxy first and the engine after it, and it takes the engine back before a
+proxy that stops feeding the index. A process without these settings, a local one for example, builds and imports nothing of it.
 
 **The emergency brake** is `RAG_SEARCH_USES = ""` in the stage's file and a deploy: every use is then answered as it was before
 the unified index.
@@ -41,6 +44,7 @@ vector database it is found by its meaning, under every use; its words alone do 
 | Env var | Default | Meaning |
 |---|---|---|
 | `RAG_SEARCH_USES` | none | What it answers: any of `search` (`POST /search`), `tool` (`search_knowledge_base`, `search_memories`), `recall` (the MEMORY node). |
+| `RAG_INDEX_FED` | none | `on` while the live proxy feeds the index. A Fly secret that only the deploy sets and removes. Without it the uses above are answered as before, and the log says `rag_not_fed`. |
 | `RAG_COMPARE_USES` | none | What is answered as before and compared with it: the same names. |
 | `RAG_TEXT_INDEX`, `RAG_VECTORS`, `RAG_RECORDS` | none | `postgres`, `zilliz`, `dynamo`. |
 | `RAG_POSTGRES_DSN` | none | The address of the text index. A secret. Its role may only read: `rag_reader`, in encoding-library's README. A server elsewhere needs `sslmode=verify-full`. On Supabase it must be the transaction pooler, port 6543: another port is refused at the start with `DATABASE_TRANSACTION_POOLER_REQUIRED` (see [the connection budget](#rag-connections)). |

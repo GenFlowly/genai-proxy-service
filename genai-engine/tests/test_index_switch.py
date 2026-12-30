@@ -1,0 +1,280 @@
+"""deploy/index_switch.py, which the proxy workflows run around the proxy's deploy: a stage whose set-up is half done
+stays as it is and the run says what is missing; a stage that is set up switches over in one deploy, the proxy first;
+the two settings that take it back win. flyctl, curl and psql are fakes, and the proxy's deploy is played.
+
+Run with `python -m unittest tests.test_index_switch`."""
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+
+import yaml
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "genai-engine" / "deploy" / "index_switch.py"
+STAGES = {"development": ("dev-proxy-server.yml", "fly.toml"), "production": ("prod-proxy-server.yml", "fly.production.toml")}
+PASSWORD, HOST, PROJECT = "not-a%2Dreal-password", "aws-0-us-east-1.pooler.supabase.com", "aprojectref"
+ADDRESS = f"postgresql://rag_reader.{PROJECT}:{PASSWORD}@{HOST}:6543/postgres?sslmode=verify-full"
+CERTIFICATE = "-----BEGIN CERTIFICATE-----\nZmFrZQ==\n-----END CERTIFICATE-----"
+SECRET_PARTS = (PASSWORD, "not-a-real-password", HOST, PROJECT)
+ENGINE, PROXY = "genai-retrieval-server-development", "genai-proxy-server-development"
+
+# One program for the three. The world is a JSON file that every call reads and writes.
+FAKE = textwrap.dedent("""\
+    #!{python}
+    import json, os, sys, time
+    name, args, path = os.path.basename(sys.argv[0]), sys.argv[1:], {world!r}
+    world = json.load(open(path))
+    def keep():
+        json.dump(world, open(path, "w"))
+    if name == "psql":
+        world["psql"].append({{"args": args, "env": dict(os.environ)}})
+        keep()
+        answer = world["database"]
+        if answer == "hangs":
+            time.sleep(60)
+        if isinstance(answer, int):
+            print(answer)
+            sys.exit(0)
+        sys.stderr.write(answer)
+        sys.exit(2)
+    if name == "curl":
+        states = world["health"]
+        state = states.pop(0) if len(states) > 1 else states[0]
+        keep()
+        if state == "down":
+            sys.exit(7)
+        saves = "x-index-saves: %s\\r\\n" % state if state else ""
+        print("HTTP/2 200\\r\\ncontent-type: application/json\\r\\n" + saves + "\\r")
+        sys.exit(0)
+    app = args[args.index("--app") + 1]
+    if args[:2] == ["secrets", "list"]:
+        print(json.dumps([{{"name": secret, "digest": "d", "status": "Deployed"}} for secret in world["secrets"][app]]))
+        sys.exit(0)
+    if args[:2] == ["machines", "list"]:
+        print(json.dumps([{{"id": "m1", "state": "started", "checks": [{{"status": world["checks"]}}]}},
+                          {{"id": "m2", "state": "stopped", "checks": []}}]))
+        sys.exit(0)
+    given = sys.stdin.read()
+    world["did"].append([args[0] + " " + args[1], app.split("-")[1], given.strip() or " ".join(a for a in args[2:] if a.isupper())])
+    if args[:2] == ["secrets", "import"]:
+        world["secrets"][app].append(given.partition("=")[0])
+    if args[:2] == ["secrets", "unset"]:
+        world["secrets"][app].remove(args[-1])
+    keep()
+    """)
+
+
+class _Deploy(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = pathlib.Path(folder.name)
+        (self.folder / "bin").mkdir()
+        self.world_file = self.folder / "world.json"
+        for name in ("flyctl", "curl", "psql"):
+            fake = self.folder / "bin" / name
+            fake.write_text(FAKE.format(python=sys.executable, world=str(self.world_file)))
+            fake.chmod(0o755)
+        self.world(database=60, health=[""], checks="passing", secrets={ENGINE: ["DATABASE_URL"], PROXY: ["KMS_KEY_ID"]}, did=[], psql=[])
+        self.configure()
+
+    def world(self, **changes) -> dict:
+        world = {**(json.loads(self.world_file.read_text()) if self.world_file.exists() else {}), **changes}
+        self.world_file.write_text(json.dumps(world))
+        return world
+
+    def configure(self, saves="on", uses="search,tool,recall"):
+        (self.folder / "proxy.toml").write_text(f'app = "p"\n[env]\n  INDEX_SAVES = "{saves}"\n')
+        (self.folder / "engine.toml").write_text(f'app = "e"\n[env]\n  RAG_SEARCH_USES = "{uses}"\n')
+
+    def run_step(self, step, *, fails=False, **environment) -> str:
+        output, summary = self.folder / "output", self.folder / "summary"
+        output.write_text("")
+        env = {"PATH": f"{self.folder / 'bin'}:/usr/bin:/bin", "STAGE": "development", "PROXY_CONFIG": str(self.folder / "proxy.toml"),
+               "ENGINE_CONFIG": str(self.folder / "engine.toml"), "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary),
+               "WAIT_SECONDS": "0", "WAIT_ATTEMPTS": "3", **environment}
+        done = subprocess.run([sys.executable, str(SCRIPT), step], env=env, capture_output=True, text=True, timeout=120)
+        said = done.stdout + done.stderr
+        self.assertEqual(done.returncode, 1 if fails else 0, said)
+        for part in SECRET_PARTS:
+            self.assertNotIn(part, said + (summary.read_text() if summary.exists() else ""))
+        if step == "before":
+            self.feeds = output.read_text().strip().partition("feeds=")[2]
+        return said
+
+    def before(self, dsn=ADDRESS, certificate=CERTIFICATE, **how) -> str:
+        return self.run_step("before", RAG_POSTGRES_DSN=dsn, RAG_POSTGRES_SSL_ROOT_CERT=certificate, **how)
+
+    def after(self, outcome="success", **how) -> str:
+        return self.run_step("after", FEEDS=self.feeds, PROXY_DEPLOYED=outcome, **how)
+
+    def did(self) -> list:
+        """What was changed since the last call, in order."""
+        done = self.world()["did"]
+        self.world(did=[])
+        return done
+
+    def switched_on(self):
+        self.before()
+        self.world(health=["on"])
+        self.after()
+        self.did()
+
+
+FED_ON = [["secrets import", "retrieval", "RAG_INDEX_FED=on"], ["secrets deploy", "retrieval", ""], ["machine start", "retrieval", ""]]
+FED_OFF = [["secrets unset", "retrieval", "RAG_INDEX_FED"], ["secrets deploy", "retrieval", ""], ["machine start", "retrieval", ""]]
+
+
+class HalfDoneTest(_Deploy):
+    def stays_off(self, said, step):
+        self.assertIn("stays off, and everything is as before it. Missing: " + step, said)
+        self.assertNotIn("::error::", said)
+        self.assertEqual(self.feeds, "")
+        self.after()
+        self.assertEqual(self.did(), [])
+
+    def test_without_both_secrets_nothing_is_asked_and_nothing_changes(self):
+        for given, lacking in (({"dsn": ""}, "no RAG_POSTGRES_DSN"), ({"certificate": " "}, "no RAG_POSTGRES_SSL_ROOT_CERT"),
+                               ({"dsn": "", "certificate": ""}, "no RAG_POSTGRES_DSN and no RAG_POSTGRES_SSL_ROOT_CERT")):
+            with self.subTest(lacking):
+                self.stays_off(self.before(**given), f"step 8: the development environment has {lacking}")
+        self.assertEqual(self.world()["psql"], [])
+
+    def test_an_address_the_engine_would_refuse_is_not_asked(self):
+        for dsn in ("https://example.com", "nonsense", ADDRESS.replace(":6543", ":5432"), ADDRESS.replace(":6543", ":port"),
+                    ADDRESS.replace("verify-full", "require"), ADDRESS.partition("?")[0], ADDRESS.replace("rag_reader", "rag_writer"),
+                    ADDRESS.replace(f":{PASSWORD}", ""), ADDRESS.replace(HOST, "[broken")):
+            with self.subTest(dsn=re.sub(PASSWORD, "", dsn)):
+                self.stays_off(self.before(dsn), "step 8: RAG_POSTGRES_DSN")
+        self.stays_off(self.before(certificate="a path"), "step 8: RAG_POSTGRES_SSL_ROOT_CERT")
+        self.assertEqual(self.world()["psql"], [])
+
+    def test_what_the_database_says_names_the_step_and_none_of_it_is_shown(self):
+        at = f'psql: error: connection to server at "{HOST}" (3.4.5.6), port 6543 failed: '
+        for database, step in (
+                (at + f'FATAL:  password authentication failed for user "rag_reader.{PROJECT}" {PASSWORD}\n', "step 3 or 8"),
+                (at + "FATAL:  Tenant or user not found\n", "step 3 or 8"),
+                (at + "SSL error: certificate verify failed\n", "step 4 or 8"),
+                (at + "timeout expired\n", "step 8: the database"),
+                (f'psql: error: could not translate host name "{HOST}" to address: Name or service not known\n', "step 8: the database"),
+                ("ERROR:  42P01\n", "step 6: the tables"), ("ERROR:  3F000\n", "step 6: the tables"), ("ERROR:  42501\n", "step 6: the tables"),
+                (-1, "step 6: no Lambda"), (3 * 3600, "step 6: the index's Lambdas have not signed in")):
+            with self.subTest(database=str(database).replace(HOST, "")):
+                self.world(database=database)
+                self.stays_off(self.before(), step)
+
+    def test_the_database_is_asked_over_a_verified_connection_and_its_address_is_on_no_command_line(self):
+        self.before()
+        asked = self.world()["psql"][0]
+        self.assertFalse([part for part in SECRET_PARTS if part in " ".join(asked["args"])])
+        self.assertEqual({name: asked["env"].get(name) for name in ("PGSSLMODE", "PGCONNECT_TIMEOUT", "PGHOST", "PGPORT", "PGUSER", "PGPASSWORD", "PGDATABASE")},
+                         {"PGSSLMODE": "verify-full", "PGCONNECT_TIMEOUT": "10", "PGHOST": HOST, "PGPORT": "6543",
+                          "PGUSER": f"rag_reader.{PROJECT}", "PGPASSWORD": "not-a-real-password", "PGDATABASE": "postgres"})
+        self.assertNotIn("RAG_POSTGRES_DSN", asked["env"])
+        self.assertFalse(pathlib.Path(asked["env"]["PGSSLROOTCERT"]).exists())
+
+    def test_either_brake_keeps_a_stage_that_is_set_up_from_switching(self):
+        for how, reason in (({"saves": "off"}, "INDEX_SAVES"), ({"uses": ""}, "RAG_SEARCH_USES")):
+            with self.subTest(reason):
+                self.configure(**how)
+                self.stays_off(self.before(), reason)
+
+
+class SwitchTest(_Deploy):
+    def test_a_stage_that_is_set_up_switches_over_in_one_deploy_the_proxy_first(self):
+        self.assertIn("this deploy switches it on", self.before())
+        self.assertEqual((self.feeds, self.did()), ("on", [["secrets import", "proxy", "INDEX_SET_UP=done"]]))
+        # The old release answers until the new one has taken over.
+        self.world(health=["", "down", "on"])
+        self.assertIn("the engine answers from it (search,tool,recall)", self.after())
+        self.assertEqual(self.did(), FED_ON)
+
+    def test_the_next_deploys_change_nothing_and_do_not_ask_the_database(self):
+        self.switched_on()
+        self.world(database="hangs", psql=[])
+        self.before(dsn="", certificate="")
+        self.after()
+        self.assertEqual((self.feeds, self.did(), self.world()["psql"]), ("on", [], []))
+
+    def test_the_engine_stays_as_it_is_while_the_live_proxy_does_not_feed_the_index(self):
+        self.before()
+        self.did()
+        self.assertIn("::warning::The live proxy does not feed", self.after())
+        self.after("failure")
+        self.assertEqual(self.did(), [])
+        self.world(health=["down"])
+        self.assertIn("::error::The live proxy does not answer", self.after(fails=True))
+        self.assertEqual(self.did(), [])
+
+    def test_a_failed_deploy_leaves_the_engine_with_the_proxy_that_is_live(self):
+        self.switched_on()
+        self.before()
+        self.after("failure")
+        self.assertEqual(self.did(), [])
+
+    def test_saves_off_takes_the_engine_back_before_the_proxy_and_on_brings_it_again_after(self):
+        self.switched_on()
+        self.configure(saves="off")
+        self.before(dsn="")
+        self.assertEqual((self.feeds, self.did()), ("off", FED_OFF))
+        self.world(health=["on", "off"])
+        self.assertIn("is off", self.after())
+        self.assertEqual(self.did(), [])
+        self.configure()
+        self.before(dsn="")
+        self.assertEqual((self.feeds, self.did()), ("on", []))
+        self.world(health=["on"])
+        self.after()
+        self.assertEqual(self.did(), FED_ON)
+
+    def test_without_the_engines_uses_the_proxy_goes_on_feeding(self):
+        self.switched_on()
+        self.configure(uses="")
+        self.before(dsn="")
+        self.assertIn("as before it, because RAG_SEARCH_USES is empty", self.after())
+        self.assertEqual((self.feeds, self.did()), ("on", []))
+
+    def test_a_stage_whose_proxy_is_no_longer_set_up_takes_the_engine_back(self):
+        self.switched_on()
+        self.world(secrets={ENGINE: ["RAG_INDEX_FED"], PROXY: []})
+        self.before(dsn="")
+        self.assertEqual((self.feeds, self.did()), ("", FED_OFF))
+
+    def test_an_engine_that_is_not_healthy_after_it_fails_the_job(self):
+        self.before()
+        self.world(health=["on"], checks="critical")
+        self.assertIn("did not reach passing health checks", self.after(fails=True))
+
+
+class WorkflowsTest(unittest.TestCase):
+    def test_both_deploys_run_it_around_the_proxys_deploy(self):
+        for stage, (workflow, config) in STAGES.items():
+            with self.subTest(stage):
+                jobs = yaml.safe_load((ROOT / ".github" / "workflows" / workflow).read_text())
+                steps = jobs["jobs"]["deploy"]["steps"]
+                self.assertEqual(jobs["env"]["STAGE"], stage)
+                runs = [index for index, step in enumerate(steps) if "index_switch.py" in (step.get("run") or "")]
+                proxy = next(index for index, step in enumerate(steps) if step.get("id") == "deploy_proxy")
+                engine = next(index for index, step in enumerate(steps) if step.get("name") == "Deploy Retrieval Server to Fly.io")
+                before, after = (steps[index] for index in runs)
+                self.assertTrue(engine < runs[0] < proxy < runs[1])
+                self.assertEqual([step["run"] for step in (before, after)],
+                                 [f"python3 genai-engine/deploy/index_switch.py {name}" for name in ("before", "after")])
+                for step in (before, after):
+                    self.assertEqual(step["env"]["PROXY_CONFIG"], f"genai-proxy-server/{config}")
+                    self.assertEqual(step["env"]["ENGINE_CONFIG"], f"genai-engine/{config}")
+                self.assertEqual(after["if"], "${{ always() && steps.index.outcome == 'success' }}")
+                self.assertEqual((before["id"], after["env"]["FEEDS"], after["env"]["PROXY_DEPLOYED"]),
+                                 ("index", "${{ steps.index.outputs.feeds }}", "${{ steps.deploy_proxy.outcome }}"))
+                # A database that is away, or a set-up that is half done, is no failure of the deploy.
+                self.assertNotIn("continue-on-error", before)
+
+
+if __name__ == "__main__":
+    unittest.main()

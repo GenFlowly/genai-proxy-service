@@ -17,6 +17,8 @@ ENGINE = pathlib.Path(__file__).resolve().parents[1]
 STAGES = {"fly.toml": "dev-proxy-server.yml", "fly.production.toml": "prod-proxy-server.yml"}
 # Where the index is, for the engine to read. No server answers there.
 ADDRESS = {"RAG_POSTGRES_DSN": "postgresql://rag_reader@127.0.0.1:1/rag", "RAG_POSTGRES_SSL_ROOT_CERT": "a CA's PEM"}
+# What the deploy gives the engine once the live proxy feeds the index (deploy/index_switch.py).
+FED = {"RAG_INDEX_FED": "on"}
 
 _STARTED = """
 import asyncio, json, sys, threading
@@ -57,12 +59,14 @@ class StagesSearchTest(unittest.TestCase):
         for config, workflow in STAGES.items():
             names = {name.split()[1] for name in set().union(*given(workflow).values())}
             self.assertEqual({name for name in names if name.startswith("RAG_")}, set(ADDRESS))
-            for secrets, code in (({}, "ConfigError"), (ADDRESS, "")):
+            for secrets, says in (({}, "rag_not_fed variable=RAG_SEARCH_USES"), (ADDRESS, "rag_not_fed variable=RAG_SEARCH_USES"),
+                                  (FED, "rag_not_ready variable=RAG_SEARCH_USES code=ConfigError"),
+                                  ({**ADDRESS, **FED}, "rag_not_ready variable=RAG_SEARCH_USES code=")):
                 with self.subTest(config, secrets=sorted(secrets)):
                     started, output = self.started(config, secrets)
                     self.assertEqual((started["checked"], started["uses"]), (True, []))
                     self.assertEqual(started["answers"], today)
-                    self.assertIn(f"rag_not_ready variable=RAG_SEARCH_USES code={code}", output)
+                    self.assertIn(says, output)
 
 
 if __name__ == "__main__":

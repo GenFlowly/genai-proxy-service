@@ -63,13 +63,13 @@ Note: these are call-level retries. The Step Functions tasks themselves have no 
 
 ## The unified index: the write path
 
-It replaces the pipeline above. Where the proxy's stage file names the queue, the proxy
+It replaces the pipeline above. On a stage that is switched over, the proxy
 sends its events here and nothing to `/encode-*` (`genai-proxy-server/development.md`,
 "Telling the index"), so each text is embedded once; elsewhere it is the other way round.
-The vectors go into the same
-collections as before, and items saved earlier keep theirs. A stage has the index only
-once its owner has switched it on (`postgres/README.md`). The engine's search reads it on both
-stages (`genai-engine/development.md`), and is answered as before until the text table is there. The design is in
+The vectors go into the same collections as before, and items saved earlier keep theirs. The
+owner sets a stage up (`postgres/README.md`), and the next deploy of the proxy workflow switches
+the proxy and the engine's search over by itself. Each run of a worker notes in `rag.rag_sign_ins`
+that it reaches the database; that is how the deploy knows. The design is in
 `encoding-library/README.md`; the Lambdas here (`handlers/index_*_lambda.py`) wire it up.
 
 ```

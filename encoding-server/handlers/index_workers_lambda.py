@@ -44,10 +44,19 @@ def _ended(operation: str, result: str, code: Optional[str] = None) -> None:
         logger.warning("index_worker_run_not_kept operation=%s code=%s", operation, code_of(e))
 
 
+def _sign_in() -> None:
+    try:
+        index_rag.sign_in()
+    except Exception as e:
+        # The run needs nothing of it. A stage whose index is not in use yet stays so.
+        logger.warning("index_sign_in_not_kept code=%s", code_of(e))
+
+
 def _run(operation: str, context, **more) -> dict:
     deadline = time.time() + context.get_remaining_time_in_millis() / 1000 - SPARE_SECONDS
     try:
         rag = index_rag.answering_index()
+        _sign_in()
         report = getattr(rag, operation)(targets=index_customers.target, deadline=deadline, **more)
     except NotConfigured as e:
         logger.warning("index_worker_skipped operation=%s code=%s", operation, code_of(e))

@@ -28,7 +28,7 @@ kill_timeout = 150
   APP_ENV = "development"
   # On here without it too; named as in fly.production.toml, which needs it (tests/test_deploys_agree.py).
   PDF_TOOL_ENABLED = "true"
-  # The unified index answers these uses once its text table has answered (development.md). Named as in fly.production.toml.
+  # The unified index answers these uses once the deploy has switched the stage over (development.md). Named as in fly.production.toml.
   # The emergency brake: RAG_SEARCH_USES = "" here, and a deploy.
   RAG_SEARCH_USES = "search,tool,recall"
   RAG_TEXT_INDEX = "postgres"

@@ -19,6 +19,7 @@ from encoding_library.adapters.openai_batch import OpenAIBatch
 from encoding_library.adapters.text_common import TextIndexError
 from encoding_library.adapters.voyage_batch import VoyageBatch
 from encoding_library.core import metrics
+from encoding_library.core.config import RagConfig
 from encoding_library.core.embed.estimate import TokenEstimate
 from encoding_library.core.net.safe_client import DirectTransport
 from encoding_library.core.pipeline.stores import Hold
@@ -42,6 +43,8 @@ for _name, _level in (("httpx", logging.WARNING), ("pymilvus", logging.CRITICAL)
 LONG_HOLD, LONG_HOLD_AGAIN = 9, 24
 
 _rag: Optional[Rag] = None
+# Where its text is.
+_dsn = ""
 _text_failed = False
 # A customer no row belongs to.
 _NOBODY = "-"
@@ -69,8 +72,15 @@ def _tables() -> DynamoTables:
     return DynamoTables(**{field: os.environ[name] for field, name in names.items() if os.environ.get(name)})
 
 
-def _build() -> Rag:
+def _load_config() -> RagConfig:
+    global _dsn
     config = index_text.load_config()
+    _dsn = config.postgres_dsn
+    return config
+
+
+def _build() -> Rag:
+    config = _load_config()
     metrics.set_sink(metrics.ObservabilitySink(), host=config.metrics_host)
     transport, tokens = _transport(), TokenEstimate(config.tiktoken_cache_dir)
     queue = os.environ["EMBEDDING_QUEUE_TABLE"]
@@ -96,7 +106,7 @@ def index() -> Rag:
         _rag = _build()
     elif _text_failed:
         # Only the connection is new: what was already made of long items stays.
-        text = index_text.open_text(index_text.load_config())
+        text = index_text.open_text(_load_config())
         _rag.text.close()
         _rag.text = text
     _text_failed = False
@@ -117,3 +127,8 @@ def answering_index() -> Rag:
         text_failed()
         index().text.version(_NOBODY, KINDS[0], _NOBODY)
     return index()
+
+
+def sign_in() -> None:
+    """Tells the deploy that this process reaches the text index (index_text.sign_in)."""
+    index_text.sign_in(_dsn)
