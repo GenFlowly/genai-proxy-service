@@ -8,7 +8,7 @@ stage. Until step 1 is done nothing of the index is deployed; until the rest is,
 | -- | -- | -- |
 | `rag_owner` | `handlers/index_schema_lambda.py`, on every deploy | owns the tables |
 | `rag_writer` | the indexer, the sweeper, the poller | read, insert and delete chunks |
-| `rag_reader` | the engine's search (project 3) | read chunks |
+| `rag_reader` | the engine's search | read chunks |
 
 ## Once per stage, by hand
 
@@ -62,6 +62,17 @@ stage. Until step 1 is done nothing of the index is deployed; until the rest is,
    Once it says `ready`, fill the writer's secret as in step 5.
 7. **The Data API.** Check in the API settings that `rag` is not an exposed schema. The Mac app and the
    browser never read these tables.
+8. **The engine's address.** Two secrets of the stage's GitHub environment (`development`, `production`; Settings,
+   Environments), not of the repository, so that no stage gets the other one's:
+
+   | Secret | Value |
+   | -- | -- |
+   | `RAG_POSTGRES_DSN` | an address as in step 5, with the role `rag_reader`: the transaction pooler, port 6543, `sslmode=verify-full` |
+   | `RAG_POSTGRES_SSL_ROOT_CERT` | the certificate of step 4, as PEM text with its line breaks |
+
+   The stage's proxy workflow gives them to the engine with its next deploy. Without both, the deploy goes through with
+   a warning. While the engine has no address, or one it refuses, it answers searches as before the index and logs
+   `rag_not_ready` with a code. Once it can read the tables it logs `rag_ready`.
 
 ## Without the secrets
 
@@ -91,4 +102,5 @@ account's deletion has come.
 ## A new password
 
 Set it with `\password`, then put the new value into the secret. The Lambdas read the secret again after
-the first call that fails; the events in between are tried again.
+the first call that fails; the events in between are tried again. The engine has `rag_reader`'s until the next
+deploy of the proxy workflow: change the GitHub secret of step 8 and deploy at once, since its searches fail until then.
