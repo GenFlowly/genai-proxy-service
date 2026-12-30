@@ -1264,8 +1264,6 @@ class RetrievalServerClient(
                         query = query,
                         top_n = topN,
                         types = types,
-                        // An engine that searches the collections reads the keys alone.
-                        allowed_keys = allowedFrom?.mapValues { (_, byCreator) -> byCreator.values.flatten() },
                         allowed_from = allowedFrom
                     )
                 )
@@ -1338,97 +1336,6 @@ class RetrievalServerClient(
         }
         logger.info { "Successfully deleted vectors for part $partId" }
         return true
-    }
-
-    /**
-     * Embeds one user memory and upserts it into the customer's memory vector
-     * collection via the service-to-service /encode-memory (no end-user bearer
-     * token — the retrieval server holds the embedding key and vector-store
-     * connection). The route deletes the memory_key's prior vectors before
-     * inserting, so re-encodes (UPDATE operations, extraction retries) replace
-     * rather than duplicate. Throws on failure — callers decide severity.
-     */
-    suspend fun encodeMemoryVector(
-        customerId: String,
-        memoryKey: String,
-        memoryValue: String,
-        title: String,
-        createdAt: String,
-        modelType: String?,
-        modelName: String?
-    ) {
-        val response = httpClient.post("$retrievalServerUrl/encode-memory") {
-            engineCustomer(customerId)
-            contentType(ContentType.Application.Json)
-            setBody(
-                json.encodeToString(
-                    EncodeMemoryPayload(
-                        customer_id = customerId,
-                        memory_key = memoryKey,
-                        memory_value = memoryValue,
-                        title = title,
-                        created_at = createdAt,
-                        model_type = modelType,
-                        model_name = modelName,
-                    )
-                )
-            )
-        }
-        if (!response.status.isSuccess()) {
-            val errorBody = response.bodyAsText()
-            throw VectorEncodeException(
-                response.status.value, "encode-memory failed for $memoryKey: ${response.status} $errorBody",
-                retryAtOf(response.status, errorBody, response.headers[HttpHeaders.RetryAfter]),
-            )
-        }
-        logger.info { "Encoded memory $memoryKey into the vector store" }
-    }
-
-    /**
-     * Embeds one user/assistant exchange into the customer's conversation
-     * collection via the service-to-service /encode-conversation — the retry
-     * path for exchanges whose encoding-server pipeline embed never landed
-     * (that pipeline needs the end user's bearer token, which a later retry
-     * doesn't have). Writes the same rows as the pipeline and deletes the
-     * exchange's prior chunks first, so it is idempotent. Throws
-     * [VectorEncodeException] on an error response.
-     */
-    suspend fun encodeConversationVector(
-        customerId: String,
-        conversationId: String,
-        messageId: String,
-        text: String,
-        createdAt: String,
-        client: String,
-        modelType: String?,
-        modelName: String?
-    ) {
-        val response = httpClient.post("$retrievalServerUrl/encode-conversation") {
-            engineCustomer(customerId)
-            contentType(ContentType.Application.Json)
-            setBody(
-                json.encodeToString(
-                    EncodeConversationPayload(
-                        customer_id = customerId,
-                        conversation_key = conversationId,
-                        message_key = messageId,
-                        text = text,
-                        created_at = createdAt,
-                        client = client,
-                        model_type = modelType,
-                        model_name = modelName,
-                    )
-                )
-            )
-        }
-        if (!response.status.isSuccess()) {
-            val errorBody = response.bodyAsText()
-            throw VectorEncodeException(
-                response.status.value, "encode-conversation failed for $messageId: ${response.status} $errorBody",
-                retryAtOf(response.status, errorBody, response.headers[HttpHeaders.RetryAfter]),
-            )
-        }
-        logger.info { "Encoded exchange $messageId into the vector store" }
     }
 
     /**
@@ -1512,30 +1419,6 @@ private data class DeleteCustomerVectorsResult(val deleted: Map<String, Int> = e
 private data class DeleteMemoryVectorsPayload(val customer_id: String, val memory_key: String)
 
 @Serializable
-private data class EncodeMemoryPayload(
-    val customer_id: String,
-    val memory_key: String,
-    val memory_value: String,
-    val title: String = "",
-    val client: String = "memory",
-    val created_at: String = "",
-    val model_type: String? = null,
-    val model_name: String? = null,
-)
-
-@Serializable
-private data class EncodeConversationPayload(
-    val customer_id: String,
-    val conversation_key: String,
-    val message_key: String,
-    val text: String,
-    val created_at: String = "",
-    val client: String = "web",
-    val model_type: String? = null,
-    val model_name: String? = null,
-)
-
-@Serializable
 private data class DeleteInstructionVectorsPayload(val customer_id: String, val instruction_key: String)
 
 @Serializable
@@ -1547,7 +1430,6 @@ private data class SearchPayload(
     val query: String,
     val top_n: Int,
     val types: List<String>,
-    val allowed_keys: Map<String, List<String>>? = null,
     val allowed_from: Map<String, Map<String, List<String>>>? = null
 )
 
@@ -1577,36 +1459,6 @@ enum class SearchSetupReason(val code: String) {
 
 /** Search can't run until the customer configures [reason]; retrying won't help. */
 class SearchNotConfiguredException(val reason: SearchSetupReason, message: String) : RuntimeException(message)
-
-/**
- * The retrieval-server refused to embed a record with HTTP [status].
- * [permanent] failures (a missing customer setting, a malformed record) won't
- * succeed on retry. [retryAt] is when a refusal that names one can succeed:
- * a FREE cap's reset.
- */
-class VectorEncodeException(
-    val status: Int,
-    message: String,
-    val retryAt: Instant? = null,
-) : IllegalStateException(message) {
-    val permanent: Boolean get() = status == 409 || status == 400
-}
-
-/**
- * When an encode route's 429 can succeed: a FREE cap refusal's
- * `params.resetsAt` (body `{"error", "code": "LIMIT_REACHED", "params": {"cap", "resetsAt"}}`,
- * the proxy's own shape), else its `Retry-After` seconds from [now]. Null for any other
- * status, or a 429 that names neither.
- */
-internal fun retryAtOf(status: HttpStatusCode, errorBody: String, retryAfter: String?, now: Instant = Instant.now()): Instant? {
-    if (status != HttpStatusCode.TooManyRequests) return null
-    val body = runCatching { Json.parseToJsonElement(errorBody) as? JsonObject }.getOrNull()
-    if ((body?.get("code") as? JsonPrimitive)?.contentOrNull == PaygoMessage.LIMIT_REACHED.name) {
-        val resetsAt = ((body["params"] as? JsonObject)?.get("resetsAt") as? JsonPrimitive)?.contentOrNull
-        resetsAt?.let { runCatching { Instant.parse(it) }.getOrNull() }?.let { return it }
-    }
-    return retryAfter?.trim()?.toLongOrNull()?.takeIf { it >= 0 }?.let(now::plusSeconds)
-}
 
 /** The retrieval-server failed the search with HTTP [status]. */
 class SearchUnavailableException(val status: Int, message: String) : RuntimeException(message)

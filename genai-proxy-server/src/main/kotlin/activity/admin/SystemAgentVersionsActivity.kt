@@ -12,7 +12,6 @@ import com.genflowly.models.api.RestoreRequest
 import com.genflowly.models.api.SaveDraftRequest
 import com.genflowly.service.GraphValidationException
 import com.genflowly.service.VersioningService
-import com.genflowly.utils.bearerToken
 import io.github.smiley4.ktoropenapi.delete
 import io.github.smiley4.ktoropenapi.get
 import io.github.smiley4.ktoropenapi.post
@@ -81,7 +80,7 @@ fun Route.registerSystemAgentVersionRoutes(
                 val req = call.receive<CommitRequest>()
                 logger.info("Admin {} committing System agent {}", call.adminCustomerId, graphId)
                 call.respond(
-                    versioningService.commit(call.adminCustomerId, VersionedType.AGENT, graphId, req, call.bearerToken(), admin = true)
+                    versioningService.commit(call.adminCustomerId, VersionedType.AGENT, graphId, req, admin = true)
                 )
             }
         }

@@ -275,6 +275,7 @@ export function adminRoutes(): Record<string, MockRoute> {
             body: customerUsage(url.searchParams.get('customerId') ?? '', url.searchParams.get('from') ?? '', url.searchParams.get('to') ?? ''),
             headers: { ETag: '"usage:test"' },
         }),
+        [`GET /api/v1/admin/customers/${freeCustomer.customerId}/index`]: { body: { setUp: false, olderItemsUndecided: false } },
         'GET /api/v1/admin/usage-rate-card': { body: { rates: [{ category: 'web_search', rateKey: 'basic', usdRate: 0.008 }] } },
         'GET /api/v1/instructions': {
             body: {

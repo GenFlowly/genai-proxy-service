@@ -41,7 +41,7 @@ class ItemLists(ddb: DynamoDbClient, val reads: ConversationReads, limits: ItemL
     private val filter = ContentFilter(emptyList())
     val parts = PartService(partRepository, shares, blockService, filter, profiles, versions, retrieval = retrieval, sharedUsers = sharedUsers, reads = reads, limits = limits)
     val instructions = InstructionService(
-        instructionRepository, shares, profiles, sharedUsers, mockk(), mockk(), mockk(), retrieval, mockk(), mockk(relaxed = true), blockService, filter,
+        instructionRepository, shares, profiles, sharedUsers, mockk(), mockk(), retrieval, mockk(), mockk(relaxed = true), blockService, filter,
         versions = versions, parts = parts, reads = reads, limits = limits,
     )
 

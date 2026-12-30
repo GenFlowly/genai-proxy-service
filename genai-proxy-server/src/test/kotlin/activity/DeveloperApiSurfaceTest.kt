@@ -91,7 +91,7 @@ class DeveloperApiSurfaceTest {
                 customerAccounts = mockk(relaxed = true), paygoCaps = mockk(relaxed = true), customerUsage = mockk(relaxed = true),
                 desktopReleases = mockk(relaxed = true), buildSync = mockk(relaxed = true),
                 devices = mockk(relaxed = true), deviceKeys = mockk(relaxed = true),
-                vectorSync = mockk(relaxed = true), embeddingPath = com.genflowly.service.EmbeddingPath(byTheIndex = false), olderItems = mockk(relaxed = true), accountEmbeddingModel = mockk(relaxed = true), readableItems = mockk(relaxed = true),
+                olderItems = mockk(relaxed = true), 
                 partService = mockk(relaxed = true), engineRelay = mockk(relaxed = true),
             )
             routes = leaves(plugin(RoutingRoot))

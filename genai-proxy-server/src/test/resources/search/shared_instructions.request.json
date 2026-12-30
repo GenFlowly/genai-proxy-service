@@ -3,6 +3,5 @@
   "query": "review sources",
   "top_n": 10,
   "types": ["instructions"],
-  "allowed_keys": {"instructions": ["INS-words", "INS-both", "INS-meaning"]},
   "allowed_from": {"instructions": {"CU2": ["INS-words"], "CU1": ["INS-both", "INS-meaning"]}}
 }

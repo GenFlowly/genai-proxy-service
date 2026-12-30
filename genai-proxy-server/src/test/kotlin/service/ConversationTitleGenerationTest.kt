@@ -42,7 +42,7 @@ class ConversationTitleGenerationTest {
     private val executor = mockk<GenerationAgentExecutor>()
     private val service = ConversationManagementService(
         conversationService, conversationRepo, mockk<ShareRepository>(relaxed = true),
-        mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
+        mockk(relaxed = true), mockk(relaxed = true),
         mockk<AgentResolutionService> { coEvery { resolve(any(), any()) } returns mockk(relaxed = true) },
         executor,
         mockk(relaxed = true), AppScope(), mockk(relaxed = true), ContentFilter(emptyList())

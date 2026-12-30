@@ -115,7 +115,7 @@ class ConversationLimitsTest {
             conversations, shares, CustomerProfileRepository(ddb, logger), projects, CustomerBlockRepository(ddb, logger), ContentFilter(listOf("forbiddenword"))
         )
         val management = ConversationManagementService(
-            service, conversations, shares, projects, mockk(relaxed = true), mockk(relaxed = true) { coEvery { mayShareWith(any(), any()) } returns true },
+            service, conversations, shares, projects, mockk(relaxed = true) { coEvery { mayShareWith(any(), any()) } returns true },
             mockk(), mockk(), deletions, mockk(), mockk(relaxed = true), ContentFilter(listOf("forbiddenword")), reads = reads,
         )
         val sync = BuildSyncService(

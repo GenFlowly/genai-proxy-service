@@ -97,9 +97,9 @@ class AgentSpecServiceTest {
 
     @Test
     fun `export, import and export again give the same spec`() = runTest {
-        val first = specs.import("A", fixture, null, null).agent
+        val first = specs.import("A", fixture, null).agent
         val exported = exportYaml("A", first.graphId)
-        val second = specs.import("A", exported, "yaml", null)
+        val second = specs.import("A", exported, "yaml")
         assertEquals(exported, exportYaml("A", second.agent.graphId))
         assertEquals(listOf("Fact checker"), second.helpersReused)
         assertEquals(listOf("Careful answers"), second.instructionsReused)
@@ -109,23 +109,23 @@ class AgentSpecServiceTest {
     @Test
     fun `the person's message keeps the agent's name through export and import, on one line of at most 40 characters`() = runTest {
         val named = fixture.replace("maxRounds: 12\n", "maxRounds: 12\ninputName: \"  User\n question  \"\n")
-        val first = specs.import("A", named, null, null).agent
+        val first = specs.import("A", named, null).agent
         assertEquals("User question", first.inputName)
         val exported = exportYaml("A", first.graphId)
         assertTrue("maxRounds: 12\ninputName: User question\nsteps:" in exported, exported)
-        assertEquals("User question", specs.import("A", exported, "yaml", null).agent.inputName)
+        assertEquals("User question", specs.import("A", exported, "yaml").agent.inputName)
 
-        val long = specs.import("A", fixture.replace("maxRounds: 12\n", "maxRounds: 12\ninputName: ${"x".repeat(60)}\n"), null, null).agent
+        val long = specs.import("A", fixture.replace("maxRounds: 12\n", "maxRounds: 12\ninputName: ${"x".repeat(60)}\n"), null).agent
         assertEquals("x".repeat(AgentInputName.MAX), long.inputName)
 
-        val unnamed = specs.import("A", fixture, null, null).agent
+        val unnamed = specs.import("A", fixture, null).agent
         assertNull(unnamed.inputName)
         assertFalse("inputName" in exportYaml("A", unnamed.graphId))
     }
 
     @Test
     fun `the Code view's spec carries the editor's name for the person's message, and applying it gives it back`() = runTest {
-        val first = specs.import("A", fixture, null, null).agent
+        val first = specs.import("A", fixture, null).agent
         val graph = EditorGraph(
             name = first.name, maxIterations = first.maxIterations, inputName = "Request", entryPoint = first.entryPoint,
             edges = first.edges, nodes = first.nodes.map { EditorGraphNode(it.nodeId, it.nodeType, it.name, it.config) },
@@ -161,7 +161,7 @@ class AgentSpecServiceTest {
 
     @Test
     fun `the export reads like the editor - no ids, the tool loop as the step's tools, routes from START to END`() = runTest {
-        val agent = specs.import("A", fixture, null, null).agent
+        val agent = specs.import("A", fixture, null).agent
         val spec = specs.export("A", agent.graphId)
         val text = specs.render(spec, "yaml")
         assertFalse(Regex("""\b(NOD|GRP|HLP|INS-)[A-Z0-9]""").containsMatchIn(text), text)
@@ -184,8 +184,8 @@ class AgentSpecServiceTest {
     @Test
     fun `YAML and JSON of the same spec make the same agent`() = runTest {
         val json = AgentSpecFormat.toJson(AgentSpecFormat.parse(fixture, "yaml").root.jsonObject)
-        val fromYaml = specs.import("A", fixture, "yaml", null).agent
-        val fromJson = specs.import("B", json, null, null).agent
+        val fromYaml = specs.import("A", fixture, "yaml").agent
+        val fromJson = specs.import("B", json, null).agent
         assertEquals(exportYaml("A", fromYaml.graphId), exportYaml("B", fromJson.graphId))
         assertEquals(specs.export("A", fromYaml.graphId), AgentSpecFormat.parse(specs.render(specs.export("A", fromYaml.graphId), "json"), "json").root)
     }
@@ -222,7 +222,7 @@ class AgentSpecServiceTest {
                 name: Careful answers
                 text: Answer carefully.
         """.trimIndent()
-        val e = assertFailsWith<AgentSpecInvalidException> { specs.import("A", broken, null, null) }
+        val e = assertFailsWith<AgentSpecInvalidException> { specs.import("A", broken, null) }
         assertEquals(0, f.writes)
         fun lineOf(part: String) = e.issues.single { part in it.message }.line
         assertEquals(10, lineOf("lists helper 'nobody'"), e.issues.toString())
@@ -282,14 +282,14 @@ class AgentSpecServiceTest {
     fun `a missing instruction is created, an identical helper reused, a different one with the same name becomes Name (2)`() = runTest {
         f.addHelper("A", Helper(id = "HLPSAME", name = "Fact checker", description = "Use after drafting an answer with facts.",
             vendor = "xai", model = "grok-4.3", tools = listOf("web_search"), maxRounds = 6))
-        val reused = specs.import("A", fixture, null, null)
+        val reused = specs.import("A", fixture, null)
         assertEquals(listOf("Fact checker"), reused.helpersReused)
         assertEquals(listOf("Careful answers"), reused.instructionsCreated)
         assertTrue(f.instructions.single().creator == "A")
 
         f.helpers.clear()
         f.addHelper("B", Helper(id = "HLPOTHER", name = "Fact checker", description = "Something else entirely."))
-        val renamed = specs.import("B", fixture, null, null)
+        val renamed = specs.import("B", fixture, null)
         assertEquals(listOf("Fact checker (2)"), renamed.helpersCreated)
         val agentStep = renamed.agent.nodes.single { it.name == "Agent" }
         val created = f.helpers.values.single { it.name == "Fact checker (2)" }
@@ -301,7 +301,7 @@ class AgentSpecServiceTest {
     fun `an instruction whose text matches an older version stays pinned to it`() = runTest {
         f.addInstruction("A", "INS-OLD", "Careful answers", "Answer carefully.\nSay when you are unsure.", version = 1)
         f.addInstruction("A", "INS-OLD", "Careful answers", "Answer carefully, v2.", version = 2)
-        val imported = specs.import("A", fixture, null, null)
+        val imported = specs.import("A", fixture, null)
         assertEquals(listOf("Careful answers"), imported.instructionsReused)
         val answer = Json.parseToJsonElement(imported.agent.nodes.single { it.name == "Answer" }.config).jsonObject
         assertEquals("INS-OLD", answer["instruction_id"]!!.jsonPrimitive.content)
@@ -317,16 +317,16 @@ class AgentSpecServiceTest {
         val many = "specVersion: 1\nname: Many\nsteps:\n$steps\nroutes:\n  - { from: START, to: s1 }\n"
         val issues = specs.validate("A", many, null).issues
         assertTrue(issues.any { it.message == "The spec has 201 steps; the most is 200." }, issues.toString())
-        assertFailsWith<AgentSpecInvalidException> { specs.import("A", many, null, null) }
+        assertFailsWith<AgentSpecInvalidException> { specs.import("A", many, null) }
         assertEquals(0, f.writes)
     }
 
     @Test
     fun `import into a second account creates what it needs there`() = runTest {
-        val original = specs.import("A", fixture, null, null).agent
+        val original = specs.import("A", fixture, null).agent
         val exported = exportYaml("A", original.graphId)
         val writesBefore = f.writes
-        val copy = specs.import("B", exported, null, null)
+        val copy = specs.import("B", exported, null)
         assertEquals(listOf("Fact checker"), copy.helpersCreated)
         assertEquals(listOf("Careful answers"), copy.instructionsCreated)
         assertTrue(f.helpers.keys.any { it.first == "B" } && f.instructions.any { it.creator == "B" })
@@ -371,7 +371,7 @@ class AgentSpecServiceTest {
         assertEquals(JsonPrimitive(3), agentConfig["maxWebSearches"])
         assertEquals(JsonPrimitive(0.9), agentConfig["similarityThreshold"])
 
-        val imported = specs.import("A", specs.render(spec, "yaml"), null, null).agent
+        val imported = specs.import("A", specs.render(spec, "yaml"), null).agent
         assertEquals("""{"tools":[]}""", imported.nodes.single { it.nodeType == "TOOL_EXECUTOR" }.config)
         assertEquals(spec, specs.export("A", imported.graphId))
     }
@@ -394,7 +394,7 @@ class AgentSpecServiceTest {
         assertEquals(JsonPrimitive(600), agentConfig["maxToolResultChars"])
         assertEquals(JsonPrimitive(4), agentConfig["maxWebSearchesHard"])
 
-        val imported = specs.import("A", specs.render(spec, "yaml"), null, null).agent
+        val imported = specs.import("A", specs.render(spec, "yaml"), null).agent
         val step = Json.parseToJsonElement(imported.nodes.single { it.nodeType == "RESPONSE_GENERATOR" }.config).jsonObject
         assertEquals(JsonPrimitive(600), step["maxToolResultChars"])
         assertEquals(JsonPrimitive(4), step["maxWebSearchesHard"])
@@ -418,12 +418,12 @@ class AgentSpecServiceTest {
               - { from: START, to: agent }
               - { from: agent, to: END }
         """.trimIndent()
-        val imported = specs.import("A", text, null, null).agent
+        val imported = specs.import("A", text, null).agent
         val step = Json.parseToJsonElement(imported.nodes.single { it.nodeType == "RESPONSE_GENERATOR" }.config).jsonObject
         val wanted = Json.parseToJsonElement("{$settings}").jsonObject
         assertEquals(wanted, JsonObject(step.filterKeys { it in wanted }))
         val exported = specs.export("A", imported.graphId)
-        assertEquals(exported, specs.export("A", specs.import("A", specs.render(exported, "yaml"), "yaml", null).agent.graphId))
+        assertEquals(exported, specs.export("A", specs.import("A", specs.render(exported, "yaml"), "yaml").agent.graphId))
     }
 
     @Test
@@ -446,7 +446,7 @@ class AgentSpecServiceTest {
         assertEquals(listOf("Agent", "Check"), steps.map { it.jsonObject["name"]!!.jsonPrimitive.content })
         assertEquals(JsonArray(listOf(JsonPrimitive("web_search"))), steps.first().jsonObject["config"]!!.jsonObject["tools"])
 
-        val imported = specs.import("A", specs.render(spec, "yaml"), null, null).agent
+        val imported = specs.import("A", specs.render(spec, "yaml"), null).agent
         val agentNode = imported.nodes.single { it.name == "Agent" }
         assertTrue(""""from":"${agentNode.nodeId}",""" in imported.edges, imported.edges)
         assertTrue(""""caller":"__end__"""" in imported.edges, imported.edges)
@@ -471,7 +471,7 @@ class AgentSpecServiceTest {
         assertEquals("tool_route", loop["type"]!!.jsonPrimitive.content)
         assertEquals("tools", loop["builtin"]!!.jsonPrimitive.content)
         assertNull(loop["route"], loop.toString())
-        val again = specs.import("A", specs.render(spec, "yaml"), null, null).agent
+        val again = specs.import("A", specs.render(spec, "yaml"), null).agent
         assertEquals(spec, specs.export("A", again.graphId))
         assertFalse("condition_key" in again.edges, again.edges)
     }
@@ -500,11 +500,11 @@ class AgentSpecServiceTest {
               - { from: agent, to: END }
               - { from: fallback, to: END }
         """.trimIndent()
-        val agent = specs.import("A", routed, null, null).agent
+        val agent = specs.import("A", routed, null).agent
         val text = exportYaml("A", agent.graphId)
         assertTrue("  - { from: judge, route: verdict, approved: agent, fixable: fallback }\n" in text, text)
         assertNull(Regex("""type: value""").find(text))
-        val again = specs.import("A", text, null, null).agent
+        val again = specs.import("A", text, null).agent
         assertEquals(text, exportYaml("A", again.graphId))
     }
 
@@ -541,7 +541,7 @@ class AgentSpecServiceTest {
 
     @Test
     fun `a Route step round-trips with its paths in its config and a rules line without a key`() = runTest {
-        val agent = specs.import("A", routed, null, null).agent
+        val agent = specs.import("A", routed, null).agent
         val edge = Json.parseToJsonElement(agent.edges).jsonObject["conditional_edges"]!!.jsonArray.single().jsonObject
         assertEquals("rules", edge["condition_type"]!!.jsonPrimitive.content)
         assertFalse("condition_key" in edge, edge.toString())
@@ -553,7 +553,7 @@ class AgentSpecServiceTest {
         assertTrue("  - { from: check_the_verdict, type: rules, approved: agent, path_2: fallback, __default__: fallback }\n" in text, text)
         assertTrue("    config:\n      paths:\n        - { id: approved, key: verdict, op: is, value: approved }\n" in text, text)
         assertFalse("route:" in text, text)
-        val again = specs.import("A", text, null, null).agent
+        val again = specs.import("A", text, null).agent
         assertEquals(text, exportYaml("A", again.graphId))
     }
 
@@ -626,7 +626,7 @@ class AgentSpecServiceTest {
 
     @Test
     fun `an Approval step round-trips, naming the steps it shows and sends back to by their spec ids`() = runTest {
-        val agent = specs.import("A", approving, null, null).agent
+        val agent = specs.import("A", approving, null).agent
         val draft = agent.nodes.single { it.name == "Draft" }
         val approval = agent.nodes.single { it.nodeType == "APPROVAL" }
         val config = Json.parseToJsonElement(approval.config).jsonObject
@@ -640,20 +640,20 @@ class AgentSpecServiceTest {
         val text = exportYaml("A", agent.graphId)
         assertTrue("show: draft" in text && "send_back: draft" in text, text)
         assertTrue("  - { from: approval, type: approval, approved: END, changes: draft, not_approved: decline }\n" in text, text)
-        val again = specs.import("A", text, null, null).agent
+        val again = specs.import("A", text, null).agent
         assertEquals(text, exportYaml("A", again.graphId))
     }
 
     @Test
     fun `an Approval step naming a step the spec doesn't have is reported on its line`() = runTest {
         val bad = approving.replace("send_back: draft", "send_back: drafts")
-        val refused = assertFailsWith<AgentSpecInvalidException> { specs.import("A", bad, null, null) }
+        val refused = assertFailsWith<AgentSpecInvalidException> { specs.import("A", bad, null) }
         assertTrue(refused.issues.any { it.code == "AGENT_SPEC_APPROVAL_STEP_UNKNOWN" }, refused.issues.toString())
     }
 
     @Test
     fun `a Coding agent step round-trips with every setting`() = runTest {
-        val agent = specs.import("A", coder, null, null).agent
+        val agent = specs.import("A", coder, null).agent
         val code = agent.nodes.single { it.nodeType == "CODING_AGENT" }
         assertEquals("Code", code.name)
         assertEquals(
@@ -663,14 +663,14 @@ class AgentSpecServiceTest {
         )
 
         val text = exportYaml("A", agent.graphId)
-        val again = specs.import("A", text, null, null).agent
+        val again = specs.import("A", text, null).agent
         assertEquals(text, exportYaml("A", again.graphId))
         assertEquals(
             agent.nodes.map { Triple(it.nodeType, it.name, Json.parseToJsonElement(it.config)) },
             again.nodes.map { Triple(it.nodeType, it.name, Json.parseToJsonElement(it.config)) },
         )
         val json = specs.render(specs.export("A", agent.graphId), "json")
-        assertEquals(text, exportYaml("A", specs.import("A", json, "json", null).agent.graphId))
+        assertEquals(text, exportYaml("A", specs.import("A", json, "json").agent.graphId))
     }
 
     @Test
@@ -699,7 +699,7 @@ class AgentSpecServiceTest {
 
     @Test
     fun `an editor's unsaved graph renders as the saved agent's spec, with its step ids`() = runTest {
-        val agent = specs.import("A", fixture, null, null).agent
+        val agent = specs.import("A", fixture, null).agent
         val graph = com.genflowly.models.api.EditorGraph(
             name = agent.name, category = agent.category, maxIterations = agent.maxIterations,
             entryPoint = agent.entryPoint, edges = agent.edges,
@@ -715,7 +715,7 @@ class AgentSpecServiceTest {
 
     @Test
     fun `a code edit comes back as the editor's graph, keeping each step's node`() = runTest {
-        val agent = specs.import("A", fixture, null, null).agent
+        val agent = specs.import("A", fixture, null).agent
         val exported = specs.render(specs.export("A", agent.graphId), "yaml")
         val stepIds = agent.nodes.associate { n ->
             val id = when (n.nodeType) { "TOOL_EXECUTOR" -> "agent#tools"; else -> AgentSpecService.slug(n.name, '_') }

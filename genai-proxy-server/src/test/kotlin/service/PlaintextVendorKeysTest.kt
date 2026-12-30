@@ -63,7 +63,7 @@ class PlaintextVendorKeysTest {
     private val holds = BackgroundRunHolds()
 
     private fun service(refuse: Boolean) = CustomerCredentialsService(
-        kms, repository, mockk(relaxed = true), mockk(relaxed = true), retrieval,
+        kms, repository, mockk(relaxed = true), retrieval,
         mockk(relaxed = true), AppScope(), mockk(relaxed = true), mockk(relaxed = true), refusePlaintextVendorKeys = refuse, holds = holds,
     )
 

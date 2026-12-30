@@ -31,7 +31,6 @@ import com.genflowly.repository.InstructionRepository
 import com.genflowly.repository.ProjectRepository
 import com.genflowly.repository.SequenceClock
 import com.genflowly.repository.SyncChangeRepository
-import com.genflowly.providers.EncodingServerClient
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
@@ -107,12 +106,11 @@ class BuildSyncItemsTest {
         coEvery { it.relatedCustomerIds(any()) } returns emptySet()
     }
     private val profiles = mockk<CustomerProfileRepository>(relaxed = true)
-    private val encoding = mockk<EncodingServerClient>(relaxed = true)
     private val scope = com.genflowly.di.AppScope()
     private lateinit var cascade: PartRenderCascade
     private val partService = PartService(
         parts.repo, parts.shareRepo, blocks, ContentFilter(emptyList()), profiles, store.repo,
-        followers = followers.repo, syncChanges = feed, encoding = encoding, appScope = scope,
+        followers = followers.repo, syncChanges = feed, appScope = scope,
         users = object : PartUsers {
             override suspend fun of(customerId: String, instructionId: String) =
                 instructions.latestFor(customerId, instructionId)?.let { (row, role) -> row.name to role.canEdit }
@@ -122,7 +120,7 @@ class BuildSyncItemsTest {
     )
     private val instructions: InstructionService = InstructionService(
         instructionRepo, parts.shareRepo, profiles, resolver, mockk(relaxed = true), mockk(relaxed = true),
-        encoding, mockk(relaxed = true), scope, entitlementServiceWith(), blocks, ContentFilter(emptyList()),
+        mockk(relaxed = true), scope, entitlementServiceWith(), blocks, ContentFilter(emptyList()),
         store.repo, parts = partService, followers = followers.repo, healer = RenderHealer { cascade.heal(it) }, syncChanges = feed,
     )
     private val versioning = VersioningService(store.repo, null, listOf(InstructionVersionAdapter(instructions), PartVersionAdapter(partService, cascade = { cascade })))
@@ -158,8 +156,8 @@ class BuildSyncItemsTest {
     private fun instruction(id: String, blocks: String, updatedAt: String, name: String = "Analyst") =
         """{"id":"$id","updatedAt":"$updatedAt","name":"$name","snapshot":{"name":"$name","blocks":$blocks}}"""
 
-    private fun push(vararg tables: Pair<String, List<String>>, token: String? = null) = runBlocking {
-        sync.push(cid, json("{" + tables.joinToString(",") { (table, list) -> "\"$table\":[${list.joinToString(",")}]" } + "}"), token)
+    private fun push(vararg tables: Pair<String, List<String>>) = runBlocking {
+        sync.push(cid, json("{" + tables.joinToString(",") { (table, list) -> "\"$table\":[${list.joinToString(",")}]" } + "}"))
     }
 
     private suspend fun backgroundWorkDone() = scope.coroutineContext[kotlinx.coroutines.Job]!!.children.toList().let { kotlinx.coroutines.joinAll(*it.toTypedArray()) }
@@ -186,28 +184,6 @@ class BuildSyncItemsTest {
         val reply = result.toJson()
         assertEquals(partId, reply["partIds"]!!.jsonObject[macPart]!!.jsonPrimitive.content)
         assertEquals(instructionId, reply["instructionIds"]!!.jsonObject[macInstruction]!!.jsonPrimitive.content)
-    }
-
-    @Test
-    fun `a synced part or instruction is indexed for search on the caller's token as any create is, and a synced win is not`() = runBlocking {
-        val first = push(
-            "parts" to listOf(part(macPart, "Cite every source.", at(5))),
-            "instructions" to listOf(instruction(macInstruction, """[{"type":"text","text":"Be brief."},{"type":"part","partId":"$macPart","version":null}]""", at(10))),
-            token = "tok",
-        )
-        val partId = first.partIds.getValue(macPart)
-        val instructionId = first.instructionIds.getValue(macInstruction)
-        backgroundWorkDone()
-
-        coVerify { encoding.encodePart(match { it.data.partId == partId && it.data.version == 1 }, "tok") }
-        coVerify { encoding.encodeInstruction(match { it.data.instructionId == instructionId && it.data.version == 1 }, "tok") }
-
-        push("parts" to listOf(part(partId, "Cite every claim.", Instant.now().plusSeconds(60).toString())), token = "tok")
-        backgroundWorkDone()
-
-        assertEquals(2, parts.latestOf(partId)!!.version)
-        coVerify(exactly = 0) { encoding.encodePart(match { it.data.version == 2 }, any()) }
-        coVerify(exactly = 0) { encoding.encodeInstruction(match { it.data.version == 2 }, any()) }
     }
 
     @Test
@@ -555,7 +531,7 @@ class BuildSyncItemsTest {
                 GeneratedPersona("x", "🧪", "#6d3be5", "Analysis", listOf("lab"))
         }
         val signIn = InstructionService(
-            real, parts.shareRepo, profiles, resolver, mockk(relaxed = true), executor, encoding, mockk(relaxed = true), scope,
+            real, parts.shareRepo, profiles, resolver, mockk(relaxed = true), executor, mockk(relaxed = true), scope,
             entitlementServiceWith(), blocks, ContentFilter(emptyList()),
         )
         val row = real.instructionPut(Instruction(id, cid, "Mine", "Old text.", version = 1)).put().item()

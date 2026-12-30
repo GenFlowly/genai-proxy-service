@@ -12,9 +12,6 @@ import com.genflowly.repository.CustomerProfileRepository
  * Their preferences keep the family that all of their items have been embedded with. It is noted before a key or a model
  * changes ([noteFamily]) and moves on when they ask, so what they are offered is always the difference to the model of now.
  * A model of the same family finds the older vectors as they are, and nothing is offered.
- *
- * It is noted while the stage's saves are turned back too ([EmbeddingPath]): on the day the index embeds again, a change
- * made meanwhile still waits for the customer.
  */
 class OlderItems(
     private val profiles: CustomerProfileRepository,
@@ -31,7 +28,7 @@ class OlderItems(
 
     /** The model [customerId]'s older items could be embedded with again; null when they need nothing or it can't be done. */
     suspend fun offer(customerId: String): AccountEmbeddingModel? =
-        if (!entitlements.indexEmbeds) null else moveOf(customerId)?.second?.takeIf { entitlements.getOrNull(customerId)?.canIndex == true }
+        moveOf(customerId)?.second?.takeIf { entitlements.getOrNull(customerId)?.canIndex == true }
 
     /**
      * Whether [customerId] hasn't asked yet. Until they do, nothing has the items without vectors of the new model queued,

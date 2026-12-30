@@ -8,6 +8,11 @@ import com.genflowly.DynamoDBConstants.PURGE_JOBS_TABLE
 import com.genflowly.EmbeddingConstants
 import com.genflowly.config.IndexedWrites
 import com.genflowly.di.AppScope
+import com.genflowly.messages.AdminMessage
+import com.genflowly.messages.ConflictException
+import com.genflowly.messages.ServerMessage
+import com.genflowly.models.AccountClass
+import com.genflowly.models.CustomerAccount
 import com.genflowly.models.CustomerEntitlements
 import com.genflowly.models.EmbeddingVendor
 import com.genflowly.models.IndexEvent
@@ -20,8 +25,8 @@ import com.genflowly.repository.PurgeJobRepository
 import com.genflowly.repository.PurgeJobType
 import com.genflowly.service.AccountEmbeddingModelService
 import com.genflowly.service.CustomerCredentialsService
+import com.genflowly.service.CustomerIndexAdminService
 import com.genflowly.service.CustomerProfileService
-import com.genflowly.service.EmbeddingPath
 import com.genflowly.service.IndexEvents
 import com.genflowly.service.IndexSaves
 import com.genflowly.service.OlderItems
@@ -30,6 +35,7 @@ import com.genflowly.service.PurgeJobWorker
 import com.genflowly.service.entitlementServiceWith
 import io.mockk.coEvery
 import io.mockk.mockk
+import io.mockk.spyk
 import java.io.File
 import java.time.Duration
 import java.time.Instant
@@ -56,12 +62,11 @@ class OlderItemsContractTest {
     @BeforeTest
     fun setUp() = DynamoDbLocal.recreate(CUSTOMER_API_KEY_TABLE, CUSTOMER_TOOL_CREDENTIALS_TABLE, CUSTOMER_PREFERENCES_TABLE, CUSTOMER_VECTOR_DB_CONFIG_TABLE, PURGE_JOBS_TABLE)
 
-    private inner class Server(byTheIndex: Boolean = true, can: CustomerEntitlements = CustomerEntitlements(true, true, true)) {
+    private inner class Server(hasIndex: Boolean = true, can: CustomerEntitlements = CustomerEntitlements(true, true, true)) {
         val sent: MutableList<String> = Collections.synchronizedList(mutableListOf())
         var away = false
         private var now = Instant.parse("2026-12-29T10:00:00Z")
-        private val path = EmbeddingPath(byTheIndex)
-        private val saves = IndexSaves(on = path.byTheIndex)
+        private val saves = IndexSaves(on = hasIndex)
         private val told = Collections.synchronizedList(mutableListOf<IndexEvent>())
         private val ddb = DynamoDbLocal.clientWith { it.addExecutionInterceptor(IndexedWrites(told::add)) }
         private val queue = mockk<IndexEventQueue> {
@@ -73,11 +78,11 @@ class OlderItemsContractTest {
         private val profiles = CustomerProfileRepository(ddb, logger)
         private val credentials = CustomerCredentialsRepository(ddb, logger)
         private val jobs = PurgeJobRepository(ddb)
-        private val events: IndexEvents = IndexEvents(saves, queue, jobs, AppScope(), undecided = { older.undecided(it) }) { now }
-        val older: OlderItems = OlderItems(profiles, AccountEmbeddingModelService(credentials, profiles), entitlementServiceWith(can, path), events)
+        private val events: IndexEvents = IndexEvents(saves, queue.takeIf { hasIndex }, jobs, AppScope(), undecided = { older.undecided(it) }) { now }
+        val older: OlderItems = OlderItems(profiles, AccountEmbeddingModelService(credentials, profiles), entitlementServiceWith(can), events)
         private val worker = PurgeJobWorker(jobs, PurgeJobRunner(jobs) { now }, mapOf(PurgeJobType.INDEX_EVENT to events), AppScope()) { now }
         private val keys = CustomerCredentialsService(
-            mockk(relaxed = true) { coEvery { encrypt(any(), any()) } returns "cipher" }, credentials, mockk(relaxed = true), mockk(relaxed = true),
+            mockk(relaxed = true) { coEvery { encrypt(any(), any()) } returns "cipher" }, credentials, mockk(relaxed = true),
             mockk<RetrievalServerClient> { coEvery { validateStoredKey(any(), any(), any(), any(), any()) } returns KeyValidationResult(valid = true) },
             mockk(relaxed = true), AppScope(), mockk(relaxed = true), mockk(relaxed = true), olderItems = older,
         )
@@ -90,6 +95,22 @@ class OlderItemsContractTest {
             return sent.toList().also { sent.clear() }
         }
 
+        private val admin = CustomerIndexAdminService(
+            spyk(profiles) { coEvery { getAccount(any()) } returns CustomerAccount(AccountClass.BYOK, null) }, events, older, status = null,
+        )
+
+        @Volatile var refusedWith: ServerMessage? = null
+
+        /** Whether an admin's reindex started; [refusedWith] says why not. */
+        suspend fun reindex(customerId: String = ada, kind: String? = null): Boolean = try {
+            admin.reindex(customerId, kind)
+            true
+        } catch (e: ConflictException) {
+            refusedWith = e.serverMessage
+            false
+        }
+
+        fun later(time: Duration) { now = now.plus(time) }
         suspend fun sweep() { now = now.plus(Duration.ofMinutes(10)); worker.processDueJobs() }
         suspend fun key(vendor: EmbeddingVendor, customerId: String = ada) = keys.validateAndStoreEmbeddingKey(customerId, vendor, "a-key")
         suspend fun choose(model: String) = account.savePreferences(ada, null, null, embeddingModel = model)
@@ -145,22 +166,6 @@ class OlderItemsContractTest {
     }
 
     @Test
-    fun `a change of family while saves are turned back waits for the customer once they are on again`() = runBlocking {
-        with(Server(byTheIndex = false)) {
-            key(EmbeddingVendor.OPENAI)
-            key(EmbeddingVendor.VOYAGE)
-            assertNull(older.offer(ada), "the index embeds nothing now")
-            assertFalse(older.embedAgain(ada))
-            assertTrue(older.undecided(ada))
-        }
-        with(Server()) {
-            key(EmbeddingVendor.VOYAGE)
-            assertEquals(emptyList(), heard())
-            assertEquals("voyage-4-large", older.offer(ada)?.modelName)
-        }
-    }
-
-    @Test
     fun `whatever has missing vectors queued holds back while a change of family is open`() = runBlocking {
         val triggers = mapOf<String, suspend Server.() -> Unit>(
             "a key" to { key(EmbeddingVendor.VOYAGE) }, "the other vendor's key" to { key(EmbeddingVendor.OPENAI) },
@@ -212,6 +217,62 @@ class OlderItemsContractTest {
     }
 
     @Test
+    fun `an admin's reindex starts once an hour for a customer`() = runBlocking {
+        with(Server()) {
+            key(EmbeddingVendor.OPENAI)
+            heard()
+            assertEquals(1, (1..5).map { async { reindex() } }.awaitAll().count { it })
+            assertFalse(reindex(kind = "memory"))
+            assertEquals(AdminMessage.ADMIN_REINDEX_TOO_SOON, refusedWith)
+            assertTrue(reindex(ben), "another customer's is their own")
+            assertEquals(listOf("reindex $ada reindex", "reindex $ben reindex"), heard().sorted())
+
+            later(CustomerIndexAdminService.REST.minusSeconds(1))
+            assertFalse(reindex())
+            later(Duration.ofSeconds(1))
+            assertTrue(reindex())
+        }
+    }
+
+    @Test
+    fun `an admin starts none while the customer hasn't chosen about older items, and one that waited is dropped`() = runBlocking {
+        with(Server()) {
+            key(EmbeddingVendor.OPENAI)
+            away = true
+            assertTrue(reindex())
+            key(EmbeddingVendor.VOYAGE)
+            away = false
+            sweep()
+            assertEquals(emptyList(), heard())
+
+            later(CustomerIndexAdminService.REST)
+            for (kind in listOf(null, "memory")) {
+                refusedWith = null
+                assertFalse(reindex(kind = kind))
+                assertEquals(AdminMessage.ADMIN_REINDEX_OLDER_ITEMS_UNDECIDED, refusedWith)
+            }
+            assertEquals(emptyList(), heard())
+            assertEquals("voyage-4-large", older.offer(ada)?.modelName, "it is still theirs to say")
+
+            assertTrue(older.embedAgain(ada))
+            heard()
+            assertTrue(reindex())
+            assertEquals(listOf("reindex $ada reindex"), heard())
+        }
+    }
+
+    @Test
+    fun `an admin's reindex that the queue missed is sent by the sweep`() = runBlocking {
+        with(Server()) {
+            away = true
+            assertTrue(reindex(kind = "memory"))
+            away = false
+            sweep()
+            assertEquals(listOf("reindex $ada reindex"), sent.toList())
+        }
+    }
+
+    @Test
     fun `a model that is chosen or replaced counts as a key does, and the way back needs nothing`() = runBlocking {
         with(Server()) {
             key(EmbeddingVendor.VOYAGE); key(EmbeddingVendor.OPENAI)
@@ -238,8 +299,8 @@ class OlderItemsContractTest {
     }
 
     @Test
-    fun `nothing is offered without a vector database, nor where the index doesn't embed`() = runBlocking {
-        for (server in listOf(Server(can = CustomerEntitlements(isEmbeddingCreationEnabled = true)), Server(byTheIndex = false))) with(server) {
+    fun `nothing is offered without a vector database, nor without an index`() = runBlocking {
+        for (server in listOf(Server(can = CustomerEntitlements(isEmbeddingCreationEnabled = true)), Server(hasIndex = false))) with(server) {
             setUp()
             key(EmbeddingVendor.OPENAI); heard()
             key(EmbeddingVendor.VOYAGE); heard()

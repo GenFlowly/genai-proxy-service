@@ -104,7 +104,7 @@ class ChangedWhileGeneratingContractTest {
     private val conversations = ConversationRepository(ddb, logger, mockk(relaxed = true), sequence)
     private val management = ConversationManagementService(
         mockk<ConversationService> { coEvery { getConversationRole(any(), cid) } returns ShareRole.OWNER }, conversations, mockk(relaxed = true),
-        mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), agents, executor, mockk(relaxed = true), scope, mockk(relaxed = true), ContentFilter(emptyList()),
+        mockk(relaxed = true), mockk(relaxed = true), agents, executor, mockk(relaxed = true), scope, mockk(relaxed = true), ContentFilter(emptyList()),
     )
 
     private suspend fun started(space: Space): String =
@@ -176,7 +176,7 @@ class ChangedWhileGeneratingContractTest {
         private val jobs = PurgeJobRepository(ddb)
         private val cleanup = MemoryCleanup(jobs, PurgeJobRunner(jobs), memories, mockk(relaxed = true), purge, mockk(relaxed = true), scope)
         val service = MemoryService(
-            memories, mockk { coEvery { getMemoryPreferences(any()) } returns StoredMemoryPreferences() }, mockk(relaxed = true), cleanup,
+            memories, mockk { coEvery { getMemoryPreferences(any()) } returns StoredMemoryPreferences() }, cleanup,
             mockk(relaxed = true), mockk(relaxed = true), scope,
         )
         private val chat = listOf("user" to "I stopped eating meat last month, only fish now.", "assistant" to "Noted.").mapIndexed { i, (role, text) ->
@@ -187,7 +187,7 @@ class ChangedWhileGeneratingContractTest {
             coEvery { getThreadTail(any(), "M1", cid, any(), any()) } returns ConversationService.ThreadTail(chat.size, chat)
             coEvery { getOwnedConversationProjectId(any(), cid) } returns null
         }
-        val extraction = MemoryExtractionService(agents, executor, memories, service, chats, mockk(relaxed = true), scope, mockk(relaxed = true), logContent = false)
+        val extraction = MemoryExtractionService(agents, executor, memories, service, chats, scope, mockk(relaxed = true), logContent = false)
 
         suspend fun remembers(text: String, vararg placements: MemoryPlacement = arrayOf(profile)): CustomerMemory =
             memories.createMemory(cid, text, placements.toList(), null, MemorySourceType.USER, null, MemoryChangeCause(MemoryChangeType.ADDED_BY_YOU))

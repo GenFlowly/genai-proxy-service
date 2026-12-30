@@ -95,7 +95,7 @@ class LongChatTest {
             conversations, shares, CustomerProfileRepository(ddb, logger), projects, CustomerBlockRepository(ddb, logger), ContentFilter(emptyList())
         )
         val management = ConversationManagementService(
-            service, conversations, shares, projects, mockk(relaxed = true), mockk(relaxed = true), mockk(), mockk(), mockk(relaxed = true), mockk(),
+            service, conversations, shares, projects, mockk(relaxed = true), mockk(), mockk(), mockk(relaxed = true), mockk(),
             mockk(relaxed = true), ContentFilter(emptyList()), reads = reads,
         )
         val sync = BuildSyncService(

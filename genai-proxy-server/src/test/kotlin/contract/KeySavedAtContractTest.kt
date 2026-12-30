@@ -95,7 +95,7 @@ class KeySavedAtContractTest {
     private val mac = DeviceRecord(CustomerDevice("7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f", "Studio", "0.4.0", OLD, OLD, null), "public-key", "P-256")
 
     private fun service(repository: CustomerCredentialsRepository = keys) = CustomerCredentialsService(
-        kms, repository, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), appScope, mockk(relaxed = true),
+        kms, repository, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), appScope, mockk(relaxed = true),
         mockk(relaxed = true), sealingKeys = sealingKeys, keyAddresses = addresses,
         hostResolver = HostResolver { listOf(InetAddress.getByAddress(byteArrayOf(93, 184.toByte(), 216.toByte(), 34))) },
     )

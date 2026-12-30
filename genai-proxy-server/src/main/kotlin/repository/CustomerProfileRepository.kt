@@ -984,6 +984,15 @@ class CustomerProfileRepository(
             .expressionAttributeValues(mapOf(":from" to AttributeValue.fromS(from), ":to" to AttributeValue.fromS(to)))
     }.build()
 
+    /** The write that notes a reindex at [at], for a caller's transaction: refused when one was noted after [unlessSince]. */
+    fun reindexNoted(customerId: String, at: Instant, unlessSince: Instant): TransactWriteItem = TransactWriteItem.builder().update {
+        it.tableName(CUSTOMER_PREFERENCES_TABLE).key(preferencesKey(customerId))
+            .updateExpression("SET $REINDEXED_AT = :at").conditionExpression("attribute_not_exists($REINDEXED_AT) OR $REINDEXED_AT <= :since")
+            .expressionAttributeValues(mapOf(":at" to epoch(at), ":since" to epoch(unlessSince)))
+    }.build()
+
+    private fun epoch(at: Instant): AttributeValue = AttributeValue.fromN(at.epochSecond.toString())
+
     private fun preferencesKey(customerId: String) = mapOf(CUSTOMER_ID_KEY to AttributeValue.fromS(customerId))
 
     suspend fun getAIConfigPreferences(customerId: String, consistent: Boolean = false): AIConfigPreferences? =
@@ -1461,6 +1470,7 @@ class CustomerProfileRepository(
         private const val EMBEDDING_MODEL_ATTRIBUTE = "embeddingModel"
         private const val EMBEDDED_FAMILY = "embeddedFamily"
         private const val PREFERRED_MODELS = "preferredModels"
+        private const val REINDEXED_AT = "indexReindexedAt"
         private val LEGACY_EMBEDDING_MODEL_ATTRIBUTES = listOf("embeddingModelConversations", "embeddingModelNotes")
         private val EMBEDDING_MODEL_ATTRIBUTES = listOf(EMBEDDING_MODEL_ATTRIBUTE) + LEGACY_EMBEDDING_MODEL_ATTRIBUTES
 

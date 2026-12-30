@@ -19,7 +19,6 @@ import com.genflowly.models.VersionReason
 import com.genflowly.models.VersionedType
 import com.genflowly.service.InstructionSnapshot
 import com.genflowly.service.VersioningService
-import com.genflowly.utils.bearerToken
 import com.genflowly.utils.ensureAiDataConsent
 import com.genflowly.utils.requireAuthenticatedCustomerId
 import io.github.smiley4.ktoropenapi.post
@@ -97,7 +96,6 @@ fun Route.registerCreateInstructionRoutes(
                 val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
                 if (!call.ensureAiDataConsent(customerProfileService)) return@post
                 val request = call.receive<CreateInstructionRequest>()
-                val token = call.bearerToken()
 
                 // An instruction the caller may edit gets its next version
                 // committed; any other existing one is copied for them.
@@ -108,7 +106,7 @@ fun Route.registerCreateInstructionRoutes(
                     val version = versioningService.commitSnapshot(
                         customerId, VersionedType.INSTRUCTION, existing,
                         InstructionSnapshot(request.instructionName.orEmpty(), request.instruction, request.blocks).toJson(),
-                        VersionReason.COMMITTED, bearerToken = token,
+                        VersionReason.COMMITTED,
                     )
                     instructionService.getInstructionVersion(customerId, existing, version, withParts = true)
                         ?: throw IllegalStateException("Instruction $existing v$version not readable after its commit.")
@@ -118,7 +116,6 @@ fun Route.registerCreateInstructionRoutes(
                         instructionName = request.instructionName,
                         instruction = request.instruction,
                         existingInstructionId = existing,
-                        bearerToken = token,
                         blocks = request.blocks,
                     )
                 }

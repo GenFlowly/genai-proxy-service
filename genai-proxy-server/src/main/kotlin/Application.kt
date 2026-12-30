@@ -389,10 +389,9 @@ fun Application.module() {
     // After CORS, so a refused browser call still carries its CORS headers.
     configureRequestBodyLimits(
         auth0Config.serving.requestBodyLimitBytes,
-        mapOf(Routes.SYNC_VECTORS to auth0Config.serving.syncVectorsBodyLimitBytes),
         RequestBodyBudget(
-            capacity = maxOf(auth0Config.serving.requestBodyBudgetBytes, auth0Config.serving.requestBodyLimitBytes, auth0Config.serving.syncVectorsBodyLimitBytes),
-            perClient = maxOf(auth0Config.serving.requestBodyClientBudgetBytes, auth0Config.serving.requestBodyLimitBytes, auth0Config.serving.syncVectorsBodyLimitBytes),
+            capacity = maxOf(auth0Config.serving.requestBodyBudgetBytes, auth0Config.serving.requestBodyLimitBytes),
+            perClient = maxOf(auth0Config.serving.requestBodyClientBudgetBytes, auth0Config.serving.requestBodyLimitBytes),
         ),
         BodyReadTimeouts(
             idle = auth0Config.serving.requestBodyIdleTimeoutSeconds.seconds,
@@ -463,9 +462,6 @@ fun Application.module() {
     get<com.genflowly.service.MemoryExtractionService>().startPendingReconciler()
     // Context-snapshot reconciler: runs folds a restart or a failure left queued.
     get<com.genflowly.service.ContextSnapshotService>().startPendingReconciler()
-    // Vector retry sweep: re-embeds conversation exchanges and memories whose
-    // embed never reached the vector DB, with backoff.
-    get<com.genflowly.service.VectorRetryService>().start()
     // Deletion job sweep: resumes account and conversation deletions a restart
     // or failure interrupted, and runs each one's final sweep.
     get<com.genflowly.service.PurgeJobWorker>().start()
@@ -492,5 +488,5 @@ fun Application.module() {
     val usageSummaryService = get<com.genflowly.service.UsageSummaryService>()
     val usageRateCardRepository = get<com.genflowly.repository.UsageRateCardRepository>()
     val accountDeletionService = get<com.genflowly.service.AccountDeletionService>()
-    configureRouting(generationOrchestrator, runsClient, customerProfileService, customerCredentialsService, instructionService, conversationService, conversationManagementService, aiModelsService, graphService, attachmentService, voiceSessionService, developerApiKeyService, systemApiKeyService, modelCatalogService, requestAgentMapAdminService, customerRequestAgentMapService, memoryService, instructionUsageService, exchangeSideEffects, unifiedSearchService, vendorAllowlistService, customerToolsService, connectorsService, projectService, usageSummaryService, usageRateCardRepository, accountDeletionService, get<com.genflowly.service.ConversationIndexingService>(), get<com.genflowly.service.ContentReportService>(), get<com.genflowly.service.BlockService>(), get<com.genflowly.service.HelperService>(), get<com.genflowly.service.AgentSpecService>(), get<com.genflowly.service.ProviderStatsService>(), appConfig, get<com.genflowly.service.VersioningService>(), get<com.genflowly.repository.AgentTestRunRepository>(), get<com.genflowly.repository.ActivityDetailRepository>(), get<com.genflowly.providers.CodingJobsClient>(), get<com.genflowly.service.CodingPreferenceService>(), get<com.genflowly.repository.CodingAuditRepository>(), get<com.genflowly.service.LocalMcpServerService>(), get<com.genflowly.activity.admin.AdminGuard>(), get<com.genflowly.service.CacheVersionService>(), customerAccounts = get(), paygoCaps = get(), customerUsage = get(), desktopReleases = desktopReleases, buildSync = get<com.genflowly.service.BuildSyncService>(), devices = get<com.genflowly.repository.CustomerDeviceRepository>(), deviceKeys = get<com.genflowly.service.DeviceKeyDeliveryService>(), vectorSync = get(), embeddingPath = get(), olderItems = get(), accountEmbeddingModel = get(), readableItems = get(), partService = get<com.genflowly.service.PartService>(), enginePath = get(), engineRelay = get(), conversationReads = get())
+    configureRouting(generationOrchestrator, runsClient, customerProfileService, customerCredentialsService, instructionService, conversationService, conversationManagementService, aiModelsService, graphService, attachmentService, voiceSessionService, developerApiKeyService, systemApiKeyService, modelCatalogService, requestAgentMapAdminService, customerRequestAgentMapService, memoryService, instructionUsageService, exchangeSideEffects, unifiedSearchService, vendorAllowlistService, customerToolsService, connectorsService, projectService, usageSummaryService, usageRateCardRepository, accountDeletionService, get<com.genflowly.service.IndexedChats>(), get<com.genflowly.service.ContentReportService>(), get<com.genflowly.service.BlockService>(), get<com.genflowly.service.HelperService>(), get<com.genflowly.service.AgentSpecService>(), get<com.genflowly.service.ProviderStatsService>(), appConfig, get<com.genflowly.service.VersioningService>(), get<com.genflowly.repository.AgentTestRunRepository>(), get<com.genflowly.repository.ActivityDetailRepository>(), get<com.genflowly.providers.CodingJobsClient>(), get<com.genflowly.service.CodingPreferenceService>(), get<com.genflowly.repository.CodingAuditRepository>(), get<com.genflowly.service.LocalMcpServerService>(), get<com.genflowly.activity.admin.AdminGuard>(), get<com.genflowly.service.CacheVersionService>(), customerAccounts = get(), paygoCaps = get(), customerUsage = get(), customerIndex = get(), desktopReleases = desktopReleases, buildSync = get<com.genflowly.service.BuildSyncService>(), devices = get<com.genflowly.repository.CustomerDeviceRepository>(), deviceKeys = get<com.genflowly.service.DeviceKeyDeliveryService>(), olderItems = get(), accountEmbeddingModel = get(), partService = get<com.genflowly.service.PartService>(), enginePath = get(), engineRelay = get(), conversationReads = get())
 }

@@ -22,8 +22,8 @@ import kotlinx.coroutines.launch as scopeLaunch
  *
  * [launch] and [async] shadow the kotlinx extensions so every job carries the
  * launching request's MDC (its request_id). The shared HttpClient stamps
- * X-Request-Id from MDC, so without this a job's calls to the retrieval and
- * encoding servers went out uncorrelated. Launched outside a request, the
+ * X-Request-Id from MDC, so without this a job's calls to the retrieval
+ * server went out uncorrelated. Launched outside a request, the
  * captured MDC is empty and nothing changes.
  */
 class AppScope : CoroutineScope {

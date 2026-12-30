@@ -101,7 +101,7 @@ class DeletedConversationContractTest {
         conversations, shares, CustomerProfileRepository(ddb, logger), projects, CustomerBlockRepository(ddb, logger), ContentFilter(emptyList())
     )
     private val management = ConversationManagementService(
-        service, conversations, shares, projects, mockk(relaxed = true), mockk(), mockk(), mockk(), mockk(), mockk(), mockk(relaxed = true),
+        service, conversations, shares, projects, mockk(), mockk(), mockk(), mockk(), mockk(), mockk(relaxed = true),
         ContentFilter(emptyList()), reads = reads,
     )
 
@@ -356,7 +356,7 @@ class DeletedConversationContractTest {
             val between = ConversationRepository(deletedMeanwhile, logger, usage, syncSequence, reads)
             val contentDeletion = mockk<ContentDeletionService>(relaxed = true)
             val forking = ConversationManagementService(
-                service, between, shares, projects, mockk(relaxed = true), mockk(), mockk(), mockk(), contentDeletion, mockk(), mockk(relaxed = true),
+                service, between, shares, projects, mockk(), mockk(), mockk(), contentDeletion, mockk(), mockk(relaxed = true),
                 ContentFilter(emptyList()), reads = reads,
             )
 

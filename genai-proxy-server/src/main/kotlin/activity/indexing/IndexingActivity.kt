@@ -9,8 +9,8 @@ import com.genflowly.models.api.DeleteIndexedChatsResponse
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.OlderItemsResponse
 import com.genflowly.models.api.StatusResponse
-import com.genflowly.service.ConversationIndexingService
 import com.genflowly.service.CustomerProfileService
+import com.genflowly.service.IndexedChats
 import com.genflowly.service.OlderItems
 import com.genflowly.utils.requireAuthenticatedCustomerId
 import com.genflowly.utils.redactedForLog
@@ -29,7 +29,7 @@ private val logger = LoggerFactory.getLogger("IndexingActivity")
 
 /** Settings > Defaults > Search index. Requires an Auth0 JWT. */
 fun Route.registerIndexingRoutes(
-    conversationIndexingService: ConversationIndexingService,
+    indexedChats: IndexedChats,
     customerProfileService: CustomerProfileService,
     olderItems: OlderItems,
 ) {
@@ -76,8 +76,8 @@ fun Route.registerIndexingRoutes(
         delete(Routes.INDEXED_CHATS, {
             tags("Indexing")
             summary = "Delete indexed chats"
-            description = "Removes every chat the customer's vector DB holds for search, and the chats still " +
-                "waiting to be indexed. Whether new chats are indexed is the indexChats preference. " +
+            description = "Removes every chat the customer's vector DB holds for search. " +
+                "Whether new chats are indexed is the indexChats preference. " +
                 "Web-app only: requires an Auth0 JWT."
             response {
                 code(HttpStatusCode.OK) {
@@ -92,7 +92,7 @@ fun Route.registerIndexingRoutes(
         }) {
             try {
                 val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
-                val deleted = conversationIndexingService.deleteIndexedChats(customerId)
+                val deleted = indexedChats.delete(customerId)
                 call.respond(HttpStatusCode.OK, DeleteIndexedChatsResponse(status = "success", deleted = deleted))
             } catch (e: Exception) {
                 e.refusal()?.let { return@delete call.respondRefusal(it) }

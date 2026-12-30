@@ -84,11 +84,10 @@ class PartVersionAdapter(
         published: Published?,
         snapshot: JsonElement,
         version: Int,
-        bearerToken: String?,
-    ): Publication = publication(authorId, id, published, snapshot, version, bearerToken)
+    ): Publication = publication(authorId, id, published, snapshot, version)
 
     override suspend fun republish(authorId: String, id: String, published: Published, snapshot: JsonElement, version: Int, syncUpdatedAt: String?): Publication =
-        publication(authorId, id, published, snapshot, version, bearerToken = null, syncUpdatedAt)
+        publication(authorId, id, published, snapshot, version, syncUpdatedAt)
 
     private suspend fun publication(
         authorId: String,
@@ -96,7 +95,6 @@ class PartVersionAdapter(
         published: Published?,
         snapshot: JsonElement,
         version: Int,
-        bearerToken: String?,
         syncUpdatedAt: String? = null,
     ): Publication {
         val draft = PartSnapshot.from(snapshot)
@@ -111,7 +109,6 @@ class PartVersionAdapter(
             snapshot = PartSnapshot.of(next).toJson(),
             afterCommit = {
                 parts.changed(id, next.creator)
-                parts.indexVersion(authorId, next, bearerToken)
                 cascade()?.run(id, version, authorId)
             },
         )

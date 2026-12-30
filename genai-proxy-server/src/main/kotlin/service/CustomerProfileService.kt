@@ -214,7 +214,6 @@ class CustomerProfileService(
         sub: String,
         client: String,
         displayName: String?,
-        authHeader: String? = null,
         userInfo: suspend () -> Auth0UserInfo? = { null },
     ): com.genflowly.models.CustomerProfile {
         val existingCustomer = customerProfileRepository.getCustomerProfile(sub, client)
@@ -231,8 +230,6 @@ class CustomerProfileService(
                 ?: error("Customer profile exists but missing customerId field")
 
             logger.info { "User already onboarded with customerId=$existingCustomerId" }
-
-            customerCredentialsService.ensureCollectionsExistAsync(existingCustomerId, authHeader)
 
             return com.genflowly.models.CustomerProfile(
                 customerId = existingCustomerId,
@@ -257,7 +254,6 @@ class CustomerProfileService(
             verifiedEmail = info?.verifiedEmail,
             name = profileName(info?.name) ?: profileName(displayName),
             picture = profilePictureUrl(info?.picture),
-            authHeader = authHeader
         )
     }
 
@@ -333,7 +329,6 @@ class CustomerProfileService(
         verifiedEmail: String?,
         name: String?,
         picture: String?,
-        authHeader: String?
     ): com.genflowly.models.CustomerProfile {
         val newCustomerId = generateCustomerId()
         val accountClass = AccountClass.PAYGO.takeIf { paygoEnabled }
@@ -359,8 +354,6 @@ class CustomerProfileService(
         // all customers; a customer's first edit forks them a private copy.
 
         logger.info { "New user onboarded with customerId=$newCustomerId" }
-
-        customerCredentialsService.ensureCollectionsExistAsync(newCustomerId, authHeader)
 
         return com.genflowly.models.CustomerProfile(
             customerId = newCustomerId,

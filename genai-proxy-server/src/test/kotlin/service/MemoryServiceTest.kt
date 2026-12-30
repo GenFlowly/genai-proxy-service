@@ -51,11 +51,10 @@ class MemoryServiceTest {
         }
         coEvery { repo.getChanges(any(), any()) } returns emptyList()
     }
-    private val vectors = mockk<MemoryVectorService>(relaxed = true)
     private val cleanup = mockk<MemoryCleanup>(relaxed = true)
     private val projects = mockk<ProjectRepository>()
     private val conversations = mockk<ConversationService>()
-    private val service = MemoryService(memoryRepo, mockk(), vectors, cleanup, projects, conversations, AppScope())
+    private val service = MemoryService(memoryRepo, mockk(), cleanup, projects, conversations, AppScope())
 
     private val profileCore = MemoryPlacement(null, MemoryKind.CORE)
     private val inA = MemoryPlacement("PRJa", MemoryKind.CORE)
@@ -97,7 +96,6 @@ class MemoryServiceTest {
                 MemoryChangeCause(MemoryChangeType.ADDED_BY_YOU)
             )
         }
-        coVerify(timeout = 5_000) { vectors.encode("CU1", any()) }
     }
 
     @Test
@@ -121,7 +119,6 @@ class MemoryServiceTest {
         service.editMemory("CU1", "MEM#1", EditMemoryRequest("Prefers concise answers.", baseVersion = 2))
 
         coVerify { memoryRepo.updateMemoryText("CU1", current.copy(versioned = true), "Prefers concise answers.", MemoryChangeCause(MemoryChangeType.EDITED_BY_YOU)) }
-        coVerify(timeout = 5_000) { vectors.encode("CU1", any()) }
     }
 
     @Test

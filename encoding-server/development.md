@@ -92,7 +92,7 @@ proxy ── event (ids only) ──> index-events queue ──> indexer ──>
 | `delete-vectors` | "Delete my indexed chats": the vectors go, the words stay |
 | `delete-customer` | removes everything of the customer, and has the vendor delete their batch jobs |
 | `queue-missing` | queues the items without vectors: after a first key, a new model, a first vector database, or a yes to "Index my chats". Also after a replaced key: it ends the wait the old one earned. The proxy sends it once, after the change is stored. Once it has worked, the indexer looks again by itself 15 minutes later, for what was being saved at that moment. While a move to another model family waits for the customer's answer (`embeddedFamily` of their preferences is another family than their model's) the proxy sends none, and one under way queues nothing: items with older vectors are embedded again only when they ask |
-| `reindex` | sent for a whole customer only when they ask for their older items to be embedded with a model of another family. Looks at every item the customer has, or at those of one `kind`, as if each had just been saved. With `kind: conversation` and `parentKey` at the exchanges of one chat: **the proxy sends that when a chat is taken out of the archive**, after its row is stored, with the customer's id as `MessageGroupId`. No other event brings its words back |
+| `reindex` | sent for a whole customer when they ask for their older items to be embedded with a model of another family, or when an admin asks. Looks at every item the customer has, or at those of one `kind`, as if each had just been saved. With `kind: conversation` and `parentKey` at the exchanges of one chat: **the proxy sends that when a chat is taken out of the archive**, after its row is stored, with the customer's id as `MessageGroupId`. No other event brings its words back |
 
 - **Every deletion has a second pass** 15 minutes later, for what a Lambda that was killed while it wrote has left. It
   removes only what has no record any more (`services/index_deletes.py`).
@@ -294,7 +294,7 @@ such a key only to a caller that says `for_deletion=True`, so nothing is embedde
 
 ### What the admin panel gets through the proxy (UA-766)
 
-Nothing calls either of these yet. The examples the proxy's tests read too are `tests/fixtures/index_events.json` and
+The proxy's side is `service/CustomerIndexAdminService.kt`. The examples its tests read too are `tests/fixtures/index_events.json` and
 `tests/fixtures/index_status.json`. Both routes belong inside `adminRoutes(adminGuard)`, with the customer as
 `targetCustomerId` and an entry in the audit log; the Lambdas believe the customer id they are given.
 

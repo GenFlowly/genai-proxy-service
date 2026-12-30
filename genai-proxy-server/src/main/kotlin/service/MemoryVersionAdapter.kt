@@ -59,7 +59,6 @@ class MemoryVersionAdapter(
         published: Published?,
         snapshot: JsonElement,
         version: Int,
-        bearerToken: String?,
     ): Publication {
         val current = published ?: invalidInput(VersionMessage.VERSION_ITEM_NOT_FOUND)
         val draft = MemorySnapshot.from(snapshot)
@@ -75,7 +74,6 @@ class MemoryVersionAdapter(
             items = listOf(repository.memoryRowUpdate(current.ownerId, id, stored, base = current.version, now = now)),
             snapshot = stored.toJson(),
             afterCommit = {
-                if (textChanged) memories.reindex(current.ownerId, id)
                 ops?.let { log ->
                     val committed = repository.getMemory(current.ownerId, id) ?: return@let
                     log.recordAlone(

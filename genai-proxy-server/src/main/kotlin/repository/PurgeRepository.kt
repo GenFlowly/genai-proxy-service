@@ -815,7 +815,7 @@ class PurgeRepository(
         const val CONDITIONAL_CHECK_FAILED = "ConditionalCheckFailed"
         const val ATTACHMENTS = "attachments"
         const val TOOL_RESULTS_JSON = "toolResultsJson"
-        // VectorSyncPending item keys are "<type token>#<key>"; see PendingVectorType.
+        // VectorSyncPending item keys are "<type token>#<key>".
         const val PENDING_CONVERSATION_PREFIX = "conversation"
         const val PENDING_NOTE_PREFIX = "notes"
         // An attachments-bucket key as stored on messages: customers/{customerId}/attachments/{id}

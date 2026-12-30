@@ -37,7 +37,7 @@ class ConversationShareRoleTest {
     private val resolver = mockk<SharedUsersResolver>(relaxed = true)
     private val conversations = ConversationService(conversationRepo, shareRepo, mockk(relaxed = true), mockk(relaxed = true), blockRepo, ContentFilter(emptyList()))
     private val management = ConversationManagementService(
-        conversations, conversationRepo, shareRepo, mockk(relaxed = true), mockk(relaxed = true), resolver,
+        conversations, conversationRepo, shareRepo, mockk(relaxed = true), resolver,
         mockk(relaxed = true), mockk(relaxed = true), contentDeletion, com.genflowly.di.AppScope(), mockk(relaxed = true), ContentFilter(emptyList())
     )
 

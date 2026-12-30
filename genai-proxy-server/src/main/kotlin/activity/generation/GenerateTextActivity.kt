@@ -6,7 +6,6 @@ import com.genflowly.messages.TurnMessage
 import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.utils.authenticatedAzp
-import com.genflowly.utils.bearerToken
 import com.genflowly.utils.developerApiKeyId
 import com.genflowly.utils.ensureAiDataConsent
 import com.genflowly.utils.requireAuthenticatedCustomerId
@@ -180,10 +179,7 @@ fun Route.registerGenerateTextRoutes(
                     exchangeSideEffects.launchAsync(
                         customerId = customerId,
                         conversationId = message.conversationId,
-                        client = client,
-                        userText = request.prompt.prompt,
                         responseMessageId = message.messageId,
-                        bearerToken = call.bearerToken(),
                         learnFromConversation = request.learnFromConversation,
                         // Every vendor's response is saved before this point, so
                         // the turn is complete

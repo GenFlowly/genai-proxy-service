@@ -27,8 +27,6 @@ import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.routing.routing
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
-import io.mockk.coEvery
-import io.mockk.coVerify
 import io.mockk.mockk
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -65,7 +63,7 @@ class AgentNodeTypeRoutesTest {
     }
     private val profiles = mockk<CustomerProfileService>(relaxed = true)
     private val appConfig = AppConfig(
-        awsRegion = "us-east-1", retrievalServerUrl = "", encodingServerUrl = null, kmsKeyId = "",
+        awsRegion = "us-east-1", retrievalServerUrl = "", kmsKeyId = "",
         attachmentsBucket = "", adminEmails = emptySet(), adminCustomerIds = setOf("cu-1"),
         auth0Domain = null, auth0Audience = null, reactAppAuth0ClientIds = emptySet(),
         adminPanelAuth0ClientIds = emptySet(), adminEmailDomain = "", environment = "development",

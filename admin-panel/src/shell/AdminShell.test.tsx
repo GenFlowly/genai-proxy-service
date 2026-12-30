@@ -173,6 +173,9 @@ describe('the right dock', () => {
         const dock = screen.getByTestId('admin-dock')
         expect(await within(dock).findByText('Details card')).toBeInTheDocument()
         expect(dock).toBeVisible()
+        // Cards that don't all fit keep their height, and the dock scrolls.
+        expect(getComputedStyle(dock).overflowY).toBe('auto')
+        expect(getComputedStyle(dock.firstElementChild!).flexShrink).toBe('0')
         expect(within(screen.getByTestId('admin-main')).queryByText('Details card')).not.toBeInTheDocument()
 
         view.rerender(page())

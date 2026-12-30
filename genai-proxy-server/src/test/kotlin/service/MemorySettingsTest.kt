@@ -4,7 +4,6 @@ import com.genflowly.di.AppScope
 import com.genflowly.models.api.CustomerMemory
 import com.genflowly.models.api.MemoryKind
 import com.genflowly.models.api.MemorySourceType
-import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.MemoryRepository
 import com.genflowly.repository.StoredMemoryPreferences
@@ -31,11 +30,9 @@ class MemorySettingsTest {
 
     private val memoryRepo = mockk<MemoryRepository>()
     private val profiles = mockk<CustomerProfileRepository>()
-    private val retrieval = mockk<RetrievalServerClient>()
     private val cleanup = mockk<MemoryCleanup>()
     private val service = MemoryService(
         memoryRepo, profiles,
-        MemoryVectorService(memoryRepo, profiles, retrieval, mockk(relaxed = true), entitlementServiceWith()),
         cleanup, mockk(), mockk(), AppScope()
     )
 

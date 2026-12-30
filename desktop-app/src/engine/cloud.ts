@@ -4,7 +4,6 @@ import https from 'https';
 import { Readable, Transform } from 'stream';
 import { pipeline } from 'stream/promises';
 import type { ReadableStream } from 'stream/web';
-import { olderThan } from '../adapters/models';
 import { LOCAL_PARTITION } from '../facade/types';
 import { onAttachmentOrigin } from '../main/appScheme';
 import type { LogFields } from '../runner/log';
@@ -34,16 +33,6 @@ export function cloudRoutes(runnerId: string): CloudRoute[] {
   ];
 }
 
-/**
- * The last engine that may push the vectors it made: what the app was released with. A later one's vectors stay on the
- * Mac, so its calls to these routes are refused.
- */
-export const LAST_ENGINE_THAT_PUSHES_VECTORS = '0.1.1';
-const VECTOR_ROUTES: CloudRoute[] = [
-  { method: 'POST', path: '/api/v1/sync/vectors' },
-  { method: 'POST', path: '/api/v1/sync/vectors/delete' },
-];
-
 /** The most bytes one file may have, either way: the sidecar's own cap (ENGINE_SYNC_BLOB_MAX_BYTES). */
 export const MAX_FILE_BYTES = 20 * 1024 * 1024;
 /** File names given out and not used yet; past it the oldest go. */
@@ -64,8 +53,6 @@ export interface CloudGatewayOptions {
   apiOrigin: string;
   /** This Mac's runner id: the only device whose keys the sidecar may ask for. */
   runnerId: string;
-  /** The engine the app is paired with (resources/engine/engine.json). */
-  engineVersion: string;
   /** The desktop marker, which the cloud's update gate reads (main/userAgent.ts). */
   userAgent: string;
   /** The access token of the partition while the app is signed in to that account, fresh; null otherwise. */
@@ -191,8 +178,7 @@ export class CloudGateway {
   private readonly files = new Map<string, FileTarget>();
 
   constructor(private readonly options: CloudGatewayOptions) {
-    const pushesVectors = !olderThan(LAST_ENGINE_THAT_PUSHES_VECTORS, options.engineVersion);
-    this.routes = [...cloudRoutes(options.runnerId), ...(pushesVectors ? VECTOR_ROUTES : [])];
+    this.routes = cloudRoutes(options.runnerId);
   }
 
   /** `/cloud<path>` on the host socket. */

@@ -126,7 +126,7 @@ class EveryKeyKindContractTest {
         coEvery { it.get(ME, mac.device.id) } returns mac
     }
     private val service = CustomerCredentialsService(
-        mockk<KMSProvider>(), keys, mockk(relaxed = true), mockk(relaxed = true), vendors,
+        mockk<KMSProvider>(), keys, mockk(relaxed = true), vendors,
         mockk<VendorAllowlistService> { coEvery { isAllowed(any()) } returns true }, appScope, mockk(relaxed = true), mockk(relaxed = true),
         sealingKeys = sealingKeys, keyAddresses = addresses, devices = devices,
         hostResolver = HostResolver { listOf(InetAddress.getByAddress(byteArrayOf(93, 184.toByte(), 216.toByte(), 34))) },

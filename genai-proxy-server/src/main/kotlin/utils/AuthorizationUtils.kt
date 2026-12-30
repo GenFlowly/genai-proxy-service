@@ -39,8 +39,6 @@ suspend fun ApplicationCall.getAuthenticatedCustomerId(
 
 /**
  * The bearer token from the Authorization header, or null if absent.
- * Used to forward the caller's credentials to internal services
- * (encoding server, retrieval server).
  */
 fun ApplicationCall.bearerToken(): String? =
     request.headers[HttpHeaders.Authorization]?.removePrefix("Bearer ")?.trim()

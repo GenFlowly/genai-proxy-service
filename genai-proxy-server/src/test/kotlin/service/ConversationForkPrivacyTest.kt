@@ -35,7 +35,7 @@ class ConversationForkPrivacyTest {
     private val conversationService = mockk<ConversationService>()
     private val conversationRepo = mockk<ConversationRepository>(relaxed = true)
     private val service = ConversationManagementService(
-        conversationService, conversationRepo, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
+        conversationService, conversationRepo, mockk(relaxed = true), mockk(relaxed = true),
         mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), com.genflowly.di.AppScope(),
         mockk(relaxed = true), ContentFilter(emptyList()), contextSnapshots = mockk(relaxed = true)
     )

@@ -210,7 +210,7 @@ class IndexEventsContractTest {
     }
 
     @Test
-    fun `a stage without an index stores and sends nothing`() = runBlocking {
+    fun `a server without the queue stores and sends nothing`() = runBlocking {
         val off = IndexEvents(IndexSaves(on = false), queue = null, jobs, scope) { now }
         off.request(off.deletedConversation(ada, "C1"))
         assertTrue(off.deleting(off.deleted(ada, IndexKind.PART, "p1")) { true })
@@ -219,35 +219,6 @@ class IndexEventsContractTest {
         backgroundWorkDone()
         assertEquals(emptyList(), rows())
         assertEquals(emptyList(), heard())
-    }
-
-    @Test
-    fun `when a stage's index is taken away, stored saves are dropped and deletions wait for the next one`() = runBlocking {
-        val stored = listOf(
-            IndexEvent.saved(ada, IndexKind.MEMORY, "MEM#1", now),
-            IndexEvent(IndexEventType.QUEUE_MISSING, ada, occurredAt = now),
-            IndexEvent(IndexEventType.REINDEX, ada, occurredAt = now),
-            events.deleted(ada, IndexKind.PART, "p1"),
-            IndexEvent(IndexEventType.DELETE_VECTORS, ada, IndexKind.CONVERSATION, occurredAt = now),
-            IndexEvent(IndexEventType.DELETE_CUSTOMER, ada, occurredAt = now),
-        )
-        away = true
-        for (event in stored) events.request(event)
-        assertEquals(stored.size, rows().size)
-        away = false
-
-        val off = IndexEvents(IndexSaves(on = false), queue = null, jobs, scope) { now }
-        val sweep = PurgeJobWorker(jobs, PurgeJobRunner(jobs) { now }, mapOf(PurgeJobType.INDEX_EVENT to off), scope) { now }
-        repeat(3) {
-            now = now.plus(Duration.ofHours(7))
-            sweep.processDueJobs()
-        }
-        assertEquals(emptyList(), heard())
-        assertEquals(setOf("delete", "delete-vectors", "delete-customer"), rows().map { it.getValue("itemId").s().substringBefore('|') }.toSet())
-
-        later(Duration.ofHours(7))
-        assertEquals(setOf("delete p1", "delete-vectors", "delete-customer"), heard().toSet())
-        assertEquals(emptyList(), rows())
     }
 
     @Test

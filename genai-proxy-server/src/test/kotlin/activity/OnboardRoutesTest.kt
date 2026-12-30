@@ -61,7 +61,7 @@ class OnboardRoutesTest {
     private val adminEmail = "boss@genflowly.com"
     private val sub = "auth0|attacker"
     private val appConfig = AppConfig(
-        awsRegion = "us-east-1", retrievalServerUrl = "http://localhost:9999", encodingServerUrl = null,
+        awsRegion = "us-east-1", retrievalServerUrl = "http://localhost:9999",
         kmsKeyId = "test-key", attachmentsBucket = "test-bucket",
         adminEmails = setOf(adminEmail), adminCustomerIds = emptySet(),
         auth0Domain = "tenant.example.com", auth0Audience = "https://api.example.com",

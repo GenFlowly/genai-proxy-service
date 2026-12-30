@@ -530,9 +530,9 @@ class AgentSpecService(
      *
      * @throws AgentSpecInvalidException with every issue; nothing is written.
      */
-    suspend fun import(customerId: String, text: String, format: String?, bearerToken: String?): ImportAgentResponse {
+    suspend fun import(customerId: String, text: String, format: String?): ImportAgentResponse {
         lateinit var imported: ImportAgentResponse
-        storing(customerId, text, format, bearerToken) { prepared ->
+        storing(customerId, text, format) { prepared ->
             val agent = graphService.createGraphAgent(customerId, prepared.request, reason = VersionReason.IMPORTED)
             logger.info { "Imported agent ${agent.graphId} ('${prepared.request.name}', ${prepared.request.nodes.size} step(s)) for $customerId" }
             imported = ImportAgentResponse(agent, prepared.helpersCreated, prepared.helpersReused,
@@ -548,7 +548,7 @@ class AgentSpecService(
      * @throws AgentSpecInvalidException when the template has issues.
      */
     suspend fun templateRequest(text: String): CreateGraphAgentRequest =
-        prepare(SYSTEM_GRAPH_OWNER, text, "yaml", null).request
+        prepare(SYSTEM_GRAPH_OWNER, text, "yaml").request
 
     /**
      * Runs [commit] with the request that creates the spec's agent in [customerId]'s account, its helpers
@@ -558,13 +558,13 @@ class AgentSpecService(
      * any other failure may have come after the commit, so they stay.
      * @throws AgentSpecInvalidException with every issue.
      */
-    suspend fun importing(customerId: String, text: String, format: String?, bearerToken: String?, commit: suspend (CreateGraphAgentRequest) -> Boolean) =
-        storing(customerId, text, format, bearerToken) { commit(it.request) }
+    suspend fun importing(customerId: String, text: String, format: String?, commit: suspend (CreateGraphAgentRequest) -> Boolean) =
+        storing(customerId, text, format) { commit(it.request) }
 
-    private suspend fun storing(customerId: String, text: String, format: String?, bearerToken: String?, commit: suspend (Prepared) -> Boolean) {
+    private suspend fun storing(customerId: String, text: String, format: String?, commit: suspend (Prepared) -> Boolean) {
         val made = Made()
         val stored = try {
-            commit(prepare(customerId, text, format, bearerToken, made))
+            commit(prepare(customerId, text, format, made))
         } catch (e: Exception) {
             if (e is InvalidInputException || e is ConflictException || e.isTooLargeForDynamoDb()) takeBack(customerId, made)
             throw e
@@ -611,7 +611,7 @@ class AgentSpecService(
     )
 
     /** Checks the spec, creates the instructions and helpers the account lacks, each noted in [made], and builds the create request. */
-    private suspend fun prepare(customerId: String, text: String, format: String?, bearerToken: String?, made: Made = Made()): Prepared {
+    private suspend fun prepare(customerId: String, text: String, format: String?, made: Made = Made()): Prepared {
         val checked = check(customerId, text, format, newAgent = true)
         if (checked.issues.isNotEmpty()) throw AgentSpecInvalidException(checked.issues)
         val plan = checked.plan!!
@@ -629,7 +629,7 @@ class AgentSpecService(
                 instructionsReused += si.name
                 match
             } else {
-                val created = instructionService.createInstruction(customerId, si.name, si.text, null, bearerToken = bearerToken, reason = VersionReason.IMPORTED)
+                val created = instructionService.createInstruction(customerId, si.name, si.text, null, reason = VersionReason.IMPORTED)
                 instructionsCreated += created.name
                 made.instructions += created.id
                 ResolvedInstruction(created.id, created.version, created.version)

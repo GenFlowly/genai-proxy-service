@@ -75,7 +75,6 @@ interface VersionedAdapter {
     /**
      * Checks [snapshot] and returns the writes that publish it as [version],
      * each conditioned on [published] (null: a new item) still being current.
-     * [bearerToken] is the author's, for work that follows on their behalf.
      */
     suspend fun publish(
         authorId: String,
@@ -83,7 +82,6 @@ interface VersionedAdapter {
         published: Published?,
         snapshot: JsonElement,
         version: Int,
-        bearerToken: String? = null,
     ): Publication
 
     /** [snapshot], a version of an item of [ownerId]'s, as text for [customerId], for comparing versions. */
@@ -252,7 +250,6 @@ class VersioningService(
         type: VersionedType,
         id: String,
         req: CommitRequest,
-        bearerToken: String? = null,
         admin: Boolean = false,
     ): CommitResponse {
         val adapter = adapter(type)
@@ -274,7 +271,7 @@ class VersioningService(
         }
         adopt(adapter, id, published)
         val next = published.version + 1
-        val publication = adapter.publish(customerId, id, published, snapshot, next, bearerToken)
+        val publication = adapter.publish(customerId, id, published, snapshot, next)
         val reason = when {
             admin -> VersionReason.ADMIN
             created -> VersionReason.CREATED
@@ -320,7 +317,6 @@ class VersioningService(
         reason: VersionReason,
         message: String? = null,
         details: Map<String, String> = emptyMap(),
-        bearerToken: String? = null,
     ): Int {
         val adapter = adapter(type)
         val published = editable(adapter, authorId, id)
@@ -329,7 +325,7 @@ class VersioningService(
         if (canonical(adapter.comparable(normalized)) == canonical(adapter.comparable(published.snapshot))) return published.version
         adopt(adapter, id, published)
         val next = published.version + 1
-        val publication = adapter.publish(authorId, id, published, normalized, next, bearerToken)
+        val publication = adapter.publish(authorId, id, published, normalized, next)
         val row = VersionRow(
             version = next,
             ownerId = published.ownerId,

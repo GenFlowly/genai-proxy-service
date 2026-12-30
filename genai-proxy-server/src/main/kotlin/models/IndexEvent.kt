@@ -13,7 +13,7 @@ enum class IndexEventType(val wire: String) {
     DELETE_VECTORS("delete-vectors"),
     DELETE_CUSTOMER("delete-customer"),
     QUEUE_MISSING("queue-missing"),
-    /** Every item of the customer is looked at again. Only a customer's own request sends one. */
+    /** Every item of the customer, or of one kind, is looked at again: a customer's own request ([com.genflowly.service.OlderItems]) or an admin's. */
     REINDEX("reindex"),
 }
 
@@ -33,12 +33,6 @@ data class IndexEvent(
 ) {
     /** What it is about; a later event about the same says all that an earlier one does. */
     val subject: String get() = listOf(type.wire, kind?.wire.orEmpty(), parentKey.orEmpty(), itemKey.orEmpty()).joinToString("|", transform = ::escaped)
-
-    /** Whether it has the index forget something; no later event would make up for one that is lost. */
-    val removes: Boolean get() = when (type) {
-        IndexEventType.DELETE, IndexEventType.DELETE_VECTORS, IndexEventType.DELETE_CUSTOMER -> true
-        IndexEventType.UPSERT, IndexEventType.QUEUE_MISSING, IndexEventType.REINDEX -> false
-    }
 
     /** Whether the indexer takes it: what it refuses could never have been indexed either. */
     val isValid: Boolean get() = CUSTOMER_ID.matches(customerId) && customerId != DynamoDBConstants.SYSTEM_GRAPH_OWNER &&

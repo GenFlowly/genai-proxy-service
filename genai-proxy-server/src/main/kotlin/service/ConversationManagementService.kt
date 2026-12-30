@@ -56,7 +56,6 @@ class ConversationManagementService(
     private val conversationRepository: ConversationRepository,
     private val shareRepository: ShareRepository,
     private val projectRepository: ProjectRepository,
-    private val conversationIndexingService: ConversationIndexingService,
     private val sharedUsersResolver: SharedUsersResolver,
     private val agentResolutionService: AgentResolutionService,
     private val generationAgentExecutor: GenerationAgentExecutor,
@@ -325,7 +324,6 @@ class ConversationManagementService(
         conversationId: String,
         forkAtMessageId: String,
         callerCustomerId: String,
-        bearerToken: String? = null
     ): ForkConversationResponse {
         val role = conversationService.getConversationRole(conversationId, callerCustomerId)
             ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED)
@@ -357,11 +355,6 @@ class ConversationManagementService(
         val parents = ChatParents(toCopy)
         val withinReach = snapshotReach(content.batches)
         val snapshotReplies = mutableListOf<String>()
-        // The vector index is keyed by (conversationId, messageId), so the
-        // source's entries don't cover the copies: each copied exchange (a
-        // prompt and its reply) is re-indexed under the fork's ids.
-        val exchanges = mutableListOf<Pair<String, String>>()
-        var lastPromptId: String? = null
         val now = copying(content, fork, parentId = conversationId) {
             val createdAt = conversationRepository.createForkedConversation(
                 conversation = fork,
@@ -387,10 +380,6 @@ class ConversationManagementService(
                         contextSnapshot = hasSnapshot,
                     )
                 })
-                for (message in found) when (message.role) {
-                    "user" -> lastPromptId = newIdByOldId[message.messageId]
-                    "assistant" -> lastPromptId?.let { exchanges += it to newIdByOldId.getValue(message.messageId) }
-                }
             }
             // The copies are stored without a look at the fork's row. A deletion that comes after this one finds them all.
             if (conversationRepository.getConversationRow(callerCustomerId, fork.conversationId)?.containsKey(ARCHIVED_AT_KEY) != false) {
@@ -400,8 +389,6 @@ class ConversationManagementService(
             conversationRepository.recordBuildMessages(callerCustomerId, fork.conversationId, newIdByOldId.values.toList())
             createdAt
         }
-        // Fire-and-forget, like the generation-time indexing.
-        conversationIndexingService.indexCopiesAsync(callerCustomerId, fork.conversationId, fork.client, exchanges, bearerToken)
         // Best effort: a fork without its snapshots rebuilds them from the
         // transcript at its next fold, and pins nothing until then.
         contextSnapshots?.let { service ->

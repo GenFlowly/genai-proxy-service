@@ -4,7 +4,6 @@ import com.genflowly.Routes
 import com.genflowly.activity.generation.registerGenerateTextStreamRoutes
 import com.genflowly.di.AppScope
 import com.genflowly.models.ApiKeyPrincipal
-import com.genflowly.service.ConversationIndexingService
 import com.genflowly.service.ExchangeSideEffects
 import com.genflowly.service.GenerationOrchestrator
 import com.genflowly.service.MemoryExtractionService
@@ -29,9 +28,7 @@ import io.ktor.server.testing.testApplication
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry
 import io.mockk.coEvery
 import io.mockk.coVerify
-import io.mockk.every
 import io.mockk.mockk
-import io.mockk.verify
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -54,8 +51,7 @@ class GenerateTextStreamRoutesTest {
     private val customerId = "CU-1"
     private val orchestrator = mockk<GenerationOrchestrator>()
     private val memoryExtraction = mockk<MemoryExtractionService>(relaxed = true)
-    private val indexing = mockk<ConversationIndexingService>(relaxed = true)
-    private val sideEffects = ExchangeSideEffects(memoryExtraction, indexing, AppScope())
+    private val sideEffects = ExchangeSideEffects(memoryExtraction, AppScope())
     private val meterRegistry = SimpleMeterRegistry()
 
     /** What the generation job pushes; closed (as in production) only after the reply is persisted. */
@@ -97,7 +93,7 @@ class GenerateTextStreamRoutesTest {
             .map { it.id.getTag("status").orEmpty() }
 
     @Test
-    fun `a client that stays connected gets the reply and the exchange is learned from and indexed`() = testApplication {
+    fun `a client that stays connected gets the reply and the exchange is learned from`() = testApplication {
         application { streamModule() }
         chunks.send("The ocean")
         chunks.close()
@@ -111,14 +107,13 @@ class GenerateTextStreamRoutesTest {
         assertEquals(HttpStatusCode.OK, response.status)
         assertEquals(" The ocean", response.bodyAsText())
         coVerify(exactly = 1) { memoryExtraction.enqueueConversationExtraction(customerId, "CONV-1", "RESP-1", "MSG-1", null) }
-        verify(exactly = 1) { indexing.indexExchangeAsync(customerId, "CONV-1", "web", "Tell me about the ocean", "RESP-1", "gfy_test") }
     }
 
     /** Real Netty and a real socket: the disconnect has to fail the server's writes as it does in production. */
     @Test
-    fun `a client that disconnects mid-reply is not a 500 and the exchange is still learned from and indexed`() = runBlocking {
-        val indexed = CompletableDeferred<Unit>()
-        every { indexing.indexExchangeAsync(any(), any(), any(), any(), any(), any()) } answers { indexed.complete(Unit) }
+    fun `a client that disconnects mid-reply is not a 500 and the exchange is still learned from`() = runBlocking {
+        val learned = CompletableDeferred<Unit>()
+        coEvery { memoryExtraction.enqueueConversationExtraction(any(), any(), any(), any(), any()) } answers { learned.complete(Unit) }
         val server = embeddedServer(Netty, port = 0) { streamModule() }.start(wait = false)
         try {
             val port = server.engine.resolvedConnectors().first().port
@@ -150,13 +145,11 @@ class GenerateTextStreamRoutesTest {
             assertEquals(listOf("499"), recordedStatuses())
             // The reply isn't persisted until generation ends — nothing may read it yet.
             coVerify(exactly = 0) { memoryExtraction.enqueueConversationExtraction(any(), any(), any(), any(), any()) }
-            verify(exactly = 0) { indexing.indexExchangeAsync(any(), any(), any(), any(), any(), any()) }
 
             chunks.close()  // reply persisted
 
-            withTimeout(5_000) { indexed.await() }
+            withTimeout(5_000) { learned.await() }
             coVerify(exactly = 1) { memoryExtraction.enqueueConversationExtraction(customerId, "CONV-1", "RESP-1", "MSG-1", null) }
-            verify(exactly = 1) { indexing.indexExchangeAsync(customerId, "CONV-1", "web", "Tell me about the ocean", "RESP-1", "gfy_test") }
         } finally {
             server.stop(0, 0)
         }
