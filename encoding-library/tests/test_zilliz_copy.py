@@ -390,6 +390,17 @@ class _Copy(unittest.TestCase):
         self.assertTrue(self.copy().done)
         self.assertEqual(self.held(), self.copied())
 
+    def test_a_permission_that_ends_while_a_group_is_written_leaves_the_group_to_be_copied(self):
+        self.older()
+        self.older("b")
+        self.once("insert", lambda: setattr(self, "allowed", lambda partition, kind: False), before=False)
+        report = self.copy()
+        self.assertEqual((dict(report.items), report.done, self.held()), ({"not_allowed": 2}, False, []))
+        self.assertFalse(self.copy().done)
+        self.allowed = lambda partition, kind: True
+        self.assertTrue(self.copy().done)
+        self.assertEqual(self.held(), self.copied() + self.copied("b"))
+
     def test_what_was_deleted_never_comes_back(self):
         self.older()
         self.older("b")

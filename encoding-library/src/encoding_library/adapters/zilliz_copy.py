@@ -200,8 +200,10 @@ class _Copy:
             self._take_back(name, [entry.id for entries in found.values() for entry in entries if entry.mine])
         self.tally[NOT_ALLOWED] += len(keys)
 
-    def group(self, keys: Sequence[str]) -> None:
-        """Copies what of these items is to be copied, and takes back what is not."""
+    def group(self, keys: Sequence[str]) -> bool:
+        """Copies what of these items is to be copied, and takes back what is
+        not. Whether they may still be embedded: if not, nothing of them is
+        left, and they are still to be copied."""
         name = self._vectors.ensure(self._tenant, self._spec)
         older, entries = self._rows(keys, vectors=True), self._entries(name, keys)
         records: list[dict] = []
@@ -226,7 +228,7 @@ class _Copy:
                          FROM_FIELD: self._source.collection} for row in self._as_the_record_says(doc, older[key])]
             written.append(key)
         self._vectors.insert(self._tenant, name, records)
-        self._confirm(name, written)
+        return self._confirm(name, written)
 
     @staticmethod
     def _as_the_record_says(doc: Doc, older: _Older) -> list[VectorRow]:
@@ -237,22 +239,26 @@ class _Copy:
                                   doc.created_at or row.get(zilliz.CREATED_AT_FIELD), meta, row.get(zilliz.MADE_FROM_FIELD) or ""))
         return rows
 
-    def _confirm(self, name: str, keys: Sequence[str]) -> None:
+    def _confirm(self, name: str, keys: Sequence[str]) -> bool:
         """Asks everything again of what is written now. The queue first: a
         save's row leaves it only after its vectors are there, and those are
         looked for after it."""
         if not keys:
-            return
+            return True
         waiting = {key for key in keys if self._waits(key)}
         entries, older = self._entries(name, keys), self._rows(keys)
-        allowed = may_embed(self._rag, self._partition, self._source.kind)
+        if not may_embed(self._rag, self._partition, self._source.kind):
+            self._take_back(name, [entry.id for found in entries.values() for entry in found if entry.mine])
+            self.tally[NOT_ALLOWED] += len(keys)
+            return False
         for key in keys:
             mine = [entry.id for entry in entries.get(key, ()) if entry.mine]
-            holds = (allowed and key not in waiting and len(mine) == len(entries.get(key, ())) and key in older
+            holds = (key not in waiting and len(mine) == len(entries.get(key, ())) and key in older
                      and self._document(key, older[key]) is not None)
             if not holds:
                 self._take_back(name, mine)
             self.tally[COPIED if holds else TAKEN_BACK] += 1
+        return True
 
     def _take_back(self, name: str, ids: Sequence[str]) -> None:
         if ids:
@@ -344,7 +350,8 @@ def _model_of(rag: "Rag", by_type: ByType, source: Source, undescribed_model: st
 
 
 def _through(copy: _Copy, source: Source, state: _State, keep: Callable[[str], None], limit: int, deadline: float) -> int:
-    """How many items were looked at. The source is finished in `state` unless the limit or the deadline came first."""
+    """How many items were looked at. The source is finished in `state` unless the limit, the deadline or the end of the
+    permission came first."""
     rows_of, looked = copy.items(), 0
     left = sorted(key for key in rows_of if key > state.after(source) and key not in state.in_hand(source))
     groups = [state.in_hand(source)] if state.in_hand(source) else []
@@ -356,9 +363,13 @@ def _through(copy: _Copy, source: Source, state: _State, keep: Callable[[str], N
         # Never cut: the limit is about how much, and a group has at most GROUP_ROWS rows.
         state.begin(source, group)
         keep(state.stored())
-        copy.group(group)
-        state.end(source)
+        allowed = copy.group(group)
         looked += len(group)
+        if not allowed:
+            state.let_go(source)
+            keep(state.stored())
+            return looked
+        state.end(source)
     state.finish(source)
     keep(state.stored())
     return looked
