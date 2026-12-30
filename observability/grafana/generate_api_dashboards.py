@@ -218,7 +218,7 @@ def build_dashboard(svc_key, svc, env, paths):
             "label": "Prometheus datasource",
             "type": "datasource",
             "query": "prometheus",
-            "current": {},
+            "current": {"text": "BackendServices", "value": "efxh0fxauccg0b"},
             "hide": 0,
         }]},
         "panels": panels,
@@ -404,7 +404,7 @@ def build_llm_dashboard(env):
                 "label": "Prometheus datasource",
                 "type": "datasource",
                 "query": "prometheus",
-                "current": {},
+                "current": {"text": "BackendServices", "value": "efxh0fxauccg0b"},
                 "hide": 0,
             },
             {

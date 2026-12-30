@@ -16,7 +16,11 @@ SOURCES = [*SERVER.glob("handlers/index_*.py"), *SERVER.glob("services/index_*.p
            *(LIBRARY / "core").rglob("*.py"), *(LIBRARY / "adapters").rglob("*.py"),
            ENGINE / "ports" / "cloud" / "rag.py", ENGINE / "engine" / "graph" / "nodes" / "retrieval.py",
            ENGINE / "hosts" / "cloud" / "routes" / "search.py"]
-QUERY = re.compile(r"""SELECT (?:SUM|MAX|AVG)\("(\w+)"\) FROM "GenFlowly"(?: WHERE "(\w+)" = '\w+')?(?: GROUP BY (.+))?""")
+QUERY = re.compile(r'''filter metric = "(\w+)"(?: and `(\w+)` = "\w+")? \| stats (?:sum|avg|max)\(value\) as \w+(?:, max\(value\) as max)? '''
+                   r'''by bin\(5m\) as time((?:, `\w+`)*) \| sort time asc''')
+# Who runs what of ours counts, besides the library's core and adapters: the events, sweep, poll and embed Lambdas.
+WORKERS = {"index-events", "index-sweep", "index-poll", "index-embed"}
+PROMETHEUS = "efxh0fxauccg0b"
 
 
 def counted() -> dict[str, set]:
@@ -55,16 +59,61 @@ class IndexDashboardsTest(unittest.TestCase):
 
     def test_every_chart_asks_for_what_is_counted(self):
         known, asked = counted(), set()
-        for _, dashboard in self.dashboards():
+        for stage, dashboard in self.dashboards():
             for target in (target for row in dashboard["panels"] for panel in row["panels"] for target in panel["targets"]):
-                if target["namespace"] != "GenFlowly":
+                if target["queryMode"] == "Metrics":
+                    # AWS's own, which cost nothing to write.
+                    self.assertIn(target["namespace"], ("AWS/SQS", "AWS/Lambda"))
                     continue
-                with self.subTest(target["sqlExpression"]):
-                    metric, where, by = QUERY.fullmatch(target["sqlExpression"]).groups()
+                with self.subTest(target["expression"]):
+                    metric, where, by = QUERY.fullmatch(target["expression"]).groups()
                     self.assertIn(metric, known)
-                    self.assertLessEqual({*re.findall(r"\w+", by or ""), *([where] if where else [])}, known[metric])
+                    self.assertEqual(target["statsGroups"], re.findall(r"\w+", by))
+                    self.assertLessEqual({*target["statsGroups"], *([where] if where else [])}, known[metric])
                     asked.add(metric)
         self.assertGreater(len(asked), 15)
+
+    def test_a_chart_reads_the_logs_of_the_lambdas_that_count_its_metric_and_no_others(self):
+        script = self.script("generate_index_dashboards")
+        for stage, dashboard in self.dashboards():
+            for target in (target for row in dashboard["panels"] for panel in row["panels"] for target in panel["targets"]):
+                if target["queryMode"] == "Metrics":
+                    continue
+                read = {re.fullmatch(f"/aws/lambda/encoding-service-{stage}-(.+)-lambda", group["name"])[1] for group in target["logGroups"]}
+                with self.subTest(target["expression"], stage=stage):
+                    self.assertLessEqual(read, WORKERS)
+                    self.assertEqual({group["accountId"] for group in target["logGroups"]},
+                                     {{"development": "571600870493", "production": "189979486945"}[stage]})
+        handlers = {"index_events_total": "index_events_lambda", "index_events_dead_total": "index_events_lambda",
+                    "index_worker_runs_total": "index_workers_lambda", "index_deletions_unattended_total": "index_workers_lambda",
+                    "index_events_returned_total": "index_returns", "index_events_return_failed_total": "index_returns"}
+        for metric, module in handlers.items():
+            with self.subTest(metric):
+                self.assertEqual({source.stem for source in SOURCES if f'"{metric}"' in source.read_text()}, {module})
+                names = next(names for start, names in script.WRITERS.items() if metric.startswith(start))
+                self.assertEqual("index-events" in names, module == "index_events_lambda")
+
+    def test_nothing_reads_the_logs_by_itself(self):
+        for _, dashboard in self.dashboards():
+            self.assertEqual(dashboard["refresh"], "")
+            self.assertTrue(all(row["collapsed"] for row in dashboard["panels"]))
+
+    def test_no_dashboard_or_datasource_asks_for_a_paid_metric_of_ours(self):
+        for path in GRAFANA.rglob("*.json"):
+            with self.subTest(path.name):
+                text = path.read_text()
+                self.assertNotIn('\\"GenFlowly\\"', text)
+                self.assertNotIn('"namespace": "GenFlowly', text)
+                self.assertNotIn("customMetricsNamespaces", text)
+
+    def test_every_dashboard_opens_on_the_prometheus_that_has_our_metrics(self):
+        found = 0
+        for path in GRAFANA.glob("*-*.json"):
+            for variable in (json.loads(path.read_text()).get("templating") or {}).get("list", ()):
+                if variable["name"] == "DS_PROM":
+                    found += 1
+                    self.assertEqual(variable["current"].get("value"), PROMETHEUS, path.name)
+        self.assertEqual(found, 10)
 
     def test_every_chart_of_the_searches_asks_for_what_is_counted(self):
         known, asked = counted(), set()

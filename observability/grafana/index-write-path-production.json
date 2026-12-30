@@ -8,7 +8,7 @@
   ],
   "timezone": "browser",
   "schemaVersion": 39,
-  "refresh": "1m",
+  "refresh": "",
   "time": {
     "from": "now-24h",
     "to": "now"
@@ -116,20 +116,21 @@
                 "type": "cloudwatch",
                 "uid": "bfxh1tvnrnu9sf"
               },
-              "queryMode": "Metrics",
-              "metricQueryType": 1,
-              "metricEditorMode": 1,
-              "namespace": "GenFlowly",
-              "metricName": "index_events_total",
-              "statistic": "Sum",
-              "dimensions": {},
-              "matchExact": false,
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
               "region": "default",
-              "period": "300",
-              "expression": "",
-              "sqlExpression": "SELECT SUM(\"index_events_total\") FROM \"GenFlowly\" GROUP BY \"operation\", \"result\"",
-              "label": "",
-              "alias": ""
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-events-lambda",
+                  "accountId": "189979486945"
+                }
+              ],
+              "expression": "filter metric = \"index_events_total\" | stats sum(value) as total by bin(5m) as time, `operation`, `result` | sort time asc",
+              "statsGroups": [
+                "operation",
+                "result"
+              ]
             }
           ]
         },
@@ -224,20 +225,21 @@
                 "type": "cloudwatch",
                 "uid": "bfxh1tvnrnu9sf"
               },
-              "queryMode": "Metrics",
-              "metricQueryType": 1,
-              "metricEditorMode": 1,
-              "namespace": "GenFlowly",
-              "metricName": "index_events_total",
-              "statistic": "Sum",
-              "dimensions": {},
-              "matchExact": false,
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
               "region": "default",
-              "period": "300",
-              "expression": "",
-              "sqlExpression": "SELECT SUM(\"index_events_total\") FROM \"GenFlowly\" WHERE \"result\" = 'failed' GROUP BY \"operation\", \"code\"",
-              "label": "",
-              "alias": ""
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-events-lambda",
+                  "accountId": "189979486945"
+                }
+              ],
+              "expression": "filter metric = \"index_events_total\" and `result` = \"failed\" | stats sum(value) as total by bin(5m) as time, `operation`, `code` | sort time asc",
+              "statsGroups": [
+                "operation",
+                "code"
+              ]
             }
           ]
         },
@@ -332,20 +334,22 @@
                 "type": "cloudwatch",
                 "uid": "bfxh1tvnrnu9sf"
               },
-              "queryMode": "Metrics",
-              "metricQueryType": 1,
-              "metricEditorMode": 1,
-              "namespace": "GenFlowly",
-              "metricName": "index_events_dead_total",
-              "statistic": "Sum",
-              "dimensions": {},
-              "matchExact": false,
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
               "region": "default",
-              "period": "300",
-              "expression": "",
-              "sqlExpression": "SELECT SUM(\"index_events_dead_total\") FROM \"GenFlowly\" GROUP BY \"operation\", \"code\", \"source\"",
-              "label": "",
-              "alias": ""
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-events-lambda",
+                  "accountId": "189979486945"
+                }
+              ],
+              "expression": "filter metric = \"index_events_dead_total\" | stats sum(value) as total by bin(5m) as time, `operation`, `code`, `source` | sort time asc",
+              "statsGroups": [
+                "operation",
+                "code",
+                "source"
+              ]
             }
           ]
         },
@@ -440,20 +444,18 @@
                 "type": "cloudwatch",
                 "uid": "bfxh1tvnrnu9sf"
               },
-              "queryMode": "Metrics",
-              "metricQueryType": 1,
-              "metricEditorMode": 1,
-              "namespace": "GenFlowly",
-              "metricName": "index_events_returned_total",
-              "statistic": "Sum",
-              "dimensions": {},
-              "matchExact": false,
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
               "region": "default",
-              "period": "300",
-              "expression": "",
-              "sqlExpression": "SELECT SUM(\"index_events_returned_total\") FROM \"GenFlowly\"",
-              "label": "returned",
-              "alias": ""
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-sweep-lambda",
+                  "accountId": "189979486945"
+                }
+              ],
+              "expression": "filter metric = \"index_events_returned_total\" | stats sum(value) as returned by bin(5m) as time | sort time asc",
+              "statsGroups": []
             },
             {
               "refId": "B",
@@ -462,20 +464,18 @@
                 "type": "cloudwatch",
                 "uid": "bfxh1tvnrnu9sf"
               },
-              "queryMode": "Metrics",
-              "metricQueryType": 1,
-              "metricEditorMode": 1,
-              "namespace": "GenFlowly",
-              "metricName": "index_events_return_failed_total",
-              "statistic": "Sum",
-              "dimensions": {},
-              "matchExact": false,
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
               "region": "default",
-              "period": "300",
-              "expression": "",
-              "sqlExpression": "SELECT SUM(\"index_events_return_failed_total\") FROM \"GenFlowly\"",
-              "label": "could not look",
-              "alias": ""
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-sweep-lambda",
+                  "accountId": "189979486945"
+                }
+              ],
+              "expression": "filter metric = \"index_events_return_failed_total\" | stats sum(value) as could_not_look by bin(5m) as time | sort time asc",
+              "statsGroups": []
             }
           ]
         },
@@ -723,7 +723,7 @@
                 "fillOpacity": 8,
                 "showPoints": "auto"
               },
-              "unit": "s"
+              "unit": "ms"
             },
             "overrides": [
               {
@@ -794,18 +794,21 @@
                 "uid": "bfxh1tvnrnu9sf"
               },
               "queryMode": "Metrics",
-              "metricQueryType": 1,
-              "metricEditorMode": 1,
-              "namespace": "GenFlowly",
-              "metricName": "index_events_duration_seconds",
+              "metricQueryType": 0,
+              "metricEditorMode": 0,
+              "namespace": "AWS/Lambda",
+              "metricName": "Duration",
               "statistic": "Average",
-              "dimensions": {},
-              "matchExact": false,
+              "dimensions": {
+                "FunctionName": [
+                  "encoding-service-production-index-events-lambda"
+                ]
+              },
+              "matchExact": true,
               "region": "default",
               "period": "300",
               "expression": "",
-              "sqlExpression": "SELECT AVG(\"index_events_duration_seconds\") FROM \"GenFlowly\"",
-              "label": "avg",
+              "label": "avg ${PROP('Dim.FunctionName')}",
               "alias": ""
             },
             {
@@ -816,18 +819,21 @@
                 "uid": "bfxh1tvnrnu9sf"
               },
               "queryMode": "Metrics",
-              "metricQueryType": 1,
-              "metricEditorMode": 1,
-              "namespace": "GenFlowly",
-              "metricName": "index_events_duration_seconds",
+              "metricQueryType": 0,
+              "metricEditorMode": 0,
+              "namespace": "AWS/Lambda",
+              "metricName": "Duration",
               "statistic": "Maximum",
-              "dimensions": {},
-              "matchExact": false,
+              "dimensions": {
+                "FunctionName": [
+                  "encoding-service-production-index-events-lambda"
+                ]
+              },
+              "matchExact": true,
               "region": "default",
               "period": "300",
               "expression": "",
-              "sqlExpression": "SELECT MAX(\"index_events_duration_seconds\") FROM \"GenFlowly\"",
-              "label": "max",
+              "label": "max ${PROP('Dim.FunctionName')}",
               "alias": ""
             }
           ]
@@ -940,20 +946,31 @@
                 "type": "cloudwatch",
                 "uid": "bfxh1tvnrnu9sf"
               },
-              "queryMode": "Metrics",
-              "metricQueryType": 1,
-              "metricEditorMode": 1,
-              "namespace": "GenFlowly",
-              "metricName": "index_worker_runs_total",
-              "statistic": "Sum",
-              "dimensions": {},
-              "matchExact": false,
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
               "region": "default",
-              "period": "300",
-              "expression": "",
-              "sqlExpression": "SELECT SUM(\"index_worker_runs_total\") FROM \"GenFlowly\" GROUP BY \"operation\", \"result\"",
-              "label": "",
-              "alias": ""
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-sweep-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-poll-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-poll-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-embed-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-embed-lambda",
+                  "accountId": "189979486945"
+                }
+              ],
+              "expression": "filter metric = \"index_worker_runs_total\" | stats sum(value) as total by bin(5m) as time, `operation`, `result` | sort time asc",
+              "statsGroups": [
+                "operation",
+                "result"
+              ]
             }
           ]
         },
@@ -1048,20 +1065,31 @@
                 "type": "cloudwatch",
                 "uid": "bfxh1tvnrnu9sf"
               },
-              "queryMode": "Metrics",
-              "metricQueryType": 1,
-              "metricEditorMode": 1,
-              "namespace": "GenFlowly",
-              "metricName": "index_worker_runs_total",
-              "statistic": "Sum",
-              "dimensions": {},
-              "matchExact": false,
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
               "region": "default",
-              "period": "300",
-              "expression": "",
-              "sqlExpression": "SELECT SUM(\"index_worker_runs_total\") FROM \"GenFlowly\" WHERE \"result\" = 'failed' GROUP BY \"operation\", \"code\"",
-              "label": "",
-              "alias": ""
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-sweep-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-poll-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-poll-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-embed-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-embed-lambda",
+                  "accountId": "189979486945"
+                }
+              ],
+              "expression": "filter metric = \"index_worker_runs_total\" and `result` = \"failed\" | stats sum(value) as total by bin(5m) as time, `operation`, `code` | sort time asc",
+              "statsGroups": [
+                "operation",
+                "code"
+              ]
             }
           ]
         },
@@ -1438,20 +1466,36 @@
                 "type": "cloudwatch",
                 "uid": "bfxh1tvnrnu9sf"
               },
-              "queryMode": "Metrics",
-              "metricQueryType": 1,
-              "metricEditorMode": 1,
-              "namespace": "GenFlowly",
-              "metricName": "rag_pending_items",
-              "statistic": "Maximum",
-              "dimensions": {},
-              "matchExact": false,
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
               "region": "default",
-              "period": "300",
-              "expression": "",
-              "sqlExpression": "SELECT MAX(\"rag_pending_items\") FROM \"GenFlowly\" GROUP BY \"mode\", \"state\"",
-              "label": "",
-              "alias": ""
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-events-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-sweep-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-poll-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-poll-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-embed-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-embed-lambda",
+                  "accountId": "189979486945"
+                }
+              ],
+              "expression": "filter metric = \"rag_pending_items\" | stats max(value) as max by bin(5m) as time, `mode`, `state` | sort time asc",
+              "statsGroups": [
+                "mode",
+                "state"
+              ]
             }
           ]
         },
@@ -1546,20 +1590,36 @@
                 "type": "cloudwatch",
                 "uid": "bfxh1tvnrnu9sf"
               },
-              "queryMode": "Metrics",
-              "metricQueryType": 1,
-              "metricEditorMode": 1,
-              "namespace": "GenFlowly",
-              "metricName": "rag_items_parked_total",
-              "statistic": "Sum",
-              "dimensions": {},
-              "matchExact": false,
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
               "region": "default",
-              "period": "300",
-              "expression": "",
-              "sqlExpression": "SELECT SUM(\"rag_items_parked_total\") FROM \"GenFlowly\" GROUP BY \"kind\", \"code\"",
-              "label": "",
-              "alias": ""
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-events-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-sweep-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-poll-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-poll-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-embed-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-embed-lambda",
+                  "accountId": "189979486945"
+                }
+              ],
+              "expression": "filter metric = \"rag_items_parked_total\" | stats sum(value) as total by bin(5m) as time, `kind`, `code` | sort time asc",
+              "statsGroups": [
+                "kind",
+                "code"
+              ]
             }
           ]
         },
@@ -1654,20 +1714,36 @@
                 "type": "cloudwatch",
                 "uid": "bfxh1tvnrnu9sf"
               },
-              "queryMode": "Metrics",
-              "metricQueryType": 1,
-              "metricEditorMode": 1,
-              "namespace": "GenFlowly",
-              "metricName": "rag_items_released_total",
-              "statistic": "Sum",
-              "dimensions": {},
-              "matchExact": false,
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
               "region": "default",
-              "period": "300",
-              "expression": "",
-              "sqlExpression": "SELECT SUM(\"rag_items_released_total\") FROM \"GenFlowly\" GROUP BY \"vendor\", \"code\"",
-              "label": "",
-              "alias": ""
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-events-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-sweep-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-poll-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-poll-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-embed-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-embed-lambda",
+                  "accountId": "189979486945"
+                }
+              ],
+              "expression": "filter metric = \"rag_items_released_total\" | stats sum(value) as total by bin(5m) as time, `vendor`, `code` | sort time asc",
+              "statsGroups": [
+                "vendor",
+                "code"
+              ]
             }
           ]
         },
@@ -1762,20 +1838,35 @@
                 "type": "cloudwatch",
                 "uid": "bfxh1tvnrnu9sf"
               },
-              "queryMode": "Metrics",
-              "metricQueryType": 1,
-              "metricEditorMode": 1,
-              "namespace": "GenFlowly",
-              "metricName": "index_long_holds_total",
-              "statistic": "Sum",
-              "dimensions": {},
-              "matchExact": false,
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
               "region": "default",
-              "period": "300",
-              "expression": "",
-              "sqlExpression": "SELECT SUM(\"index_long_holds_total\") FROM \"GenFlowly\" GROUP BY \"code\"",
-              "label": "",
-              "alias": ""
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-events-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-sweep-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-poll-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-poll-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-embed-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-embed-lambda",
+                  "accountId": "189979486945"
+                }
+              ],
+              "expression": "filter metric = \"index_long_holds_total\" | stats sum(value) as total by bin(5m) as time, `code` | sort time asc",
+              "statsGroups": [
+                "code"
+              ]
             }
           ]
         },
@@ -1870,20 +1961,36 @@
                 "type": "cloudwatch",
                 "uid": "bfxh1tvnrnu9sf"
               },
-              "queryMode": "Metrics",
-              "metricQueryType": 1,
-              "metricEditorMode": 1,
-              "namespace": "GenFlowly",
-              "metricName": "index_settings_unreadable_total",
-              "statistic": "Sum",
-              "dimensions": {},
-              "matchExact": false,
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
               "region": "default",
-              "period": "300",
-              "expression": "",
-              "sqlExpression": "SELECT SUM(\"index_settings_unreadable_total\") FROM \"GenFlowly\" GROUP BY \"source\", \"code\"",
-              "label": "",
-              "alias": ""
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-events-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-sweep-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-poll-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-poll-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-embed-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-embed-lambda",
+                  "accountId": "189979486945"
+                }
+              ],
+              "expression": "filter metric = \"index_settings_unreadable_total\" | stats sum(value) as total by bin(5m) as time, `source`, `code` | sort time asc",
+              "statsGroups": [
+                "source",
+                "code"
+              ]
             }
           ]
         },
@@ -1978,20 +2085,35 @@
                 "type": "cloudwatch",
                 "uid": "bfxh1tvnrnu9sf"
               },
-              "queryMode": "Metrics",
-              "metricQueryType": 1,
-              "metricEditorMode": 1,
-              "namespace": "GenFlowly",
-              "metricName": "rag_embed_not_allowed_total",
-              "statistic": "Sum",
-              "dimensions": {},
-              "matchExact": false,
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
               "region": "default",
-              "period": "300",
-              "expression": "",
-              "sqlExpression": "SELECT SUM(\"rag_embed_not_allowed_total\") FROM \"GenFlowly\" GROUP BY \"kind\"",
-              "label": "",
-              "alias": ""
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-events-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-sweep-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-poll-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-poll-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-embed-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-embed-lambda",
+                  "accountId": "189979486945"
+                }
+              ],
+              "expression": "filter metric = \"rag_embed_not_allowed_total\" | stats sum(value) as total by bin(5m) as time, `kind` | sort time asc",
+              "statsGroups": [
+                "kind"
+              ]
             }
           ]
         }
@@ -2103,20 +2225,36 @@
                 "type": "cloudwatch",
                 "uid": "bfxh1tvnrnu9sf"
               },
-              "queryMode": "Metrics",
-              "metricQueryType": 1,
-              "metricEditorMode": 1,
-              "namespace": "GenFlowly",
-              "metricName": "rag_embed_requests_total",
-              "statistic": "Sum",
-              "dimensions": {},
-              "matchExact": false,
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
               "region": "default",
-              "period": "300",
-              "expression": "",
-              "sqlExpression": "SELECT SUM(\"rag_embed_requests_total\") FROM \"GenFlowly\" GROUP BY \"vendor\", \"model\"",
-              "label": "",
-              "alias": ""
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-events-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-sweep-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-poll-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-poll-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-embed-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-embed-lambda",
+                  "accountId": "189979486945"
+                }
+              ],
+              "expression": "filter metric = \"rag_embed_requests_total\" | stats sum(value) as total by bin(5m) as time, `vendor`, `model` | sort time asc",
+              "statsGroups": [
+                "vendor",
+                "model"
+              ]
             }
           ]
         },
@@ -2211,42 +2349,35 @@
                 "type": "cloudwatch",
                 "uid": "bfxh1tvnrnu9sf"
               },
-              "queryMode": "Metrics",
-              "metricQueryType": 1,
-              "metricEditorMode": 1,
-              "namespace": "GenFlowly",
-              "metricName": "rag_embed_latency_seconds",
-              "statistic": "Average",
-              "dimensions": {},
-              "matchExact": false,
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
               "region": "default",
-              "period": "300",
-              "expression": "",
-              "sqlExpression": "SELECT AVG(\"rag_embed_latency_seconds\") FROM \"GenFlowly\" GROUP BY \"vendor\"",
-              "label": "avg ${LABEL}",
-              "alias": ""
-            },
-            {
-              "refId": "B",
-              "id": "q1",
-              "datasource": {
-                "type": "cloudwatch",
-                "uid": "bfxh1tvnrnu9sf"
-              },
-              "queryMode": "Metrics",
-              "metricQueryType": 1,
-              "metricEditorMode": 1,
-              "namespace": "GenFlowly",
-              "metricName": "rag_embed_latency_seconds",
-              "statistic": "Maximum",
-              "dimensions": {},
-              "matchExact": false,
-              "region": "default",
-              "period": "300",
-              "expression": "",
-              "sqlExpression": "SELECT MAX(\"rag_embed_latency_seconds\") FROM \"GenFlowly\" GROUP BY \"vendor\"",
-              "label": "max ${LABEL}",
-              "alias": ""
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-events-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-sweep-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-poll-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-poll-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-embed-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-embed-lambda",
+                  "accountId": "189979486945"
+                }
+              ],
+              "expression": "filter metric = \"rag_embed_latency_seconds\" | stats avg(value) as avg, max(value) as max by bin(5m) as time, `vendor` | sort time asc",
+              "statsGroups": [
+                "vendor"
+              ]
             }
           ]
         },
@@ -2341,20 +2472,36 @@
                 "type": "cloudwatch",
                 "uid": "bfxh1tvnrnu9sf"
               },
-              "queryMode": "Metrics",
-              "metricQueryType": 1,
-              "metricEditorMode": 1,
-              "namespace": "GenFlowly",
-              "metricName": "rag_embed_tokens_total",
-              "statistic": "Sum",
-              "dimensions": {},
-              "matchExact": false,
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
               "region": "default",
-              "period": "300",
-              "expression": "",
-              "sqlExpression": "SELECT SUM(\"rag_embed_tokens_total\") FROM \"GenFlowly\" GROUP BY \"vendor\", \"model\"",
-              "label": "",
-              "alias": ""
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-events-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-sweep-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-poll-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-poll-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-embed-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-embed-lambda",
+                  "accountId": "189979486945"
+                }
+              ],
+              "expression": "filter metric = \"rag_embed_tokens_total\" | stats sum(value) as total by bin(5m) as time, `vendor`, `model` | sort time asc",
+              "statsGroups": [
+                "vendor",
+                "model"
+              ]
             }
           ]
         },
@@ -2449,20 +2596,36 @@
                 "type": "cloudwatch",
                 "uid": "bfxh1tvnrnu9sf"
               },
-              "queryMode": "Metrics",
-              "metricQueryType": 1,
-              "metricEditorMode": 1,
-              "namespace": "GenFlowly",
-              "metricName": "index_usage_unpriced_total",
-              "statistic": "Sum",
-              "dimensions": {},
-              "matchExact": false,
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
               "region": "default",
-              "period": "300",
-              "expression": "",
-              "sqlExpression": "SELECT SUM(\"index_usage_unpriced_total\") FROM \"GenFlowly\" GROUP BY \"vendor\", \"model\"",
-              "label": "",
-              "alias": ""
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-events-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-sweep-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-poll-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-poll-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-embed-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-embed-lambda",
+                  "accountId": "189979486945"
+                }
+              ],
+              "expression": "filter metric = \"index_usage_unpriced_total\" | stats sum(value) as total by bin(5m) as time, `vendor`, `model` | sort time asc",
+              "statsGroups": [
+                "vendor",
+                "model"
+              ]
             }
           ]
         },
@@ -2557,20 +2720,36 @@
                 "type": "cloudwatch",
                 "uid": "bfxh1tvnrnu9sf"
               },
-              "queryMode": "Metrics",
-              "metricQueryType": 1,
-              "metricEditorMode": 1,
-              "namespace": "GenFlowly",
-              "metricName": "rag_batch_jobs_total",
-              "statistic": "Sum",
-              "dimensions": {},
-              "matchExact": false,
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
               "region": "default",
-              "period": "300",
-              "expression": "",
-              "sqlExpression": "SELECT SUM(\"rag_batch_jobs_total\") FROM \"GenFlowly\" GROUP BY \"vendor\", \"state\"",
-              "label": "",
-              "alias": ""
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-events-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-sweep-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-poll-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-poll-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-embed-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-embed-lambda",
+                  "accountId": "189979486945"
+                }
+              ],
+              "expression": "filter metric = \"rag_batch_jobs_total\" | stats sum(value) as total by bin(5m) as time, `vendor`, `state` | sort time asc",
+              "statsGroups": [
+                "vendor",
+                "state"
+              ]
             }
           ]
         },
@@ -2665,42 +2844,35 @@
                 "type": "cloudwatch",
                 "uid": "bfxh1tvnrnu9sf"
               },
-              "queryMode": "Metrics",
-              "metricQueryType": 1,
-              "metricEditorMode": 1,
-              "namespace": "GenFlowly",
-              "metricName": "rag_batch_job_age_seconds",
-              "statistic": "Average",
-              "dimensions": {},
-              "matchExact": false,
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
               "region": "default",
-              "period": "300",
-              "expression": "",
-              "sqlExpression": "SELECT AVG(\"rag_batch_job_age_seconds\") FROM \"GenFlowly\" GROUP BY \"vendor\"",
-              "label": "avg ${LABEL}",
-              "alias": ""
-            },
-            {
-              "refId": "B",
-              "id": "q1",
-              "datasource": {
-                "type": "cloudwatch",
-                "uid": "bfxh1tvnrnu9sf"
-              },
-              "queryMode": "Metrics",
-              "metricQueryType": 1,
-              "metricEditorMode": 1,
-              "namespace": "GenFlowly",
-              "metricName": "rag_batch_job_age_seconds",
-              "statistic": "Maximum",
-              "dimensions": {},
-              "matchExact": false,
-              "region": "default",
-              "period": "300",
-              "expression": "",
-              "sqlExpression": "SELECT MAX(\"rag_batch_job_age_seconds\") FROM \"GenFlowly\" GROUP BY \"vendor\"",
-              "label": "max ${LABEL}",
-              "alias": ""
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-events-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-sweep-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-poll-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-poll-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-embed-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-embed-lambda",
+                  "accountId": "189979486945"
+                }
+              ],
+              "expression": "filter metric = \"rag_batch_job_age_seconds\" | stats avg(value) as avg, max(value) as max by bin(5m) as time, `vendor` | sort time asc",
+              "statsGroups": [
+                "vendor"
+              ]
             }
           ]
         }
@@ -2812,20 +2984,36 @@
                 "type": "cloudwatch",
                 "uid": "bfxh1tvnrnu9sf"
               },
-              "queryMode": "Metrics",
-              "metricQueryType": 1,
-              "metricEditorMode": 1,
-              "namespace": "GenFlowly",
-              "metricName": "rag_chunks_written_total",
-              "statistic": "Sum",
-              "dimensions": {},
-              "matchExact": false,
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
               "region": "default",
-              "period": "300",
-              "expression": "",
-              "sqlExpression": "SELECT SUM(\"rag_chunks_written_total\") FROM \"GenFlowly\" GROUP BY \"store\", \"kind\"",
-              "label": "",
-              "alias": ""
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-events-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-sweep-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-poll-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-poll-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-embed-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-embed-lambda",
+                  "accountId": "189979486945"
+                }
+              ],
+              "expression": "filter metric = \"rag_chunks_written_total\" | stats sum(value) as total by bin(5m) as time, `store`, `kind` | sort time asc",
+              "statsGroups": [
+                "store",
+                "kind"
+              ]
             }
           ]
         },
@@ -2920,20 +3108,35 @@
                 "type": "cloudwatch",
                 "uid": "bfxh1tvnrnu9sf"
               },
-              "queryMode": "Metrics",
-              "metricQueryType": 1,
-              "metricEditorMode": 1,
-              "namespace": "GenFlowly",
-              "metricName": "rag_chunks_deleted_total",
-              "statistic": "Sum",
-              "dimensions": {},
-              "matchExact": false,
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
               "region": "default",
-              "period": "300",
-              "expression": "",
-              "sqlExpression": "SELECT SUM(\"rag_chunks_deleted_total\") FROM \"GenFlowly\" GROUP BY \"store\"",
-              "label": "",
-              "alias": ""
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-events-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-sweep-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-poll-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-poll-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-embed-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-embed-lambda",
+                  "accountId": "189979486945"
+                }
+              ],
+              "expression": "filter metric = \"rag_chunks_deleted_total\" | stats sum(value) as total by bin(5m) as time, `store` | sort time asc",
+              "statsGroups": [
+                "store"
+              ]
             }
           ]
         },
@@ -3028,42 +3231,35 @@
                 "type": "cloudwatch",
                 "uid": "bfxh1tvnrnu9sf"
               },
-              "queryMode": "Metrics",
-              "metricQueryType": 1,
-              "metricEditorMode": 1,
-              "namespace": "GenFlowly",
-              "metricName": "rag_text_index_lag_seconds",
-              "statistic": "Average",
-              "dimensions": {},
-              "matchExact": false,
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
               "region": "default",
-              "period": "300",
-              "expression": "",
-              "sqlExpression": "SELECT AVG(\"rag_text_index_lag_seconds\") FROM \"GenFlowly\" GROUP BY \"kind\"",
-              "label": "avg ${LABEL}",
-              "alias": ""
-            },
-            {
-              "refId": "B",
-              "id": "q1",
-              "datasource": {
-                "type": "cloudwatch",
-                "uid": "bfxh1tvnrnu9sf"
-              },
-              "queryMode": "Metrics",
-              "metricQueryType": 1,
-              "metricEditorMode": 1,
-              "namespace": "GenFlowly",
-              "metricName": "rag_text_index_lag_seconds",
-              "statistic": "Maximum",
-              "dimensions": {},
-              "matchExact": false,
-              "region": "default",
-              "period": "300",
-              "expression": "",
-              "sqlExpression": "SELECT MAX(\"rag_text_index_lag_seconds\") FROM \"GenFlowly\" GROUP BY \"kind\"",
-              "label": "max ${LABEL}",
-              "alias": ""
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-events-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-sweep-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-poll-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-poll-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-embed-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-embed-lambda",
+                  "accountId": "189979486945"
+                }
+              ],
+              "expression": "filter metric = \"rag_text_index_lag_seconds\" | stats avg(value) as avg, max(value) as max by bin(5m) as time, `kind` | sort time asc",
+              "statsGroups": [
+                "kind"
+              ]
             }
           ]
         },
@@ -3158,20 +3354,36 @@
                 "type": "cloudwatch",
                 "uid": "bfxh1tvnrnu9sf"
               },
-              "queryMode": "Metrics",
-              "metricQueryType": 1,
-              "metricEditorMode": 1,
-              "namespace": "GenFlowly",
-              "metricName": "rag_vector_index_lag_seconds",
-              "statistic": "Maximum",
-              "dimensions": {},
-              "matchExact": false,
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
               "region": "default",
-              "period": "300",
-              "expression": "",
-              "sqlExpression": "SELECT MAX(\"rag_vector_index_lag_seconds\") FROM \"GenFlowly\" GROUP BY \"mode\", \"kind\"",
-              "label": "",
-              "alias": ""
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-events-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-sweep-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-poll-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-poll-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-embed-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-embed-lambda",
+                  "accountId": "189979486945"
+                }
+              ],
+              "expression": "filter metric = \"rag_vector_index_lag_seconds\" | stats max(value) as max by bin(5m) as time, `mode`, `kind` | sort time asc",
+              "statsGroups": [
+                "mode",
+                "kind"
+              ]
             }
           ]
         },
@@ -3266,20 +3478,36 @@
                 "type": "cloudwatch",
                 "uid": "bfxh1tvnrnu9sf"
               },
-              "queryMode": "Metrics",
-              "metricQueryType": 1,
-              "metricEditorMode": 1,
-              "namespace": "GenFlowly",
-              "metricName": "rag_adapter_errors_total",
-              "statistic": "Sum",
-              "dimensions": {},
-              "matchExact": false,
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
               "region": "default",
-              "period": "300",
-              "expression": "",
-              "sqlExpression": "SELECT SUM(\"rag_adapter_errors_total\") FROM \"GenFlowly\" GROUP BY \"adapter\", \"operation\"",
-              "label": "",
-              "alias": ""
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-events-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-sweep-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-poll-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-poll-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-embed-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-embed-lambda",
+                  "accountId": "189979486945"
+                }
+              ],
+              "expression": "filter metric = \"rag_adapter_errors_total\" | stats sum(value) as total by bin(5m) as time, `adapter`, `operation` | sort time asc",
+              "statsGroups": [
+                "adapter",
+                "operation"
+              ]
             }
           ]
         },
@@ -3374,20 +3602,36 @@
                 "type": "cloudwatch",
                 "uid": "bfxh1tvnrnu9sf"
               },
-              "queryMode": "Metrics",
-              "metricQueryType": 1,
-              "metricEditorMode": 1,
-              "namespace": "GenFlowly",
-              "metricName": "rag_adapter_errors_total",
-              "statistic": "Sum",
-              "dimensions": {},
-              "matchExact": false,
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
               "region": "default",
-              "period": "300",
-              "expression": "",
-              "sqlExpression": "SELECT SUM(\"rag_adapter_errors_total\") FROM \"GenFlowly\" GROUP BY \"adapter\", \"code\"",
-              "label": "",
-              "alias": ""
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-events-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-sweep-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-poll-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-poll-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-embed-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-embed-lambda",
+                  "accountId": "189979486945"
+                }
+              ],
+              "expression": "filter metric = \"rag_adapter_errors_total\" | stats sum(value) as total by bin(5m) as time, `adapter`, `code` | sort time asc",
+              "statsGroups": [
+                "adapter",
+                "code"
+              ]
             }
           ]
         },
@@ -3482,20 +3726,36 @@
                 "type": "cloudwatch",
                 "uid": "bfxh1tvnrnu9sf"
               },
-              "queryMode": "Metrics",
-              "metricQueryType": 1,
-              "metricEditorMode": 1,
-              "namespace": "GenFlowly",
-              "metricName": "rag_collection_param_mismatch_total",
-              "statistic": "Sum",
-              "dimensions": {},
-              "matchExact": false,
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
               "region": "default",
-              "period": "300",
-              "expression": "",
-              "sqlExpression": "SELECT SUM(\"rag_collection_param_mismatch_total\") FROM \"GenFlowly\" GROUP BY \"kind\", \"code\"",
-              "label": "",
-              "alias": ""
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-events-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-sweep-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-poll-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-poll-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-embed-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-embed-lambda",
+                  "accountId": "189979486945"
+                }
+              ],
+              "expression": "filter metric = \"rag_collection_param_mismatch_total\" | stats sum(value) as total by bin(5m) as time, `kind`, `code` | sort time asc",
+              "statsGroups": [
+                "kind",
+                "code"
+              ]
             }
           ]
         },
@@ -3590,20 +3850,35 @@
                 "type": "cloudwatch",
                 "uid": "bfxh1tvnrnu9sf"
               },
-              "queryMode": "Metrics",
-              "metricQueryType": 1,
-              "metricEditorMode": 1,
-              "namespace": "GenFlowly",
-              "metricName": "index_vendor_jobs_left_total",
-              "statistic": "Sum",
-              "dimensions": {},
-              "matchExact": false,
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
               "region": "default",
-              "period": "300",
-              "expression": "",
-              "sqlExpression": "SELECT SUM(\"index_vendor_jobs_left_total\") FROM \"GenFlowly\" GROUP BY \"code\"",
-              "label": "",
-              "alias": ""
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-events-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-sweep-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-poll-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-poll-lambda",
+                  "accountId": "189979486945"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-embed-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-embed-lambda",
+                  "accountId": "189979486945"
+                }
+              ],
+              "expression": "filter metric = \"index_vendor_jobs_left_total\" | stats sum(value) as total by bin(5m) as time, `code` | sort time asc",
+              "statsGroups": [
+                "code"
+              ]
             }
           ]
         },
@@ -3698,20 +3973,18 @@
                 "type": "cloudwatch",
                 "uid": "bfxh1tvnrnu9sf"
               },
-              "queryMode": "Metrics",
-              "metricQueryType": 1,
-              "metricEditorMode": 1,
-              "namespace": "GenFlowly",
-              "metricName": "index_deletions_unattended_total",
-              "statistic": "Maximum",
-              "dimensions": {},
-              "matchExact": false,
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
               "region": "default",
-              "period": "300",
-              "expression": "",
-              "sqlExpression": "SELECT MAX(\"index_deletions_unattended_total\") FROM \"GenFlowly\"",
-              "label": "open",
-              "alias": ""
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-production-index-sweep-lambda",
+                  "accountId": "189979486945"
+                }
+              ],
+              "expression": "filter metric = \"index_deletions_unattended_total\" | stats max(value) as max by bin(5m) as time | sort time asc",
+              "statsGroups": []
             }
           ]
         }
