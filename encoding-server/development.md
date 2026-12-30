@@ -129,7 +129,8 @@ proxy ── event (ids only) ──> index-events queue ──> indexer ──>
   a run, and after a run that was cut short or killed another customer comes first
   (`services/index_copy.py`, and "Older vectors in Zilliz" in the library's README). How far a customer's copy is stands in
   the queue table (`pk = copy#<customerId>`, `sk = copy`), and `done` ends it for good. One that cannot go on, as in a
-  full cluster (`VectorStoreFull`), is tried again after half an hour, then after twice as long each time, a day at most.
+  full cluster (`VectorStoreFull`), is tried again after half an hour, then after twice as long each time, a day at most
+  and with a full cluster an hour.
   Nothing else waits for it. The customer's deletion takes the row first. Nobody drops a collection but the owner.
 - **How a customer's items stand** is told by the Lambda `encoding-service-<stage>-index-status-lambda`
   (`services/index_status.py`): counts, times and codes from the queue table. It has no route: AWS lets the proxy's

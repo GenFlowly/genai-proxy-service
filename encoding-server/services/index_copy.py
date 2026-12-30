@@ -32,6 +32,7 @@ from collections import Counter
 from typing import Iterator, NamedTuple, Optional
 
 from botocore.exceptions import ClientError
+from encoding_library.adapters.zilliz import VectorStoreFull
 from encoding_library.adapters.zilliz_copy import CopyReport, copy_older
 from encoding_library.core.net.time_limit import time_limit
 from encoding_library.core.rag import Rag
@@ -52,6 +53,8 @@ SECONDS_A_RUN = 120.0
 UNDESCRIBED_MODEL = "voyage/voyage-4-large"
 # After a try that got no further, doubled with each more in a row.
 WAIT_SECONDS, LONGEST_WAIT_SECONDS = 1800.0, 24 * 3600.0
+# A full cluster has room as soon as somebody drops a collection, and they look then whether it helped.
+LONGEST_WAIT_FOR_ROOM_SECONDS = 3600.0
 # What is left may not be embedded now: whether it may is asked again after this.
 NOT_ALLOWED_SECONDS = 6 * 3600.0
 
@@ -161,7 +164,8 @@ def _copy(rag: Rag, customer_id: str, cluster: str, before: Optional[Stand], lim
         report = CopyReport({}, done=False, code=None if time.time() >= deadline else code_of(e))
     now = time.time()
     if report.code is not None:
-        waits, until = waits + 1, now + min(WAIT_SECONDS * 2 ** min(waits, 10), LONGEST_WAIT_SECONDS)
+        longest = LONGEST_WAIT_FOR_ROOM_SECONDS if report.code == VectorStoreFull.__name__ else LONGEST_WAIT_SECONDS
+        waits, until = waits + 1, now + min(WAIT_SECONDS * 2 ** min(waits, 10), longest)
     else:
         waits, until = 0, 0.0 if report.done or report.looked or now >= deadline else now + NOT_ALLOWED_SECONDS
     try:

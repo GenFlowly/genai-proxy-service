@@ -148,6 +148,21 @@ class CopyTest(CopyCase):
         self.work("sweep")
         self.assertEqual((1, []), (len(self.copied(full)), self.status(full)["holds"]))
 
+    def test_a_full_cluster_is_tried_again_within_the_hour_however_often_it_was_full(self):
+        from encoding_library.adapters.zilliz_copy import CopyReport
+        from services import index_copy, index_rag
+
+        customer = self.customer()
+        for code, longest in (("VectorStoreFull", 3600), ("NameTaken", 24 * 3600), ("MilvusException", 24 * 3600)):
+            with self.subTest(code=code):
+                index_copy._begin(customer, "c")
+                self._patch(mock.patch.object(index_copy, "copy_older", return_value=CopyReport({}, done=False, code=code)))
+                now = time.time()
+                before = index_copy.Stand("c", now, None, False, code, 9, 0.0)
+                index_copy._copy(index_rag.index(), customer, "c", before, 1, now + 60)
+                self.assertEqual((code, "10"), (self.row(customer)["code"], self.row(customer)["waits"]))
+                self.assertAlmostEqual(longest, float(self.row(customer)["until"]) - now, delta=30)
+
     def test_a_hold_of_the_pipeline_of_the_same_name_is_told_once(self):
         from encoding_library.core.pipeline.stores import Hold
         from services import index_copy, index_rag
