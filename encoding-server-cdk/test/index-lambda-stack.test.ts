@@ -250,9 +250,13 @@ for (const stage of [STAGES.BETA, STAGES.PROD]) {
   test(`${stage}: the dashboard charts every Lambda and both queues by their names`, () => {
     const dashboard = JSON.parse(readFileSync(join(__dirname, `../../observability/grafana/index-write-path-${stage}.json`), 'utf8'));
     const targets = dashboard.panels.flatMap((row: any) => row.panels.flatMap((panel: any) => panel.targets));
-    const charted = (dimension: string) => new Set(targets.flatMap((target: any) => target.dimensions[dimension] ?? []));
+    const charted = (dimension: string) => new Set(targets.flatMap((target: any) => target.dimensions?.[dimension] ?? []));
     assert.deepEqual(charted('FunctionName'), new Set([...functions.values()].map((fn) => fn.FunctionName)));
     assert.deepEqual(charted('QueueName'), new Set([names.eventsQueue, names.eventsDeadLetterQueue]));
+    const logs = new Set([...functions.values()].map((fn) => `/aws/lambda/${fn.FunctionName}`));
+    const read = targets.flatMap((target: any) => (target.logGroups ?? []).map((group: any) => group.name));
+    assert.ok(read.length > 0);
+    assert.deepEqual(read.filter((name: string) => !logs.has(name)), []);
   });
 
   test(`${stage}: every log expires after 90 days`, () => {
