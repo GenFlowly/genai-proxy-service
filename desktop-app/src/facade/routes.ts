@@ -379,6 +379,9 @@ export function buildRoutes(known: KnownIds = NOTHING_KNOWN): Route[] {
     forward('*', '/v1/embedding-keys', 'account'),
     forward('*', '/v1/embedding-keys/:vendor', 'account'),
     cloud('GET', '/v1/embedding-models', 'account'),
+    // Older items are embedded again in the cloud's index alone; this Mac's makes its own vectors after a change of model.
+    cloud('GET', '/v1/embedding-models/older-items', 'account'),
+    cloud('POST', '/v1/embedding-models/older-items/embed-again', 'account'),
     // Instructions and parts (UA-545): as This Mac and cached, here; signed in, the ones the store holds; sharing, search and the Library are the server's.
     local('POST', '/v1/instruction/draft', 'instructions.draft', hostOnly),
     local('POST', '/v1/instruction', 'instructions.create', ownedBody('instruction', 'existingInstructionId')),

@@ -506,11 +506,15 @@ assert result.items
 
 - Once an item's vectors are stored, those it has in other models **of a text it no longer has** are deleted, so that no
   search finds it by them. Only that item's, and only while `targets` says that the partition embeds with the model just
-  stored; without `targets` nothing is deleted. Vectors of the same text stay: they do no harm, and a customer who goes
-  back to that model has them.
-  - Zilliz compares the rows' texts. SQLite and S3 keep none and go by the version, so an item saved again unchanged
+  stored; without `targets` nothing is deleted. Vectors of the same text stay, where the store can tell: they do no
+  harm, and a customer who goes back to that model has them.
+  - Zilliz compares the rows' texts with the item's, put together again from its chunks. That is only reliable when both
+    models cut a text alike: with other chunk sizes an unchanged text can be taken for a changed one, and its other
+    vectors go too. Going back to that model then embeds the item again; the vectors just stored are never at risk. SQLite and S3 keep none and go by the version, so an item saved again unchanged
     under a new version loses its other vectors too, and a text changed under the same version keeps them.
   - It costs a save one list of the collections, and one query for each other model that has a collection of the kind.
+    A collection with a name like these but other fields is left alone. One that is not loaded keeps its rows, counted as
+    `rag_adapter_errors_total{operation="delete_outdated", code="not_loaded"}`, and the other collections are cleaned.
   - **What stays:** when the deletion fails (`rag_adapter_errors_total{operation="drop_outdated"}` counts it), or the
     process ends between the two steps, the old rows stay until the item is saved with another text. On a cluster that
     several customers share, rows whose ids do not name their customer stay too: deleting one can take another

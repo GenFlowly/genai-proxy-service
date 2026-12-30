@@ -363,7 +363,7 @@ jobs:
           if [ -n "$RAG_POSTGRES_DSN" ] && [ -n "$RAG_POSTGRES_SSL_ROOT_CERT" ]; then
             flyctl secrets set --app "$APP_NAME" --stage RAG_POSTGRES_DSN="$RAG_POSTGRES_DSN" RAG_POSTGRES_SSL_ROOT_CERT="$RAG_POSTGRES_SSL_ROOT_CERT"
           else
-            echo "The production environment lacks RAG_POSTGRES_DSN or RAG_POSTGRES_SSL_ROOT_CERT: the unified index's address was not set."
+            echo "::notice::The production environment lacks RAG_POSTGRES_DSN or RAG_POSTGRES_SSL_ROOT_CERT: the unified index's address was not set."
           fi
 
           # Pin the prod config: the default fly.toml is dev-only (Flycast + auto_stop)

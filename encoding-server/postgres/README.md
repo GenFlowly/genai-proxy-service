@@ -71,7 +71,7 @@ stage. Until step 1 is done nothing of the index is deployed; until the rest is,
    | `RAG_POSTGRES_SSL_ROOT_CERT` | the certificate of step 4, as PEM text with its line breaks |
 
    The stage's proxy workflow gives them to the engine with its next deploy. Without both, the deploy goes through with
-   a warning. They may be there early: the engine answers searches as before the index, and doesn't use the address,
+   a notice. They may be there early: the engine answers searches as before the index, and doesn't use the address,
    until a stage's `RAG_SEARCH_USES` names what the index answers (genai-engine/development.md).
 
 ## Without the secrets

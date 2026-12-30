@@ -32,7 +32,9 @@ _ESCAPES = {"n": "\n", "r": "\r", "t": "\t", '"': '"', "'": "'", "\\": "\\"}
 
 
 class FakeMilvusError(Exception):
-    pass
+    def __init__(self, message: str, code: int = 1100):
+        super().__init__(message)
+        self.code = code
 
 
 def _unescape(body: str) -> str:
@@ -151,6 +153,7 @@ class _Collection:
         self.partition_key = next((f.name for f in schema.fields if f.is_partition_key), None)
         self.metric = next((i.to_dict().get("metric_type") for i in (index_params or ())), None)
         self.rows: list[dict] = []
+        self.loaded = True
 
     def physical_partition(self, row: dict) -> int:
         return zlib.crc32(str(row.get(self.partition_key)).encode("utf-8")) % PHYSICAL_PARTITIONS
@@ -226,6 +229,9 @@ class FakeMilvus:
         self.calls.append(("drop_collection", {"collection_name": collection_name, **kwargs}))
         self.collections.pop(collection_name, None)
 
+    def release_collection(self, collection_name, **kwargs):
+        self._collection(collection_name).loaded = False
+
     def _collection(self, name) -> _Collection:
         try:
             return self.collections[name]
@@ -258,6 +264,11 @@ class FakeMilvus:
         self.calls.append(("query", {"collection_name": collection_name, "filter": filter,
                                      "output_fields": output_fields, "limit": limit, **kwargs}))
         collection = self._collection(collection_name)
+        if not collection.loaded:
+            raise FakeMilvusError("collection not loaded", code=101)
+        named = {value for kind, value in _tokens(filter) if kind == "field"} | set(output_fields or ()) - {"*", "count(*)"}
+        if named - set(collection.fields) and not collection.schema.enable_dynamic_field:
+            raise FakeMilvusError("field not exist")
         matches = _Parser(filter).parse() if filter else (lambda row: True)
         rows = [row for row in collection.rows if matches(row)]
         if output_fields == ["count(*)"]:
