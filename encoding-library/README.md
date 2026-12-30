@@ -1037,7 +1037,7 @@ assert rag.end_jobs("customer-1", target=old_target).undiscarded == 0
 
 `adapters.zilliz_copy.copy_older(rag, vectors, partition, stored=, keep=, undescribed_model=, limit=, deadline=)` copies a
 customer's vectors from the collections of before to those by size. No model is asked and no text is sent. The Lambdas do
-it in the time their `sweep` has left (`encoding-server/services/index_copy.py`).
+it at the end of their `sweep`, for two minutes at most (`encoding-server/services/index_copy.py`).
 
 - **The stored item decides.** Copied is what has a record, vectors of all of that record's present text, the customer's
   permission, no row in the queue and no vectors of the model's family yet. Everything else stays as it is, so nothing

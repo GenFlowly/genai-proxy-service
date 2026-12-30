@@ -1,8 +1,9 @@
 """Copies the customers' older vectors to the collections by vector size, once
 for each customer and with their vectors (encoding_library.adapters.zilliz_copy).
 
-The sweep does it with the time it has left: up to ITEMS_A_RUN items, one
-customer after another, those first whose turn is longest ago. Only their own
+The sweep does it when its own work is done: for SECONDS_A_RUN and up to
+ITEMS_A_RUN items, one customer after another, those first whose turn is
+longest ago. Only their own
 cluster is read and written. How far a customer's copy is, is a row of the
 queue table:
 
@@ -32,6 +33,7 @@ from typing import Iterator, NamedTuple, Optional
 
 from botocore.exceptions import ClientError
 from encoding_library.adapters.zilliz_copy import CopyReport, copy_older
+from encoding_library.core.net.time_limit import time_limit
 from encoding_library.core.rag import Rag
 from encoding_library.observability import count
 
@@ -41,8 +43,11 @@ from services.index_customers import dynamodb
 
 logger = logging.getLogger(__name__)
 
-# About a minute of a run. Each item asks the records and the queue twice.
+# About a minute, on clusters that answer as they should. Each item asks the records and the queue twice.
 ITEMS_A_RUN = 500
+# All the copies of a run have this long together, whatever the sweep has left. A cluster that answers slowly keeps no
+# run from ending, and with it the next one from beginning.
+SECONDS_A_RUN = 120.0
 # The model of the older collections that say of none that they were made with it.
 UNDESCRIBED_MODEL = "voyage/voyage-4-large"
 # After a try that got no further, doubled with each more in a row.
@@ -143,15 +148,17 @@ def _copy(rag: Rag, customer_id: str, cluster: str, before: Optional[Stand], lim
             return None
     waits = before.waits if before is not None else 0
     try:
-        report = copy_older(
-            rag, index_customers.own_vectors(customer_id, rag.config.vector_timeout_seconds), customer_id,
-            stored=before.state if before is not None else None,
-            keep=lambda state: _keep(customer_id, "SET #state = :state", {":state": {"S": state}}),
-            undescribed_model=UNDESCRIBED_MODEL, limit=limit, deadline=deadline)
+        with time_limit(lambda: deadline - time.time()):
+            report = copy_older(
+                rag, index_customers.own_vectors(customer_id, rag.config.vector_timeout_seconds), customer_id,
+                stored=before.state if before is not None else None,
+                keep=lambda state: _keep(customer_id, "SET #state = :state", {":state": {"S": state}}),
+                undescribed_model=UNDESCRIBED_MODEL, limit=limit, deadline=deadline)
     except CopyEnded:
         return None
     except Exception as e:
-        report = CopyReport({}, done=False, code=code_of(e))
+        # What the deadline cut short is no failure of the cluster: the copy goes on when its turn comes.
+        report = CopyReport({}, done=False, code=None if time.time() >= deadline else code_of(e))
     now = time.time()
     if report.code is not None:
         waits, until = waits + 1, now + min(WAIT_SECONDS * 2 ** min(waits, 10), LONGEST_WAIT_SECONDS)
@@ -165,8 +172,9 @@ def _copy(rag: Rag, customer_id: str, cluster: str, before: Optional[Stand], lim
 
 
 def run(rag: Rag, deadline: float) -> None:
-    """Goes on with the copies until `deadline`, in epoch seconds. One customer's failure is their row's; raises
-    what the tables of the copies raise."""
+    """Goes on with the copies until `deadline`, in epoch seconds, or for SECONDS_A_RUN. One customer's failure is
+    their row's; raises what the tables of the copies raise."""
+    deadline = min(deadline, time.time() + SECONDS_A_RUN)
     left, items, ends = ITEMS_A_RUN, Counter(), Counter()
     try:
         for customer_id, cluster, before in _turns(time.time()):

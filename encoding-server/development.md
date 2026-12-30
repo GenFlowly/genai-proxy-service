@@ -125,7 +125,8 @@ proxy ── event (ids only) ──> index-events queue ──> indexer ──>
   customer has many (fair queues).
 - **A failed event** comes again after 1, 4, 16 and 60 minutes, then goes to `...-index-events-dlq`, and
   [comes back from there](#failed-events-come-back) by itself.
-- **Older vectors** are copied to the collections by size in the time the sweep has left, up to 500 items a run
+- **Older vectors** are copied to the collections by size when the sweep's own work is done, up to 500 items or two minutes
+  a run, and after a run that was cut short or killed another customer comes first
   (`services/index_copy.py`, and "Older vectors in Zilliz" in the library's README). How far a customer's copy is stands in
   the queue table (`pk = copy#<customerId>`, `sk = copy`), and `done` ends it for good. One that cannot go on, as in a
   full cluster (`VectorStoreFull`), is tried again after half an hour, then after twice as long each time, a day at most.

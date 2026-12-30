@@ -3,7 +3,7 @@ copied, and what may happen beside it, is encoding-library's test_zilliz_copy.""
 import time
 from unittest import mock
 
-from tests.index_stack import PLATFORM_HOST, IndexCase, sealed
+from tests.index_stack import PLATFORM_HOST, IndexCase, Slow, sealed
 
 HALF_AN_HOUR = 1800
 
@@ -171,6 +171,27 @@ class CopyTest(CopyCase):
         self.work("sweep")
         self.assertEqual(1, len(self.copied(away)))
         self.assertNotIn("code", self.row(away))
+
+    def test_a_cluster_that_answers_slowly_gets_two_minutes_of_a_run_and_the_next_customer_the_next_run(self):
+        from encoding_library.adapters import zilliz_copy
+
+        self._patch(mock.patch.object(zilliz_copy, "GROUP_ROWS", 1))
+        first, second = sorted((self.customer(), self.customer()))
+        for customer in (first, second):
+            self.older(customer, 30)
+        clock = self.clock()
+        self.slow = lambda client: Slow(client, clock, 9)
+        self.work("sweep")
+        self.assertGreaterEqual(clock.on, 110)
+        self.assertLessEqual(clock.on, 140, "a write that is under way may end after the two minutes")
+        self.assertEqual({}, self.row(second))
+        self.assertNotIn("code", self.row(first), "the time was over; its cluster has not failed")
+        self.assertEqual("0", self.row(first)["until"])
+
+        self.slow = None
+        self.limit(1)
+        self.work("sweep")
+        self.assertEqual(1, len(self.copied(second)))
 
     def test_only_the_customers_own_cluster_is_copied_from(self):
         customer, assigned = self.customer(), self.customer(cluster="platform")

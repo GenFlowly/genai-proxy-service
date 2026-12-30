@@ -1,6 +1,6 @@
 """The scheduled halves of the write path: sweep() returns the events that failed
 and sends what waits to the vendors' batch endpoints, poll() stores what they answered and embeds what has
-waited too long, embed() makes the vectors a save could not make at once. With the time it has left the sweep
+waited too long, embed() makes the vectors a save could not make at once. At its end the sweep
 copies older vectors to the collections by size (services/index_copy.py).
 
 Each is a Lambda of its own that runs one at a time (reserved concurrency 1).
