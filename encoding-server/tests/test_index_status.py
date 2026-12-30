@@ -223,7 +223,7 @@ class WorkersRunTest(WorkersCase):
         self.assertEqual("done", shown["result"])
 
     def test_before_there_is_a_postgres_it_says_so(self):
-        self.secrets.clear()
+        self.parameters.clear()
         self.work("sweep")
         self.assertEqual("not_configured", self.runs_shown()["sweep"]["result"])
 

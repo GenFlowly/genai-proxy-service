@@ -114,7 +114,7 @@ class ReindexTest(ReindexCase):
         upserts = [message for message, _ in self.sent if message["event"] == "upsert"]
         self.give_key(customer, "openai")
         self.preferences(customer, indexChats=True, embeddingModel="text-embedding-3-small", embeddedFamily="voyage-4")
-        self.postgres.run("rag_owner", 'DELETE FROM rag.rag_chunks WHERE "partition" = %s', (customer,))
+        self.postgres.run("rag_writer", 'DELETE FROM rag.rag_chunks WHERE "partition" = %s', (customer,))
 
         broken = self.breaks("GetItem", "CustomerPreferences")
         self.assertEqual(len(upserts), len(self.deliver(*upserts)))

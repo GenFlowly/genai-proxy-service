@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
-from tests.index_stack import WRITER_SECRET, IndexCase, sealed
+from tests.index_stack import PARAMETER, IndexCase, sealed
 from tests.test_index_events_lambda import one_of_each
 
 HOUR = 3600.0
@@ -279,15 +279,15 @@ class ReturnsTest(WorkersCase):
         from handlers.index_workers_lambda import WorkerFailed
 
         self.died(7, 7)
-        value = self.secrets.pop(WRITER_SECRET)
+        value = self.parameters.pop(PARAMETER)
         self.new_process()
         self.assertEqual("not_configured", self.work("sweep")["result"])
-        self.secrets[WRITER_SECRET] = json.dumps({"dsn": self.postgres.dsn("rag_writer") + " port=9"})
+        self.parameters[PARAMETER] = json.dumps({"dsn": self.postgres.dsn("rag_writer") + " port=9"})
         self.new_process()
         with self.assertRaises(WorkerFailed):
             self.work("sweep")
         self.assertEqual(([], 1), (self.sent, len(self.dead)))
-        self.secrets[WRITER_SECRET] = value
+        self.parameters[PARAMETER] = value
         self.new_process()
         self.work("sweep")
         self.assertEqual((1, {}), (len(self.sent), self.dead))
@@ -327,7 +327,7 @@ class RunTest(WorkersCase):
 
     def test_every_run_notes_that_the_stage_writes_to_this_database(self):
         for name in ("sweep", "poll", "embed"):
-            self.postgres.run("rag_owner", "DELETE FROM rag.rag_sign_ins")
+            self.postgres.run("rag_writer", "DELETE FROM rag.rag_sign_ins")
             self.work(name)
             self.assertEqual([("development", "worker")], self.postgres.run("rag_reader", "SELECT stage, who FROM rag.rag_sign_ins"))
             self.assertEqual([], self.sent)
@@ -342,8 +342,8 @@ class RunTest(WorkersCase):
         self.assertEqual({"submitted": 1}, self.states(customer))
         self.assertNotIn("a secret", "".join(logs.output))
 
-    def test_before_the_secret_has_a_value_there_is_nothing_to_do(self):
-        self.secrets.clear()
+    def test_before_the_parameter_is_there_there_is_nothing_to_do(self):
+        self.parameters.clear()
         for name in ("sweep", "poll", "embed"):
             self.assertEqual({"result": "not_configured"}, self.work(name))
 
@@ -389,7 +389,7 @@ class RunTest(WorkersCase):
         for name, operation in (("sweep", "sweep"), ("poll", "poll"), ("embed", "embed_pending")):
             self.work(name)
             self.assertIn({"operation": operation, "result": "done", "service": "encoding-server"}, self.runs_counted())
-        self.secrets.clear()
+        self.parameters.clear()
         self.new_process()
         self.work("sweep")
         self.assertIn({"operation": "sweep", "result": "not_configured", "service": "encoding-server"}, self.runs_counted())
@@ -499,15 +499,15 @@ class RunTest(WorkersCase):
 
         customer = self.customer()
         self.memories(customer, 2)
-        before, value = self.queue(customer), self.secrets["writer-secret"]
-        self.secrets["writer-secret"] = json.dumps({"dsn": make_conninfo(json.loads(value)["dsn"], user="nobody")})
+        before, value = self.queue(customer), self.parameters[PARAMETER]
+        self.parameters[PARAMETER] = json.dumps({"dsn": make_conninfo(json.loads(value)["dsn"], user="nobody")})
         self.new_process()
         for name in ("sweep", "poll", "embed"):
             with self.assertRaisesRegex(WorkerFailed, "^postgres_unavailable$"):
                 self.work(name)
         self.assertEqual(before, self.queue(customer))
 
-        self.secrets["writer-secret"] = value
+        self.parameters[PARAMETER] = value
         self.work("sweep")
         self.assertEqual({"submitted": 2}, self.states(customer))
 
@@ -515,12 +515,12 @@ class RunTest(WorkersCase):
         from psycopg.conninfo import make_conninfo
         from services import index_rag
 
-        customer, value = self.customer(), self.secrets["writer-secret"]
+        customer, value = self.customer(), self.parameters[PARAMETER]
         self.memories(customer, 2)
-        self.secrets["writer-secret"] = json.dumps({"dsn": make_conninfo(json.loads(value)["dsn"], user="nobody")})
+        self.parameters[PARAMETER] = json.dumps({"dsn": make_conninfo(json.loads(value)["dsn"], user="nobody")})
         self.new_process()
         index_rag.index()
-        self.secrets["writer-secret"] = value
+        self.parameters[PARAMETER] = value
         self.work("sweep")
         self.assertEqual({"submitted": 2}, self.states(customer))
 

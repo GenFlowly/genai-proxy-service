@@ -1,123 +1,189 @@
-# The text index's Postgres
+# Set up the search database
 
-The words of the unified index are in the schema `rag` of the stage's Supabase project. The Lambdas
-make the tables themselves; the roles, the schema and the secrets are the owner's to make, once per
-stage. Until they are, the stage has no search and embeds nothing ([below](#until-it-is-set-up)).
+Do this once for development and once for production. It takes about 15 minutes each time. Nothing breaks if you stop
+halfway: go on later at the same step.
 
-| Role | Who signs in as it | May |
+You need: the stage's Supabase project, its AWS account, and GitHub. If something looks different from what is written
+here, look under [If a step fails](#if-a-step-fails).
+
+**1. Open a terminal in this folder.**
+
+```sh
+cd encoding-server/postgres
+```
+
+**2. Copy the address of the database.** In Supabase, open the stage's project. Click **Connect** at the top, choose
+**Transaction pooler**, and copy the address.
+
+✅ It starts with `postgresql://postgres.` and has `.pooler.supabase.com` in it. Leave `[YOUR-PASSWORD]` as it is.
+
+**3. Run the script.** Paste the address when it asks, and press Return.
+
+| Development | Production |
+| -- | -- |
+| `python3 make_setup.py development` | `python3 make_setup.py production` |
+
+✅ It says `Done`.
+
+**4. Copy the SQL.**
+
+| Development | Production |
+| -- | -- |
+| `pbcopy < "$TMPDIR/rag-setup-development/supabase.sql"` | `pbcopy < "$TMPDIR/rag-setup-production/supabase.sql"` |
+
+✅ It prints nothing.
+
+**5. Run the SQL.** In the same Supabase project, open **SQL Editor**, paste, and click **Run**. If Supabase warns about
+the query, confirm it.
+
+✅ The result is one row: `done`.
+
+**6. Turn on "Enforce SSL".** In Supabase, open **Database**, then **Settings**, and find **SSL Configuration**. Turn on
+**Enforce SSL on incoming connections**.
+
+✅ The switch stays on.
+
+**7. Store the password in AWS.** Run the line of your stage, signed in to that stage's AWS account.
+
+Development:
+
+```sh
+aws ssm put-parameter --region us-east-1 --name /encoding-service/development/index-postgres --type SecureString --tier Standard --key-id alias/gen-ai-proxy-service-development-vendor-api-key-encryption-key --overwrite --value "file://$TMPDIR/rag-setup-development/aws.json"
+```
+
+Production:
+
+```sh
+aws ssm put-parameter --region us-east-1 --name /encoding-service/production/index-postgres --type SecureString --tier Standard --key-id alias/gen-ai-proxy-service-production-vendor-api-key-encryption-key --overwrite --value "file://$TMPDIR/rag-setup-production/aws.json"
+```
+
+✅ It prints `"Version": 1` and `"Tier": "Standard"`. If it says `AccessDenied`, do it
+[in the browser](#step-7-in-the-browser).
+
+**8. Add the first GitHub secret.** Copy its value:
+
+| Development | Production |
+| -- | -- |
+| `pbcopy < "$TMPDIR/rag-setup-development/github-dsn.txt"` | `pbcopy < "$TMPDIR/rag-setup-production/github-dsn.txt"` |
+
+In GitHub, open the repository's **Settings**, then **Environments**, then the environment with the stage's name. Under
+**Environment secrets**, click **Add environment secret**. The name is `RAG_POSTGRES_DSN`. Paste the value and save.
+
+✅ `RAG_POSTGRES_DSN` is in the list.
+
+**9. Add the second GitHub secret** in the same place. Its name is `RAG_POSTGRES_SSL_ROOT_CERT`, and this copies its value:
+
+| Development | Production |
+| -- | -- |
+| `pbcopy < "$TMPDIR/rag-setup-development/github-ca.txt"` | `pbcopy < "$TMPDIR/rag-setup-production/github-ca.txt"` |
+
+✅ `RAG_POSTGRES_SSL_ROOT_CERT` is in the list.
+
+**10. Run the first workflow.** In GitHub, open **Actions** and choose it on the left. Click **Run workflow**, choose the
+branch, and click the green button.
+
+| | Development | Production |
 | -- | -- | -- |
-| `rag_owner` | `handlers/index_schema_lambda.py`, on every deploy | owns the tables |
-| `rag_writer` | the indexer, the sweeper, the poller | read, insert and delete chunks |
-| `rag_reader` | the engine's search | read chunks |
+| Workflow | Development Encoding Server | Production Encoding Server |
+| Branch | `development` | `main` |
 
-## Once per stage, by hand
+✅ The run is green, and its page has no warning "No search on …".
 
-It needs the AWS CLI (`brew install awscli`) and `python3`. Do the development stage first. Its AWS account is not
-production's: set `AWS_PROFILE` to the stage's profile, and look at `aws sts get-caller-identity` before step 4.
-Stay in one terminal window, in this folder (`encoding-server/postgres`): the steps share the variables of step 3.
+**11. Run the second workflow** in the same way.
 
-1. **The roles, the schema, the extension.** Open the stage's Supabase project, SQL editor, paste `setup.sql`
-   (`pbcopy < setup.sql`) and run it. It may be run again.
-2. **The CA.** Download the project's certificate (Database settings, SSL configuration) into this folder as `ca.crt`; it
-   is no secret, but don't commit it. Also turn on
-   "Enforce SSL on incoming connections" there. That cuts the connections open at that moment and refuses
-   clients without TLS from then on, so check first that everything else that uses this project connects
-   with TLS, and choose a quiet time.
-3. **The passwords.** Fill in the first three lines. The stage is `development` or `production`. The project ref is the 20 letters in the dashboard's address, and the
-   pooler's host is under "Connect" at the top of the project's page (`aws-….pooler.supabase.com`, without the port):
+| | Development | Production |
+| -- | -- | -- |
+| Workflow | Development Proxy Server | Production Proxy Server |
+| Branch | `development` | `main` |
 
-   ```sh
-   STAGE=development
-   PROJECT=the-project-ref
-   POOLER=the-poolers-host
-   umask 077
-   DIR=$(python3 make_credentials.py --project "$PROJECT" --pooler "$POOLER" --ca ca.crt) && ls "$DIR"
-   pbcopy < "$DIR/passwords.sql"
-   ```
+✅ The run is green, and its page has no warning "No search on …".
 
-   Paste that into the SQL editor and run it. It sets the three passwords by their hashes, so the editor's history
-   holds no password, and none is on the screen. They are in the files of `$DIR`, a new folder that only you can read
-   and that step 8 deletes. Each run makes new passwords for all three: after another one, do steps 4, 5 and 7 again.
+**12. Delete the files.**
 
-   Nothing here asks for the database password of the project itself. **Don't reset that one for this**: the engine's
-   durable runs sign in with it (the GitHub secret `SUPABASE_URL`), and would stop until that secret has the new
-   password and the stage's proxy workflow has run.
-4. **The owner's secret.** The deploy made two secrets without a value. The owner's goes in now, and the writer's only in
-   step 5: the scheduled Lambdas start with the writer's, and fail with an alarm while there are no tables.
+| Development | Production |
+| -- | -- |
+| `rm -r "$TMPDIR/rag-setup-development"; pbcopy < /dev/null` | `rm -r "$TMPDIR/rag-setup-production"; pbcopy < /dev/null` |
 
-   ```sh
-   aws secretsmanager put-secret-value --secret-id "encoding-service-$STAGE-index-postgres-owner" \
-     --secret-string "file://$DIR/rag_owner.json"
-   ```
+✅ It prints nothing.
 
-5. **The tables, and the writer's secret.** Call the Lambda once. The answer must say `ready`. A deploy does the same
-   only when it brings a new image, so deploying the same commit again does not:
+**13. Try it.** Wait ten minutes. Save something new in the app, and search for a word of it.
 
-   ```sh
-   aws lambda invoke --function-name "encoding-service-$STAGE-index-schema-lambda" /dev/stdout
-   ```
+✅ The search finds it.
 
-   Once it says `ready`:
+## If a step fails
 
-   ```sh
-   aws secretsmanager put-secret-value --secret-id "encoding-service-$STAGE-index-postgres-writer" \
-     --secret-string "file://$DIR/rag_writer.json"
-   ```
+You can do every step again. Nothing is lost by it.
 
-6. **The Data API.** Check in the API settings that `rag` is not an exposed schema. The Mac app and the
-   browser never read these tables.
-7. **The engine's address.** Two secrets of the stage's GitHub environment (`development`, `production`; Settings,
-   Environments), not of the repository, so that no stage gets the other one's:
+| Step | What you see | What to do |
+| -- | -- | -- |
+| 3 | "That is not the address of the transaction pooler" | Copy it again as in step 2. The one with `db.` in it is another one. |
+| 3 | "does not vouch for" | Supabase has a new certificate. Do what the message says. |
+| 3 | "The files of an earlier start are still there" | If you did step 5 with them, go on after it. If not, delete them with the line it shows, and start again. |
+| 5 | An error in red | Nothing was stored in AWS or GitHub yet. Do steps 4 and 5 again. If the error stays, stop and pass it on. |
+| 7 | `AccessDenied` | Do it [in the browser](#step-7-in-the-browser). |
+| 7 | `NotFoundException` or `InvalidKeyId` | You are signed in to the other stage's AWS account. |
+| 7 | `Unable to load paramfile` | The files are gone. Start again at step 3, and do every step again. |
+| 10 | Red, with `postgres_failed_…` or `postgres_unavailable` | The password in AWS and the one in Supabase differ, or the SQL did not run. Do steps 4, 5, 7 and 10 again. |
+| 10 | The warning "No search on …" | AWS has no parameter with that name. Do steps 7 and 10 again. |
+| 11 | The warning "No search on …" | A GitHub secret is missing, or it is not in the stage's environment. Do steps 8, 9 and 11 again. |
+| 13 | The search isn't available | Wait ten more minutes. Then see [Is it on?](#is-it-on) |
 
-   | Secret | Value |
-   | -- | -- |
-   | `RAG_POSTGRES_DSN` | `pbcopy < "$DIR/rag_reader.txt"`, and paste |
-   | `RAG_POSTGRES_SSL_ROOT_CERT` | `pbcopy < ca.crt`, and paste |
+### Step 7 in the browser
 
-   Saving a secret starts no deploy. Run the stage's proxy workflow (Actions, Run workflow) **from the stage's branch**:
+1. Copy the value: `pbcopy < "$TMPDIR/rag-setup-development/aws.json"` (or `rag-setup-production`).
+2. In the AWS console of that stage's account, choose the region **N. Virginia (us-east-1)**, open **Systems Manager**, then
+   **Parameter Store**, and click **Create parameter**.
+3. Name: `/encoding-service/development/index-postgres` (or `/encoding-service/production/index-postgres`).
+4. Tier: **Standard**. Type: **SecureString**.
+5. KMS key source: **My current account**. KMS key ID:
+   `alias/gen-ai-proxy-service-development-vendor-api-key-encryption-key` (or `…-production-…`).
+6. Paste the value and click **Create parameter**.
 
-   | Stage | Workflow | "Use workflow from" |
-   | -- | -- | -- |
-   | development | Development Proxy Server | `development` |
-   | production | Production Proxy Server | `main` |
+✅ The parameter is in the list, with the type `SecureString`.
 
-   GitHub offers `main` first. Without that run, the next change that is deployed does the same.
-8. **The end.** Delete the files with the passwords, and the last one you copied:
+## A new password
 
-   ```sh
-   rm -r "$DIR"; rm ca.crt; pbcopy < /dev/null
-   ls -d "$TMPDIR"rag-credentials-*
-   ```
+Do steps 1 to 5 and 7 to 12 again. The passwords of both users change. Until steps 10 and 11 are through, searches fail,
+and what is saved meanwhile is found later. If the parameter exists already, click it in the browser and then **Edit**.
 
-   The last line finds the folder of an earlier run, or of a terminal that was closed. Delete those too. "No matches
-   found" means that nothing is left.
+## What this is
 
-Search is there once that deploy is through and a scheduled Lambda has run with the writer's secret, which takes ten
-minutes at most. The engine searches only a database that this stage's own Lambdas have signed in to: each stage has its own
-Supabase project.
+- **The database.** The words of what people save are in the schema `rag` of the stage's own Supabase project. Every deploy
+  makes the tables that are missing. Each stage has its own project, never the other's.
+- **The two users.** If the search's password leaks, nobody can change or delete anything with it.
+
+  | User | Who signs in as it | May |
+  | -- | -- | -- |
+  | `rag_writer` | the Lambdas | everything in `rag`: it owns the tables |
+  | `rag_reader` | the engine's search | read |
+
+- **The SQL** makes the two users, the schema and the extension `pg_trgm`. It holds the passwords only as SCRAM hashes, so
+  Supabase's SQL history has no password.
+- **The project's own database password** is not needed. Don't reset it for this: the engine's durable runs sign in with
+  it, and would stop.
+- **The certificate.** `supabase-ca.crt` is Supabase's public one, and no secret. With it the Lambdas and the engine check
+  that they talk to Supabase. The script checks that it is still the right one.
+- **"Enforce SSL"** refuses connections without encryption, from everything that uses the project, and cuts the open ones once.
+- **The parameter** is encrypted with the stage's own KMS key, and only the index's Lambdas may read it. A standard parameter
+  costs nothing. CloudFormation can't make an encrypted one, which is why step 7 is yours.
+- **The Data API.** Never add `rag` to the project's exposed schemas: no app reads these tables directly.
 
 ## Until it is set up
 
 Everything deploys, and people go on saving and chatting:
 
 - A search answers at once that it isn't available, the tools say so too, and chats go on without recalled memories.
-- The runs of both workflows have a warning, "No search on <stage>". The encoding server's asks the schema Lambda as of its last
-  image, so it may still say so when step 5 was done since.
-- `index_schema_total{result="not_configured"}` is counted. The scheduled Lambdas log `index_worker_skipped` and end, and the
-  alarms `index-<worker>-not-through` are on until each has run once.
-- Events fail, wait in the dead letter queue with an alarm, and are sent again once the database answers
-  (`development.md`, "Failed events come back"): the first time six hours after they came there. So what was saved shortly
-  before the set-up is found some hours after it, and what is saved from then on within seconds. What was saved more
-  than 14 days before that is not indexed until it is saved again or its customer is reindexed.
+- The runs of both workflows have the warning "No search on <stage>".
+- What is saved waits and is tried again once the database answers (`development.md`, "Failed events come back"): the first
+  time after six hours. So what was saved shortly before the set-up is found some hours after it, and what is saved from
+  then on within seconds. What was saved more than 14 days before is not in the index until it is saved again.
+- Between steps 7 and 10 the scheduled Lambdas find no tables yet, and their runs fail. That ends with step 10.
 
 ## Is it on?
 
 The engine's log (`flyctl logs --app genai-retrieval-server-<stage>`) has `rag_ready` when it searches the index, and
-`rag_not_ready` with a code when something is in the way: `index_of_another_stage` until a scheduled Lambda has signed in, or for
-the address of the wrong stage. When the database is away, searches fail until it is back.
-
-Two alarms tell when events are no longer taken: `encoding-service-<stage>-index-events-too-old` (one has waited for more
-than ten minutes) and `encoding-service-<stage>-index-events-dlq-not-empty` (one failed five times).
+`rag_not_ready` with a code when something is in the way: `index_of_another_stage` until a scheduled Lambda has signed in,
+or for the address of the wrong stage. When the database is away, searches fail until it is back.
 
 ## When the first deploy of `IndexDataStack` fails
 
@@ -133,11 +199,3 @@ aws dynamodb delete-table --table-name encoding-service-<stage>-embedding-queue
 
 Never do this later: the table then holds what waits for its vectors and how far each
 account's deletion has come.
-
-## A new password
-
-Do steps 2 and 3 with the role's name at the end of the `make_credentials.py` command (`... --ca ca.crt rag_writer`), so
-that only its password changes, then put the new value into its secret as in step 4, 5 or 7, and end with step 8. The Lambdas
-read the secret again after
-the first call that fails; the events in between are tried again. The engine has `rag_reader`'s until the next
-deploy of the proxy workflow: change the GitHub secret of step 7 and deploy at once. Searches fail until then.

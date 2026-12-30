@@ -100,7 +100,7 @@ def _build() -> Rag:
 
 
 def index() -> Rag:
-    """This process's index. index_text.NotConfigured while the secret has no value."""
+    """This process's index. index_text.NotConfigured while its parameter is not there."""
     global _rag, _text_failed
     if _rag is None:
         _rag = _build()
@@ -114,7 +114,7 @@ def index() -> Rag:
 
 
 def text_failed() -> None:
-    """The next index() reads the secret again, which may hold a new password, and connects anew."""
+    """The next index() reads the parameter again, which may hold a new password, and connects anew."""
     global _text_failed
     _text_failed = True
 

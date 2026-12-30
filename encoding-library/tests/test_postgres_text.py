@@ -257,7 +257,7 @@ class HostedDatabaseTest(unittest.TestCase):
     API get every table by default, one of them past row level security."""
 
     API_ROLES = {"anon": "", "authenticated": "", "service_role": "BYPASSRLS"}
-    OWN_ROLES = ("rag_reader", "rag_writer")
+    OWN_ROLE = "rag_reader"
 
     def setUp(self):
         self.sandbox = fx.PostgresSandbox()
@@ -265,9 +265,9 @@ class HostedDatabaseTest(unittest.TestCase):
             self.skipTest("the test DSN's role cannot make a database and a role")
         self.name = f"rag_test_{uuid.uuid4().hex[:8]}"
         self.api_roles = [f"{self.name}_{role}" for role in self.API_ROLES]
-        self.own_roles = [f"{self.name}_{role}" for role in self.OWN_ROLES]
+        self.own_role = f"{self.name}_{self.OWN_ROLE}"
         for role, may in {self.name: "", **dict(zip(self.api_roles, self.API_ROLES.values())),
-                          **dict.fromkeys(self.own_roles, "")}.items():
+                          self.own_role: ""}.items():
             self.sandbox.execute(f"CREATE ROLE {role} NOLOGIN {may}")
             self.addCleanup(self.sandbox.execute, f"DROP ROLE {role}")
         # Dropped before the roles, with all they own in it.
@@ -356,47 +356,39 @@ class HostedDatabaseTest(unittest.TestCase):
             for table in ("rag_chunks", "rag_schema_version"):
                 self.assertEqual(conn.execute(f"SELECT count(*) FROM rag.{table}").fetchone(), (0,), table)
 
-    # --- a reader and a writer of its own ------------------------------------------
-    def _with_the_readme_s_roles(self) -> tuple[PostgresText, PostgresText]:
-        """The SQL block of README.md, run as the owner; only the roles' names are the test's."""
+    # --- a reader of its own -------------------------------------------------------
+    def _with_the_readme_s_reader(self) -> PostgresText:
+        """The SQL block of README.md, run as the owner; only the role's name is the test's."""
         granted, = re.findall(r"^```sql\n(.*?)^```$", README.read_text(encoding="utf-8"), re.MULTILINE | re.DOTALL)
-        for role, name in zip(self.OWN_ROLES, self.own_roles):
-            granted = re.sub(rf"\b{role}\b", name, granted)
         with self._open(self.name) as conn:
-            conn.execute(granted)
-        return tuple(self._index(name) for name in self.own_roles)
+            conn.execute(re.sub(rf"\b{self.OWN_ROLE}\b", self.own_role, granted))
+        return self._index(self.own_role)
 
-    def test_a_reader_and_a_writer_get_what_the_readme_says_and_no_more(self):
+    def test_a_reader_gets_what_the_readme_says_and_no_more(self):
         self.index.ensure_schema()
-        put(self.index, "a", "kettle parse_config")
-        reader, writer = self._with_the_readme_s_roles()
-        for role in (reader, writer):
-            put(self.index, "a", "kettle parse_config", version=9)
-            self.assertEqual(keys(role.search(["p"], ["kettle"], identifier_words=["rse_conf"])), ["a"])
-            self.assertEqual((role.count("p"), role.version("p", "memory", "a"), role.items("p", "memory")), (1, 9, [("a", 9)]))
-            self.assertEqual([chunk.text for chunk in role.get([ChunkRef("p", "memory", "a", 0)])], ["kettle parse_config"])
-            self.assertEqual(len(role.chunks("p", "memory", "a")), 1)
+        put(self.index, "a", "kettle parse_config", version=9)
+        reader = self._with_the_readme_s_reader()
+        self.assertEqual(keys(reader.search(["p"], ["kettle"], identifier_words=["rse_conf"])), ["a"])
+        self.assertEqual((reader.count("p"), reader.version("p", "memory", "a"), reader.items("p", "memory")), (1, 9, [("a", 9)]))
+        self.assertEqual([chunk.text for chunk in reader.get([ChunkRef("p", "memory", "a", 0)])], ["kettle parse_config"])
+        self.assertEqual(len(reader.chunks("p", "memory", "a")), 1)
         for refused in (lambda: put(reader, "b", "stove"), lambda: reader.remove("p", "memory", "a"),
-                        lambda: reader.remove_partition("p"), reader.ensure_schema, writer.ensure_schema):
+                        lambda: reader.remove_partition("p"), reader.ensure_schema):
             with self.assertRaises(TextIndexError) as raised:
                 refused()
             self.assertEqual((raised.exception.code, raised.exception.retriable), ("postgres_failed_42501", False))
-        put(writer, "a", "stove", "garden", version=10)
-        put(writer, "b", "stove")
-        self.assertEqual(keys(reader.search(["p"], ["stove"])), ["a", "b"])
-        self.assertEqual((writer.remove("p", "memory", "b"), writer.remove_partition("p"), self.index.count("p")), (1, 2, 0))
-        for name in self.own_roles:
-            for statement in ("SELECT * FROM rag.rag_schema_version", "UPDATE rag.rag_chunks SET text = ''",
-                              "CREATE TABLE rag.more (n integer)"):
-                self._refused(name, statement)
+        for statement in ("SELECT * FROM rag.rag_schema_version", "UPDATE rag.rag_chunks SET text = ''",
+                          "CREATE TABLE rag.more (n integer)"):
+            self._refused(self.own_role, statement)
+        self.assertEqual(self.index.count("p"), 1)
 
     def test_what_was_granted_stays_when_the_schema_is_ensured_again(self):
         self.index.ensure_schema()
-        reader, writer = self._with_the_readme_s_roles()
+        reader = self._with_the_readme_s_reader()
         granted = self._privileges()
         self._index(self.name).ensure_schema()
         self.assertEqual(self._privileges(), granted)
-        put(writer, "a", "kettle")
+        put(self.index, "a", "kettle")
         self.assertEqual(keys(reader.search(["p"], ["kettle"])), ["a"])
 
     # --- the schema ----------------------------------------------------------------

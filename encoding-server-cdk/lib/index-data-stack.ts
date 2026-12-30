@@ -1,24 +1,19 @@
 import * as cdk from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 import { STAGES } from '@genflowly/cdk-commons';
-import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as iam from 'aws-cdk-lib/aws-iam';
-import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
-import * as sns from 'aws-cdk-lib/aws-sns';
 import * as sqs from 'aws-cdk-lib/aws-sqs';
 import { RESOURCE_NAMES } from './constants';
-import { ALERTS_TOPIC_ID, alertsTopicName, indexAlarm } from './index-alarms';
 
 /** The names other stacks, the proxy's CDK app and the runbook know these resources by. */
 export const indexNames = (stage: STAGES) => ({
     eventsQueue: `${RESOURCE_NAMES.ENCODING_SERVICE}-${stage}-index-events`,
     eventsDeadLetterQueue: `${RESOURCE_NAMES.ENCODING_SERVICE}-${stage}-index-events-dlq`,
     embeddingQueueTable: `${RESOURCE_NAMES.ENCODING_SERVICE}-${stage}-embedding-queue`,
-    // The text index's address and password (encoding-server/postgres/README.md): of the role that owns
-    // the tables, and of the one that reads and writes them.
-    postgresOwnerSecret: `${RESOURCE_NAMES.ENCODING_SERVICE}-${stage}-index-postgres-owner`,
-    postgresWriterSecret: `${RESOURCE_NAMES.ENCODING_SERVICE}-${stage}-index-postgres-writer`,
+    // The SSM parameter with the text index's address and password. A person makes it (encoding-server/postgres/README.md):
+    // CloudFormation makes no SecureString, and its value is nobody's to put into a template.
+    postgresParameter: `/${RESOURCE_NAMES.ENCODING_SERVICE}/${stage}/index-postgres`,
     indexerRole: `${RESOURCE_NAMES.ENCODING_SERVICE}-${stage}-index-events-role`,
     sweepRole: `${RESOURCE_NAMES.ENCODING_SERVICE}-${stage}-index-sweep-role`,
     // The proxy's Fly.io identity (genai-proxy-server-cdk FlyioIamStack, FlyioServiceUser).
@@ -32,28 +27,17 @@ export const EVENTS_MAX_RECEIVES = 5;
 
 export interface IndexDataStackProps extends cdk.StackProps {
     stage: STAGES;
-    /** Comma-separated addresses the alarms are mailed to. Each has to be confirmed from the mail AWS sends. */
-    alertEmails: string;
 }
 
-/** What the index's write path keeps: the events waiting to be handled, the items waiting for their vectors, and where its Postgres is. */
+/** What the index's write path keeps: the events waiting to be handled and the items waiting for their vectors. */
 export class IndexDataStack extends cdk.Stack {
     public readonly eventsQueue: sqs.Queue;
     public readonly eventsDeadLetterQueue: sqs.Queue;
     public readonly embeddingQueueTable: dynamodb.Table;
-    public readonly postgresOwnerSecret: secretsmanager.ISecret;
-    public readonly postgresWriterSecret: secretsmanager.ISecret;
 
     constructor(scope: Construct, id: string, props: IndexDataStackProps) {
         super(scope, id, props);
         const names = indexNames(props.stage);
-
-        const alerts = new sns.Topic(this, ALERTS_TOPIC_ID, { topicName: alertsTopicName(props.stage) });
-        // A deploy logs the names of the resources: none may be made of an address.
-        const addresses = props.alertEmails.split(',').map((address) => address.trim()).filter(Boolean);
-        addresses.forEach((endpoint, n) => new sns.Subscription(this, `AlertsEmail${n}`, {
-            topic: alerts, protocol: sns.SubscriptionProtocol.EMAIL, endpoint,
-        }));
 
         // The schema of encoding-library's adapters/dynamo_pending.py. The local index cannot be added
         // later. A waiting item is deleted when it is embedded and never expires: only the row of a
@@ -107,35 +91,6 @@ export class IndexDataStack extends cdk.Stack {
             iamArn('role', names.sweepRole),
         ]);
         this.denySendUnless(this.eventsDeadLetterQueue, []);
-        indexAlarm(this, props.stage, 'IndexEventsDlqNotEmptyAlarm', {
-            alarmName: `${names.eventsDeadLetterQueue}-not-empty`,
-            alarmDescription: 'Index events failed five times. Fix the cause: they return by themselves, after a wait that grows from six hours, until they are two weeks old. One that is not readable stays.',
-            metric: this.eventsDeadLetterQueue.metricApproximateNumberOfMessagesVisible({
-                period: cdk.Duration.minutes(5), statistic: 'Maximum',
-            }),
-        });
-        // The second pass of a deletion waits 15 minutes by design, and its age may count from when it was
-        // sent. So the age counts only while messages stood ready through the whole period.
-        indexAlarm(this, props.stage, 'IndexEventsTooOldAlarm', {
-            alarmName: `${names.eventsQueue}-too-old`,
-            alarmDescription: 'An index event has waited for more than ten minutes: new items are not searchable.',
-            metric: new cloudwatch.MathExpression({
-                expression: 'IF(ready > 0, age, 0)',
-                label: 'Age of the oldest event while events stand ready',
-                period: cdk.Duration.minutes(5),
-                usingMetrics: {
-                    ready: this.eventsQueue.metricApproximateNumberOfMessagesVisible({ statistic: 'Minimum' }),
-                    age: this.eventsQueue.metricApproximateAgeOfOldestMessage({ statistic: 'Maximum' }),
-                },
-            }),
-            threshold: cdk.Duration.minutes(10).toSeconds(),
-            comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_THRESHOLD,
-        });
-
-        this.postgresOwnerSecret = this.emptySecret('IndexPostgresOwnerSecret', names.postgresOwnerSecret,
-            'Postgres address of rag_owner, for the Lambda that makes the text index\'s tables');
-        this.postgresWriterSecret = this.emptySecret('IndexPostgresWriterSecret', names.postgresWriterSecret,
-            'Postgres address of rag_writer, for the Lambdas that write the text index');
 
         new cdk.CfnOutput(this, 'IndexEventsQueueUrl', {
             value: this.eventsQueue.queueUrl,
@@ -152,15 +107,5 @@ export class IndexDataStack extends cdk.Stack {
             resources: [queue.queueArn],
             ...(senders.length > 0 && { conditions: { ArnNotEquals: { 'aws:PrincipalArn': senders } } }),
         }));
-    }
-
-    /**
-     * A secret without a value, which the owner puts in by hand. The template never holds one, and no
-     * deploy changes it: neither SecretString nor GenerateSecretString may ever be set here.
-     */
-    private emptySecret(id: string, secretName: string, description: string): secretsmanager.ISecret {
-        const secret = new secretsmanager.CfnSecret(this, id, { name: secretName, description });
-        secret.applyRemovalPolicy(cdk.RemovalPolicy.RETAIN_ON_UPDATE_OR_DELETE);
-        return secretsmanager.Secret.fromSecretCompleteArn(this, `${id}Reference`, secret.ref);
     }
 }

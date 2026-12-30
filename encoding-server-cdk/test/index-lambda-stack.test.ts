@@ -31,11 +31,11 @@ const list = <T>(v: T | T[]): T[] => (Array.isArray(v) ? v : [v]);
 
 for (const stage of [STAGES.BETA, STAGES.PROD]) {
   const app = new cdk.App();
-  const data = new IndexDataStack(app, 'IndexData', { stage, env, alertEmails: '' });
+  const data = new IndexDataStack(app, 'IndexData', { stage, env });
   const stack = new IndexLambdaStack(app, 'IndexLambda', {
     stage, env, indexRepo: new EcrStack(app, 'Ecr', { stage, env }).indexRepo, imageTag: 'index-abc1234',
     eventsQueue: data.eventsQueue, eventsDeadLetterQueue: data.eventsDeadLetterQueue, embeddingQueueTable: data.embeddingQueueTable,
-    postgresOwnerSecret: data.postgresOwnerSecret, postgresWriterSecret: data.postgresWriterSecret, tables: TABLES,
+    deployId: 'deploy-1', tables: TABLES,
     embeddingDefaultModels: '', sweepIntervalMinutes: 30, pollIntervalMinutes: 10, embedIntervalMinutes: 5,
     logRetention: RetentionDays.THREE_MONTHS,
   });
@@ -44,6 +44,7 @@ for (const stage of [STAGES.BETA, STAGES.PROD]) {
   const dataResources = Template.fromStack(data).toJSON().Resources as Record<string, any>;
   const ofType = (type: string) => Object.entries(resources).filter(([, r]) => r.Type === type);
   const names = indexNames(stage);
+  const PARAMETER = `arn:aws:ssm:${REGION}:${ACCOUNT}:parameter${names.postgresParameter}`;
 
   // A value of the template with the other stack's exports and the pseudo parameters filled in.
   const plain = (value: any): any => {
@@ -112,22 +113,35 @@ for (const stage of [STAGES.BETA, STAGES.PROD]) {
       const queue = { [`<${names.eventsQueue}>`]: ['ChangeMessageVisibility', 'DeleteMessage', 'GetQueueAttributes', 'GetQueueUrl', 'ReceiveMessage', 'SendMessage'] };
       assert.deepEqual(others, {
         kms: { '<KMSKeyArn>': ['Decrypt'], '<SealingKMSKeyArn>': ['Decrypt'] },
-        secretsmanager: { [`<${names.postgresWriterSecret}>`]: ['GetSecretValue'] },
+        ssm: { [PARAMETER]: ['GetParameter'] },
         ...(name === 'events' && { sqs: queue }),
         ...(name === 'sweep' && { sqs: { [`<${names.eventsQueue}>`]: ['SendMessage'], [`<${names.eventsDeadLetterQueue}>`]: ['DeleteMessage', 'ReceiveMessage'] } }),
       });
     });
   }
 
-  test(`${stage}: the schema lambda reads the owner's secret and its own stack, and no other lambda reads that secret`, () => {
+  test(`${stage}: the schema lambda reads the one parameter and its own stack, and decrypts nothing else with the key`, () => {
     assert.deepEqual(allowed('schema'), {
-      secretsmanager: { [`<${names.postgresOwnerSecret}>`]: ['GetSecretValue'] },
+      ssm: { [PARAMETER]: ['GetParameter'] },
+      kms: { '<KMSKeyArn>': ['Decrypt'] },
       cloudformation: { [`arn:aws:cloudformation:${REGION}:${ACCOUNT}:stack/IndexLambda/*`]: ['DescribeStacks'] },
     });
+    const decrypts = statements('schema').filter((s) => list(s.Action).includes('kms:Decrypt'));
+    assert.deepEqual(decrypts.map((s) => s.Condition), [{ StringEquals: { 'kms:EncryptionContext:PARAMETER_ARN': PARAMETER } }]);
+  });
+
+  test(`${stage}: each lambda that needs Postgres is told the parameter's name, and the guide makes that one with that key`, () => {
     for (const [name, fn] of functions) {
-      assert.equal(plain(fn.Environment.Variables.INDEX_POSTGRES_SECRET_ID), ['heartbeat', 'status'].includes(name) ? undefined
-        : `<${name === 'schema' ? names.postgresOwnerSecret : names.postgresWriterSecret}>`);
+      assert.equal(fn.Environment.Variables.INDEX_POSTGRES_PARAMETER,
+        ['heartbeat', 'status'].includes(name) ? undefined : names.postgresParameter);
     }
+    const guide = readFileSync(join(SERVER, 'postgres/README.md'), 'utf8');
+    const key = /^\s*alias: (.*),$/m.exec(readFileSync(join(__dirname, '../../genai-proxy-server-cdk/lib/kms-stack.ts'), 'utf8'))![1];
+    assert.match(key, /vendor-api-key-encryption-key/);
+    const command = guide.split('\n').find((line) => line.startsWith('aws ssm put-parameter') && line.includes(stage))!;
+    assert.ok(command.includes(` --name ${names.postgresParameter} `), command);
+    assert.ok(command.includes(` --key-id alias/gen-ai-proxy-service-${stage}-vendor-api-key-encryption-key `), command);
+    assert.ok(command.includes(' --type SecureString ') && command.includes(' --tier Standard '), command);
   });
 
   test(`${stage}: the status lambda reads the queue table's rows by key and nothing else, and knows the modes the workers have`, () => {
@@ -158,9 +172,9 @@ for (const stage of [STAGES.BETA, STAGES.PROD]) {
     assert.deepEqual(rules.map((r) => [r.ScheduleExpression, r.State]), [['rate(1 day)', 'ENABLED']]);
   });
 
-  test(`${stage}: the template names the secrets and holds no address of Postgres`, () => {
+  test(`${stage}: the template names the parameter and holds no address of Postgres`, () => {
     const text = JSON.stringify(template);
-    assert.doesNotMatch(text, /postgres(ql)?:\/\/|RAG_POSTGRES_DSN|resolve:secretsmanager|SecretString/i);
+    assert.doesNotMatch(text, /postgres(ql)?:\/\/|RAG_POSTGRES_DSN|resolve:ssm|resolve:secretsmanager|SecretString/i);
     // The deploy workflows ask this one whether the stage has its database.
     assert.deepEqual(Object.keys(template.Outputs), ['IndexSchemaResult']);
     assert.equal(template.Outputs.IndexSchemaResult.Value['Fn::GetAtt'][1], 'result');
@@ -168,6 +182,10 @@ for (const stage of [STAGES.BETA, STAGES.PROD]) {
       const steps = readFileSync(join(__dirname, `../../.github/workflows/${workflow}-encoding-server.yml`), 'utf8');
       assert.ok(steps.includes("OutputKey=='IndexSchemaResult'") && steps.includes(`::warning title=No search on ${name}::`), name);
       assert.ok(!/^\s+if: .*(vars|secrets)\./m.test(steps), `${name}: no setting decides whether the index is deployed`);
+    }
+    // A person watches Grafana: what CloudWatch mails nobody reads, and each of these costs by the month.
+    for (const type of ['AWS::CloudWatch::Alarm', 'AWS::SNS::Topic', 'AWS::SNS::Subscription', 'AWS::SecretsManager::Secret']) {
+      assert.deepEqual(ofType(type), [], type);
     }
     const schema = readFileSync(join(SERVER, 'handlers/index_schema_lambda.py'), 'utf8');
     for (const result of ['ready', 'not_configured']) assert.ok(schema.includes(`_result("${result}")`), result);
@@ -205,10 +223,12 @@ for (const stage of [STAGES.BETA, STAGES.PROD]) {
     assert.ok(INDEXER_TIMEOUT.toSeconds() < EVENTS_VISIBILITY.toSeconds());
   });
 
-  test(`${stage}: the tables are made on every new image, before any lambda gets its code`, () => {
+  test(`${stage}: every deploy makes the tables that are missing, before any lambda gets its code`, () => {
     const [[id, schema], ...others] = ofType('Custom::IndexSchema');
     assert.equal(others.length, 0);
-    assert.equal(schema.Properties.image, 'index-abc1234');
+    // CloudFormation calls a custom resource only when a property of it is another one.
+    assert.deepEqual([schema.Properties.image, schema.Properties.deploy], ['index-abc1234', 'deploy-1']);
+    assert.match(readFileSync(join(__dirname, '../bin/cdk.ts'), 'utf8'), /^    deployId: new Date\(\)\.toISOString\(\),$/m);
     for (const name of ['events', ...Object.keys(WORKERS)]) {
       assert.ok(resources[functions.get(name)!.id].DependsOn.includes(id), name);
     }
@@ -227,113 +247,12 @@ for (const stage of [STAGES.BETA, STAGES.PROD]) {
     assert.equal(ofType('AWS::Lambda::Url').length, 0);
   });
 
-  const alarms = new Map(ofType('AWS::CloudWatch::Alarm').map(([, r]) =>
-    [String(r.Properties.AlarmName).replace(`encoding-service-${stage}-`, ''), r.Properties]));
-
-  test(`${stage}: a run that fails and one that is cut off raise an alarm, for each lambda`, () => {
-    for (const [name, fn] of functions) {
-      const minutes = Number(/rate\((\d+) minutes\)/.exec(WORKERS[name] ?? '')?.[1] ?? 0);
-      for (const [what, metric, statistic, threshold] of [
-        ['failed', 'Errors', 'Sum', 1], ['timeout', 'Duration', 'Maximum', fn.Timeout * 1000 - 1000],
-      ] as const) {
-        const alarm = alarms.get(`index-${name}-${what}`)!;
-        assert.deepEqual([alarm.Namespace, alarm.MetricName, alarm.Statistic, alarm.Period, alarm.Threshold],
-          ['AWS/Lambda', metric, statistic, 300, threshold]);
-        assert.deepEqual(alarm.Dimensions, [{ Name: 'FunctionName', Value: { Ref: fn.id } }]);
-        // One alarm while every run fails, not one for each run.
-        assert.ok(alarm.EvaluationPeriods * alarm.Period > minutes * 60 && alarm.DatapointsToAlarm === 1, name);
-      }
-    }
-  });
-
-  test(`${stage}: what the runs count and nobody would see raises an alarm`, () => {
-    const queries = Object.fromEntries([...alarms].filter(([name, a]) => a.Metrics && !name.endsWith('-not-through')).map(([name, a]) => {
-      assert.deepEqual(a.Metrics.map((m: any) => m.ReturnData ?? true), [true]);
-      return [name, a.Metrics[0].Expression];
-    }));
-    assert.deepEqual(queries, {
-      'index-event-dead': `SELECT SUM("index_events_dead_total") FROM "GenFlowly" WHERE "source" = 'service'`,
-      'index-event-dead-customer': `SELECT SUM("index_events_dead_total") FROM "GenFlowly" WHERE "source" = 'customer'`,
-      'index-items-parked': 'SELECT SUM("rag_items_parked_total") FROM "GenFlowly"',
-      'index-customer-on-hold': 'SELECT SUM("index_long_holds_total") FROM "GenFlowly"',
-      'index-model-unknown': `SELECT SUM("rag_adapter_errors_total") FROM "GenFlowly" WHERE "code" = 'unknown_model'`,
-      'index-batch-off': `SELECT SUM("rag_adapter_errors_total") FROM "GenFlowly" WHERE "operation" = 'batch_off'`,
-      'index-settings-unreadable': `SELECT SUM("index_settings_unreadable_total") FROM "GenFlowly" WHERE "source" = 'service'`,
-      'index-settings-broken': `SELECT SUM("index_settings_unreadable_total") FROM "GenFlowly" WHERE "source" = 'customer'`,
-      'index-deletion-unattended': 'SELECT SUM("index_deletions_unattended_total") FROM "GenFlowly"',
-      'index-vendor-jobs-left': 'SELECT SUM("index_vendor_jobs_left_total") FROM "GenFlowly"',
-    });
-    const rare: Record<string, number[]> = {
-      'index-settings-unreadable': [1800, 4, 3, 1],
-      // What goes on for weeks is one alarm, and one mail: a waiting item asks once an hour, the sweep twice.
-      'index-settings-broken': [3600, 3, 1, 1], 'index-deletion-unattended': [3600, 3, 1, 1],
-    };
-    for (const name of Object.keys(queries)) {
-      const { Metrics, EvaluationPeriods, DatapointsToAlarm, Threshold } = alarms.get(name)!;
-      assert.deepEqual([Metrics[0].Period, EvaluationPeriods, DatapointsToAlarm, Threshold], rare[name] ?? [300, 1, 1, 1], name);
-      // Metrics Insights looks no further back.
-      assert.ok(Metrics[0].Period * EvaluationPeriods <= 3 * 3600, name);
-    }
-    // The worker that comes most seldom: each of the alarm's periods has a run of it.
-    assert.equal(WORKERS.sweep, 'rate(30 minutes)');
-    // The other side of these words.
-    const library = join(__dirname, '../../encoding-library/src/encoding_library');
-    const wrote = (path: string, text: string) => assert.ok(readFileSync(path, 'utf8').includes(text), `${path}: ${text}`);
-    wrote(join(library, 'observability/metrics.py'), '_DEFAULT_NAMESPACE = "GenFlowly"');
-    wrote(join(library, 'core/metrics.py'), 'ITEMS_PARKED = "rag_items_parked_total"');
-    wrote(join(library, 'core/metrics.py'), 'ADAPTER_ERRORS = "rag_adapter_errors_total"');
-    wrote(join(library, 'core/pipeline/batch.py'), '_count_error("batch_off", code)');
-    wrote(join(library, 'core/pipeline/batch.py'), 'MODEL_UNKNOWN = "unknown_model"');
-    wrote(join(SERVER, 'services/index_customers.py'), 'count("index_settings_unreadable_total", source="customer" if _is_broken(error) else "service"');
-    wrote(join(SERVER, 'handlers/index_workers_lambda.py'), 'count("index_deletions_unattended_total", left)');
-    wrote(join(SERVER, 'services/index_deletes.py'), 'count("index_vendor_jobs_left_total", no_key, code=KEY_MISSING)');
-    wrote(join(SERVER, 'handlers/index_events_lambda.py'), 'count("index_events_dead_total", operation=operation, code=code_of(e), source=_whose(e))');
-    wrote(join(SERVER, 'services/index_rag.py'), 'count("index_long_holds_total", code=hold.code)');
-    wrote(join(SERVER, 'handlers/index_events_lambda.py'), 'return "customer" if own else "service"');
-  });
-
   test(`${stage}: the dashboard charts every Lambda and both queues by their names`, () => {
     const dashboard = JSON.parse(readFileSync(join(__dirname, `../../observability/grafana/index-write-path-${stage}.json`), 'utf8'));
     const targets = dashboard.panels.flatMap((row: any) => row.panels.flatMap((panel: any) => panel.targets));
     const charted = (dimension: string) => new Set(targets.flatMap((target: any) => target.dimensions[dimension] ?? []));
     assert.deepEqual(charted('FunctionName'), new Set([...functions.values()].map((fn) => fn.FunctionName)));
     assert.deepEqual(charted('QueueName'), new Set([names.eventsQueue, names.eventsDeadLetterQueue]));
-  });
-
-  test(`${stage}: a worker of which no run gets through raises an alarm, also when none starts`, () => {
-    const operations: Record<string, string> = { sweep: 'sweep', poll: 'poll', embed: 'embed_pending' };
-    assert.deepEqual([...alarms.keys()].filter((name) => name.endsWith('-not-through')).sort(),
-      Object.keys(WORKERS).map((name) => `index-${name}-not-through`).sort());
-    for (const [name, operation] of Object.entries(operations)) {
-      const alarm = alarms.get(`index-${name}-not-through`)!;
-      assert.deepEqual([alarm.ComparisonOperator, alarm.Threshold, alarm.EvaluationPeriods, alarm.DatapointsToAlarm, alarm.TreatMissingData],
-        ['LessThanThreshold', 1, 3, 3, 'breaching']);
-      const [sum, ...counted] = [...alarm.Metrics].sort((a: any, b: any) => Number(!!b.Expression) - Number(!!a.Expression));
-      assert.equal(sum.Expression, 'FILL(done, 0) + FILL(idle, 0)');
-      assert.deepEqual(Object.fromEntries(counted.map((m: any) => [m.Id, [m.ReturnData, m.MetricStat.Stat, m.MetricStat.Period,
-        m.MetricStat.Metric.Namespace, m.MetricStat.Metric.MetricName, m.MetricStat.Metric.Dimensions]])),
-      Object.fromEntries([['done', 'done'], ['idle', 'not_configured']].map(([id, result]) => [id, [false, 'Sum', 3600, 'GenFlowly',
-        'index_worker_runs_total', [{ Name: 'operation', Value: operation }, { Name: 'result', Value: result }, { Name: 'service', Value: 'encoding-server' }]]])));
-    }
-  });
-
-  test(`${stage}: every alarm mails the topic's subscribers, and no data is good news, but of a worker`, () => {
-    assert.equal(alarms.size, 2 * functions.size + 10 + Object.keys(WORKERS).length);
-    for (const [name, alarm] of alarms) {
-      assert.deepEqual(plain(alarm.AlarmActions), [`arn:aws:sns:${REGION}:${ACCOUNT}:encoding-service-${stage}-index-alerts`], name);
-      if (!name.endsWith('-not-through')) {
-        assert.deepEqual([alarm.TreatMissingData, alarm.ComparisonOperator], ['notBreaching', 'GreaterThanOrEqualToThreshold'], name);
-      }
-      assert.ok(alarm.AlarmDescription.length > 40, name);
-    }
-  });
-
-  test(`${stage}: the runbook says of every alarm what to do`, () => {
-    const runbook = [...readFileSync(join(SERVER, 'development.md'), 'utf8').matchAll(/^\| `(index-[^`]+)` \| .+ \| .+ \|$/gm)]
-      .map(([, name]) => new RegExp(`^${name.replace('<lambda>', `(${[...functions.keys()].join('|')})`).replace('<worker>', `(${Object.keys(WORKERS).join('|')})`)}$`));
-    const ofTheQueue = ['index-events-dlq-not-empty', 'index-events-too-old'];
-    for (const name of [...alarms.keys(), ...ofTheQueue]) assert.ok(runbook.some((row) => row.test(name)), name);
-    for (const row of runbook) assert.ok([...alarms.keys(), ...ofTheQueue].some((name) => row.test(name)), String(row));
   });
 
   test(`${stage}: every log expires after 90 days`, () => {
@@ -343,3 +262,20 @@ for (const stage of [STAGES.BETA, STAGES.PROD]) {
     for (const [id, group] of ofType('AWS::Logs::LogGroup')) assert.equal(group.Properties.RetentionInDays, 90, id);
   });
 }
+
+test('both stages can be deployed by hand, production from main only', () => {
+  for (const name of ['dev-encoding-server', 'prod-encoding-server', 'dev-proxy-server', 'prod-proxy-server']) {
+    const file = join(__dirname, `../../.github/workflows/${name}.yml`);
+    const workflow = readFileSync(file, 'utf8');
+    assert.match(workflow, /^  workflow_dispatch:/m, name);
+    if (name.startsWith('prod-')) assert.match(workflow, /^    if: github\.ref == 'refs\/heads\/main'/m, name);
+  }
+});
+
+// CloudFormation refuses to take an export away while another stack imports it.
+test("development's Lambda stack lets go of the old secrets before the data stack takes their exports away", () => {
+  const steps = readFileSync(join(__dirname, '../../.github/workflows/dev-encoding-server.yml'), 'utf8');
+  const alone = steps.indexOf('cdk deploy encoding-service-IndexLambdaStack --exclusively');
+  const all = steps.indexOf('cdk deploy encoding-service-S3Stack encoding-service-IndexDataStack');
+  assert.ok(alone > 0 && alone < all);
+});

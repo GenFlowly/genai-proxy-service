@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 from tests.index_env import needs_index_packages
-from tests.index_stack import PLATFORM_HOST, IndexCase, sealed
+from tests.index_stack import PARAMETER, PLATFORM_HOST, IndexCase, sealed
 
 BATCH = {"conversation": "answer", "memory": "MEM#1"}
 AT_ONCE = {"instruction": "instruction", "part": "part"}
@@ -324,15 +324,15 @@ class QueueTest(IndexCase):
                   for call in send.call_args_list]
         self.assertEqual({(ann, ann), (ben, ben)}, set(groups))
 
-    def test_before_the_secret_has_a_value_the_events_wait(self):
+    def test_before_the_parameter_is_there_the_events_wait(self):
         customer = self.customer()
         entry = one_of_each(customer)[1]
         self.store(entry)
-        value = self.secrets.pop("writer-secret")
+        value = self.parameters.pop(PARAMETER)
         with self.assertLogs(level=logging.WARNING) as logs:
             self.assertEqual(["m0"], self.deliver(self.upsert(entry)))
         self.assertIn("code=index_postgres_not_configured", "".join(logs.output))
-        self.secrets["writer-secret"] = value
+        self.parameters[PARAMETER] = value
         self.assertEqual([], self.deliver(self.upsert(entry)))
 
     def test_a_new_password_is_read_after_the_first_call_that_fails(self):
@@ -341,10 +341,10 @@ class QueueTest(IndexCase):
         customer = self.customer()
         entry = one_of_each(customer)[1]
         self.store(entry)
-        value = self.secrets["writer-secret"]
-        self.secrets["writer-secret"] = json.dumps({"dsn": make_conninfo(json.loads(value)["dsn"], user="nobody")})
+        value = self.parameters[PARAMETER]
+        self.parameters[PARAMETER] = json.dumps({"dsn": make_conninfo(json.loads(value)["dsn"], user="nobody")})
         self.assertEqual(["m0"], self.deliver(self.upsert(entry)))
-        self.secrets["writer-secret"] = value
+        self.parameters[PARAMETER] = value
         self.assertEqual([], self.deliver(self.upsert(entry)))
         self.assertEqual(["MEM#1"], self.words(customer))
 

@@ -1,5 +1,5 @@
-"""How the Lambdas reach the text index: from a secret, with the server
-verified, and with what each role may do there and no more."""
+"""How the Lambdas reach the text index: from an encrypted parameter, with the
+server verified, and with what each role may do there and no more."""
 import json
 import os
 import stat
@@ -15,43 +15,43 @@ from tests.index_env import HostedPostgres, needs_index_packages, needs_postgres
 
 SETUP = Path(index_schema_lambda.GRANTS).with_name("setup.sql")
 SETTINGS = {"RAG_TEXT_INDEX": "postgres", "RAG_VECTORS": "zilliz", "RAG_RECORDS": "dynamo",
-            index_text.SECRET_ENV: "the-secret"}
+            index_text.PARAMETER_ENV: "the-parameter"}
 PASSWORD = "pw-that-must-not-show"
 REMOTE = f"postgresql://rag_writer:{PASSWORD}@db.example.com:6543/postgres"
 
 
-class Secrets:
+class Parameters:
     class exceptions:
-        class ResourceNotFoundException(Exception):
+        class ParameterNotFound(Exception):
             pass
 
     def __init__(self, value=None):
         self.value = value
 
-    def get_secret_value(self, SecretId):
-        assert SecretId == "the-secret"
+    def get_parameter(self, Name, WithDecryption):
+        assert (Name, WithDecryption) == ("the-parameter", True)
         if self.value is None:
-            raise self.exceptions.ResourceNotFoundException()
-        return {"SecretString": self.value}
+            raise self.exceptions.ParameterNotFound()
+        return {"Parameter": {"Value": self.value}}
 
 
 def load(value):
     with mock.patch.dict(os.environ, SETTINGS):
-        return index_text.load_config(client=Secrets(value))
+        return index_text.load_config(client=Parameters(value))
 
 
 @needs_index_packages
-class SecretTest(unittest.TestCase):
-    def test_a_secret_without_a_value_is_not_configured(self):
+class ParameterTest(unittest.TestCase):
+    def test_a_parameter_that_is_not_there_is_not_configured(self):
         for value in (None, "", "  "):
             with self.subTest(value), self.assertRaises(index_text.NotConfigured):
                 load(value)
 
-    def test_an_environment_that_names_no_secret_is_not_configured(self):
-        with mock.patch.dict(os.environ, {index_text.SECRET_ENV: ""}), self.assertRaises(index_text.NotConfigured):
-            index_text.load_config(client=Secrets("{}"))
+    def test_an_environment_that_names_no_parameter_is_not_configured(self):
+        with mock.patch.dict(os.environ, {index_text.PARAMETER_ENV: ""}), self.assertRaises(index_text.NotConfigured):
+            index_text.load_config(client=Parameters("{}"))
 
-    def test_a_secret_of_another_shape_is_refused_and_not_quoted(self):
+    def test_a_parameter_of_another_shape_is_refused_and_not_quoted(self):
         for value in (PASSWORD, f'["{PASSWORD}"]', json.dumps({"url": PASSWORD}), json.dumps({"dsn": ""}),
                       json.dumps({"dsn": REMOTE, "sslRootCert": 3}), json.dumps({"dsn": f"{PASSWORD} = = ", "sslRootCert": "x"})):
             with self.subTest(value), self.assertRaises(TextIndexError) as refused:
@@ -89,7 +89,7 @@ class SchemaHandlerTest(unittest.TestCase):
                 mock.patch("boto3.client", return_value=cloudformation):
             return index_schema_lambda.handler(event, None), ensure
 
-    def test_a_deploy_before_the_secret_has_a_value_goes_on_and_says_so(self):
+    def test_a_deploy_before_the_parameter_is_there_goes_on_and_says_so(self):
         with self.assertLogs("handlers.index_schema_lambda", "WARNING") as logs:
             answer, ensure = self.call({"RequestType": "Create", "StackId": "s"})
         self.assertEqual(answer, {"Data": {"result": "not_configured"}})
@@ -134,9 +134,9 @@ class RolesTest(unittest.TestCase):
     def set_up(self):
         for _ in range(2):
             self.hosted.run(self.hosted.ADMIN, SETUP.read_text())
-            index_schema_lambda.ensure_schema(self.hosted.dsn("rag_owner"))
+            index_schema_lambda.ensure_schema(self.hosted.dsn("rag_writer"))
 
-    def test_the_writer_writes_the_reader_reads_and_neither_does_more(self):
+    def test_the_writer_writes_and_the_reader_reads_and_does_nothing_more(self):
         import psycopg
 
         self.set_up()
@@ -146,16 +146,16 @@ class RolesTest(unittest.TestCase):
         self.assertEqual(reader.search(["CU-2"], ["kettle"], kinds=["memory"], limit=5), [])
         with self.assertRaisesRegex(TextIndexError, "42501"):
             reader.remove("CU-1", "memory", "MEM#1")
-        for role in ("rag_writer", "rag_reader"):
-            for statement in ("DROP TABLE rag.rag_chunks", "CREATE TABLE rag.mine (a int)", "TRUNCATE rag.rag_chunks",
-                              "UPDATE rag.rag_chunks SET text = 'x'", "SELECT * FROM rag.rag_schema_version"):
-                with self.subTest(role, statement=statement), self.assertRaises(psycopg.errors.InsufficientPrivilege):
-                    self.hosted.run(role, statement)
+        for statement in ("DROP TABLE rag.rag_chunks", "CREATE TABLE rag.mine (a int)", "TRUNCATE rag.rag_chunks",
+                          "INSERT INTO rag.rag_chunks SELECT * FROM rag.rag_chunks", "UPDATE rag.rag_chunks SET text = 'x'",
+                          "DELETE FROM rag.rag_chunks", "SELECT * FROM rag.rag_schema_version",
+                          "INSERT INTO rag.rag_sign_ins VALUES ('x', 'worker', now())", "DELETE FROM rag.rag_sign_ins",
+                          "SET ROLE rag_writer", "ALTER ROLE rag_writer PASSWORD 'x'"):
+            with self.subTest(statement=statement), self.assertRaises(psycopg.errors.InsufficientPrivilege):
+                self.hosted.run("rag_reader", statement)
         self.assertEqual(writer.remove("CU-1", "memory", "MEM#1"), 1)
 
     def test_each_stage_notes_that_it_writes_here_and_the_reader_sees_it(self):
-        import psycopg
-
         def signs_in(stage, role="rag_writer"):
             with mock.patch.dict(os.environ, APP_ENV=stage):
                 index_text.sign_in(self.hosted.dsn(role))
@@ -173,9 +173,6 @@ class RolesTest(unittest.TestCase):
 
         with self.assertRaisesRegex(TextIndexError, "^postgres_sign_in_failed_42501$"):
             signs_in("development", role="rag_reader")
-        for role in ("rag_reader", "rag_writer"):
-            with self.subTest(role), self.assertRaises(psycopg.errors.InsufficientPrivilege):
-                self.hosted.run(role, "DELETE FROM rag.rag_sign_ins")
 
     def test_no_other_role_reads_the_words(self):
         import psycopg
@@ -194,7 +191,7 @@ class RolesTest(unittest.TestCase):
     def test_a_failed_grant_is_a_code(self):
         self.hosted.run(self.hosted.ADMIN, SETUP.read_text())
         with self.assertRaisesRegex(TextIndexError, "^postgres_grants_failed_42P01$"):
-            index_schema_lambda._grant(self.hosted.dsn("rag_owner"))
+            index_schema_lambda._grant(self.hosted.dsn("rag_writer"))
 
 
 if __name__ == "__main__":

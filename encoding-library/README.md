@@ -1289,15 +1289,13 @@ of a record or of a vendor's answer (`Doc`, `Chunk`, `HttpResponse` and the othe
   bypasses row level security, is refused.
 - `PostgresText.from_dsn` refuses a remote address without `sslmode=verify-full`.
 
-A host may use a role that can only search, and one that can only write. The owner role gives them this once, after
-the first `ensure_schema()`. They run everything else but `ensure_schema()`. A policy is needed besides the grant:
+A host may use a role that can only search. The owner role gives it this once, after the first `ensure_schema()`. A
+policy is needed besides the grant:
 
 ```sql
-GRANT USAGE ON SCHEMA rag TO rag_reader, rag_writer;
+GRANT USAGE ON SCHEMA rag TO rag_reader;
 GRANT SELECT ON rag.rag_chunks TO rag_reader;
-GRANT SELECT, INSERT, DELETE ON rag.rag_chunks TO rag_writer;
 CREATE POLICY reads ON rag.rag_chunks FOR SELECT TO rag_reader USING (true);
-CREATE POLICY writes ON rag.rag_chunks TO rag_writer USING (true) WITH CHECK (true);
 ```
 
 ## 10. What a new version changes for a host

@@ -1,6 +1,6 @@
 """The unified index's Lambdas over real stores: Postgres, and DynamoDB Local
 with the tables the proxy fills. Played here are the rest of AWS (KMS, SQS,
-Secrets Manager), each customer's Milvus cluster and the embedding vendors.
+Parameter Store), each customer's Milvus cluster and the embedding vendors.
 
 Every AWS call of the process passes IndexStack: it is written down in `calls`,
 and one that would leave this machine fails the test."""
@@ -22,7 +22,7 @@ from unittest import mock
 from tests.index_env import DYNAMODB_ENDPOINT, LIBRARY_TESTS, HostedPostgres, needs_dynamodb, needs_index_packages, needs_postgres
 
 EMBEDDINGS = "/v1/embeddings"
-OWNER_SECRET, WRITER_SECRET = "owner-secret", "writer-secret"
+PARAMETER = "the-parameter"
 QUEUE_URL, DEAD_URL = "https://sqs.test/index-events", "https://sqs.test/index-events-dlq"
 _KEYS = {"CustomerPreferences": ("customerId",), "CustomerVendorApiKeys": ("customerId", "aiVendor"),
          "CustomerVectorDBConfig": ("customerId",), "EmbeddingModelRegistry": ("modelType", "modelName"),
@@ -177,7 +177,7 @@ class IndexCase(unittest.TestCase):
             "RAG_TEXT_INDEX": "postgres", "RAG_VECTORS": "zilliz", "RAG_RECORDS": "dynamo", "RAG_METRICS_HOST": "lambda",
             "RAG_POSTGRES_MAX_CONNECTIONS": "1", "RAG_TYPE_MODES": "instruction:sync,part:sync",
             "RAG_TIKTOKEN_CACHE_DIR": str(LIBRARY_TESTS.parent / "tiktoken_cache"),
-            "INDEX_POSTGRES_SECRET_ID": WRITER_SECRET, "INDEX_EVENTS_QUEUE_URL": QUEUE_URL, "INDEX_EVENTS_DLQ_URL": DEAD_URL,
+            "INDEX_POSTGRES_PARAMETER": PARAMETER, "INDEX_EVENTS_QUEUE_URL": QUEUE_URL, "INDEX_EVENTS_DLQ_URL": DEAD_URL,
             "EMBEDDING_QUEUE_TABLE": "embedding-queue", "CUSTOMER_PREFERENCES_TABLE": "CustomerPreferences",
             "CUSTOMER_API_KEY_TABLE": "CustomerVendorApiKeys", "CUSTOMER_VECTOR_DB_CONFIG_TABLE": "CustomerVectorDBConfig",
             "EMBEDDING_MODEL_REGISTRY_TABLE": "EmbeddingModelRegistry", "CUSTOMER_API_USAGE_TABLE": "CustomerAIUsage",
@@ -228,11 +228,11 @@ class IndexCase(unittest.TestCase):
         from handlers import index_schema_lambda
 
         cls.postgres.run(cls.postgres.ADMIN, index_schema_lambda.GRANTS.with_name("setup.sql").read_text())
-        index_schema_lambda.ensure_schema(cls.postgres.dsn("rag_owner"))
+        index_schema_lambda.ensure_schema(cls.postgres.dsn("rag_writer"))
 
     # --- one test ------------------------------------------------------------
     def setUp(self):
-        self.secrets = {WRITER_SECRET: json.dumps({"dsn": self.postgres.dsn("rag_writer")})}
+        self.parameters = {PARAMETER: json.dumps({"dsn": self.postgres.dsn("rag_writer")})}
         # What the indexer sent itself: (message, delay), and the message group of each.
         self.sent, self.groups, self.waits = [], [], []
         # The dead letter queue, by receipt.
@@ -358,11 +358,11 @@ class IndexCase(unittest.TestCase):
                 {"Error": {"Code": "InvalidCiphertextException"}}, "Decrypt")
         return {"Plaintext": secret["plain"].encode()}
 
-    def _secretsmanager_GetSecretValue(self, client, given):
-        if given["SecretId"] not in self.secrets:
-            raise client.exceptions.ResourceNotFoundException(
-                {"Error": {"Code": "ResourceNotFoundException"}}, "GetSecretValue")
-        return {"SecretString": self.secrets[given["SecretId"]]}
+    def _ssm_GetParameter(self, client, given):
+        assert given["WithDecryption"] is True
+        if given["Name"] not in self.parameters:
+            raise client.exceptions.ParameterNotFound({"Error": {"Code": "ParameterNotFound"}}, "GetParameter")
+        return {"Parameter": {"Value": self.parameters[given["Name"]]}}
 
     def _sqs_SendMessage(self, client, given):
         assert given["QueueUrl"] == QUEUE_URL
