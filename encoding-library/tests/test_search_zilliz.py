@@ -14,7 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from conformance import milvus_database  # noqa: E402
+from conformance import database_on_milvus  # noqa: E402
 from conformance.fake_milvus import FakeMilvus  # noqa: E402
 from conformance.fake_s3vectors import FakeS3Vectors  # noqa: E402
 from encoding_library.adapters.memory import HashVendor, MemoryText, MemoryVectors  # noqa: E402
@@ -238,10 +238,10 @@ class ExactStoreTest(unittest.TestCase):
                     self.assertEqual((result.mode, asked), (MODE_HYBRID, [50]))
 
 
-@unittest.skipUnless(HAS_PYMILVUS and milvus_database.URI, milvus_database.SKIP_REASON)
+@unittest.skipUnless(HAS_PYMILVUS and database_on_milvus.URI, database_on_milvus.SKIP_REASON)
 class ScopedSearchMilvusServerTest(_ScopedSearch, unittest.TestCase):
     def connect(self):
-        database = milvus_database.MilvusDatabase()
+        database = database_on_milvus.MilvusDatabase()
         self.addCleanup(database.close)
         return database.client
 

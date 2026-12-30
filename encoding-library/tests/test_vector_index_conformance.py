@@ -17,7 +17,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from conformance import milvus_database  # noqa: E402
+from conformance import database_on_milvus  # noqa: E402
 from conformance.fake_milvus import FakeMilvus  # noqa: E402
 from conformance.fake_s3vectors import FakeS3Vectors  # noqa: E402
 from conformance.vector_index import VectorIndexConformance, random_unit_vectors  # noqa: E402
@@ -122,7 +122,7 @@ class ZillizTenantGuardConformanceTest(VectorIndexConformance, unittest.TestCase
         return ZillizVectors(lambda partition: TenantGuardedClient(self.client, partition, "cluster-test"))
 
 
-@unittest.skipUnless(HAS_PYMILVUS and milvus_database.URI, milvus_database.SKIP_REASON)
+@unittest.skipUnless(HAS_PYMILVUS and database_on_milvus.URI, database_on_milvus.SKIP_REASON)
 class ZillizMilvusServerConformanceTest(VectorIndexConformance, unittest.TestCase):
     ADAPTER = "zilliz"
     adapter = ZillizVectors
@@ -130,7 +130,7 @@ class ZillizMilvusServerConformanceTest(VectorIndexConformance, unittest.TestCas
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        cls.database = milvus_database.MilvusDatabase()
+        cls.database = database_on_milvus.MilvusDatabase()
         cls.addClassCleanup(cls.database.close)
 
     def make(self):
@@ -232,9 +232,9 @@ class CrossAdapterTest(unittest.TestCase):
     def test_the_fake_milvus_answers_memorys_top_ten(self):
         self._milvus(FakeMilvus(), None)
 
-    @unittest.skipUnless(HAS_PYMILVUS and milvus_database.URI, milvus_database.SKIP_REASON)
+    @unittest.skipUnless(HAS_PYMILVUS and database_on_milvus.URI, database_on_milvus.SKIP_REASON)
     def test_a_milvus_server_answers_at_least_nine_of_memorys_top_ten(self):
-        database = milvus_database.MilvusDatabase()
+        database = database_on_milvus.MilvusDatabase()
         self.addCleanup(database.close)
         self._milvus(database.client, "Strong")
 

@@ -9,7 +9,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import engine_rows  # noqa: E402
-from conformance import milvus_database  # noqa: E402
+from conformance import database_on_milvus  # noqa: E402
 from conformance.fake_milvus import FakeMilvus  # noqa: E402
 from encoding_library.adapters.zilliz import ZillizVectors, collection_name  # noqa: E402
 from encoding_library.adapters.zilliz_by_type import PLACES, ByType, named, owner, split_chunk_id  # noqa: E402
@@ -179,10 +179,10 @@ class FakeByTypeTest(_ByType):
         return FakeMilvus()
 
 
-@unittest.skipUnless(HAS_PYMILVUS and milvus_database.URI, milvus_database.SKIP_REASON)
+@unittest.skipUnless(HAS_PYMILVUS and database_on_milvus.URI, database_on_milvus.SKIP_REASON)
 class MilvusByTypeTest(_ByType):
     def connect(self):
-        database = milvus_database.MilvusDatabase()
+        database = database_on_milvus.MilvusDatabase()
         self.addCleanup(database.close)
         return database.client
 

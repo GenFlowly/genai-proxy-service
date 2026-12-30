@@ -13,7 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import records_fixtures as fx  # noqa: E402
-from conformance import milvus_database  # noqa: E402
+from conformance import database_on_milvus  # noqa: E402
 from conformance.fake_milvus import FakeMilvus  # noqa: E402
 from encoding_library.adapters.memory import (  # noqa: E402
     HashVendor, MemoryPending, MemoryRecords, MemoryText, MemoryVectors, hash_vector,
@@ -287,10 +287,10 @@ class OlderItemsFakeTest(_OlderItems, unittest.TestCase):
         self.assertEqual(self.sink.total(metrics.ADAPTER_ERRORS, adapter="search", operation="vector_texts"), 1)
 
 
-@unittest.skipUnless(HAS_PYMILVUS and milvus_database.URI, milvus_database.SKIP_REASON)
+@unittest.skipUnless(HAS_PYMILVUS and database_on_milvus.URI, database_on_milvus.SKIP_REASON)
 class OlderItemsMilvusServerTest(_OlderItems, unittest.TestCase):
     def connect(self):
-        database = milvus_database.MilvusDatabase()
+        database = database_on_milvus.MilvusDatabase()
         self.addCleanup(database.close)
         return database.client
 

@@ -18,7 +18,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import engine_rows  # noqa: E402
-from conformance import milvus_database  # noqa: E402
+from conformance import database_on_milvus  # noqa: E402
 from conformance.fake_milvus import FakeMilvus, FakeMilvusError  # noqa: E402
 from encoding_library.adapters import zilliz, zilliz_requests  # noqa: E402
 from encoding_library.adapters.zilliz import NameTaken, VectorStoreFull, ZillizVectors  # noqa: E402
@@ -28,7 +28,7 @@ from encoding_library.core.registry import ModelSpec  # noqa: E402
 from encoding_library.core.types import ChunkRef, VectorRow  # noqa: E402
 
 HAS_PYMILVUS = importlib.util.find_spec("pymilvus") is not None
-real_milvus = unittest.skipUnless(HAS_PYMILVUS and milvus_database.URI, milvus_database.SKIP_REASON)
+real_milvus = unittest.skipUnless(HAS_PYMILVUS and database_on_milvus.URI, database_on_milvus.SKIP_REASON)
 fake_milvus = unittest.skipUnless(HAS_PYMILVUS, "pymilvus is not installed")
 
 P1, P2 = "CU-ZILLIZ-A", "CU-ZILLIZ-B"
@@ -243,7 +243,7 @@ class IsolationFakeTest(_Isolation):
 @real_milvus
 class IsolationMilvusServerTest(_Isolation):
     def connect(self):
-        database = milvus_database.MilvusDatabase()
+        database = database_on_milvus.MilvusDatabase()
         self.addCleanup(database.close)
         return database.client
 
@@ -362,7 +362,7 @@ class RoomFakeTest(_Room):
 @real_milvus
 class RoomMilvusServerTest(_Room):
     def connect(self, collections=None):
-        database = milvus_database.MilvusDatabase(collections)
+        database = database_on_milvus.MilvusDatabase(collections)
         self.addCleanup(database.close)
         return database.client
 
@@ -375,7 +375,7 @@ class FirstWritesAtOnceMilvusServerTest(unittest.TestCase):
     """Customers whose first items arrive while the collection for them is being made."""
 
     def test_every_one_of_them_is_stored(self):
-        database = milvus_database.MilvusDatabase()
+        database = database_on_milvus.MilvusDatabase()
         self.addCleanup(database.close)
         index = ZillizVectors(lambda partition: database.client, consistency_level="Strong")
         customers = [f"CU-FIRST-{n:02d}" for n in range(24)]

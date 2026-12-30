@@ -16,7 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import engine_rows  # noqa: E402
-from conformance import milvus_database  # noqa: E402
+from conformance import database_on_milvus  # noqa: E402
 from conformance.fake_milvus import FakeMilvus  # noqa: E402
 from encoding_library.adapters import zilliz, zilliz_copy  # noqa: E402
 from encoding_library.adapters.memory import MemoryPending, MemoryRecords, MemoryText  # noqa: E402
@@ -545,10 +545,10 @@ class CopyFakeTest(_Copy):
         self.assertEqual(json.loads(self.kept[-1]), {"after": {}, "done": ["memory_one|memory"], "inHand": {}})
 
 
-@unittest.skipUnless(HAS_PYMILVUS and milvus_database.URI, milvus_database.SKIP_REASON)
+@unittest.skipUnless(HAS_PYMILVUS and database_on_milvus.URI, database_on_milvus.SKIP_REASON)
 class CopyMilvusServerTest(_Copy):
     def connect(self, collections=None):
-        database = milvus_database.MilvusDatabase(collections)
+        database = database_on_milvus.MilvusDatabase(collections)
         self.addCleanup(database.close)
         return database.client
 
