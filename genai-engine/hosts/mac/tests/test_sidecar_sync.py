@@ -6,6 +6,7 @@ import json
 import time
 import unittest
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 from hosts.mac.tests.fake_sync_server import FakeSyncServer
@@ -138,6 +139,21 @@ class SidecarSyncTest(unittest.TestCase):
         for row in rows:
             ahead_s = datetime.fromisoformat(row["createdAt"]).timestamp() - time.time()
             self.assertAlmostEqual(ahead_s, 3600, delta=60, msg=row["role"])
+
+    def test_a_reply_and_the_syncs_that_run_meanwhile_dont_wait_for_each_other(self):
+        """A run publishes and saves its state all along, and each sync keeps where it is: when one had the file while it
+        waited for the other, the engine answered nothing for a minute."""
+        self.script.answers["Tell me"] = "word " * 300
+        self.script.delay_sec = 0.01
+        self.sign_in()
+        self.wait("the sign-in's run ends", lambda: self.sidecar.get("/engine/sync/status").json()["lastSyncAt"])
+        with ThreadPoolExecutor(1) as beside:
+            turn = beside.submit(self.sidecar.post, "/api/v1/generate-text", headers=IDENTITY, json={
+                "aiConfig": [{"aiVendor": "OPENAI", "model": "gpt-test"}], "conversationId": "", "client": "mac", "prompt": {"prompt": "Tell me"}})
+            while not turn.done():
+                self.assertEqual(self.sidecar.post("/engine/sync/now").json()["lastError"], None)
+        self.assertEqual(turn.result().status_code, 200, turn.result().text)
+        self.assertNotIn("database is locked", self.sidecar.logs())
 
     def test_without_a_connection_it_waits_and_syncs_once_our_api_answers(self):
         self.api.drops = 3
