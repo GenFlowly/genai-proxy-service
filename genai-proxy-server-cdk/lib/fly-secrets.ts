@@ -48,7 +48,8 @@ export class FlySecrets extends Construct {
     constructor(scope: Construct, id: string, private readonly props: FlySecretsProps) {
         super(scope, id);
         const functionName = `${RESOURCE_NAMES.GEN_AI_PROXY_SERVICE}-${props.stage}-fly-secrets`;
-        const parameters = Object.values(flySecretNames(props.stage));
+        const names = flySecretNames(props.stage);
+        const parameters = Object.values(names);
 
         this.logGroup = new logs.LogGroup(this, 'Logs', {
             logGroupName: `/aws/lambda/${functionName}`,
@@ -84,6 +85,8 @@ export class FlySecrets extends Construct {
             }),
             memorySize: 128,
             timeout: cdk.Duration.minutes(5),
+            // A repeated call would make a second key.
+            retryAttempts: 0,
             role,
             logGroup: this.logGroup,
         });
@@ -94,8 +97,13 @@ export class FlySecrets extends Construct {
             roles: [iam.Role.fromRoleName(this, 'DeployRole', props.deployRoleName)],
             statements: [
                 new iam.PolicyStatement({
-                    actions: ['ssm:GetParameter', 'ssm:GetParameterHistory'],
+                    actions: ['ssm:GetParameter'],
                     resources: parameters.map(parameterArn),
+                }),
+                // The key it replaced, which the engine still accepts while the proxy deploys.
+                new iam.PolicyStatement({
+                    actions: ['ssm:GetParameterHistory'],
+                    resources: [parameterArn(names.engineServiceKey)],
                 }),
                 keyForParameters('kms:Decrypt', props.kmsKey, parameters),
             ],
@@ -116,6 +124,7 @@ export class FlySecrets extends Construct {
         const resource = new cdk.CustomResource(this, id, {
             serviceToken: this.maker.functionArn,
             resourceType,
+            serviceTimeout: cdk.Duration.minutes(10),
             properties: { ...properties, KeyId: this.props.kmsKey.keyArn },
         });
         resource.node.addDependency(this.makerPolicy);

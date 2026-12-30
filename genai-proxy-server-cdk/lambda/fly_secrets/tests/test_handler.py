@@ -136,6 +136,15 @@ class FlySecretsTest(unittest.TestCase):
         self.shared_key("Delete", "e")
         self.assertEqual(self.ssm.stored, {})
 
+    def test_a_key_whose_answer_is_lost_is_deleted(self):
+        event = {"RequestType": "Create", "ResourceType": handler.ACCESS_KEY, "StackId": "s", "RequestId": "r",
+                 "LogicalResourceId": "L", "ResponseURL": "https://example.com/answer",
+                 "ResourceProperties": {"UserName": "proxy", "ParameterName": "p", "KeyId": "k"}}
+        with mock.patch.object(handler.urllib.request, "urlopen", side_effect=OSError), \
+                contextlib.redirect_stdout(io.StringIO()), self.assertRaises(OSError):
+            handler.handler(event, None, self.iam, self.ssm, sleep=lambda _: None)
+        self.assertEqual(self.iam.keys, [])
+
     def test_an_unknown_resource_is_refused(self):
         self.assertEqual(self.run_event("Create", "Custom::Other", {})["Status"], "FAILED")
 

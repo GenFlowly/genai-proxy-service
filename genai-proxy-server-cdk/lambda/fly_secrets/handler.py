@@ -115,4 +115,10 @@ def handler(event, _context, iam=None, ssm=None, sleep=time.sleep):
         respond(event, "FAILED", event.get("PhysicalResourceId") or "not-made", f"{subject}: {code}")
         return
     print(f"{subject} done")
-    respond(event, "SUCCESS", physical_id)
+    try:
+        respond(event, "SUCCESS", physical_id)
+    except Exception:
+        if event["RequestType"] == "Create" and event["ResourceType"] == ACCESS_KEY:
+            # The stack never learns this key's id, so nothing would ever delete it.
+            remove(iam, ssm, ACCESS_KEY, physical_id, event["ResourceProperties"])
+        raise

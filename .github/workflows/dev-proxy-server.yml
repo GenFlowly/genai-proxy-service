@@ -278,6 +278,22 @@ jobs:
           RETRIEVAL_ACCESS_KEY_ID=$(field accessKeyId "$RETRIEVAL_KEY")
           require "the retrieval accessKeyId" "$RETRIEVAL_ACCESS_KEY_ID"
 
+          # A rolled back rotation can leave the name of a deleted key: neither app may get one. A new
+          # key takes some seconds to work.
+          works() {
+            for _ in 1 2 3 4 5 6; do
+              if (
+                unset AWS_SESSION_TOKEN
+                export AWS_ACCESS_KEY_ID="$2" AWS_SECRET_ACCESS_KEY="$3"
+                aws sts get-caller-identity --query Account --output text >/dev/null 2>&1
+              ); then return 0; fi
+              sleep 10
+            done
+            fail "AWS refuses $1"
+          }
+          works "the proxy AWS key" "$PROXY_ACCESS_KEY_ID" "$PROXY_SECRET_ACCESS_KEY"
+          works "the retrieval AWS key" "$RETRIEVAL_ACCESS_KEY_ID" "$RETRIEVAL_SECRET_ACCESS_KEY"
+
           ENGINE_SERVICE_KEY=$(secret engine-service-key) || fail "no engine service key"
           masked "the engine service key" "$ENGINE_SERVICE_KEY"
           for mode in "$ENGINE_SERVICE_AUTH" "$ENGINE_MODE"; do

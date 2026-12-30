@@ -27,8 +27,13 @@ for (const stage of STAGES_UNDER_TEST) {
   test(`${stage}: the template carries no value: no resource, property or output takes a secret (UA-678)`, () => {
     const secret = [...walk(template)].filter((v) => v?.['Fn::GetAtt']?.[1] === 'SecretAccessKey' || (typeof v === 'string' && /\{\{resolve:/.test(v)));
     assert.deepEqual(secret, []);
-    const allowed = ['Generation', 'KeyId', 'ParameterName', 'ServiceToken', 'UserName'];
+    const allowed = ['Generation', 'KeyId', 'ParameterName', 'ServiceTimeout', 'ServiceToken', 'UserName'];
     for (const [, r] of made) assert.deepEqual(Object.keys(r.Properties).filter((k) => !allowed.includes(k)), []);
+  });
+
+  test(`${stage}: AWS never calls the Lambda again by itself, which would make a second key`, () => {
+    assert.deepEqual(resourcesOfType(template, 'AWS::Lambda::EventInvokeConfig').map(([, c]) => c.Properties.MaximumRetryAttempts), [0]);
+    for (const [, r] of made) assert.equal(r.Properties.ServiceTimeout, '600');
   });
 
   const roleId = (prefix: string) => resourcesOfType(template, 'AWS::IAM::Role').map(([id]) => id).find((id) => id.startsWith(prefix))!;
@@ -39,11 +44,12 @@ for (const stage of STAGES_UNDER_TEST) {
 
   test(`${stage}: only the deploy role reads the credentials, and opens the KMS key for them alone`, () => {
     const readers = statements(template).filter((s) => list<string>(s.statement.Action).some((a) => a.startsWith('ssm:Get')));
-    assert.deepEqual(readers.flatMap((s) => [...s.roles, ...s.users]), [deployRoleName(stage)]);
+    assert.deepEqual(new Set(readers.flatMap((s) => [...s.roles, ...s.users])), new Set([deployRoleName(stage)]));
     const deploy = grants((role) => role === deployRoleName(stage));
-    assert.deepEqual(deploy.map((s) => s.Action), [['ssm:GetParameter', 'ssm:GetParameterHistory'], 'kms:Decrypt']);
+    assert.deepEqual(deploy.map((s) => s.Action), ['ssm:GetParameter', 'ssm:GetParameterHistory', 'kms:Decrypt']);
     assert.deepEqual(deploy[0].Resource, parameters);
-    assert.deepEqual(deploy[1].Condition, { StringEquals: { 'kms:EncryptionContext:PARAMETER_ARN': parameters } });
+    assert.ok(deploy[1].Resource.endsWith(names.engineServiceKey));
+    assert.deepEqual(deploy[2].Condition, { StringEquals: { 'kms:EncryptionContext:PARAMETER_ARN': parameters } });
   });
 
   test(`${stage}: the Lambda makes keys of the two Fly users only, and writes but never reads the credentials`, () => {
@@ -80,4 +86,13 @@ test("the Lambda's own tests pass", () => {
   });
   assert.equal(run.status, 0, run.stderr);
   assert.match(run.stderr, /Ran [1-9]\d* tests/);
+});
+
+test('both deploys try the two AWS keys before either app gets one', () => {
+  for (const name of ['dev', 'prod']) {
+    const text = fs.readFileSync(path.join(REPO, '.github', 'workflows', `${name}-proxy-server.yml`), 'utf8');
+    const tried = text.lastIndexOf('works "the retrieval AWS key"');
+    assert.ok(text.indexOf('works "the proxy AWS key"') > 0 && tried > 0, name);
+    assert.ok(tried < text.indexOf('| fly', tried) && !/\| fly(ctl secrets|_import)/.test(text.slice(0, tried)), name);
+  }
 });
