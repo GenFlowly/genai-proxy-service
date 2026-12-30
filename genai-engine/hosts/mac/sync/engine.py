@@ -537,7 +537,7 @@ class SyncClient:
                 break
             reply = None
             try:
-                reply = await line.push(batch.body)
+                reply = await line.push({**batch.body, "cloudTimes": True} if clock.is_the_clouds() else batch.body)
             finally:
                 if reply is None or reply.status >= 500:
                     # The server may have taken it all the same. At once, for a run that is cancelled too.

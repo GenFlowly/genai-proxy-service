@@ -73,8 +73,14 @@ class TheDifferenceTest(unittest.IsolatedAsyncioTestCase):
         time.sleep(0.01)
         self.assertGreater(_steady(), before)
 
+    async def test_a_clock_never_heard_is_not_known_and_a_right_one_heard_is_also_after_a_restart(self):
+        self.assertFalse(self.clock.is_known())
+        await self.clock.heard(0)
+        self.assertTrue(self.clock.is_known() and self.started().is_known())
+
     def test_a_host_that_installs_none_goes_by_its_own_clock(self):
         self.assertIsNone(ports.installed("clock"))
+        self.assertFalse(clock.is_the_clouds())
         self.assertAlmostEqual(clock.now().timestamp(), time.time(), delta=5)
 
 
@@ -141,6 +147,64 @@ class TheLaterChangeStaysTest(unittest.IsolatedAsyncioTestCase):
                     {"here": here, "there": there}[name](name)
                 await self.synced(h)
                 self.assertEqual(both(), (last, last))
+
+    def items(self, h: Harness, kind: str):
+        """An item of the account that both this Mac and others change: (change it here, in another place, what both hold)."""
+        from items import instructions, parts, versions
+
+        module, table = (parts, h.server.parts) if kind == "part" else (instructions, h.server.instructions)
+        put = h.server.put_part if kind == "part" else h.server.put_instruction
+
+        def fields(new):
+            return {"name": "n", "text": new} if kind == "part" else {"name": "n", "blocks": [{"type": "text", "text": new}]}
+
+        made = put(**fields("one"))["id"]
+
+        def here(new):
+            versions.commit(h.storage, P, f"{kind}s", made, fields(new), author_id=P, reason=versions.COMMITTED)
+
+        def text(row):
+            return row["text"] if kind == "part" else row["instructions"]
+
+        def both():
+            theirs = table[made]["versions"][-1]
+            return text(module.latest_row(h.storage, P, made)), theirs["text"] if kind == "part" else theirs["instruction"]
+
+        return made, table, here, lambda new: put(id=made, **fields(new)), both
+
+    def push_of_another_mac(self, h: Harness, kind: str, item_id: str, new: str, at: float, cloud_times: bool = True):
+        snapshot = {"name": "n", "text": new} if kind == "part" else {"name": "n", "blocks": [{"type": "text", "text": new}]}
+        row = {"id": item_id, "updatedAt": iso(at), "name": "n", "snapshot": snapshot}
+        h.server._apply_push({f"{kind}s": [row], **({"cloudTimes": True} if cloud_times else {})})
+
+    async def test_two_macs_and_the_web_in_every_order_of_edits_and_arrivals_end_with_the_last_edit(self):
+        for kind, off, edits, late in itertools.product(("part", "instruction"), (HOUR, -HOUR),
+                                                        itertools.permutations(("here", "web", "other")), (True, False)):
+            with self.subTest(kind, off=off, edits=edits, other_arrives_last=late):
+                h = self.mac(off)
+                h.sign_in()
+                item_id, table, here, web, both = self.items(h, kind)
+                await self.synced(h)
+                other_at = None
+                for name in edits:
+                    h.clock.now += 600
+                    if name == "other":
+                        other_at = h.clock.now
+                    else:
+                        {"here": here, "web": web}[name](name)
+                h.clock.now += 600
+                if not late:
+                    self.push_of_another_mac(h, kind, item_id, "other", other_at)
+                await self.synced(h)
+                if late:
+                    h.clock.now += 600
+                    self.push_of_another_mac(h, kind, item_id, "other", other_at)
+                await self.synced(h)
+                self.assertEqual(both(), (edits[-1], edits[-1]))
+                pushes, versions = len(h.server.pushes), len(table[item_id]["versions"])
+                h.clock.now += 600
+                await self.synced(h)
+                self.assertEqual((len(h.server.pushes), len(table[item_id]["versions"])), (pushes, versions), "nothing goes back and forth")
 
     async def test_a_row_says_when_it_was_written_in_the_clouds_time_and_the_last_sync_goes_by_this_macs(self):
         from items import projects

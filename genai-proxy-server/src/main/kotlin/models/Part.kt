@@ -16,6 +16,8 @@ data class Part(
     val syncedWithVectorDb: Boolean = false,
     /** The Mac app's own id of a part it made offline; kept on v1 only. */
     val syncClientId: String? = null,
+    /** The time the Build sync shows this version with, when an edit pushed by a Mac made it; else [createdAt]. */
+    val syncUpdatedAt: String? = null,
 )
 
 /** Who can see a part besides its creator. */

@@ -108,6 +108,7 @@ class FakePartStore {
             version = item.getValue(PART_VERSION_KEY).n().toInt(),
             createdAt = item["createdAt"]?.s(),
             syncClientId = item[com.genflowly.DynamoDBConstants.ITEM_SYNC_CLIENT_ID_KEY]?.s(),
+            syncUpdatedAt = item[com.genflowly.DynamoDBConstants.SYNC_UPDATED_AT_KEY]?.s(),
         )
         rows[part.id to part.version] = part
         return true

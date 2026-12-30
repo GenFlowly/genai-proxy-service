@@ -31,12 +31,18 @@ class CloudClock:
         self._wall = wall
         self._steady = steady
         # The difference, and what the two clocks said when it was right.
-        self._known = (float(database.meta(META_AHEAD) or 0), wall(), steady())
+        kept = database.meta(META_AHEAD)
+        self._known = (float(kept or 0), wall(), steady())
+        self._heard = kept is not None
 
     def ahead_s(self) -> float:
         ahead, wall, steady = self._known
         set_by = (self._wall() - wall) - (self._steady() - steady)
         return ahead - set_by if abs(set_by) > RIGHT_WITHIN_S else ahead
+
+    def is_known(self) -> bool:
+        """Whether our API's clock was ever heard here: until then a time written here is this Mac's own."""
+        return self._heard
 
     async def heard(self, said_s: float) -> None:
         """Our API's clock was `said_s` ahead of this Mac's just now."""
@@ -44,8 +50,9 @@ class CloudClock:
         if abs(said_s - ahead) > RIGHT_WITHIN_S:
             ahead = said_s if abs(said_s) > RIGHT_WITHIN_S else 0.0
         self._known = (ahead, self._wall(), self._steady())
-        if ahead == kept:
+        if ahead == kept and self._heard:
             return
+        self._heard = True
         logger.info("This Mac's clock is %.0f s behind the cloud's", ahead)
         try:
             await in_thread(self._db.set_meta, META_AHEAD, str(ahead))

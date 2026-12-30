@@ -107,9 +107,9 @@ interface VersionedAdapter {
 
     /**
      * [publish] as the system re-renders the item: nobody's visibility applies
-     * and nothing that follows a person's commit runs. As [publish] by default.
+     * and nothing that follows a person's commit runs. The Build sync shows it with [syncUpdatedAt], when given.
      */
-    suspend fun republish(authorId: String, id: String, published: Published, snapshot: JsonElement, version: Int): Publication =
+    suspend fun republish(authorId: String, id: String, published: Published, snapshot: JsonElement, version: Int, syncUpdatedAt: String? = null): Publication =
         publish(authorId, id, published, snapshot, version)
 
     /** The versions it had before the versioning system kept them: by default, the published copy. */
@@ -124,6 +124,9 @@ interface VersionedAdapter {
         )
     )
 }
+
+/** An edit a Mac pushed after making it: made at [editedAt], shown by the Build sync with [shownAt], later than the version before it. */
+data class PushedEdit(val editedAt: String, val shownAt: String)
 
 /**
  * The one versioning system for every kind of item: drafts that save as a
@@ -350,7 +353,7 @@ class VersioningService(
      * or visibility is checked, and nothing else is skipped. Refused with
      * VERSION_DRAFT_CHANGED once another version than [base] is published. A
      * snapshot identical to the published one commits nothing; returns the
-     * version published afterwards.
+     * version published afterwards. [pushed] says when an edit that a Mac made earlier was made.
      */
     suspend fun commitSystem(
         authorId: String,
@@ -360,6 +363,7 @@ class VersioningService(
         snapshot: JsonElement,
         reason: VersionReason,
         details: Map<String, String> = emptyMap(),
+        pushed: PushedEdit? = null,
     ): Int {
         val adapter = adapter(type)
         val published = adapter.publishedForSystem(id) ?: notFound(VersionMessage.VERSION_ITEM_NOT_FOUND)
@@ -368,8 +372,9 @@ class VersioningService(
         if (canonical(normalized) == canonical(published.snapshot)) return published.version
         adopt(adapter, id, published)
         val next = published.version + 1
-        val publication = adapter.republish(authorId, id, published, normalized, next)
+        val publication = adapter.republish(authorId, id, published, normalized, next, pushed?.shownAt)
         val row = VersionRow(
+            editedAt = pushed?.editedAt,
             version = next,
             ownerId = published.ownerId,
             authorId = authorId,

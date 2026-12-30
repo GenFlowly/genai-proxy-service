@@ -81,7 +81,7 @@ class FakeVersionStore(
         coEvery { repo.changedAt(any(), any(), any(), any()) } answers {
             val made = versionsOf(firstArg(), secondArg()).filter { it.version <= thirdArg<Int>() }.sortedByDescending { it.version }
             val except = arg<Set<VersionReason>>(3).map { it.name }
-            made.takeIf { it.firstOrNull()?.version == thirdArg<Int>() }?.firstOrNull { it.reason !in except }?.createdAt
+            made.takeIf { it.firstOrNull()?.version == thirdArg<Int>() }?.firstOrNull { it.reason !in except }?.let { it.editedAt ?: it.createdAt }
         }
         coEvery { repo.getDraft(any(), any(), any(), any()) } answers { drafts[key(firstArg(), secondArg()) + "/" + thirdArg<String>()] }
         coEvery { repo.draftInfos(any(), any()) } answers {
@@ -171,5 +171,6 @@ class FakeVersionStore(
         message = item[EntityVersionRepository.MESSAGE]?.s(),
         details = item[EntityVersionRepository.DETAILS]?.m()?.mapValues { it.value.s() }.orEmpty(),
         snapshot = item[EntityVersionRepository.SNAPSHOT]?.s(),
+        editedAt = item[EntityVersionRepository.EDITED_AT]?.s(),
     )
 }

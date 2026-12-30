@@ -11,10 +11,19 @@ class ClockPort(Protocol):
     def ahead_s(self) -> float:
         """How many seconds the cloud's clock is ahead of this machine's."""
 
+    def is_known(self) -> bool:
+        """Whether that was ever measured."""
+
 
 def ahead_s() -> float:
     clock = ports.installed("clock")
     return clock.ahead_s() if clock is not None else 0.0
+
+
+def is_the_clouds() -> bool:
+    """Whether what is written here is stamped in the cloud's time as the cloud said it."""
+    clock = ports.installed("clock")
+    return clock is not None and clock.is_known()
 
 
 def at(instant: float) -> datetime.datetime:
