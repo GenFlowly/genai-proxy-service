@@ -1,8 +1,5 @@
 package com.genflowly.providers
 
-import com.genflowly.messages.HasServerMessage
-import com.genflowly.messages.PaygoMessage
-import com.genflowly.messages.ServerMessage
 import com.genflowly.messages.params
 import com.genflowly.messages.TurnMessage
 import com.genflowly.models.AIVendor
@@ -50,13 +47,10 @@ import com.genflowly.models.aiVendorFromProviderString
 import com.genflowly.models.toProviderString
 import com.genflowly.utils.SecretRedaction
 import mu.KLogger
-import com.genflowly.service.FreeCap
 import com.genflowly.service.KeyFailure
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.nio.channels.UnresolvedAddressException
-import java.time.Duration
-import java.time.Instant
 
 /** The engine answers a search after 20 s at the latest, so what is still out after this gets no answer. */
 private const val SEARCH_TIMEOUT_MS = 25_000L
@@ -1248,10 +1242,6 @@ class RetrievalServerClient(
         }
         if (!response.status.isSuccess()) {
             val errorBody = response.bodyAsText()
-            searchRefusalOf(errorBody, response.headers[HttpHeaders.RetryAfter])?.let { refusal ->
-                logger.info { "Search refused for customer $customerId: ${refusal.serverMessage.name} ${refusal.params}" }
-                throw refusal
-            }
             logger.error { "Unified search failed for customer $customerId: ${response.status} $errorBody" }
             throw SearchUnavailableException(response.status.value, "Search failed: ${response.status}")
         }
@@ -1430,45 +1420,6 @@ private data class SearchWireResponse(
 
 /** The engine failed the search with HTTP [status], or gave no answer (502, or 504 out of time). */
 class SearchUnavailableException(val status: Int, message: String) : RuntimeException(message)
-
-/**
- * The retrieval-server refused a search with a PAYGO message the apps show as it is: a FREE
- * cap ([PaygoMessage.LIMIT_REACHED], answered 429 with [retryAfterSeconds] until the reset)
- * or no platform key ([PaygoMessage.NO_PLATFORM_KEY], answered 503).
- */
-class SearchRefusedException(
-    val status: HttpStatusCode,
-    override val serverMessage: ServerMessage,
-    override val params: Map<String, String> = emptyMap(),
-    val retryAfterSeconds: Long? = null,
-) : RuntimeException(serverMessage.text(params)), HasServerMessage
-
-/**
- * The PAYGO refusal in a /search error body, or null for any other error: the coded body
- * `{"error", "code", "params"}`, or a 409 `detail` naming the code (older retrieval
- * servers). Only the params the message takes pass, checked: a known `cap` and a
- * `resetsAt` instant; the wait until the reset, else `Retry-After`, is at least a second.
- */
-internal fun searchRefusalOf(errorBody: String, retryAfter: String?, now: Instant = Instant.now()): SearchRefusedException? {
-    val body = runCatching { Json.parseToJsonElement(errorBody) as? JsonObject }.getOrNull() ?: return null
-    val coded = (body["detail"] as? JsonObject)?.takeIf { it.containsKey("code") } ?: body
-    val params = (coded["params"] as? JsonObject).orEmpty()
-        .mapNotNull { (key, value) -> (value as? JsonPrimitive)?.contentOrNull?.let { key to it } }
-        .toMap()
-    return when ((coded["code"] as? JsonPrimitive)?.contentOrNull) {
-        PaygoMessage.NO_PLATFORM_KEY.name -> SearchRefusedException(HttpStatusCode.ServiceUnavailable, PaygoMessage.NO_PLATFORM_KEY)
-        PaygoMessage.LIMIT_REACHED.name -> {
-            val cap = params["cap"]?.takeIf { cap -> FreeCap.entries.any { it.code == cap } } ?: return null
-            val resetsAt = params["resetsAt"]?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: return null
-            val wait = Duration.between(now, resetsAt).seconds.takeIf { it > 0 } ?: retryAfter?.trim()?.toLongOrNull()
-            SearchRefusedException(
-                HttpStatusCode.TooManyRequests, PaygoMessage.LIMIT_REACHED,
-                mapOf("cap" to cap, "resetsAt" to resetsAt.toString()), (wait ?: 1L).coerceAtLeast(1L),
-            )
-        }
-        else -> null
-    }
-}
 
 /**
  * The engine's answer, best hit first. [mode] says how it searched; null from its search over the collections.

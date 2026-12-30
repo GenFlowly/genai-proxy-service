@@ -1,6 +1,5 @@
 package com.genflowly.providers
 
-import com.genflowly.messages.PaygoMessage
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -14,8 +13,6 @@ import io.ktor.http.headersOf
 import java.io.IOException
 import java.net.ConnectException
 import java.nio.channels.UnresolvedAddressException
-import java.time.Instant
-import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
@@ -27,15 +24,13 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import mu.KotlinLogging
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 
 /**
  * Unified /search: a failed search is never reported as an empty one (L2-001).
- * A PAYGO refusal (a FREE cap, no platform key) is relayed with its code; any
- * other error status is a generic failure.
+ * Any error status, and no answer at all, is a search that isn't available.
  */
 class RetrievalServerClientSearchErrorTest {
 
@@ -112,37 +107,6 @@ class RetrievalServerClientSearchErrorTest {
         withContext(Dispatchers.Default) { delay(100) }
         search.cancelAndJoin()
         assertTrue(outcome is CancellationException, outcome.toString())
-    }
-
-    @Test
-    fun `a FREE cap refusal is relayed with its checked params and the wait until the reset`() = runTest {
-        val resetsAt = Instant.now().plusSeconds(7200).truncatedTo(ChronoUnit.SECONDS)
-        for ((status, body) in listOf(
-            HttpStatusCode.TooManyRequests to
-                """{"error":"limit","code":"LIMIT_REACHED","params":{"cap":"daily_usd","resetsAt":"$resetsAt","extra":"x"}}""",
-            HttpStatusCode.Conflict to
-                """{"detail":{"error_type":"embedding_key_missing","message":"limit","code":"LIMIT_REACHED","params":{"cap":"daily_usd","resetsAt":"$resetsAt"}}}""",
-        )) {
-            val refusal = assertThrows<SearchRefusedException>(body) { client(status, body).search() }
-            assertEquals(HttpStatusCode.TooManyRequests, refusal.status)
-            assertEquals(PaygoMessage.LIMIT_REACHED, refusal.serverMessage)
-            assertEquals(mapOf("cap" to "daily_usd", "resetsAt" to resetsAt.toString()), refusal.params)
-            assertTrue(refusal.retryAfterSeconds!! in 7100..7200, refusal.retryAfterSeconds.toString())
-        }
-    }
-
-    @Test
-    fun `no platform key is relayed as a 503, and a refusal with bad params is not relayed`() = runTest {
-        val noKey = assertThrows<SearchRefusedException> {
-            client(HttpStatusCode.ServiceUnavailable, """{"error":"none","code":"NO_PLATFORM_KEY"}""").search()
-        }
-        assertEquals(HttpStatusCode.ServiceUnavailable, noKey.status)
-        assertEquals(PaygoMessage.NO_PLATFORM_KEY, noKey.serverMessage)
-        assertEquals(emptyMap<String, String>(), noKey.params)
-
-        assertNull(searchRefusalOf("""{"code":"LIMIT_REACHED","params":{"cap":"<script>","resetsAt":"2026-12-17T00:00:00Z"}}""", null))
-        assertNull(searchRefusalOf("""{"code":"LIMIT_REACHED","params":{"cap":"daily_usd","resetsAt":"soon"}}""", null))
-        assertEquals(1L, searchRefusalOf("""{"code":"LIMIT_REACHED","params":{"cap":"daily_usd","resetsAt":"2020-01-01T00:00:00Z"}}""", null)?.retryAfterSeconds)
     }
 
     @Test
