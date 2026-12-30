@@ -102,8 +102,8 @@ class FakeVersionStore(
             DraftRow(thirdArg(), arg(3), (expected ?: 0) + 1, "now", arg(4), arg(6)).also { drafts[at] = it }
         }
         coEvery { repo.deleteDraft(any(), any(), any(), anyNullable()) } answers {
-            drafts.remove(key(firstArg(), secondArg()) + "/" + thirdArg<String>())
-            true
+            val at = key(firstArg(), secondArg()) + "/" + thirdArg<String>()
+            if (drafts[at]?.rev != arg<Long?>(3)) false else { drafts.remove(at); true }
         }
         coEvery { repo.draftDelete(any(), any(), any(), any()) } answers {
             pendingDraftDeletes += key(firstArg(), secondArg()) + "/" + thirdArg<String>()

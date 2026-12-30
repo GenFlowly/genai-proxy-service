@@ -160,10 +160,14 @@ class SystemAgentEditingRoutesTest {
         assertEquals("1" to "2", draft.getValue("restoredFrom").jsonPrimitive.content to draft.getValue("baseVersion").jsonPrimitive.content)
         assertEquals("Title maker", restored.json().getValue("snapshot").jsonObject.getValue("name").jsonPrimitive.content)
 
+        assertEquals(HttpStatusCode.Conflict, send("DELETE", "$base/draft").status)
+        assertEquals(HttpStatusCode.BadRequest, send("DELETE", "$base/draft?rev=latest").status)
+        assertEquals("1", send("GET", "$base/draft").json().getValue("draft").jsonObject["restoredFrom"]?.jsonPrimitive?.content)
+
         val discarded = send("DELETE", "$base/draft?rev=${draft.getValue("rev").jsonPrimitive.long}")
         assertEquals(HttpStatusCode.OK, discarded.status)
         assertEquals(null, send("GET", "$base/draft").json()["snapshot"]?.takeIf { it !is kotlinx.serialization.json.JsonNull })
-        assertEquals(listOf("PUT", "POST", "POST", "DELETE"), audited.map { it.method })
+        assertEquals(listOf("PUT", "POST", "POST", "DELETE", "DELETE", "DELETE"), audited.map { it.method })
     }
 
     @Test

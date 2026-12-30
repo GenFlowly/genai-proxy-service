@@ -198,7 +198,7 @@ export function itemVersioningHandlers(items: Items): Record<string, Handler> {
       if (!published.editable) return refuse(403, 'VERSION_NOT_EDITABLE');
       const rev = request.query.get('rev');
       const current = draftOf(kind, request.partition, published.item.id);
-      if (current && rev !== null && current.rev !== Number(rev)) return refuse(409, 'VERSION_DRAFT_CHANGED');
+      if (current && (rev === null || current.rev !== Number(rev))) return refuse(409, 'VERSION_DRAFT_CHANGED');
       store.atomically(() => {
         kind.deleteDraft(request.partition, published.item.id);
         if (published.version === 0) kind.discard(request.partition, published.item.id);

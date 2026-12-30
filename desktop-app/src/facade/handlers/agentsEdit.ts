@@ -438,7 +438,7 @@ export function agentsEditHandlers(store: BuildStore, deps: AgentsEditDeps): Rec
       if (!found.editable) return refuse(403, 'VERSION_NOT_EDITABLE');
       const rev = request.query.get('rev');
       const current = draftOf(store.draft(request.partition, found.agent.graphId));
-      if (current && rev !== null && current.rev !== Number(rev)) return refuse(409, 'VERSION_DRAFT_CHANGED');
+      if (current && (rev === null || current.rev !== Number(rev))) return refuse(409, 'VERSION_DRAFT_CHANGED');
       store.deleteDraft(request.partition, found.agent.graphId);
       return json(draftResponse(found.agent, null));
     },

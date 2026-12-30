@@ -227,11 +227,16 @@ class EntityVersionRepository(
         }
     }
 
-    /** Deletes [customerId]'s draft; false when it changed since [expectedRev]. */
+    /**
+     * Deletes [customerId]'s draft; false when it changed since [expectedRev]. Null names no draft: false when there is one, which the
+     * caller doesn't know of (another device's).
+     */
     suspend fun deleteDraft(type: VersionedType, id: String, customerId: String, expectedRev: Long?): Boolean =
         withContext(Dispatchers.IO) {
             val request = DeleteItemRequest.builder().tableName(ENTITY_VERSIONS_TABLE).key(key(type, id, draftKey(customerId)))
-            if (expectedRev != null) {
+            if (expectedRev == null) {
+                request.conditionExpression("attribute_not_exists(#k)").expressionAttributeNames(mapOf("#k" to ENTITY_KEY))
+            } else {
                 request.conditionExpression("#r = :r")
                     .expressionAttributeNames(mapOf("#r" to REV))
                     .expressionAttributeValues(mapOf(":r" to n(expectedRev)))

@@ -108,6 +108,17 @@ describe.each(['agents', 'instructions', 'parts'])("the numbers of a draft's sav
     expect(await discard(2)).toMatchObject({ status: 200, body: { draft: null } });
   });
 
+  it('a discard that names no draft leaves the one there is, and is fine when there is none (UA-876)', async () => {
+    const unnamed = (query?: Record<string, string>) => versioning('draftDelete', { method: 'DELETE', ...(query && { query }) });
+    expect(await unnamed()).toMatchObject({ status: 200, body: { draft: null } });
+    await write(typed, 1);
+    const before = await draft();
+    for (const query of [undefined, { rev: '' }, { rev: 'latest' }]) {
+      expect(await unnamed(query)).toMatchObject({ status: 409, body: { code: 'VERSION_DRAFT_CHANGED' } });
+      expect(await draft()).toEqual(before);
+    }
+  });
+
   it('every save has a number of its own, one the page reads exactly', async () => {
     const revs = [...await write(typed, 20), ...await write(async (rev, n) => (n ? restored(rev, n) : restored((await draft()).draft!.rev, n)), 20)];
     expect(new Set(revs).size).toBe(40);
