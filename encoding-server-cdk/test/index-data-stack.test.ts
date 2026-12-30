@@ -132,6 +132,9 @@ for (const stage of [STAGES.BETA, STAGES.PROD]) {
     assert.equal(resources[topicId].Properties.TopicName, `encoding-service-${stage}-index-alerts`);
     assert.deepEqual(ofType('AWS::SNS::Subscription').map((s) => [s.Properties.Protocol, s.Properties.Endpoint, s.Properties.TopicArn]),
       ['one@example.com', 'two@example.com'].map((address) => ['email', address, { Ref: topicId }]));
+    for (const id of [...Object.keys(resources), ...stack.node.findAll().map((construct) => construct.node.path)]) {
+      assert.doesNotMatch(id, /example|@/, 'a resource is named after an address, and the deploy logs its name');
+    }
     assert.equal(stack.dependencies.length, 0);
   });
 }

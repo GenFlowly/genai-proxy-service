@@ -416,6 +416,86 @@ class IndexedChatsTest(DeletesCase):
         self.assertNotIn("first", self.keys(self.ann))
 
 
+class LateIndexedChatsTest(DeletesCase):
+    """"Delete my indexed chats" that comes after the customer has gone on."""
+    ASKED, BEFORE, AFTER = "2026-12-24T08:00:00Z", "2026-12-23T08:00:00Z", "2026-12-25T08:00:00Z"
+
+    def chat(self, key, conversation, created):
+        from conformance import library
+
+        return library.exchange(self.ann, conversation, key, f"Which teapot, {key}?", "The blue one.", created=created)
+
+    def setUp(self):
+        super().setUp()
+        self.save(self.chat("old", "C-old", self.BEFORE), self.chat("new-1", "C-new-1", self.AFTER),
+                  self.chat("new-2", "C-new-2", self.AFTER))
+        self.vectors_of_all(self.ann)
+        self.assertLessEqual({"old", "new-1", "new-2"}, self.keys(self.ann))
+        self.sent.clear()
+        self.event_late = self.event("delete-vectors", self.ann, "conversation", occurredAt=self.ASKED)
+
+    def deliver_what_was_sent(self):
+        turns = 0
+        while self.sent:
+            turns += 1
+            self.assertLess(turns, 50, "a list goes on and on")
+            self.assertEqual([], self.deliver(self.sent.pop(0)[0]))
+
+    def upserts(self):
+        return [(message["itemKey"], message["parentKey"]) for message, _ in self.sent if message["event"] == "upsert"]
+
+    def chats(self):
+        return self.keys(self.ann) - {"MEM#1", "instruction", "part"}
+
+    def test_newer_chats_get_their_vectors_back_and_the_others_do_not(self):
+        words = self.words(self.ann)
+        self.assertEqual([], self.deliver(self.event_late))
+        self.assertEqual(set(), self.chats())
+        self.assertEqual([("new-1", "C-new-1"), ("new-2", "C-new-2")], self.upserts())
+        self.assertEqual({"upsert", "delete-vectors"}, {message["event"] for message, _ in self.sent})
+        self.deliver_what_was_sent()
+        self.vectors_of_all(self.ann)
+        self.assertEqual({"new-1", "new-2"}, self.chats())
+        self.assertEqual((words, *self.bens[:2]), (self.words(self.ann), *self.state(self.ben)[:2]))
+
+    def test_without_consent_no_chat_is_embedded(self):
+        self.preferences(self.ann, indexChats=False)
+        self.assertEqual([], self.deliver(self.event_late))
+        self.deliver_what_was_sent()
+        self.vectors_of_all(self.ann)
+        self.assertEqual((set(), []), (self.chats(), self.queued(self.ann)))
+
+    def test_a_try_that_failed_is_made_up_for_by_the_next(self):
+        broken = self.breaks("Query", self.source.tables.messages)
+        self.assertEqual(["m0"], self.deliver(self.event_late))
+        self.assertEqual((set(), []), (self.chats(), self.upserts()))
+        del self.broken[broken]
+        self.assertEqual([], self.deliver(self.event_late))
+        self.deliver_what_was_sent()
+        self.vectors_of_all(self.ann)
+        self.assertEqual({"new-1", "new-2"}, self.chats())
+
+    def test_a_long_list_goes_on_and_its_next_page_deletes_nothing(self):
+        with mock.patch.multiple("services.index_reindex", ITEMS_PER_SECOND=1, PAGE_SECONDS=1):
+            self.assertEqual([], self.deliver(self.event_late))
+            self.assertEqual([("new-1", "C-new-1")], self.upserts())
+            following, = [message for message, _ in self.sent if "after" in message]
+            self.sent.remove(next(sent for sent in self.sent if sent[0] is following))
+            self.deliver_what_was_sent()
+            self.vectors_of_all(self.ann)
+            self.assertEqual({"new-1"}, self.chats())
+            self.assertEqual([], self.deliver(following))
+            self.assertIn("new-1", self.chats())
+            self.deliver_what_was_sent()
+        self.vectors_of_all(self.ann)
+        self.assertEqual({"new-1", "new-2"}, self.chats())
+
+    def test_a_chat_whose_time_nobody_can_read_counts_as_an_old_one(self):
+        self.store(self.chat("new-1", "C-new-1", "yesterday"))
+        self.assertEqual([], self.deliver(self.event_late))
+        self.assertEqual([("new-2", "C-new-2")], self.upserts())
+
+
 class CustomerTest(DeletesCase):
     def delete(self, customer):
         self.forget_records(customer)

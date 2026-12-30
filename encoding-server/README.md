@@ -60,5 +60,7 @@ A push to `development` or `main` runs `dev-encoding-server.yml` or `prod-encodi
 stacks. A stage without its database deploys as well. The run then has a warning, and nothing is searched, recalled or
 embedded on that stage until `postgres/README.md` is done.
 
+The stacks of the earlier pipeline are for a person to delete: [the steps](development.md#the-stacks-of-the-earlier-pipeline).
+
 The table `EmbeddingModelRegistry` (`modelType`, `modelName`; a row for each embedding model, with `dims` and `maxTokens`) is
 older than these stacks and kept by none of them. A new AWS account needs it made by hand.

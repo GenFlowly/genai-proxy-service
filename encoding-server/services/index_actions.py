@@ -15,7 +15,7 @@ from typing import Callable
 from encoding_library.core.pipeline.ingest import DocumentTooLarge
 from encoding_library.core.rag import Rag
 
-from services import index_customers, index_deletes, index_rag, index_reindex, index_text
+from services import index_customers, index_deletes, index_rag, index_reindex
 from services.index_events import (
     DELETE, DELETE_CUSTOMER, DELETE_VECTORS, FIRST_PASS, KINDS, QUEUE_MISSING, REINDEX, SECOND_PASS, UPSERT, IndexEvent,
 )

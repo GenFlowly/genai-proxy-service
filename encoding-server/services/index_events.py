@@ -45,7 +45,7 @@ _FIELDS = {
     # `pass`, `after` and `left` are the indexer's own: the second pass, where the next page of a long list starts, and
     # that a page before it could not tell of something whether it is gone.
     DELETE: {"kind", "itemKey", "parentKey", "pass", "after", "left"},
-    DELETE_VECTORS: {"kind", "pass"},
+    DELETE_VECTORS: {"kind", "pass", "after"},
     DELETE_CUSTOMER: {"kind", "pass", "after", "left"},
     QUEUE_MISSING: {"kind", "pass", "after"},
     REINDEX: {"kind", "parentKey", "after"},
@@ -148,7 +148,8 @@ def parse(body: Any) -> IndexEvent:
     item_key = _key(message, "itemKey", required=event == UPSERT or event == DELETE and not in_conversation)
     after = _key(message, "after", required=False, most=MAX_AFTER_BYTES)
     if after is not None and event != REINDEX and (
-            kind is None or item_key is not None or event != QUEUE_MISSING and run != SECOND_PASS):
+            kind is None or item_key is not None or event == DELETE_VECTORS and run != FIRST_PASS
+            or event not in (QUEUE_MISSING, DELETE_VECTORS) and run != SECOND_PASS):
         raise BadEvent("bad_after")
     left = message.get("left", False)
     if left is not False and (left is not True or after is None):

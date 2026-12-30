@@ -6,7 +6,6 @@ import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import * as sns from 'aws-cdk-lib/aws-sns';
-import * as subscriptions from 'aws-cdk-lib/aws-sns-subscriptions';
 import * as sqs from 'aws-cdk-lib/aws-sqs';
 import { RESOURCE_NAMES } from './constants';
 import { ALERTS_TOPIC_ID, alertsTopicName, indexAlarm } from './index-alarms';
@@ -50,9 +49,11 @@ export class IndexDataStack extends cdk.Stack {
         const names = indexNames(props.stage);
 
         const alerts = new sns.Topic(this, ALERTS_TOPIC_ID, { topicName: alertsTopicName(props.stage) });
-        for (const email of props.alertEmails.split(',').map((address) => address.trim()).filter(Boolean)) {
-            alerts.addSubscription(new subscriptions.EmailSubscription(email));
-        }
+        // A deploy logs the names of the resources: none may be made of an address.
+        const addresses = props.alertEmails.split(',').map((address) => address.trim()).filter(Boolean);
+        addresses.forEach((endpoint, n) => new sns.Subscription(this, `AlertsEmail${n}`, {
+            topic: alerts, protocol: sns.SubscriptionProtocol.EMAIL, endpoint,
+        }));
 
         // The schema of encoding-library's adapters/dynamo_pending.py. The local index cannot be added
         // later. A waiting item is deleted when it is embedded and never expires: only the row of a

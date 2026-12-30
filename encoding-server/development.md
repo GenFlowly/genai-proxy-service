@@ -74,7 +74,7 @@ proxy ── event (ids only) ──> index-events queue ──> indexer ──>
 | `upsert` | reads the item, writes its words, makes or queues its vectors. No record: removes it |
 | `delete` with `itemKey` | removes the item if its record is gone |
 | `delete` with `parentKey` only | removes every exchange of the conversation. One that is there again was restored: nothing of it is removed, and its exchanges are indexed again |
-| `delete-vectors` | "Delete my indexed chats": the vectors go, the words stay |
+| `delete-vectors` | "Delete my indexed chats": the vectors go, the words stay. Chats that are newer than the event are indexed again, as far as the customer allows it |
 | `delete-customer` | removes everything of the customer, and has the vendor delete their batch jobs |
 | `queue-missing` | queues the items without vectors: after a first key, a new model, a first vector database, or a yes to "Index my chats". Also after a replaced key: it ends the wait the old one earned. The proxy sends it once, after the change is stored. Once it has worked, the indexer looks again by itself 15 minutes later, for what was being saved at that moment. While a move to another model family waits for the customer's answer (`embeddedFamily` of their preferences is another family than their model's) the proxy sends none, and one under way queues nothing: items with older vectors are embedded again only when they ask |
 | `reindex` | sent for a whole customer only when they ask for their older items to be embedded with a model of another family. Looks at every item the customer has, or at those of one `kind`, as if each had just been saved. With `kind: conversation` and `parentKey` at the exchanges of one chat: **the proxy sends that when a chat is taken out of the archive**, after its row is stored, with the customer's id as `MessageGroupId`. No other event brings its words back |
@@ -218,8 +218,8 @@ about 6, 12, 24, 48, 96 and 192 hours. While the database is away or not set up,
   that stay (SQS console, `encoding-service-<stage>-index-events-dlq`, "Poll for messages"; they hold ids and times, no
   texts) a lost `upsert` is made up for by a [reindex](#reindex-a-customer). The proxy sends an open deletion of a customer
   again. Of any other deletion the item may be left in the index, which a reindex does not find.
-- **The order does not matter**, and neither does an event that has been overtaken: the indexer reads what is there now. Only
-  a late `delete-vectors` still deletes, also vectors made since. A reindex brings those back.
+- **The order does not matter**, and neither does an event that has been overtaken: the indexer reads what is there now. A
+  late `delete-vectors` still takes all vectors of the chats, and then has those that are newer than itself indexed again.
 
 #### Reindex a customer
 
@@ -237,6 +237,36 @@ without one. Change it there and deploy, not in the Lambda console, where the ne
 is not of this form every run fails.
 
 What already waits keeps the way it was queued with, until it is saved again or the customer is reindexed.
+
+### The stacks of the earlier pipeline
+
+No deploy makes or removes them any more. Until a person deletes them, for each stage, they run without being used. Do it once
+the first deploy without them is through.
+
+1. **Look first** whether the deployed stack keeps its tables. The index and the proxy need `EmbeddingModelRegistry`. Both
+   tables this prints, that one and `encoding-service-<stage>-voyage-batch-jobs`, must say `Retain`. If not, stop.
+
+   ```sh
+   aws cloudformation get-template --stack-name encoding-service-LambdaStack --query TemplateBody --output json \
+     | jq '(if type == "string" then fromjson else . end).Resources[] | select(.Type == "AWS::DynamoDB::Table")
+           | {name: .Properties.TableName, kept: .DeletionPolicy}'
+   ```
+
+2. **Delete them in this order**, since each uses what the next ones export. Wait for each to be gone.
+
+   ```sh
+   for stack in ApiGatewayStack StepFunctionsV2Stack LambdaStack SqsStack; do
+     aws cloudformation delete-stack --stack-name "encoding-service-$stack" &&
+       aws cloudformation wait stack-delete-complete --stack-name "encoding-service-$stack" || break
+   done
+   ```
+
+   With `SqsStack` go the earlier queue, its dead letter queue and what is in them.
+3. **What stays:** the two tables of step 1, which then belong to no stack; the table `VectorSyncPending`; the buckets
+   `encoding-service-<stage>-bucket` and `genflowly-<stage>-customer-documents`; the vectors of the customers.
+4. **Last, the five earlier image repositories.** `lib/ecr-stack.ts` keeps them, and their `exportValue` lines, only for these
+   stacks: take both out, and those of `lib/s3-stack.ts`. Where they are kept after that deploy, as on production,
+   `aws ecr delete-repository --force --repository-name <name>` removes one.
 
 ### Deleting a customer
 

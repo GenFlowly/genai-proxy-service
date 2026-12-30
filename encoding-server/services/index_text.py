@@ -14,7 +14,6 @@ import json
 import os
 import stat
 import tempfile
-from typing import Optional
 
 from encoding_library.adapters.postgres_text import PostgresText
 from encoding_library.adapters.text_common import TextIndexError
