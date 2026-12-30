@@ -46,7 +46,7 @@ class MeanwhileCase(ScheduleCase):
         spec, chunks = self.rag.spec(spec.id), {key: self.rag.text.chunks("A", KIND, key) for key in keys}
         for key, held in chunks.items():
             for chunk, vector in zip(held, hash_vectors([one.text for one in held], spec, [len(held)])):
-                (hit,) = [hit for hit in self.vectors.search(["A"], spec, vector, top_k=100) if hit.ref == chunk.ref]
+                (hit,) = [hit for hit in self.vectors.search("A", spec, vector, top_k=100) if hit.ref == chunk.ref]
                 self.assertAlmostEqual(hit.cosine, 1.0)
             self.assertTrue(self.vectors.holds("A", spec, KIND, key, made_from(spec, held), len(held)))
         self.assertEqual((self.vectors.count("A", spec), self.queue()), (sum(map(len, chunks.values())), {}))

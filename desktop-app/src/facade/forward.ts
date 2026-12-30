@@ -1,4 +1,5 @@
-import { hostToken, HOST_TOKEN_MARKER, type PartitionId } from './types';
+import { message } from './respond';
+import { FACADE_CODES, hostToken, HOST_TOKEN_MARKER, type PartitionId } from './types';
 
 /** Headers that are the connection's, not the request's: never passed on. */
 const HOP_HEADERS = ['host', 'connection', 'keep-alive', 'transfer-encoding', 'content-length', 'origin', 'referer', 'upgrade', 'te', 'trailer', 'proxy-authorization', 'proxy-connection'];
@@ -53,14 +54,6 @@ export function madeFor(headers: Headers, account: PartitionId): 'this' | 'anoth
   return sent.startsWith(`Bearer ${HOST_TOKEN_MARKER}.`) ? 'another' : 'nobody';
 }
 
-/** The network's errors of a call that found no connection to go out on. */
-const NEVER_SENT = /ERR_(INTERNET_DISCONNECTED|NAME_NOT_RESOLVED|NAME_RESOLUTION_FAILED|CONNECTION_REFUSED|PROXY_CONNECTION_FAILED)\b/;
-
-/** Whether a call that threw surely never left this Mac. Any other error may have come after the server got it. */
-export function neverSent(error: unknown): boolean {
-  return error instanceof Error && NEVER_SENT.test(error.message);
-}
-
 /** Forwards the request to our API and streams the answer back. Throws when the server can't be reached. */
 export async function forward(request: { method: string; url: URL; headers: Headers }, body: string | null, token: string | null, options: ForwardOptions): Promise<Response> {
   const { url, init } = upstreamRequest(request, body, token, options);
@@ -71,26 +64,32 @@ export async function forward(request: { method: string; url: URL; headers: Head
 /** A GET the Mac makes to our API itself for this account, by the path below /api; null when the app isn't signed in to it or the server can't be reached. */
 export type ServerGet = (account: PartitionId, pathAndQuery: string) => Promise<Response | null>;
 
-/** A call the Mac makes to our API itself for this account, by the path below /api, with a JSON body when given; null when the app isn't signed in to it or the server can't be reached. */
+/**
+ * A call the Mac makes to our API itself, as ServerGet, with a JSON body when given. A change is null
+ * only when it was known before that it can't go out; one that was tried and got no answer is 502
+ * ANSWER_LOST, whatever the error: Chromium sends a request again by itself when the connection it
+ * went out on breaks, and tells how the last try failed, not that the server had the first.
+ */
 export type ServerCall = (account: PartitionId, method: string, pathAndQuery: string, body?: unknown) => Promise<Response | null>;
 
-/** The Mac's own calls to our API, sent as a forward is (upstreamRequest): that account's own token, the app's User-Agent. */
-export function serverCall(options: ForwardOptions & { token: (account: PartitionId) => Promise<string | null> }): ServerCall {
+/** The Mac's own calls to our API, sent as a forward is (upstreamRequest): that account's own token, the app's User-Agent. `online`: whether this Mac has a network and an address to send a change to. */
+export function serverCall(options: ForwardOptions & { token: (account: PartitionId) => Promise<string | null>; online: () => boolean }): ServerCall {
   return async (account, method, pathAndQuery, body) => {
     const token = await options.token(account);
-    if (!token) return null;
+    const change = method !== 'GET';
+    if (!token || (change && !options.online())) return null;
     const url = new URL(`unbiase-app://app/api${pathAndQuery}`);
     const headers = new Headers(body === undefined ? {} : { 'content-type': 'application/json' });
     try {
       return await forward({ method, url, headers }, body === undefined ? null : JSON.stringify(body), token, options);
     } catch {
-      return null;
+      return change ? message(502, FACADE_CODES.ANSWER_LOST) : null;
     }
   };
 }
 
 /** The Mac's own GETs to our API (serverCall). */
 export function serverGet(options: ForwardOptions & { token: (account: PartitionId) => Promise<string | null> }): ServerGet {
-  const call = serverCall(options);
+  const call = serverCall({ ...options, online: () => true });
   return (account, pathAndQuery) => call(account, 'GET', pathAndQuery);
 }

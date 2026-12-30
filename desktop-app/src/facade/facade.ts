@@ -1,6 +1,6 @@
 import type { LogFields } from '../runner/log';
 import { saysAccountGone } from './accountGone';
-import { FetchLike, forward, madeFor, neverSent } from './forward';
+import { FetchLike, forward, madeFor } from './forward';
 import { EngineLink, relay } from './relay';
 import type { Prepared, VaultHalf } from './vaultHalf';
 import { isForward } from './handlers/agentNeeds';
@@ -18,6 +18,8 @@ export interface FacadeOptions {
   /** The signed-in account's ID-token claims, for the page's onboard (see onboardBody); null without an ID token. main.ts fills it from the identity service. */
   onboardClaims?: () => OnboardClaims | null;
   apiOrigin: string;
+  /** Whether this Mac has a network and an address to send a change to (serverCall). */
+  online: () => boolean;
   fetch: FetchLike;
   userAgent?: string;
   /** Hears the account whose forwarded call about itself the server answered 404 or 410: it is gone. */
@@ -197,20 +199,20 @@ export function createFacade(options: FacadeOptions): (raw: Request) => Promise<
       if (request.identity.mode === 'cached') return { response: offline(feature), routeClass };
       if (request.identity.mode !== 'signedIn') return { response: loginRequired(feature), routeClass };
     }
+    const change = request.method !== 'GET' && request.method !== 'HEAD';
     const body = await request.body();
     const token = routeClass === 'public' ? null : await options.token(request.partition);
     if (routeClass === 'forward') {
       // The token and the claims are of the account the call was let in for, or it doesn't go out.
-      const response = changed() ?? (token ? null : offline(feature));
+      const response = changed() ?? (token && (!change || options.online()) ? null : offline(feature));
       if (response) return { response, routeClass };
     }
     const sent = routeClass === 'forward' && request.method === 'POST' && request.path === '/v1/onboard' ? onboardBody(body, options.onboardClaims?.() ?? null) : body;
     let response: Response;
     try {
       response = await forward(request, sent, token, forwardOptions);
-    } catch (error) {
-      const nothingDone = request.method === 'GET' || request.method === 'HEAD' || neverSent(error);
-      return { response: nothingDone ? offline(feature) : message(502, FACADE_CODES.ANSWER_LOST), routeClass };
+    } catch {
+      return { response: change ? message(502, FACADE_CODES.ANSWER_LOST) : offline(feature), routeClass };
     }
     if (routeClass === 'forward' && (response.status === 404 || response.status === 410) && ACCOUNT_ROUTES.includes(request.path)
       && saysAccountGone(response.status, await response.clone().json().catch(() => null))) options.accountGone?.(request.partition);

@@ -24,9 +24,9 @@ class NotEnabledTest(unittest.TestCase):
         index = S3Vectors(BUCKET)
         for call in (lambda: index.upsert(P1, "memory", SPEC, [VectorRow("a", 0, [1.0, 0.0, 0.0])]),
                      lambda: index.upsert(P1, "memory", SPEC, []), lambda: index.delete(P1),
-                     lambda: index.delete(P1, keys=["a"]), lambda: index.search([P1], SPEC, [1.0, 0.0, 0.0]),
-                     lambda: index.search([], SPEC, [1.0]), lambda: index.count(P1, SPEC),
-                     lambda: index.describe("memory", SPEC), lambda: index.texts([], SPEC)):
+                     lambda: index.delete(P1, keys=["a"]), lambda: index.search(P1, SPEC, [1.0, 0.0, 0.0]),
+                     lambda: index.search(P1, SPEC, [1.0]), lambda: index.count(P1, SPEC),
+                     lambda: index.describe("memory", SPEC), lambda: index.texts(P1, [], SPEC)):
             with self.assertRaisesRegex(NotImplementedError, "^s3vectors is not enabled$"):
                 call()
 
@@ -93,22 +93,22 @@ class MappingTest(unittest.TestCase):
         for foreign in ("plain", "[]", '["a","b"]', "[1,2,3]", '{"a":1}'):
             self.assertIsNone(parse_vector_key(foreign), foreign)
 
-    def test_a_search_filters_on_the_partitions_scopes_and_parents(self):
+    def test_a_search_filters_on_the_partition_scopes_and_parents(self):
         self._write()
-        self.index.search([P1, P2, P1], SPEC, [1.0, 0.0, 0.0], kinds=["memory"], top_k=5)
-        self.index.search([P1], SPEC, [1.0, 0.0, 0.0], scopes=["s"], parents=["p", "q"], top_k=5000)
+        self.index.search(P1, SPEC, [1.0, 0.0, 0.0], kinds=["memory"], top_k=5)
+        self.index.search(P1, SPEC, [1.0, 0.0, 0.0], scopes=["s"], parents=["p", "q"], top_k=5000)
         plain, filtered = self._calls("query_vectors")
         self.assertEqual(plain, {"vectorBucketName": BUCKET, "indexName": self.name,
                                  "queryVector": {"float32": [1.0, 0.0, 0.0]}, "topK": 5,
-                                 "filter": {"partition": {"$in": [P1, P2]}}, "returnMetadata": True, "returnDistance": True})
+                                 "filter": {"partition": {"$in": [P1]}}, "returnMetadata": True, "returnDistance": True})
         self.assertEqual(filtered["filter"], {"$and": [{"partition": {"$in": [P1]}}, {"scope": {"$in": ["s"]}},
                                                        {"parent": {"$in": ["p", "q"]}}]})
         self.assertEqual(filtered["topK"], 100)
 
-    def test_many_keys_go_in_several_queries_each_within_the_partitions(self):
+    def test_many_keys_go_in_several_queries_each_within_the_partition(self):
         self._write()
         index = S3Vectors(BUCKET, client=self.client, index_prefix="rag-dev", max_filter_keys=2)
-        index.search([P1], SPEC, [1.0, 0.0, 0.0], keys=["a", "b", "a", "c"], parents=["p"])
+        index.search(P1, SPEC, [1.0, 0.0, 0.0], keys=["a", "b", "a", "c"], parents=["p"])
         self.assertEqual([c["filter"] for c in self._calls("query_vectors")], [
             {"$and": [{"partition": {"$in": [P1]}}, {"parent": {"$in": ["p"]}}, {"key": {"$in": keys}}]}
             for keys in (["a", "b"], ["c"])])
@@ -117,7 +117,7 @@ class MappingTest(unittest.TestCase):
         self._write(P2, key="theirs")
         self.client.query_vectors = lambda **arguments: {"vectors": [
             {"key": vector_key(P2, "theirs", 0), "distance": 0.0}, {"key": vector_key(P1, "mine", 0), "distance": 0.25}]}
-        hits = self.index.search([P1], SPEC, [1.0, 0.0, 0.0])
+        hits = self.index.search(P1, SPEC, [1.0, 0.0, 0.0])
         self.assertEqual([(h.ref.partition, h.ref.key, h.cosine) for h in hits], [(P1, "mine", 0.75)])
 
     def test_a_rewrite_removes_only_the_items_stale_chunks(self):

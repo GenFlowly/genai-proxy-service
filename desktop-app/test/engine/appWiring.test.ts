@@ -3,6 +3,7 @@ import os from 'os';
 import path from 'path';
 import { engineApp, type EngineAppDeps, PIN_FILE } from '../../src/engine/app';
 import { CloudGateway } from '../../src/engine/cloud';
+import { LOG_MARK } from '../../src/engine/contract';
 import { VendorGateway } from '../../src/engine/gateway';
 import { EngineSupervisor } from '../../src/engine/supervisor';
 
@@ -44,6 +45,16 @@ describe('how the app puts the engine together', () => {
       for (const part of ['(version 1)', fs.realpathSync(tree)]) expect(spec.args[1]).toContain(part);
     }
     for (const env of [off, { ...source(), ...off }]) expect(built(false, env).supervisor.sandbox).toBeUndefined();
+  });
+
+  it("engine.log gets of the sidecar's output only what its own log wrote (UA-909)", () => {
+    jest.mocked(VendorGateway).mockImplementationOnce(() => ({ keysSeen: () => [] }) as unknown as VendorGateway);
+    const { supervisor } = built(true, {});
+    supervisor.output!('stderr', `${LOG_MARK}ERROR dbos: failed: ValueError`);
+    supervisor.output!('stderr', 'ValueError: about the zebra');
+    supervisor.output!('stdout', 'the zebra');
+    const lines = fs.readFileSync(path.join(dir, 'logs', 'engine.log'), 'utf8').trim().split('\n').map((line) => JSON.parse(line).line);
+    expect(lines).toEqual(['ERROR dbos: failed: ValueError', '[left out]', '[left out]']);
   });
 
   it('a release never takes a file or a vendor over http, whatever its environment says', () => {

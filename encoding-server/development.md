@@ -14,7 +14,7 @@ The Lambdas run the repository's one Python version, the series in the root `.py
 - **Working on it:** `pip install -e '../encoding-library[legacy]'` in the service's venv (or `-e '.[dev]'` in `encoding-library/` for its own tests): the service then runs the source as you edit it.
 - **The token encoding:** the library's chunker counts tokens with tiktoken's `gpt2`, which tiktoken would download on first use. `encoding-library/tiktoken_cache/` holds the two files `encoding_library.core.chunk.recursive.export_encoding()` writes, committed, so no build fetches them; tiktoken checked the downloads they came from against the sha256 its own source pins, and `encoding-library/tests/test_tiktoken_cache.py` exports them again and compares. The Lambda images and the engine's hold them in `/opt/tiktoken_cache`; `RAG_TIKTOKEN_CACHE_DIR` names that folder once a host runs the library's core. Each image's build loads the encoding from there, with no network, which checks the token table against the sha256 in its manifest.
 
-**Still published, for the Mac.** The Mac's engine installs `genflowly-encoding-library` from PyPI, at the version `genai-engine/hosts/mac/requirements.lock.txt` names. `publish-encoding-library.yml` uploads a version once, on the push that first carries its number: a change that goes to the Mac needs a new `version` in `encoding-library/pyproject.toml`. Engine code the Mac runs too must work with the version its lock names.
+**On the Mac.** The Mac's engine package carries `encoding-library/` as it is in the checkout it is built from (`genai-engine/hosts/mac/README.md`). Nothing here installs `genflowly-encoding-library` from PyPI; `publish-encoding-library.yml` still uploads a version once, on the push that first carries its number.
 
 ## Observability: metrics & logging
 
@@ -104,7 +104,8 @@ proxy ── event (ids only) ──> index-events queue ──> indexer ──>
   makes of it is [below](#deleting-a-customer).
 - **Consent.** "Index my chats" (`CustomerPreferences.indexChats`) decides whether a chat's text goes to a vendor.
   Only a stored yes does. The words are written either way.
-- **Model and key** follow the proxy's rule (`AccountEmbeddingModelService`), with `EMBEDDING_DEFAULT_MODELS` as there.
+- **Model and key** follow the library's rule (`core/account_model.py`), which is the search's and the proxy's too, with
+  `EMBEDDING_DEFAULT_MODELS` as there.
   Without a key or a vector database of their own a customer's items have words only. Platform keys are not used here.
   Items whose model `EmbeddingModelRegistry` does not have yet have their words too, and wait for it.
 - **Usage** is written at the model's list price, and for a batch job at the vendor's share of it (`BATCH_PRICE` in

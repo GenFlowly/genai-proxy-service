@@ -1,4 +1,3 @@
-import { execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -10,6 +9,7 @@ import {
   approvalPage, confirmPage, connectorAddressPage, DIALOG_SIZES, GUARD_SCRIPT, HELD_BUTTONS, localServerPage, pathPage, READ_CHANGE_SCRIPT, READ_SCRIPT, RELEASE_SCRIPT, secretPage,
 } from '../../src/main/jobDialogs';
 import { named, SHOWN_NAME, shownName } from '../../src/main/page';
+import { ELECTRON_TEST_MS, runElectron } from '../helpers/realElectron';
 
 /**
  * The dialogs as they are on screen (UA-803): each page rendered by Electron, hidden, at the size its
@@ -130,7 +130,7 @@ pages['confirm-loss-usual'] = { size: 'confirm', url: confirmPage({
 }) };
 
 describe('the dialogs at their real size (UA-803)', () => {
-  jest.setTimeout(240_000);
+  jest.setTimeout(ELECTRON_TEST_MS);
   let results: Record<string, Result>;
   // What would be cut off at the side if a line couldn't end in it, or was cut by a style of its own.
   const cutOff: Record<string, string> = {
@@ -146,8 +146,7 @@ describe('the dialogs at their real size (UA-803)', () => {
       fs.writeFileSync(spec, JSON.stringify({
         pages: [...Object.entries(pages), ...Object.entries(cutOff).map(([id, url]) => [id, { size: 'run', url }] as const)].map(([id, page]) => ({ id, url: page.url, ...DIALOG_SIZES[page.size] })), guardScript: GUARD_SCRIPT, readScript: READ_SCRIPT, readChangeScript: READ_CHANGE_SCRIPT, releaseScript: RELEASE_SCRIPT, held: HELD_BUTTONS, out, ...(shots && { shots }),
       }));
-      // The package's own launcher: jest maps `electron` itself to a stand-in.
-      execFileSync(process.execPath, [path.join(__dirname, '../../node_modules/electron/cli.js'), path.join(__dirname, '../helpers/dialogProbe.js'), spec], { stdio: ['ignore', 'ignore', 'pipe'], timeout: 200_000 });
+      runElectron('dialogProbe.js', spec);
       results = JSON.parse(fs.readFileSync(out, 'utf8')) as Record<string, Result>;
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });

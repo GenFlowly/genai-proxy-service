@@ -10,7 +10,7 @@ from encoding_library.adapters.dynamo_records import (
     RecordsUnavailable, plain_item,
 )
 from encoding_library.core import metrics
-from encoding_library.core.types import Doc
+from encoding_library.core.types import WORDS_ONLY, Doc
 
 KINDS = ("conversation", "memory", "instruction", "part")
 
@@ -34,6 +34,22 @@ class Recording:
             return target(**request)
 
         return call
+
+
+class Unfiltered:
+    """A DynamoDB client whose queries leave the filter out."""
+
+    def __init__(self, client):
+        self._client = client
+
+    def __getattr__(self, name):
+        return getattr(self._client, name)
+
+    def query(self, **request):
+        if request.pop("FilterExpression", None):
+            request["ExpressionAttributeNames"].pop("#creator")
+            request["ExpressionAttributeValues"].pop(":partition")
+        return self._client.query(**request)
 
 
 @unittest.skipUnless(fx.dynamo_endpoint(), fx.SKIP_REASON)
@@ -111,20 +127,19 @@ class ConversationTest(_Cloud):
         doc = self.records.load(self.me, "conversation", reply, parent=conversation)
         self.assertEqual(doc.text, "User: x" + "\U0001F600" * 14_999 + "\nAssistant: A reply long enough to be indexed.")
 
-    def test_an_exchange_under_20_characters_is_not_a_document(self):
-        """ConversationIndexingService.indexExchangeAsync: skipped when
+    def test_an_exchange_under_20_characters_is_not_embedded(self):
+        """ConversationIndexingService.indexExchangeAsync: not embedded when
         userText.trim().length + assistantText.trim().length < MIN_EXCHANGE_CHARS (20)."""
-        for user, assistant, indexed in (("ok", "thanks", False), ("1234567890", "123456789", False),
+        for user, assistant, embedded in (("ok", "thanks", False), ("1234567890", "123456789", False),
                                          ("1234567890", "1234567890", True),
                                          ("  ok \n", "\t thanks, noted!!  ", False),
                                          ("\U0001F600" * 5, "\U0001F600" * 5, True)):
             with self.subTest(user=user, assistant=assistant):
                 conversation, _, reply = self.exchange(user, assistant)
                 doc = self.records.load(self.me, "conversation", reply, parent=conversation)
-                self.assertEqual(doc is not None, indexed)
-                self.assertEqual(self.records.exists(self.me, "conversation", reply, parent=conversation), indexed)
-                if indexed:
-                    self.assertEqual(doc.text, f"User: {user}\nAssistant: {assistant}")
+                self.assertEqual(doc.text, f"User: {user}\nAssistant: {assistant}")
+                self.assertEqual(WORDS_ONLY not in doc.meta, embedded)
+                self.assertTrue(self.records.exists(self.me, "conversation", reply, parent=conversation))
 
     def test_only_an_assistants_reply_keys_an_exchange(self):
         conversation, question, _ = self.exchange("Where should we go in May?", "Lisbon is warm and quiet in May.")
@@ -338,6 +353,25 @@ class HydrateTest(_Cloud):
                          [("part", part, "Tone", {"partId": part, "version": 3}),
                           ("instruction", instruction, "Pirate", {"instructionId": instruction, "version": 2})])
 
+    def test_results_read_the_items_found_and_none_of_the_others_their_creator_has(self):
+        """A granted item's creator may have thousands: a search costs what it found."""
+        found = {}
+        for kind, row, prefix in (("instruction", fx.instruction_row, "INS"), ("part", fx.part_row, "PRT")):
+            keys = [_id(prefix) for _ in range(30)]
+            for n, key in enumerate(keys):
+                for version in (1, 2):
+                    self.cloud.put(kind, row(self.other, key, version, f"{key} v{version}", "Be warm and brief."))
+            found[kind] = keys[:12]
+        client = Recording(self.cloud.client)
+        records = self.cloud.records(client=client)
+        hits = [fx.hit(self.other, kind, key) for kind, keys in found.items() for key in keys for _ in (0, 1)]
+        items = records.hydrate([self.me, self.other], hits)
+        self.assertEqual([(i.key, i.title) for i in items], [(h.ref.key, f"{h.ref.key} v2") for h in hits])
+        self.assertEqual({name for name, _ in client.calls}, {"query"})
+        asked = [plain_item(request["ExpressionAttributeValues"])[":id"] for _, request in client.calls]
+        self.assertEqual(sorted(asked), sorted(found["instruction"] + found["part"]))
+        self.assertEqual({(request["Limit"], request.get("IndexName")) for _, request in client.calls}, {(1, None)})
+
     def test_a_keyword_only_hit_has_no_score(self):
         """UnifiedSearchService.toResult: score is null for a keyword match."""
         memory = f"MEM#{uuid.uuid4()}"
@@ -395,6 +429,18 @@ class IsolationTest(_Cloud):
                                             parent=mine["conversation"][1]))
         self.assertIsNone(self.records.load(self.other, "conversation", mine["conversation"][0],
                                             parent=mine["conversation"][1]))
+
+    def test_a_row_of_another_customer_that_the_table_answers_with_is_dropped(self):
+        """The filter of the request is not all that keeps it out."""
+        theirs = self.one_of_each(self.other)
+        records = self.cloud.records(client=Unfiltered(self.cloud.client))
+        for kind in ("instruction", "part"):
+            key, _ = theirs[kind]
+            with self.subTest(kind=kind):
+                self.assertIsNone(records.load(self.me, kind, key))
+                self.assertFalse(records.exists(self.me, kind, key))
+                self.assertEqual(records.hydrate([self.me], [fx.hit(self.me, kind, key)]), [])
+                self.assertIsNotNone(records.load(self.other, kind, key))
 
     def test_every_request_names_the_customer(self):
         """The control behind the negative tests: no Scan; a customer-keyed table is read by the customer id; a
@@ -454,7 +500,7 @@ class IterTest(_Cloud):
     def test_the_keys_and_versions_of_what_load_would_return(self):
         mine = self.one_of_each(self.me)
         self.one_of_each(self.other)
-        self.exchange("ok", "thanks")
+        self.exchange(" ", "\n")
         self.exchange("Where should we go in May?", "Lisbon is warm and quiet in May.", archived_at="2026-12-21T00:00:00Z")
         self.cloud.put("instruction", fx.instruction_row(self.me, mine["instruction"][0], 2, "Pirate", "Arr."))
         expected = {"conversation": fx.UPDATED_MS, "memory": 1, "instruction": 2, "part": 1}

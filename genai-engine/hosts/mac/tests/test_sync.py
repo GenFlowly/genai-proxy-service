@@ -22,6 +22,7 @@ from fastapi.testclient import TestClient
 
 from hosts.mac import hostclient
 from hosts.mac.sync import engine as sync_engine
+from hosts.mac.sync import state as sync_state
 from hosts.mac.sync.engine import BACKOFF_MS, CODES, DEBOUNCE_MS, PERIODIC_MS, PROBE_MS, SyncClient
 from hosts.mac.sync.state import SyncState, iso
 from hosts.mac.tests import sandbox
@@ -119,8 +120,9 @@ class FakeApp:
 
 class Harness:
     def __init__(self, test: unittest.TestCase, *, app_version: str = "1.0.0", periodic_ms: int = PERIODIC_MS, device_name: str = "",
-                 server: type = FakeSyncServer, runner_id: str = RUNNER, before: Optional[Callable[[str], None]] = None):
-        """`before` writes the file an earlier version left."""
+                 server: type = FakeSyncServer, runner_id: str = RUNNER, before: Optional[Callable[[str], None]] = None,
+                 beside: Optional["Harness"] = None):
+        """`before` writes the file an earlier version left. `beside` is the account's first Mac: the same cloud and the same time."""
         import ports
         from hosts.mac import db, use_mac_bindings
         from hosts.mac.storage import SqliteStorage
@@ -137,8 +139,8 @@ class Harness:
         self.storage = SqliteStorage(self.database)
         ports.install("storage", self.storage)
         test.addCleanup(ports.reset)
-        self.clock = FakeClock(NOW)
-        self.server = server(clock=self.clock)
+        self.clock = beside.clock if beside else FakeClock(NOW)
+        self.server = beside.server if beside else server(clock=self.clock)
         self.cloud = FakeCloud(self.server, runner_id, version=app_version)
         self.script = Script()
         self.script.cloud = self.cloud
@@ -151,9 +153,14 @@ class Harness:
         self.timers = FakeTimers(self.clock, self.settle)
         self.sink = FakeApp()
         self.state = SyncState(self.database)
+        # The marks go by the same clock as the rows.
+        for name, value in () if beside else (("time", SimpleNamespace(time=self.clock)), ("_last_number", 0)):
+            patched = mock.patch.object(sync_state, name, value)
+            patched.start()
+            test.addCleanup(patched.stop)
         self.client = SyncClient(storage=self.storage, state=self.state, app=self.sink,
                                  clock=self.clock, scheduler=self.timers, periodic_ms=periodic_ms)
-        self.storage.add_listener(self.client.changed)
+        self.storage.add_marker(self.client.changed)
         self.device_name = device_name
 
     def sign_in(self, mode: str = "signedIn", partition: str = P) -> None:
@@ -248,7 +255,7 @@ class PushAndPull(SyncTest):
         self.assertEqual((status["account"], status["phase"], status["online"], status["pendingCount"], status["lastError"]),
                          (P, "idle", True, 0, None))
         self.assertEqual(status["lastSyncAt"], iso(NOW))
-        self.assertEqual(h.state.get(P)["cursor"], "6m", "the cursor carries the memory-history flag")
+        self.assertEqual(h.state.get(P)["cursor"], f"{h.server.seq}m", "the cursor carries the memory-history flag")
 
     async def test_asks_for_both_spaces_and_a_chat_conversation_round_trips_as_chat(self):
         h = self.h
@@ -356,8 +363,8 @@ class PushAndPull(SyncTest):
         h = self.h
         h.sign_in()
         await h.synced()
-        older = h.conversation("Mine, older")
-        newer = h.conversation("Mine, newer")
+        older = h.conversation("Mine, older", space="build")
+        newer = h.conversation("Mine, newer", space="build")
         h.server.put_conversation({"id": older, "title": "Theirs, newer", "createdAt": h.stamp(), "updatedAt": h.stamp(60)})
         h.server.put_conversation({"id": newer, "title": "Theirs, older", "createdAt": h.stamp(), "updatedAt": h.stamp(-60)})
 
@@ -559,21 +566,21 @@ class ServerAnswers(SyncTest):
         self.assertEqual(h.row(mine)["updatedAt"], taken)
         self.assertEqual(h.state.pending_count(P), 0)
 
-    async def test_keeps_a_row_refused_for_an_unknown_parent_pending_tries_it_after_the_pull_and_logs_others_by_code(self):
+    async def test_tries_a_row_refused_for_an_unknown_parent_once_after_the_pull_and_logs_refusals_by_code(self):
         h = self.h
         h.sign_in()
         await h.synced()
         mine = h.conversation("Orphan reply")
         orphan = h.message(mine, "assistant", "answer", previous="66666666-6666-4666-8666-666666666666")
-        bad_agent = h.conversation("Unknown agent", agentId="77777777-7777-4777-8777-777777777777")
+        bad_agent = h.conversation("Unknown agent", agentId="77777777-7777-4777-8777-777777777777", space="build")
 
         with self.assertLogs("hosts.mac.sync.rows", level="INFO") as logs:
             await h.client.sync_now()
 
-        self.assertEqual(h.pending("Message"), [orphan])
-        self.assertEqual(h.pending("Conversation"), [])
+        self.assertEqual((h.pending("Message"), h.pending("Conversation")), ([], []))
+        self.assertEqual(h.state.refused(P), {("Message", orphan): "SYNC_UNKNOWN_PARENT", ("Conversation", bad_agent): "SYNC_UNKNOWN_AGENT"})
         self.assertNotIn(bad_agent, h.server.conversations)
-        self.assertTrue(any("table=conversations code=SYNC_UNKNOWN_AGENT" in line for line in logs.output))
+        self.assertTrue(any("table=Conversation code=SYNC_UNKNOWN_AGENT" in line for line in logs.output))
         self.assertNotIn("answer", json.dumps(logs.output))
         self.assertEqual(sum(1 for p in h.server.pushes if p.get("messages")), 2)
 
@@ -741,6 +748,7 @@ class Routes(unittest.TestCase):
         class Client:
             def account(self, **kw):
                 test.calls.append(("account", kw))
+                return kw["partition"] != "cust-leaving"
 
             def status(self):
                 return {"phase": "idle", "account": "cust-1"}
@@ -763,6 +771,8 @@ class Routes(unittest.TestCase):
         self.assertEqual(self.client.post("/engine/sync/account", json={"mode": "none"}).status_code, 200)
         self.assertEqual(self.calls[-1][1]["partition"], None)
         self.assertEqual(self.client.post("/engine/sync/account", json={"mode": "signedIn", "partition": "bad id!"}).status_code, 400)
+        refused = self.client.post("/engine/sync/account", json={"mode": "signedIn", "partition": "cust-leaving"})
+        self.assertEqual((refused.status_code, refused.json()), (409, {"code": "ACCOUNT_NOT_SIGNED_IN"}))
         self.assertEqual(self.client.post("/engine/sync/now").json()["forced"], True)
         self.assertEqual(self.client.get("/engine/sync/status").json(), {"phase": "idle", "account": "cust-1"})
 

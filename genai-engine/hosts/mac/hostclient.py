@@ -15,6 +15,11 @@ from ports import partition as engine_partition
 BASE_URL = "http://engine-host"
 
 
+# What a call on the host socket ends with, for whoever may not import the client's package: no answer came, or one that isn't a success.
+NoAnswer = httpx.TransportError
+Refused = httpx.HTTPStatusError
+
+
 class NoPartition(RuntimeError):
     """A host call outside any account's context."""
 
@@ -81,6 +86,8 @@ class HostSocket:
             self._async = None
 
 
+# What a client of the host socket raises when a call got no answer.
+NOT_REACHED = httpx.HTTPError
 _host: HostSocket | None = None
 
 

@@ -3,19 +3,29 @@ whose ids the server maps on their first push: each goes alone, in the order
 part, instruction, agent, while any of it is pending, and the reply's id map
 rewrites the local rows (the item, its versions and drafts, its followers, and
 everything that names it) in one transaction, so a repeated push after a lost
-reply is idempotent. A pull brings each kind's latest version with the account's
-role; a pulled `clientId` maps onto the local row first, so nothing doubles.
+reply is idempotent. An item that waits to go up keeps this Mac's id until the
+server has taken it as it is here: the server knows it by that id, and an agent by
+no other. A pull brings each kind's latest version with the account's role; a pulled
+`clientId` maps onto the local row first, so nothing doubles.
+
+An instruction that only renders a changed part again is no one's edit: the server
+does the same once it has the part, and compares a pushed instruction with the last
+edit there, not with such a version. So none is pushed, and an edit goes up at the
+time of the edit, whatever a part's change has made of the instruction here since.
+For the same reason an edit the server refused stays when all that happened there is
+such a version: nobody has edited the instruction since, and the edit is only here.
 
 Never pushed: a part or instruction this account may only read (role VIEW), one
 that is a draft alone (no version yet), a deleted, account-origin or bundled
-agent. A deleted part or instruction goes as a tombstone with the rest, and a
-refused tombstone restores the item here from the copy the tombstone kept.
+agent. A deleted part or instruction goes as a tombstone with the rest. One the server
+won't delete is restored here from the copy the tombstone kept; one other commits
+overtook there stays deleted, and goes again with every run.
 """
 import json
 import logging
 from typing import Callable, Optional
 
-from hosts.mac.sync.state import NO_PLACE, TOMBSTONES_TABLE
+from hosts.mac.sync.state import NO_EDIT, NO_PLACE, TOMBSTONES_TABLE
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +45,15 @@ PULLED_ROLES = ("OWNER", "EDIT", "VIEW")
 
 def _text(value) -> Optional[str]:
     return value if isinstance(value, str) and value else None
+
+
+def write_whole(storage, fn):
+    """`fn(conn)` in one write that commits, drafts and restores of the item layer stay out of: they take
+    their lock and then the file, and so does this."""
+    from items import versions
+
+    with versions._LOCK:
+        return storage.db.write(fn)
 
 
 def _module(kind: str):
@@ -85,13 +104,74 @@ def wire_row(storage, account: str, kind: str, item_id: str, row: dict) -> Optio
             logger.info("sync agent not exported id=%s code=%s", item_id, refused.code)
             return None
         return {"id": item_id, "updatedAt": row.get("updatedAt"), "spec": spec}
-    return {"id": item_id, "updatedAt": row.get("updatedAt"), "name": row.get("name") or "",
+    edited = _since_edit(storage, account, item_id)[-1] if kind == INSTRUCTION else row
+    return {"id": item_id, "updatedAt": edited.get("updatedAt"), "name": row.get("name") or "",
             "snapshot": _module(kind).snapshot_of(row)}
 
 
-def mapped_batch(storage, state, account: str, requeued: set, add: Callable[[str, str, str, dict], bool]) -> Optional[str]:
+def rendered_again(storage, account: str, item_id: str) -> bool:
+    """Whether the instruction's latest version here has the name and the blocks of the one before."""
+    from items import instructions
+
+    versions = storage.query(account, TABLE[INSTRUCTION], prefix=f"{item_id}#", newest_first=True, limit=2)
+    return len(versions) == 2 and _said(instructions, versions[0]) == _said(instructions, versions[1])
+
+
+def _since_edit(storage, account: str, item_id: str) -> list[dict]:
+    """The instruction's versions here from the latest down to the last edit: that one, and what changed parts made of it."""
+    from items import instructions
+
+    rows = storage.query(account, TABLE[INSTRUCTION], prefix=f"{item_id}#", newest_first=True)
+    edit = next((i for i, (newer, older) in enumerate(zip(rows, rows[1:])) if _said(instructions, newer) != _said(instructions, older)), len(rows) - 1)
+    return rows[:edit + 1]
+
+
+def _said(instructions, row: dict) -> dict:
+    return instructions.comparable(instructions.snapshot_of(row))
+
+
+def _parts_in(blocks: list) -> set[str]:
+    return {b["partId"] for b in blocks if b["type"] == "part"}
+
+
+def _deleted_there(storage, account: str, item_id: str, name: str, snapshot: dict) -> Optional[set[str]]:
+    """The parts whose deletion is all that was done to the instruction there since a version from below
+    the edit here: a deleted part is text there. None when somebody edited it, or it says what the edit does."""
+    from items import instructions
+
+    there = {"name": name, "blocks": instructions.content_of(snapshot)}
+    latest, *older = storage.query(account, TABLE[INSTRUCTION], prefix=f"{item_id}#", newest_first=True)
+    if _said(instructions, latest) == there:
+        return None
+    for row in older:
+        was = instructions.snapshot_of(row)
+        blocks = instructions.content_of(was)
+        gone = _parts_in(blocks) - _parts_in(there["blocks"])
+        for part_id in gone:
+            blocks = instructions.part_as_text(blocks, part_id, (was["frozen"].get(part_id) or {}).get("text") or "")
+        if {"name": was["name"], "blocks": blocks} == there:
+            return gone
+    return None
+
+
+def _parts_changed(storage, account: str, item_id: str, deleted: set[str]) -> None:
+    """The edit here takes what became of its parts, as the server's copy did: the text of each new
+    version, and a deleted one's for its box."""
+    from items import instructions, parts
+
+    for part_id in _parts_in(instructions.content_of(instructions.snapshot_of(_latest(storage, account, INSTRUCTION, item_id)))):
+        if part_id in deleted:
+            parts.freeze(storage, account, item_id, part_id, account)
+        elif (part := parts.latest_row(storage, account, part_id)) is not None:
+            parts.cascade(storage, account, part_id, int(part["version"]), account, only=item_id)
+
+
+def mapped_batch(storage, state, account: str, requeued: set, add: Callable[[str, str, str, dict], bool], marks: dict) -> Optional[str]:
     """The first kind with rows pending, alone: `add(body, table, pk, row)` takes each row while it
-    fits. Returns the kind, or None when no id-mapped kind has anything to push."""
+    fits. `marks` are the ones read before the rows. Returns the kind, or None when no id-mapped kind
+    has anything to push."""
+    from hosts.mac.sync.rows import SERVER_ITEM_ID
+
     for kind in KINDS:
         table = TABLE[kind]
         stale, took = [], False
@@ -99,18 +179,19 @@ def mapped_batch(storage, state, account: str, requeued: set, add: Callable[[str
             if f"{table}:{item_id}" in requeued:
                 continue
             row = pushable(storage, account, kind, item_id)
-            if row is None and not changed_here(storage, account, kind, item_id):
+            no_edit = kind == INSTRUCTION and SERVER_ITEM_ID.match(item_id) and marks.get((table, item_id)) == NO_EDIT
+            if no_edit or (row is None and not changed_here(storage, account, kind, item_id)):
                 stale.append((table, item_id))
                 continue
             sent = wire_row(storage, account, kind, item_id, row) if row is not None else None
             if sent is None:
-                state.refuse(account, [(table, item_id)], NO_PLACE)
+                state.refuse(account, [(table, item_id)], NO_PLACE, marks)
                 continue
             if not add(BODY[kind], table, item_id, sent):
                 break
             took = True
         if stale:
-            state.unmark(account, stale)
+            state.unmark(account, stale, marks)
         if took:
             return kind
     return None
@@ -235,7 +316,9 @@ def _rewrite_references(storage, account: str, kind: str, old: str, new: str) ->
 def rewrite_ids(storage, state, account: str, kind: str, id_map: dict) -> None:
     """The server named these items by other ids: the item's rows, its versions and drafts, and
     everything that names it take the server's id. An item the server id already names here (pulled
-    earlier) wins over the local copy, whose own rows go. Marks follow the rename."""
+    earlier) wins over the local copy, whose own rows go. A deletion made here while the item first went
+    up stays as it is, due under this Mac's id, which the server knows; an agent's never goes up, and
+    takes the server's id to keep the agent away."""
     from items import versions
 
     table = TABLE[kind]
@@ -265,20 +348,19 @@ def rewrite_ids(storage, state, account: str, kind: str, id_map: dict) -> None:
                 _rewrite_versions(storage, account, type_, old, new)
         _rewrite_references(storage, account, kind, old, new)
         tombstone = storage.get_item(account, TOMBSTONES_TABLE, {"tombstoneKey": f"{table}#{old}"})
-        if tombstone is not None:
+        if tombstone is not None and kind == AGENT:
             storage.delete_item(account, TOMBSTONES_TABLE, {"tombstoneKey": f"{table}#{old}"})
             storage.put_item(account, TOMBSTONES_TABLE, {**tombstone, "tombstoneKey": f"{table}#{new}", "itemId": new})
             state.unmark(account, [(TOMBSTONES_TABLE, f"{table}#{old}")])
-        if kind == AGENT and state.is_marked(account, "CodingPreferences", f"agent#{old}"):
-            state.unmark(account, [("CodingPreferences", f"agent#{old}")])
-            state.mark(account, "CodingPreferences", f"agent#{new}")
+        if kind == AGENT:
+            state.moved(account, "CodingPreferences", f"agent#{old}", f"agent#{new}")
         state.unmark(account, [(table, old)])
 
 
 # --- refused tombstones -------------------------------------------------------------------
 
 def restore_deleted(storage, state, account: str, kind: str, item_id: str) -> bool:
-    """The server refused the delete (the item is someone else's, or a part someone else's
+    """The server refused the delete for good (the item is someone else's, or a part someone else's
     instruction places): the account keeps it, so this Mac does too, from the copy its tombstone
     kept. The row is live again and not pending; its followers rows come back with it."""
     from items import versions
@@ -326,7 +408,40 @@ def _drop_versions_above(storage, account: str, kind: str, item_id: str, version
             storage.delete_item(account, versions.TABLE, {"versionKey": row["versionKey"]})
 
 
-def _apply_item(storage, state, account: str, kind: str, pulled: dict) -> int:
+def _stays(storage, state, account: str, kind: str, item_id: str, row: Optional[dict], updated_at: str, began: int) -> bool:
+    """Whether the row stays as it is here, with a time later than the server's copy."""
+    from hosts.mac.sync.rows import kept, kept_here
+
+    if kept_here(storage, state, account, TABLE[kind], item_id, row, updated_at, began) is None:
+        return False
+    if kind == INSTRUCTION:
+        for older in _since_edit(storage, account, item_id)[1:]:
+            kept(storage, account, TABLE[kind], older, updated_at)
+    return True
+
+
+def _local(storage, state, account: str, kind: str, item_id: str, client_id: Optional[str], updated_at: str, began: int):
+    """What the pull finds here of an item: (its row or None, whether the server's copy may be written).
+    A lost push reply left it here under the Mac's id, which it changes for the server's before anything
+    of the server's is written; a deletion here stands under either id."""
+    table = TABLE[kind]
+    if any(storage.get_item(account, TOMBSTONES_TABLE, {"tombstoneKey": f"{table}#{known}"}) is not None for known in (item_id, client_id) if known):
+        return None, False
+    if client_id and client_id != item_id and (row := _latest(storage, account, kind, client_id)) is not None:
+        if _stays(storage, state, account, kind, client_id, row, updated_at, began):
+            return row, False
+        if state.is_pending(account, table, client_id) and not _after(updated_at, row.get("updatedAt")):
+            return row, False
+        rewrite_ids(storage, state, account, kind, {client_id: item_id})
+    row = _latest(storage, account, kind, item_id)
+    if _stays(storage, state, account, kind, item_id, row, updated_at, began):
+        return row, False
+    # What this Mac pushed comes back with the cloud's time, also where the clock here is ahead of it.
+    pushed = state.is_away(account, table, item_id) and not state.is_marked(account, table, item_id)
+    return row, row is None or pushed or _after(updated_at, row.get("updatedAt"))
+
+
+def _apply_item(storage, state, account: str, kind: str, pulled: dict, began: int) -> int:
     from items import versions
     from items.common import Refused
 
@@ -335,14 +450,8 @@ def _apply_item(storage, state, account: str, kind: str, pulled: dict) -> int:
     item_id, updated_at = _text(pulled.get("id")), _text(pulled.get("updatedAt"))
     if not item_id or not updated_at:
         return 0
-    client_id = _text(pulled.get("clientId"))
-    # A lost push reply leaves the item here under the Mac's id: it takes the server's before anything is compared.
-    if client_id and client_id != item_id and _latest(storage, account, kind, client_id) is not None:
-        rewrite_ids(storage, state, account, kind, {client_id: item_id})
-    if storage.get_item(account, TOMBSTONES_TABLE, {"tombstoneKey": f"{table}#{item_id}"}) is not None:
-        return 0
-    local = module.latest_row(storage, account, item_id)
-    if local is not None and not _after(updated_at, local.get("updatedAt")):
+    local, may = _local(storage, state, account, kind, item_id, _text(pulled.get("clientId")), updated_at, began)
+    if not may:
         return 0
     version = pulled.get("version") if isinstance(pulled.get("version"), int) and pulled.get("version") > 0 else 1
     role = pulled.get("role") if pulled.get("role") in PULLED_ROLES else module.VIEW
@@ -350,6 +459,11 @@ def _apply_item(storage, state, account: str, kind: str, pulled: dict) -> int:
         snapshot = module.snapshot_from(pulled.get("snapshot"))
     except Refused:
         return 0
+    if kind == INSTRUCTION and local is not None and state.is_refused(account, table, item_id):
+        deleted = _deleted_there(storage, account, item_id, _text(pulled.get("name")) or snapshot["name"], snapshot)
+        if deleted is not None:
+            _parts_changed(storage, account, item_id, deleted)
+            return 0
     creator = account if role == module.OWNER else (local or {}).get("creator") or ""
     shared = {} if role == module.OWNER else {"role": role, **({"creatorName": pulled["creatorName"]} if _text(pulled.get("creatorName")) else {})}
     if kind == PART:
@@ -384,19 +498,14 @@ def _apply_item(storage, state, account: str, kind: str, pulled: dict) -> int:
     return 1
 
 
-def _apply_agent(storage, state, account: str, pulled: dict) -> int:
+def _apply_agent(storage, state, account: str, pulled: dict, began: int) -> int:
     from items import agent_spec, agents
 
     graph_id, updated_at = _text(pulled.get("id")), _text(pulled.get("updatedAt"))
     if not graph_id or not updated_at or not isinstance(pulled.get("spec"), dict):
         return 0
-    client_id = _text(pulled.get("clientId"))
-    if client_id and client_id != graph_id and _latest(storage, account, AGENT, client_id) is not None:
-        rewrite_ids(storage, state, account, AGENT, {client_id: graph_id})
-    if storage.get_item(account, TOMBSTONES_TABLE, {"tombstoneKey": f"{TABLE[AGENT]}#{graph_id}"}) is not None:
-        return 0
-    local = _latest(storage, account, AGENT, graph_id)
-    if local is not None and not _after(updated_at, local.get("updatedAt")):
+    local, may = _local(storage, state, account, AGENT, graph_id, _text(pulled.get("clientId")), updated_at, began)
+    if not may:
         return 0
     try:
         request = agent_spec.create_request(storage, account, json.dumps(pulled["spec"]), "json")
@@ -452,9 +561,11 @@ def _apply_tombstone(storage, state, account: str, kind: str, item_id: str, dele
     return 1
 
 
-def apply_page(storage, state, account: str, page: dict) -> dict:
+def apply_page(storage, state, account: str, page: dict, began: int) -> dict:
     """One pull page's parts, instructions, agents and their tombstones, last writer wins by
-    updatedAt; nothing written is left pending. Returns what was written, per kind."""
+    updatedAt, but for an item written here after the run `began`, which stays; nothing written is left
+    pending. Each item is compared and written in one write, so nothing written here falls in between.
+    Returns what was written, per kind."""
     from hosts.mac.sync.state import applying
 
     counts = {"parts": 0, "instructions": 0, "agents": 0, "tombstones": 0}
@@ -462,14 +573,15 @@ def apply_page(storage, state, account: str, page: dict) -> dict:
         for kind in (PART, INSTRUCTION):
             for pulled in page.get(BODY[kind]) or []:
                 if isinstance(pulled, dict):
-                    counts[BODY[kind]] += _apply_item(storage, state, account, kind, pulled)
+                    counts[BODY[kind]] += write_whole(storage, lambda _conn: _apply_item(storage, state, account, kind, pulled, began))
         for pulled in page.get(BODY[AGENT]) or []:
             if isinstance(pulled, dict):
-                counts["agents"] += _apply_agent(storage, state, account, pulled)
+                counts["agents"] += write_whole(storage, lambda _conn: _apply_agent(storage, state, account, pulled, began))
         for tombstone in page.get("tombstones") or []:
             kind = KIND_OF_BODY.get(str((tombstone or {}).get("table"))) if isinstance(tombstone, dict) else None
             if kind and _text(tombstone.get("id")):
-                counts["tombstones"] += _apply_tombstone(storage, state, account, kind, tombstone["id"], _text(tombstone.get("deletedAt")))
+                counts["tombstones"] += write_whole(storage, lambda _conn: _apply_tombstone(
+                    storage, state, account, kind, tombstone["id"], _text(tombstone.get("deletedAt"))))
     return counts
 
 

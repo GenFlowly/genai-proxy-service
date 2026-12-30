@@ -49,7 +49,7 @@ describe('MenuSearchResults', () => {
     })
 
     test('sends the query and lists results with their snippets', async () => {
-        mockSearch.mockResolvedValue([result])
+        mockSearch.mockResolvedValue({ results: [result] })
         const { onSelect } = renderResults()
 
         expect(await screen.findByText('Tax questions')).toBeInTheDocument()
@@ -61,7 +61,7 @@ describe('MenuSearchResults', () => {
     })
 
     test("searches the page's space", async () => {
-        mockSearch.mockResolvedValue([result])
+        mockSearch.mockResolvedValue({ results: [result] })
         renderResults(jest.fn(), jest.fn(), 'build')
 
         expect(await screen.findByText('Tax questions')).toBeInTheDocument()
@@ -69,15 +69,42 @@ describe('MenuSearchResults', () => {
     })
 
     test('labels a result that has no title', async () => {
-        mockSearch.mockResolvedValue([{ ...result, title: null }])
+        mockSearch.mockResolvedValue({ results: [{ ...result, title: null }] })
         renderResults()
         expect(await screen.findByText('Untitled')).toBeInTheDocument()
     })
 
     test('says when nothing matched', async () => {
-        mockSearch.mockResolvedValue([])
+        mockSearch.mockResolvedValue({ results: [] })
         renderResults()
         expect(await screen.findByText('No results')).toBeInTheDocument()
+    })
+
+    test('a search by keyword lists its results, says what a key adds and opens its Settings page', async () => {
+        mockSearch.mockResolvedValue({ results: [result], notice: 'SEARCH_KEYWORD_ONLY' })
+        const { onLeave } = renderResults()
+
+        expect(await screen.findByText('Tax questions')).toBeInTheDocument()
+        expect(screen.getByTestId('search-notice')).toHaveTextContent('Results by keyword. Add an embedding key for meaning-based search.')
+        const link = screen.getByRole('link', { name: 'Open Settings' })
+        expect(link).toHaveAttribute('href', '/settings/byok/embedding-keys')
+        await userEvent.click(link)
+        expect(screen.getByText('Settings page')).toBeInTheDocument()
+        expect(onLeave).toHaveBeenCalled()
+    })
+
+    test('a search by keyword that found nothing says so too', async () => {
+        mockSearch.mockResolvedValue({ results: [], notice: 'SEARCH_KEYWORD_ONLY' })
+        renderResults()
+        expect(await screen.findByText('No results')).toBeInTheDocument()
+        expect(screen.getByTestId('search-notice')).toBeInTheDocument()
+    })
+
+    test.each([undefined, null, 'A_CODE_OF_A_LATER_SERVER'])('says nothing for the notice %s', async (notice) => {
+        mockSearch.mockResolvedValue({ results: [result], notice })
+        renderResults()
+        expect(await screen.findByText('Tax questions')).toBeInTheDocument()
+        expect(screen.queryByTestId('search-notice')).not.toBeInTheDocument()
     })
 
     test('asks a signed-out user to log in instead of searching', async () => {

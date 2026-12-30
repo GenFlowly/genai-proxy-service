@@ -1,352 +1,448 @@
-"""Search on the Mac in-process (UA-620): the index, the indexer fed by the
-storage port, hybrid ranking, the routes' shapes and the engine's search port.
-A fake embedder stands in for granite (test_search_live runs the real one)."""
+"""Search on the Mac in-process (UA-620, UA-777): the index over
+encoding_library, the indexer fed by the storage port, the routes' shapes and
+the engine's search port. test_search_live runs a real sidecar with granite."""
 import asyncio
-import hashlib
 import json
-import os
-import pathlib
-import shutil
-import tempfile
 import unittest
+from unittest import mock
 
-import numpy as np
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 import ports
-from hosts.mac import db, search
+from encoding_library.core.embed.protocol import EmbedderUnavailable
+from encoding_library.core.types import ChunkRef
+from hosts.mac import awake, cleanup, search
+from hosts.mac.db import ERASE_DUE, index_due
+from hosts.mac.rag import ACCOUNT_KINDS, AGENT_DATA, GRANITE
 from hosts.mac.routes import search as routes
-from hosts.mac.storage import SqliteStorage
-from hosts.mac.vectors import SqliteVectors
-
-DIMS = 32
+from hosts.mac.tests.search_case import SearchCase
 
 
-class FakeEmbedder:
-    """Bag of words hashed into 32 dims: texts that share words are near."""
-
-    model_id = "fake-embedder"
-    revision = "r1"
-    dims = DIMS
-    loaded = True
-
-    def __init__(self):
-        self.calls = 0
-
-    def _vector(self, text: str) -> list[float]:
-        v = np.zeros(DIMS, dtype=np.float32)
-        for word in text.lower().split():
-            word = "".join(ch for ch in word if ch.isalnum())
-            if word:
-                v[int(hashlib.sha256(word.encode()).hexdigest(), 16) % DIMS] += 1.0
-        n = np.linalg.norm(v)
-        return (v / n if n else v).tolist()
-
-    def embed(self, texts):
-        self.calls += 1
-        return [self._vector(t) for t in texts]
-
-    def embed_query(self, text):
-        return self._vector(text)
-
-
-class _Index(unittest.TestCase):
-    def setUp(self):
-        self.dir = tempfile.mkdtemp(prefix="srch")
-        self.addCleanup(shutil.rmtree, self.dir, True)
-        path = os.path.join(self.dir, "engine.sqlite")
-        db.migrate(path)
-        self.database = db.Database(path)
-        self.addCleanup(self.database.close)
-        self.vectors = SqliteVectors(self.database)
-        self.store = SqliteStorage(self.database, vectors=self.vectors)
-        self.index = search.install(self.database, self.vectors, self.store)
-        self.indexer = search.indexer()
-        self.addCleanup(search.reset)
-        ports.install("storage", self.store)
-        self.addCleanup(ports.uninstall, "storage")
-        self.embedder = FakeEmbedder()
-        self.index.embedder = self.embedder
-
-    def settle(self):
-        self.indexer._apply_queued()
-        self.indexer._embed_some(10_000)
-
-    def conversation(self, account, cid, space="chat", title=None):
-        self.store.put_item(account, "Conversation", {"conversationId": cid, "title": title or cid,
-                                                       **({"space": space} if space == "build" else {})})
-
-    def message(self, account, cid, mid, text, at="2026-12-20T10:00:00Z", prev=""):
-        self.store.put_item(account, "Message", {"messageId": mid, "conversationId": cid, "text": text,
-                                                  "role": "user", "createdAt": at, "previousMessageId": prev})
-
-
-class IndexTest(_Index):
-    def test_a_write_through_the_port_is_indexed_and_a_delete_removes_it(self):
+class IndexTest(SearchCase):
+    def test_an_exchange_is_found_after_its_reply_is_saved_and_is_gone_with_it(self):
         self.conversation("local", "C1")
-        self.message("local", "C1", "M1", "the quarterly budget review moved to Thursday")
+        self.exchange("local", "C1", 1, "what about the quarterly budget review", "It moved to Thursday afternoon")
         self.settle()
-        hits, mode = self.index.hybrid("budget review", ["local"], kinds=["message"])
-        self.assertEqual(mode, "semantic")
-        self.assertEqual([h.doc_id for h in hits], ["message:M1"])
-        self.store.delete_item("local", "Message", {"messageId": "M1"})
+        hits, mode, _ = self.index.find("budget review", "local", kinds=["conversation"], top_n=5)
+        self.assertEqual((mode, [h.ref.key for h in hits]), ("hybrid", ["R1"]))
+        self.assertEqual(self.rag.vectors.count("local", self.rag.spec(GRANITE)), 1)
+        self.store.delete_item("local", "Message", {"messageId": "R1"})
         self.settle()
-        self.assertEqual(self.index.hybrid("budget review", ["local"], kinds=["message"])[0], [])
+        self.assertEqual(self.found("budget review"), ["Q1"], "the question alone is still there")
+        self.store.delete_item("local", "Message", {"messageId": "Q1"})
+        self.settle()
+        self.assertEqual((self.found("budget review"), self.held("local")), ([], {}))
 
-    def test_unchanged_text_is_skipped_and_changed_text_replaces_its_chunks(self):
-        doc = search.Doc("note:a.md", "note", "alpha beta", note=True)
-        self.assertEqual(self.index.put("agent-data", doc), 1)
-        self.assertIsNone(self.index.put("agent-data", doc))
-        self.index.put("agent-data", search.Doc("note:a.md", "note", "gamma delta", note=True))
-        self.assertEqual(self.index.keyword("alpha", ["agent-data"]), [])
-        self.assertEqual(len(self.index.keyword("gamma", ["agent-data"])), 1)
+    def test_a_question_is_found_until_its_reply_is_there_and_then_once(self):
+        self.conversation("local", "C1")
+        self.question("local", "C1", "Q1", "which ferry goes to the islands")
+        self.settle()
+        self.assertEqual(self.found("ferry"), ["Q1"])
+        self.reply("local", "C1", "R1", "The morning one from the harbour", "Q1")
+        self.settle()
+        self.assertEqual(self.found("ferry"), ["R1"])
 
-    def test_keyword_finds_a_part_of_an_identifier_through_the_trigram_index(self):
-        self.index.put("local", search.Doc("message:M1", "message", "call useVersionedDraft from the editor"))
-        hits = self.index.keyword("VersionedDr", ["local"])
-        self.assertEqual([h.doc_id for h in hits], ["message:M1"])
-        self.assertEqual(self.index.keyword("useVersioned", ["local"])[0].doc_id, "message:M1")
+    def test_a_crash_between_an_exchange_and_its_questions_removal_is_put_right_at_the_next_start(self):
+        self.conversation("local", "C1")
+        self.question("local", "C1", "Q1", "which ferry goes to the islands")
+        self.settle()
+        self.reply("local", "C1", "R1", "The morning one from the harbour", "Q1")
+        with mock.patch.object(self.rag, "delete", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.indexer.apply("local", "Message", "R1")
+        self.assertEqual(sorted(self.found("ferry")), ["Q1", "R1"])
+        self.restart()
+        self.settle()
+        self.assertEqual(self.found("ferry"), ["R1"])
 
-    def test_a_long_text_is_cut_by_the_engine_chunker_with_item_ids(self):
-        text = "\n\n".join(f"paragraph {i} " + "word " * 300 for i in range(4))
-        self.index.put("local", search.Doc("message:M9", "message", text))
-        ids = [r[0] for r in self.database.conn().execute(
-            "SELECT id FROM search_chunks WHERE doc_id = 'message:M9' ORDER BY chunk")]
-        self.assertGreater(len(ids), 1)
-        self.assertEqual(ids[0], "message:M9#0")
+    def test_a_short_exchange_is_found_by_its_words_and_never_embedded(self):
+        self.conversation("local", "C1")
+        self.exchange("local", "C1", 1, "thanks", "Bitte!")
+        self.settle()
+        self.assertEqual(self.found("bitte"), ["R1"])
+        self.assertEqual((self.rag.vectors.count("local", self.rag.spec(GRANITE)), self.rag.pending.counts()), (0, {}))
+
+    def test_a_folders_document_is_skipped_by_its_rev_and_replaced_by_a_new_one(self):
+        self.assertTrue(self.note("a.md", "alpha beta", rev="1"))
+        self.assertFalse(self.note("a.md", "alpha beta", rev="1"))
+        self.assertTrue(self.note("a.md", "gamma delta", rev="2"))
+        self.assertEqual(self.index.agent_revs("note"), {"a.md": "2"})
+        self.assertEqual(self.found("alpha", AGENT_DATA, ["note"]), [])
+        self.assertEqual(self.found("gamma", AGENT_DATA, ["note"]), ["a.md"])
+        self.assertTrue(self.note("b.md", "epsilon"))
+        self.assertEqual(self.index.keep_agent_documents("note", ["b.md"]), 1)
+        self.assertEqual(self.index.agent_revs("note"), {"b.md": "1"})
+
+    def test_a_part_of_an_identifier_is_found(self):
+        self.conversation("local", "C1")
+        self.exchange("local", "C1", 1, "where is it", "call useVersionedDraft from the editor")
+        self.settle()
+        for query in ("VersionedDr", "useVersioned"):
+            self.assertEqual(self.found(query), ["R1"], query)
 
     def test_accounts_stay_apart(self):
-        self.message("local", "C1", "M1", "secret plan alpha")
-        self.message("cust-2", "C2", "M2", "secret plan beta")
+        for account, n in (("local", 1), ("cust-2", 2)):
+            self.conversation(account, f"C{n}")
+            self.exchange(account, f"C{n}", n, "what is the secret plan", f"The secret plan is number {n}")
+            self.store.put_item(account, "CustomerMemory", {"memoryId": f"MEM#{n}", "text": f"has the secret plan {n}"})
         self.settle()
-        self.assertEqual([h.doc_id for h in self.index.hybrid("secret plan", ["local"])[0]], ["message:M1"])
+        self.assertEqual((self.found("secret plan"), self.found("secret plan", "cust-2")), (["R1"], ["R2"]))
+        self.assertEqual(self.found("secret plan", "cust-3"), [])
+        self.assertEqual([r["entity"]["message_key"] for r in self.port.knowledge("cust-2", "secret plan", top_n=5, min_score=0)],
+                         ["R2"])
+        self.assertEqual(self.port.memories("cust-2", "secret plan", top_k=5, min_score=0, among={"MEM#1"}), [],
+                         "the id of another account's memory finds nothing")
+        self.assertEqual(routes.unified("cust-3", "secret plan", ["conversation", "memory"], "chat", 5)[0], [])
 
-    def test_without_an_embedder_search_is_by_words(self):
-        self.index.embedder = None
-        self.message("local", "C1", "M1", "garden tomatoes in august")
+    def test_without_the_model_search_goes_by_words_and_the_vectors_are_made_once_it_is_there(self):
+        self.vendor.online = False
+        self.conversation("local", "C1")
+        self.exchange("local", "C1", 1, "garden", "garden tomatoes in august")
+        with self.assertLogs(search.logger, "INFO") as log:
+            self.settle()
+            self.settle()
+        self.assertEqual(len(log.output), 1, "it is said once")
+        hits, mode, _ = self.index.find("tomatoes", "local", kinds=["conversation"], top_n=5)
+        self.assertEqual((mode, len(hits), search.model_ready()), ("keyword_only", 1, False))
+        self.vendor.online = True
         self.settle()
-        hits, mode = self.index.hybrid("tomatoes", ["local"])
-        self.assertEqual(mode, "keyword")
-        self.assertEqual(len(hits), 1)
+        self.assertEqual((self.index.find("tomatoes", "local", kinds=["conversation"], top_n=5)[1], search.model_ready()),
+                         ("hybrid", True))
 
-    def test_a_pause_holds_the_vectors_and_keyword_search_still_works(self):
+    def test_a_pause_holds_the_vectors_and_the_words_are_found(self):
         self.indexer.pause(["battery"])
-        self.message("local", "C1", "M1", "lunch with the design team")
+        self.conversation("local", "C1")
+        self.exchange("local", "C1", 1, "where is lunch", "lunch is with the design team")
         self.settle()
-        self.assertEqual(self.index.pending_count(), 1)
-        self.assertEqual(len(self.index.keyword("design", ["local"])), 1)
+        self.assertEqual((self.index.waiting_in_all(), self.indexer.phase), (1, "paused"))
+        self.assertEqual(self.found("design"), ["R1"])
         self.indexer.pause([])
         self.settle()
-        self.assertEqual(self.index.pending_count(), 0)
+        self.assertEqual((self.index.waiting_in_all(), self.indexer.phase), (0, "idle"))
 
-    def test_vectors_are_made_one_chunk_per_call(self):
-        for i in range(5):
-            self.message("local", "C1", f"M{i}", f"note number {i}")
+    def test_a_run_holds_the_vectors(self):
+        self.conversation("local", "C1")
+        self.exchange("local", "C1", 1, "where is lunch", "lunch is with the design team")
+        with mock.patch.object(awake, "active_runs", lambda: 1):
+            self.settle()
+        self.assertEqual(self.index.waiting_in_all(), 1)
+
+    def test_a_vendor_that_fails_leaves_the_items_waiting(self):
         self.settle()
-        self.assertEqual(self.embedder.calls, 5)
+        self.conversation("local", "C1")
+        self.exchange("local", "C1", 1, "where is lunch", "lunch is with the design team")
+        with mock.patch.object(self.vendor, "embed", side_effect=EmbedderUnavailable("x")):
+            self.settle()
+        self.assertEqual((self.index.waiting_in_all(), self.found("design")), (1, ["R1"]))
+
+    def test_the_status_counts_the_chunks_that_have_all_they_get(self):
+        self.indexer.pause(["user"])
+        self.conversation("local", "C1")
+        self.exchange("local", "C1", 1, "where is lunch today", "lunch is with the design team")
+        self.exchange("local", "C1", 2, "thanks", "Bitte!")
+        self.settle()
+        status = self.indexer.status()
+        self.assertEqual((status["phase"], status["pausedBy"], status["chunks"]["byKind"]["message"]),
+                         ("paused", ["user"], {"indexed": 0, "total": 2}))
+        self.indexer.pause([])
+        self.settle()
+        status = self.indexer.status()
+        self.assertEqual(status["chunks"]["byKind"]["message"], {"indexed": 2, "total": 2})
+        self.assertEqual(status["model"], {"id": GRANITE, "dims": 256, "ready": True})
+        self.assertEqual((status["progress"], bool(status["lastIndexedAt"])), (None, True))
 
     def test_reconcile_finds_rows_written_around_the_port_and_drops_gone_ones(self):
-        self.database.conn().execute(
-            "INSERT INTO items (account_id, tbl, pk, body) VALUES ('local', 'Message', 'M7', ?)",
-            ('{"messageId": "M7", "conversationId": "C1", "text": "written around the port"}',))
-        self.index.put("local", search.Doc("message:GONE", "message", "left behind"))
-        out = self.indexer.reconcile()
-        self.assertEqual(out["changed"], 1)
-        self.assertEqual(out["removed"], 1)
-        self.assertEqual([h.doc_id for h in self.index.keyword("written", ["local"])], ["message:M7"])
-
-    def test_only_the_latest_version_of_an_instruction_is_indexed(self):
-        self.store.put_item("local", "Instructions", {"instructionKey": "I1#1", "instructionId": "I1", "version": 1,
-                                                       "name": "Old", "instructions": "speak like a pirate"})
-        self.store.put_item("local", "Instructions", {"instructionKey": "I1#2", "instructionId": "I1", "version": 2,
-                                                       "name": "New", "instructions": "answer in haiku"})
-        self.settle()
-        self.assertEqual(self.index.keyword("pirate", ["local"]), [])
-        self.assertEqual([h.doc_id for h in self.index.keyword("haiku", ["local"])], ["instruction:I1"])
-
-    def test_an_items_text_is_the_one_the_proxy_knows(self):
-        """The proxy tells by it which passage a search found (CurrentTextTest reads the same file)."""
-        path = pathlib.Path(__file__).resolve().parents[4] / "encoding-library/tests/fixtures/indexed_item_texts.json"
-        for case in json.loads(path.read_text(encoding="utf-8"))["cases"]:
-            if case["kind"] == "INSTRUCTION":
-                doc = search._instruction_doc({"instructionId": "I1", "name": case["name"], "instructions": case["text"],
-                                               "category": case["category"], "tags": case["tags"]})
-            else:
-                doc = search._part_doc({"partId": "P1", "name": case["name"], "text": case["text"]})
-            with self.subTest(case["name"]):
-                self.assertEqual(doc.text, case["mac"])
-
-    def test_a_deleted_conversation_takes_its_messages_out(self):
         self.conversation("local", "C1")
-        self.message("local", "C1", "M1", "holiday plans for the coast")
+        self.question("local", "C1", "GONE", "left behind by a crash")
         self.settle()
+        conn = self.database.conn()
+        conn.execute("DELETE FROM items WHERE pk = 'GONE'")
+        conn.execute("INSERT INTO items (account_id, tbl, pk, body) VALUES ('local', 'Message', 'M7', ?)",
+                     ('{"messageId": "M7", "conversationId": "C1", "role": "user", "text": "written around the port"}',))
+        self.assertEqual(self.indexer.reconcile(), {"changed": 1, "removed": 1, "failed": 0})
+        self.assertEqual((self.found("written"), self.found("crash")), (["M7"], []))
+
+    def test_only_the_latest_version_of_an_instruction_is_found(self):
+        for version, text in ((1, "speak like a pirate"), (2, "answer in haiku")):
+            self.store.put_item("local", "Instructions", {"instructionKey": f"I1#{version}", "instructionId": "I1", "version": version,
+                                                           "name": f"Name {version}", "instructions": text})
+        self.settle()
+        self.assertEqual((self.found("pirate", kinds=["instruction"]), self.found("haiku", kinds=["instruction"])), ([], ["I1"]))
+        self.store.delete_item("local", "Instructions", {"instructionKey": "I1#2"})
+        self.settle()
+        self.assertEqual((self.found("pirate", kinds=["instruction"]), self.found("haiku", kinds=["instruction"])), (["I1"], []))
+
+    def test_a_deleted_conversation_takes_its_exchanges_out_and_a_move_takes_them_along(self):
+        self.conversation("local", "C1")
+        self.exchange("local", "C1", 1, "holiday plans", "holiday plans for the coast")
+        self.settle()
+        self.assertEqual(self.found("holiday", scopes=["build", None]), [])
+        self.store.update_item("local", "Conversation", {"conversationId": "C1"}, {"space": "build"})
+        self.settle()
+        self.assertEqual((self.found("holiday", scopes=["build", None]), self.found("holiday", scopes=["chat", None])), (["R1"], []))
+        self.assertEqual(self.index.find("holiday plans", "local", kinds=["conversation"], scopes=["build", None], top_n=5)[0][0].vector_rank, 1)
         self.store.update_item("local", "Conversation", {"conversationId": "C1"}, {"is_delete": True})
         self.settle()
-        self.assertEqual(self.index.keyword("holiday", ["local"]), [])
+        self.assertEqual((self.found("holiday"), self.held("local")), ([], {}))
 
-    def test_partition_attach_moves_the_index_and_removal_empties_it(self):
-        self.message("local", "C1", "M1", "moving day checklist")
+    def test_a_change_is_looked_up_by_an_index_and_not_in_every_row(self):
+        conn = self.database.conn()
+        asked = []
+        conn.set_trace_callback(asked.append)
+        self.addCleanup(conn.set_trace_callback, None)
+        self.conversation("local", "C1")
+        self.exchange("local", "C1", 1, "where is lunch today", "lunch is with the design team")
         self.settle()
-        self.store.attach_partition("local", "cust-9")
-        self.assertEqual(self.index.keyword("checklist", ["local"]), [])
-        self.assertEqual(len(self.index.hybrid("checklist", ["cust-9"])[0]), 1)
-        self.store.remove_partition("cust-9", delete_workflows=lambda ids: None)
-        self.assertEqual(self.database.conn().execute("SELECT COUNT(*) FROM search_chunks").fetchone()[0], 0)
-        self.assertEqual(self.database.conn().execute("SELECT COUNT(*) FROM search_fts").fetchone()[0], 0)
+        self.store.update_item("local", "Conversation", {"conversationId": "C1"}, {"title": "Lunch"})
+        self.indexer._apply_queued()
+        conn.set_trace_callback(None)
+        plans = {sql: " ".join(r[3] for r in conn.execute(f"EXPLAIN QUERY PLAN {sql}")) for sql in set(asked)
+                 if sql.startswith("SELECT") and "json_extract(" in sql and "$.previousMessageId" in sql or "$.conversationId" in sql}
+        self.assertEqual(len(plans) >= 3, True, plans)
+        for sql, plan in plans.items():
+            self.assertRegex(plan, "items_by_(conversation|previous_message)", sql)
 
+    def test_what_was_deleted_is_found_nowhere_before_the_indexer_has_seen_it(self):
+        def everywhere():
+            hits = self.index.find("garlic", "local", kinds=list(ACCOUNT_KINDS), top_n=50)[0]
+            page = routes.unified("local", "garlic", ["conversation", "memory"], "chat", 50)[0]
+            told = self.port.knowledge("local", "garlic", top_n=50, min_score=0.0)
+            recalled = [*self.port.memories("local", "garlic", top_k=50, min_score=0.0),
+                        *self.port.memories("local", "garlic", top_k=50, min_score=0.0, among=["MEM#1"])]
+            return ({hit.ref.key for hit in hits}, {row["key"] for row in page},
+                    {row["entity"]["message_key"] for row in told} & {"R1", "Q3"}, {key for key, _ in recalled})
+
+        self.conversation("local", "C1")
+        self.exchange("local", "C1", 1, "when do I plant garlic", "garlic goes in the ground in October")
+        self.exchange("local", "C1", 2, "and the lettuce", "lettuce likes the spring")
+        self.question("local", "C1", "Q3", "garlic without a reply")
+        self.store.put_item("local", "CustomerMemory", {"memoryId": "MEM#1", "text": "grows garlic"})
+        self.store.put_item("local", "Instructions", {"instructionKey": "I1#1", "instructionId": "I1", "version": 1, "name": "Cook",
+                                                       "instructions": "speak of garlic"})
+        self.store.put_item("local", "Parts", {"partKey": "P1#1", "partId": "P1", "version": 1, "name": "Tone", "text": "garlic, warmly"})
+        self.settle()
+        self.assertEqual(everywhere(), ({"R1", "Q3", "MEM#1", "I1", "P1"}, {"C1", "MEM#1"}, {"R1", "Q3"}, {"MEM#1"}))
+        for message in ("Q1", "R1", "Q3"):
+            self.store.update_item("local", "Message", {"messageId": message}, {"is_delete": True})
+        self.store.delete_item("local", "CustomerMemory", {"memoryId": "MEM#1"})
+        self.store.delete_item("local", "Instructions", {"instructionKey": "I1#1"})
+        self.store.delete_item("local", "Parts", {"partKey": "P1#1"})
+        self.assertEqual(everywhere(), (set(), set(), set(), set()), "the chat itself is still there")
+
+    def test_an_error_is_logged_without_its_text(self):
+        self.conversation("local", "C1")
+        self.question("local", "C1", "Q1", "quittenmus")
+        with mock.patch.object(self.rag.records, "load", side_effect=RuntimeError("quittenmus")), \
+                self.assertLogs("hosts.mac.indexer", "WARNING") as log:
+            self.indexer._apply_queued()
+        self.assertNotIn("quittenmus", "".join(log.output))
+        self.assertIn("RuntimeError", "".join(log.output))
+
+
+class LoopTest(SearchCase):
+    def test_the_loop_indexes_what_is_written_while_it_runs_and_ends_when_told(self):
+        async def run():
+            await search.start()
+            self.assertTrue(await self.indexer.idle())
+            self.conversation("local", "C1")
+            self.exchange("local", "C1", 1, "where is lunch", "lunch is with the design team")
+            self.assertTrue(await self.indexer.idle())
+            await search.stop()
+
+        asyncio.run(run())
+        self.assertEqual((self.found("design"), self.index.waiting_in_all()), (["R1"], 0))
+
+    def test_a_row_that_raises_holds_up_no_other(self):
+        self.conversation("local", "C1")
+        self.exchange("local", "C1", 1, "where is lunch today", "lunch is with the design team")
+        self.exchange("local", "C1", 2, "and dinner", "dinner is at eight")
+        self.store.put_item("local", "CustomerMemory", {"memoryId": "MEM#1", "text": "Prefers window seats"})
+        for pk, body in (("BAD", {"messageId": "\ud83d", "conversationId": "C1", "role": "user", "text": "half an id"}),
+                         ("LIST", {"messageId": [1], "conversationId": "C1", "role": "assistant", "text": "a list"})):
+            self.database.conn().execute("INSERT INTO items (account_id, tbl, pk, body) VALUES ('local', 'Message', ?, ?)",
+                                         (pk, json.dumps(body)))
+        load = self.rag.records.load
+
+        def failing(partition, kind, key):
+            if key == "R2":
+                raise RuntimeError("quittenmus")
+            return load(partition, kind, key)
+
+        self.indexer._queue.clear()
+        with mock.patch.object(self.rag.records, "load", failing), self.assertLogs("hosts.mac.indexer", "INFO") as log:
+            self.settle()
+            self.assertEqual((self.found("design"), self.found("window", kinds=["memory"]), self.index.waiting_in_all()), (["R1"], ["MEM#1"], 0))
+            status = self.indexer.status()
+            self.assertEqual((status["lastError"], status["failed"] >= 2), ("SEARCH_INDEX_FAILED", True))
+        self.assertNotIn("quittenmus", "".join(log.output))
+        self.assertFalse(self.indexer._complete(), "what failed keeps the earlier index")
+
+    def test_the_wait_after_a_failure_grows_and_a_good_pass_ends_it(self):
+        now = [1000.0]
+        failing = mock.Mock(return_value={"changed": 0, "removed": 0, "failed": 1})
+        with mock.patch("hosts.mac.indexer.time.monotonic", lambda: now[0]):
+            waits = []
+            with mock.patch.object(self.indexer, "reconcile", failing):
+                for _ in range(12):
+                    self.settle()
+                    self.settle()
+                    waits.append(self.indexer._compare_at - now[0])
+                    now[0] = self.indexer._compare_at
+            self.assertEqual((waits[:4], waits[-1], failing.call_count), ([5, 10, 20, 40], 3600, 12))
+            self.settle()
+            self.assertEqual((self.indexer._compare_at, self.indexer.failed, self.indexer.last_error), (None, 0, None))
+
+    def test_half_an_emoji_at_the_end_of_a_text_is_indexed(self):
+        self.conversation("local", "C1")
+        self.exchange("local", "C1", 1, "where is lunch \ud83d", "lunch is with the design team \ud83d")
+        self.settle()
+        self.assertEqual((self.found("design"), self.indexer.failed, self.index.waiting_in_all()), (["R1"], 0, 0))
+        [held] = self.rag.text.get([ChunkRef("local", "conversation", "R1", 0)])
+        self.assertEqual((held.text.count("\ufffd"), "\ud83d" in held.text), (2, False))
+
+    def test_a_failed_pass_is_tried_again(self):
+        reconcile, failures = self.indexer.reconcile, [RuntimeError("x")]
+
+        def failing_once():
+            if failures:
+                raise failures.pop()
+            return reconcile()
+
+        async def run():
+            with mock.patch("hosts.mac.indexer.FAILED_WAIT_SECONDS", 0), mock.patch.object(self.indexer, "reconcile", failing_once):
+                await search.start()
+                self.assertTrue(await self.indexer.idle())
+                await search.stop()
+
+        self.conversation("local", "C1")
+        self.question("local", "C1", "Q1", "lunch with the team")
+        self.indexer._queue.clear()
+        asyncio.run(run())
+        self.assertEqual((self.found("lunch"), self.indexer.last_error), (["Q1"], None))
+
+
+class PartitionTest(SearchCase):
+    def setUp(self):
+        super().setUp()
+        self.settle()
+        for account in ("local", "cust-2"):
+            self.conversation(account, "C1")
+            self.exchange(account, "C1", 1, "a list for moving day", "moving day checklist: boxes and tape")
+        self.settle()
+
+    def remove(self, account):
+        self.store.remove_partition(account, delete_workflows=lambda ids: None)
+
+    def test_an_attach_takes_the_index_along_and_a_removal_empties_it(self):
+        self.store.attach_partition("local", "cust-9")
+        self.assertEqual((self.found("checklist"), self.held("local")), ([], {}))
+        self.settle()
+        self.assertEqual(self.found("checklist", "cust-9"), ["R1"])
+        self.remove("cust-9")
+        self.assertEqual((self.held("cust-9"), index_due(self.database)), ({}, []))
+        self.assertEqual(self.found("checklist", "cust-2"), ["R1"], "another account keeps its own")
+
+    def test_a_removal_that_was_cut_off_is_done_before_anything_else_at_the_next_start(self):
+        with mock.patch.object(self.rag, "delete_partition", side_effect=RuntimeError("cut off")), self.assertRaises(RuntimeError):
+            self.remove("local")
+        self.assertTrue(self.held("local"))
+        self.assertEqual(index_due(self.database), ["local"])
+        with mock.patch.object(cleanup, "_database", lambda: self.database):
+            self.assertFalse(asyncio.run(cleanup.erase()))
+        self.assertTrue(self.database.meta(ERASE_DUE), "the file isn't erased while the index has the texts")
+        self.restart()
+        self.settle()
+        self.assertEqual((self.held("local"), index_due(self.database)), ({}, []))
 
     def test_what_was_read_before_a_removal_isnt_indexed_after_it(self):
-        def removed(*_args):
-            self.store.remove_partition("cust-9", delete_workflows=lambda ids: None)
+        put, load = self.rag.text.put, self.rag.records.load
+        embed = self.vendor.embed
 
-        def left():
-            conn = self.database.conn()
-            tables = ["search_docs", "search_chunks", *[r[0] for r in conn.execute("SELECT table_name FROM vector_collections")]]
-            return {t: n for t in tables if (n := conn.execute(f"SELECT COUNT(*) FROM {t} WHERE account_id = 'cust-9'").fetchone()[0])}
+        def removed_before(call):
+            def then(*args, **kwargs):
+                self.remove("local")
+                return call(*args, **kwargs)
+            return then
 
-        # While a changed row is being indexed, and while everything is.
-        for index_it in (lambda: self.indexer.apply("cust-9", "Message", "M1"), self.indexer.reconcile):
-            self.message("cust-9", "C1", "M1", "moving day checklist")
-            with_scope = self.indexer._with_scope
+        def removed_after(call):
+            def then(*args, **kwargs):
+                out = call(*args, **kwargs)
+                self.remove("local")
+                return out
+            return then
 
-            def then_removed(account, doc, with_scope=with_scope):
-                scoped = with_scope(account, doc)
-                removed()
-                return scoped
-
-            self.indexer._with_scope = then_removed
-            index_it()
-            self.indexer._with_scope = with_scope
-            self.assertEqual(left(), {})
-        # While its words are turned into vectors.
-        self.message("cust-9", "C1", "M1", "moving day checklist")
-        self.indexer._apply_queued()
-        self.assertTrue(left())
-        upsert = self.index.vectors.upsert
-
-        def once_removed(*args, **kwargs):
-            removed()
-            return upsert(*args, **kwargs)
-
-        self.index.vectors.upsert = once_removed
-        self.indexer._embed_some(10)
-        self.index.vectors.upsert = upsert
-        self.assertEqual(left(), {})
+        for owner, name, instead in ((self.rag.records, "load", removed_after(load)), (self.rag.text, "put", removed_before(put)),
+                                     (self.rag.text, "put", removed_after(put)), (self.vendor, "embed", removed_after(embed))):
+            with self.subTest(name):
+                self.conversation("local", "C1")
+                self.exchange("local", "C1", 1, "a list for moving day", "moving day checklist: boxes and tape")
+                with mock.patch.object(owner, name, instead):
+                    self.settle()
+                self.assertEqual(self.held("local"), {})
+        self.assertEqual(self.found("checklist", "cust-2"), ["R1"])
 
 
-class AccountModelTest(_Index):
-    """The model follows the account (I-9 rule 30): a partition embeds on its
-    account's vendor model once set, the rest stay on granite, a switch is a
-    background re-embed, and search embeds the query once per model."""
+class AgentKindsTest(SearchCase):
+    """Electron's routes reach the agents' folder, never an account's own kinds."""
 
-    def vendor(self, model_id="voyage/voyage-4-large"):
-        embedder = FakeEmbedder()
-        embedder.model_id = model_id
-        return embedder
-
-    def rows(self, model, account):
-        info = self.vectors.collection(model)
-        if info is None:
-            return 0
-        return self.database.conn().execute(f"SELECT COUNT(*) FROM {info['table']} WHERE account_id = ?", (account,)).fetchone()[0]
-
-    def test_a_partition_embeds_on_its_accounts_model_and_the_others_stay_on_granite(self):
-        self.message("cust-1", "C1", "M1", "quarterly budget review")
-        self.message("local", "C2", "M2", "this Mac's budget note")
-        self.index.put("agent-data", search.Doc("note:a.md", "note", "imported budget history", note=True))
-        vendor = self.vendor()
-        self.assertTrue(self.index.set_account_embedder("cust-1", vendor))
+    def test_an_accounts_kind_is_refused_and_nothing_is_touched(self):
+        self.conversation("local", "C1")
+        self.exchange("local", "C1", 1, "where is lunch today", "lunch is with the design team")
         self.settle()
-        self.assertEqual(self.rows(vendor.model_id, "cust-1"), 1)
-        self.assertEqual(self.rows(self.embedder.model_id, "cust-1"), 0)
-        self.assertEqual(self.rows(self.embedder.model_id, "local"), 1)
-        self.assertEqual(self.rows(self.embedder.model_id, "agent-data"), 1)
-        self.assertEqual(self.rows(vendor.model_id, "agent-data"), 0)
-        self.assertEqual(self.vectors.collection(vendor.model_id)["chunk_params"]["chunker"], "paragraph-pack/v1")
-        hits, mode = self.index.hybrid("budget", ["cust-1", "local", "agent-data"])
-        self.assertEqual(mode, "semantic")
-        self.assertEqual({h.doc_id for h in hits}, {"message:M1", "message:M2", "note:a.md"})
-        self.assertEqual(vendor.calls, 1, "one gateway call for the batch")
-        self.assertEqual(self.indexer.status()["accountModels"], {"cust-1": vendor.model_id})
-        self.assertEqual(self.indexer.status()["chunks"]["indexed"], 3)
-
-    def test_a_model_switch_drops_the_old_rows_and_re_embeds_the_partition_in_the_background(self):
-        self.message("cust-1", "C1", "M1", "quarterly budget review")
-        self.settle()
-        self.assertEqual(self.rows(self.embedder.model_id, "cust-1"), 1)
-        vendor = self.vendor()
-        self.index.set_account_embedder("cust-1", vendor)
-        self.assertEqual(self.rows(self.embedder.model_id, "cust-1"), 0)
-        self.assertEqual(self.index.pending_count(), 1)
-        self.assertEqual(self.index.hybrid("budget", ["cust-1"])[1], "keyword")
-        self.settle()
-        self.assertEqual(self.rows(vendor.model_id, "cust-1"), 1)
-        self.assertFalse(self.index.set_account_embedder("cust-1", vendor), "the same model changes nothing")
-        self.assertTrue(self.index.set_account_embedder("cust-1", None))
-        self.assertEqual(self.rows(vendor.model_id, "cust-1"), 0)
-        self.settle()
-        self.assertEqual(self.rows(self.embedder.model_id, "cust-1"), 1)
-
-    def test_a_vendor_model_that_fails_leaves_its_chunks_pending_and_granite_goes_on(self):
-        class Failing(FakeEmbedder):
-            model_id = "voyage/voyage-4-large"
-
-            def embed(self, texts):
-                raise RuntimeError("no network")
-
-        self.message("cust-1", "C1", "M1", "quarterly budget review")
-        self.message("local", "C2", "M2", "this Mac's note")
-        self.index.set_account_embedder("cust-1", Failing())
-        self.settle()
-        self.assertEqual(self.index.pending_count("cust-1"), 1)
-        self.assertEqual(self.rows(self.embedder.model_id, "local"), 1)
-
-    def test_removed_documents_reach_the_listeners(self):
-        gone = []
-        self.index.removed_listeners.append(lambda account, ids: gone.append((account, ids)))
-        self.message("cust-1", "C1", "M1", "to be deleted")
-        self.settle()
-        self.store.delete_item("cust-1", "Message", {"messageId": "M1"})
-        self.settle()
-        self.assertEqual(gone, [("cust-1", ["message:M1"])])
+        app = FastAPI()
+        app.include_router(routes.router)
+        client = TestClient(app)
+        index = mock.Mock()
+        for kind in (*ACCOUNT_KINDS, "message", "", None):
+            calls = [("post", "query", {"json": {"q": "lunch", "kinds": [kind]}}),
+                     ("post", "query", {"json": {"q": "lunch", "kinds": ["turn", kind]}}),
+                     ("post", "documents", {"json": {"kind": kind, "documents": []}}),
+                     ("post", "keep", {"json": {"kind": kind, "ids": []}}),
+                     ("get", "revs", {"params": {"kind": kind or ""}})]
+            for method, path, sent in calls:
+                with self.subTest(kind=kind, path=path), mock.patch.object(search, "index", index):
+                    answer = getattr(client, method)(f"/engine/search/{path}", **sent)
+                    self.assertEqual((answer.status_code, "INVALID_BODY" in answer.text), (400, True))
+        self.assertEqual(index.mock_calls, [])
 
 
-class RoutesTest(_Index):
+class RoutesTest(SearchCase):
     def test_unified_search_groups_by_conversation_and_keeps_its_space(self):
         self.conversation("local", "C1", "chat", "Trip")
         self.conversation("local", "C2", "build", "Refactor")
-        self.message("local", "C1", "M1", "book the train to Lisbon")
-        self.message("local", "C1", "M2", "the train leaves at nine")
-        self.message("local", "C2", "M3", "the train of thought in the parser")
+        self.exchange("local", "C1", 1, "book the train", "I found a train to Lisbon")
+        self.exchange("local", "C1", 2, "when does it leave", "the train leaves at nine")
+        self.exchange("local", "C2", 3, "what is wrong here", "the train of thought in the parser")
         self.settle()
-        chat = routes.unified("local", "train", ["conversation"], "chat", 10)
-        self.assertEqual([(r["type"], r["key"], r["title"], r["matchedChunks"]) for r in chat],
-                         [("conversation", "C1", "Trip", 2)])
-        self.assertEqual(chat[0]["match"], "semantic")
-        build = routes.unified("local", "train", ["conversation"], "build", 10)
+        chat = routes.unified("local", "train", ["conversation"], "chat", 10)[0]
+        self.assertEqual([(r["type"], r["key"], r["title"], r["matchedChunks"]) for r in chat], [("conversation", "C1", "Trip", 2)])
+        self.assertIn("train", chat[0]["snippet"])
+        build = routes.unified("local", "train", ["conversation"], "build", 10)[0]
         self.assertEqual([r["key"] for r in build], ["C2"])
+        # As close as its own words.
+        best = routes.unified("local", "book the train I found a train to Lisbon", ["conversation"], "chat", 10)[0][0]
+        self.assertEqual((best["match"], best["score"] > 0.6), ("semantic", True))
 
     def test_unified_search_covers_memories_and_never_a_folders_notes(self):
         self.store.put_item("local", "CustomerMemory", {"memoryId": "MEM#1", "text": "Prefers window seats",
                                                          "kind": "CORE", "category": "travel"})
-        self.index.put("agent-data", search.Doc("note:global/memory/seats.md", "note", "window seats on trains",
-                                                note=True, meta={"title": "Seats"}))
+        self.note("global/memory/seats.md", "window seats on trains")
         self.settle()
         for types in (["memory"], ["memory", "notes"], list(routes.SEARCH_TYPES)):
-            results = routes.unified("local", "window seats", types, "chat", 10)
+            results = routes.unified("local", "window seats", types, "chat", 10)[0]
             self.assertEqual([(r["type"], r["title"], r["snippet"]) for r in results],
                              [("memory", "Prefers window seats", "travel")])
-        self.assertEqual(routes.unified("local", "window seats", ["notes"], "chat", 10), [])
-        hits, _ = self.index.hybrid("window seats", ["agent-data"], kinds=["note"])
-        self.assertEqual([h.doc_id for h in hits], ["note:global/memory/seats.md"])
+        self.assertEqual(routes.unified("local", "window seats", ["notes"], "chat", 10)[0], [])
+        self.assertEqual(self.found("window seats", AGENT_DATA, ["note"]), ["global/memory/seats.md"])
 
     def test_instruction_search_answers_list_rows_best_first_and_blank_lists_all(self):
         for iid, name, text in (("I1", "Pirate", "speak like a pirate"), ("I2", "Haiku", "answer in haiku form")):
             self.store.put_item("local", "Instructions", {"instructionKey": f"{iid}#1", "instructionId": iid,
                                                            "version": 1, "name": name, "instructions": text})
         self.settle()
-        found = routes._ranked("instruction", "local", "haiku", 10)
+        found = routes._ranked("instruction", "local", "haiku", 10)[0]
         self.assertEqual(found[0]["instructionId"], "I2")
-        self.assertEqual(len(routes._ranked("instruction", "local", "", 10)), 2)
+        self.assertEqual(len(routes._ranked("instruction", "local", "", 10)[0]), 2)
 
     def test_a_registered_lister_shapes_the_answer(self):
         self.store.put_item("local", "Instructions", {"instructionKey": "I1#1", "instructionId": "I1", "version": 1,
@@ -354,7 +450,7 @@ class RoutesTest(_Index):
         self.settle()
         routes.register_lister("instruction", lambda account: [{"id": "I1", "name": "Pirate", "shaped": True}])
         self.addCleanup(routes._listers.pop, "instruction", None)
-        self.assertEqual(routes._ranked("instruction", "local", "pirate", 10), [{"id": "I1", "name": "Pirate", "shaped": True}])
+        self.assertEqual(routes._ranked("instruction", "local", "pirate", 10)[0], [{"id": "I1", "name": "Pirate", "shaped": True}])
 
     def test_part_search_by_meaning_and_words(self):
         from items.parts import row_key
@@ -362,32 +458,47 @@ class RoutesTest(_Index):
         self.store.put_item("local", "Parts", {"partKey": row_key("P1", 1), "partId": "P1", "version": 1, "name": "Tone",
                                                "text": "Be warm and brief"})
         self.settle()
-        self.assertEqual([p["partId"] for p in routes._ranked("part", "local", "warm", 10)], ["P1"])
+        self.assertEqual([p["partId"] for p in routes._ranked("part", "local", "warm", 10)[0]], ["P1"])
 
 
-class PortTest(_Index):
-    def setUp(self):
-        super().setUp()
-        self.port = search.LocalSearchPort(self.index, self.store)
-
+class PortTest(SearchCase):
     def test_knowledge_leaves_out_the_exchanges_in_the_prompt(self):
         self.conversation("local", "C1", title="Garden")
-        self.message("local", "C1", "U1", "when to plant garlic")
-        self.message("local", "C1", "R1", "plant garlic in october", prev="U1")
-        self.message("local", "C1", "U2", "garlic spacing")
+        self.exchange("local", "C1", 1, "when to plant garlic", "plant garlic in october")
+        self.exchange("local", "C1", 2, "how far apart do I plant garlic", "a hand's width")
         self.settle()
         found = self.port.knowledge("local", "plant garlic", top_n=5, min_score=0.0, exclude_message_ids={"R1"})
-        self.assertEqual([r["entity"]["message_key"] for r in found], ["U2"])
-        self.assertEqual(found[0]["conversation_title"], "Garden")
-        self.assertEqual(found[0]["entity"]["conversation_key"], "C1")
+        self.assertEqual([r["entity"]["message_key"] for r in found], ["R2"])
+        self.assertEqual((found[0]["conversation_title"], found[0]["entity"]["conversation_key"], found[0]["source_collection"]),
+                         ("Garden", "C1", "conversation_local"))
+        self.assertEqual(self.port.knowledge("local", "plant garlic", top_n=5, min_score=0.0, conversation_keys=[]), [])
+        self.assertEqual(self.port.knowledge("local", "plant garlic", top_n=5, min_score=0.0, conversation_keys=["C2"]), [])
 
-    def test_memories_by_cosine_among_the_recallable(self):
+    def test_a_word_alone_brings_the_tool_nothing(self):
+        self.conversation("local", "C1")
+        self.exchange("local", "C1", 1, "when do I plant garlic", "Plant garlic in October, three weeks before the ground freezes.")
+        self.settle()
+        self.assertEqual(self.port.knowledge("local", "what does October cost in Rome", top_n=5, min_score=0.6), [])
+        self.assertEqual(len(self.port.knowledge("local", "October garlic", top_n=5, min_score=0.6)), 1)
+
+    def test_a_deleted_conversation_brings_the_tool_nothing_before_the_index_knows(self):
+        self.conversation("local", "C1")
+        self.exchange("local", "C1", 1, "when to plant garlic", "plant garlic in october")
+        self.settle()
+        self.store.update_item("local", "Conversation", {"conversationId": "C1"}, {"is_delete": True})
+        self.assertEqual(self.port.knowledge("local", "plant garlic", top_n=5, min_score=0.0), [])
+
+    def test_memories_among_the_recallable_with_the_score_they_have(self):
         self.store.put_item("local", "CustomerMemory", {"memoryId": "MEM#1", "text": "allergic to peanuts"})
         self.store.put_item("local", "CustomerMemory", {"memoryId": "MEM#2", "text": "likes jazz"})
         self.settle()
-        found = self.port.memories("local", "peanuts allergy", top_k=4, min_score=0.1, among={"MEM#1", "MEM#2"})
-        self.assertEqual([k for k, _ in found], ["MEM#1"])
-        self.assertEqual(self.port.memories("local", "peanuts", top_k=4, min_score=0.1, among={"MEM#2"}), [])
+        both = {"MEM#1", "MEM#2"}
+        [(key, score)] = self.port.memories("local", "allergic to peanuts", top_k=4, min_score=0.5, among=both)
+        self.assertEqual((key, round(score, 3)), ("MEM#1", 1.0))
+        self.assertEqual(self.port.memories("local", "allergic to peanuts", top_k=4, min_score=0.5, among={"MEM#2"}), [])
+        self.assertEqual(self.port.memories("local", "allergic to peanuts", top_k=4, min_score=0.5, among=set()), [])
+        by_words = "is anyone at the long table tonight allergic to walnuts or shellfish or peanuts or maybe sesame"
+        self.assertEqual(self.port.memories("local", by_words, top_k=4, min_score=0.5, among=both), [("MEM#1", 0.5)])
 
     def test_the_memory_node_recalls_through_the_port(self):
         from graph.nodes import memory as node
@@ -401,19 +512,6 @@ class PortTest(_Index):
         out = asyncio.run(node.memory()({"memory_enabled": True, "customer_id": "local",
                                          "original_query": "allergic to peanuts?"}))
         self.assertIn("allergic to peanuts", out["recalled_memories_block"])
-
-
-class HelpersTest(unittest.TestCase):
-    def test_fusion_ranks_what_both_lists_hold_first(self):
-        fused = search.reciprocal_rank_fusion([[1, 2, 3], [3, 4]])
-        self.assertEqual(fused[0][0], 3)
-        self.assertEqual(fused[0][2], [3, 1])
-
-    def test_identifiers_and_queries(self):
-        self.assertEqual(search.identifiers("use useVersionedDraft in src/a.ts with v2 and plain words"),
-                         ["useVersionedDraft", "src/a.ts"])
-        self.assertEqual(search.words_query('a "b" c*'), '"a" "b" "c"*')
-        self.assertEqual(search.trigram_query("ab abc"), '"abc"')
 
 
 if __name__ == "__main__":

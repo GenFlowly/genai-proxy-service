@@ -1,4 +1,4 @@
-import type { LogFields } from '../runner/log';
+import { describeError, LogFields } from '../runner/log';
 import type { AgentDataResult, EngineSearch, SearchMode } from '../engine/search';
 import { buildHandoff, HandoffBox } from './handoff';
 import type { ImportJob, ImportStatus } from './importJob';
@@ -107,7 +107,7 @@ export class AgentDataService {
       try {
         info = importer ? await importer.detect(homes) : { vendor, found: false, path: this.pathOf(vendor, homes), counts: emptyCounts() };
       } catch (error) {
-        this.deps.log('source detect failed', { vendor, message: (error as Error).message });
+        this.deps.log('source detect failed', { vendor, error: describeError(error) });
         info = { vendor, found: false, path: this.pathOf(vendor, homes), counts: emptyCounts() };
       }
       const note = info.note ?? COMING_SOON[vendor];
@@ -123,7 +123,7 @@ export class AgentDataService {
   /** Starts importing these vendors; the ones with no importer are left out. The import runs on; status() says how. */
   startImport(vendors: Vendor[]): Vendor[] {
     const accepted = [...new Set(vendors.filter((v) => isVendor(v) && this.deps.importers[v]))];
-    if (accepted.length) void this.deps.job.start(accepted).catch((error) => this.deps.log('import job error', { message: (error as Error).message }));
+    if (accepted.length) void this.deps.job.start(accepted).catch((error) => this.deps.log('import job error', { error: describeError(error) }));
     return accepted;
   }
 
@@ -159,7 +159,7 @@ export class AgentDataService {
     try {
       result = await this.deps.search.query(text, { kinds: ['turn'], ...(query.folderId && { workspaceIds: [query.folderId] }), limit: 2 * SEARCH_CANDIDATES });
     } catch (error) {
-      this.deps.log('conversation search failed', { message: (error as Error).message || String(error) });
+      this.deps.log('conversation search failed', { error: describeError(error) });
       return index.listConversations(query);
     }
     const ids: string[] = [];
@@ -186,7 +186,7 @@ export class AgentDataService {
     try {
       existing = await this.deps.existingServers();
     } catch (error) {
-      this.deps.log('existing servers unavailable', { message: (error as Error).message });
+      this.deps.log('existing servers unavailable', { error: describeError(error) });
     }
     const same = (a: string | undefined, b: string | undefined) => !!a && !!b && a.trim().toLowerCase() === b.trim().toLowerCase();
     return this.deps.store.proposals().map((proposal) => {

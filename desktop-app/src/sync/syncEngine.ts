@@ -3,7 +3,7 @@ import type { EnginePartitions } from '../engine/partitions';
 import { BUILT_IN_TOOL_TYPES, type ConnectorKeys, keyUser } from '../connectors/keys';
 import type { HostIdentity, HostUser } from '../facade/types';
 import { Unreachable, UpdateRequiredError } from '../runner/api';
-import type { LogFields } from '../runner/log';
+import { describeError, LogFields } from '../runner/log';
 import { publishedInstructionOf, publishedPartOf } from '../facade/handlers/items';
 import { shownActivity } from '../facade/orchestrator/activity';
 import {
@@ -102,7 +102,7 @@ export interface ThisMac {
   forgetSecrets(serverId: string, names: string[]): Promise<void>;
   /** The partition's connectors were written by a pull: what the person allowed for one that is gone or leads elsewhere now is forgotten (UA-801). */
   connectorsPulled?(partition: Partition): void;
-  keys: Pick<ConnectorKeys, 'read' | 'has' | 'goesTo' | 'addressesOf' | 'changedHere' | 'uploaded' | 'delete'>;
+  keys: Pick<ConnectorKeys, 'read' | 'has' | 'goesTo' | 'addressesOf' | 'changedHere' | 'replaces' | 'uploaded' | 'notTaken' | 'untold' | 'tellOf' | 'sentAs' | 'goesAs' | 'delete'>;
   /** The keys an attach takes along, and what its connectors are allowed here. */
   attachable?: Attachable;
 }
@@ -438,7 +438,7 @@ export class SyncEngine {
     if (identity.mode === 'signedIn') {
       this.clear(this.probeTimer);
       this.probeTimer = null;
-      if (previous === 'local' && !starting) void this.raiseOffer(identity.user).catch((error: Error) => this.deps.log('attach not offered', { reason: error.message }));
+      if (previous === 'local' && !starting) void this.raiseOffer(identity.user).catch((error: Error) => this.deps.log('attach not offered', { error: describeError(error) }));
       if (this.phase === 'signedOut' || this.phase === 'offline') this.setPhase('idle');
       this.attempt = 0;
       void this.run('sign-in');
@@ -462,7 +462,7 @@ export class SyncEngine {
   private async raiseOffer(user: HostUser): Promise<void> {
     const store = this.deps.store.counts(LOCAL_PARTITION);
     const engine = this.engine ? await this.engine.counts(LOCAL_PARTITION).catch((error: Error) => {
-      this.deps.log('attach counts from the store', { reason: error.message });
+      this.deps.log('attach counts from the store', { error: describeError(error) });
       return null;
     }) : null;
     const { conversations, agents, instructions, parts, connectors } = engine ?? { ...store, agents: store.localAgents };
@@ -590,7 +590,7 @@ export class SyncEngine {
     }
     const unreachable = error instanceof Unreachable;
     const code = unreachable ? SYNC_CODES.UNREACHABLE : error instanceof SyncError ? error.code : SYNC_CODES.SERVER_ERROR;
-    if (!unreachable && !(error instanceof SyncError)) this.deps.log('sync error', { message: String((error as Error).message) });
+    if (!unreachable && !(error instanceof SyncError)) this.deps.log('sync error', { error: describeError(error) });
     this.lastError = code;
     this.deps.store.setSyncState(partition, { lastError: code });
     const wait = BACKOFF_MS[Math.min(this.attempt, BACKOFF_MS.length - 1)];

@@ -1,6 +1,6 @@
 import { EventEmitter } from 'events';
 import {
-  AutoUpdaterLike, CHECK_EVERY_MS, FIRST_CHECK_MS, isNewer, isUpdateAction, logMessage, macOSAllows, MAX_NOTES, parseFeed, parseVersion, releaseFor, runsOn,
+  AutoUpdaterLike, CHECK_EVERY_MS, FIRST_CHECK_MS, isNewer, isUpdateAction, macOSAllows, MAX_NOTES, parseFeed, parseVersion, releaseFor, runsOn,
   UNIVERSAL, UPDATE_ACTIONS, Updater, UpdateState,
 } from './updater';
 import { DigestMismatch } from './updateFiles';
@@ -201,12 +201,8 @@ describe('the release to update to', () => {
   });
 });
 
-describe('the log', () => {
-  it("takes URLs out of an error's message", () => {
-    expect(logMessage(new Error(`Download failed: ${ZIP_URL} (403)`))).toBe('Download failed: [url] (403)');
-    expect(logMessage('x'.repeat(500))).toHaveLength(300);
-  });
-});
+/** An error in the log: its class and where it was made, never its text, which can have a download's signed address. */
+const TOLD = expect.stringMatching(/^(?:Error|TypeError|DigestMismatch) at (?!.*(?:https?:|stopped|download |match|stuck|signature|fetch failed))/);
 
 describe('Updater', () => {
   beforeEach(() => jest.useFakeTimers());
@@ -261,7 +257,7 @@ describe('Updater', () => {
     await jest.advanceTimersByTimeAsync(FIRST_CHECK_MS);
     expect(t.updater.state.kind).toBe('idle');
     expect(t.states).toEqual([]);
-    expect(t.log.mock.calls).toEqual([[line, ...(line === 'update feed unreachable' ? [{ message: 'fetch failed' }] : [])]]);
+    expect(t.log.mock.calls).toEqual([[line, ...(line === 'update feed unreachable' ? [{ error: TOLD }] : [])]]);
   });
 
   it('an unreachable feed later keeps what was found', async () => {
@@ -372,20 +368,20 @@ describe('Updater', () => {
   });
 
   it.each<[string, { status: number; body?: unknown } | Error, string]>([
-    ['unreachable', new TypeError('fetch failed'), 'The feed could not be read'],
-    ['taken down', { status: 404 }, 'The feed offers no release'],
-    ['without a link', { status: 200, body: { currentRelease: '0.2.0', releases: [{ version: '0.2.0', updateTo: {} }] } }, 'The feed has no download link'],
+    ['unreachable', new TypeError('fetch failed'), 'FEED_UNREADABLE'],
+    ['taken down', { status: 404 }, 'FEED_WITHOUT_RELEASE'],
+    ['without a link', { status: 200, body: { currentRelease: '0.2.0', releases: [{ version: '0.2.0', updateTo: {} }] } }, 'FEED_WITHOUT_LINK'],
     // UA-711: a feed without the zip's SHA-256 (a release from before the key, or one tampered with) isn't installed.
-    ['without a SHA-256', { status: 200, body: { currentRelease: '0.2.0', releases: [{ version: '0.2.0', updateTo: { url: ZIP_URL } }] } }, 'The feed gives no SHA-256 for the download'],
-    ['with a SHA-256 that is not one', { status: 200, body: { currentRelease: '0.2.0', releases: [{ version: '0.2.0', updateTo: { url: ZIP_URL, sha256: 'not-a-digest' } }] } }, 'The feed gives no SHA-256 for the download'],
-    ['back at this version', { status: 200, body: feed('0.1.0') }, 'The feed offers 0.1.0, which is not later than this version'],
-  ])('a feed that is %s at Update is a failed download, and asks nothing of Squirrel', async (_label, reply, message) => {
+    ['without a SHA-256', { status: 200, body: { currentRelease: '0.2.0', releases: [{ version: '0.2.0', updateTo: { url: ZIP_URL } }] } }, 'FEED_WITHOUT_DIGEST'],
+    ['with a SHA-256 that is not one', { status: 200, body: { currentRelease: '0.2.0', releases: [{ version: '0.2.0', updateTo: { url: ZIP_URL, sha256: 'not-a-digest' } }] } }, 'FEED_WITHOUT_DIGEST'],
+    ['back at this version', { status: 200, body: feed('0.1.0') }, 'FEED_NOT_LATER'],
+  ])('a feed that is %s at Update is a failed download, and asks nothing of Squirrel', async (_label, reply, code) => {
     const t = setup();
     await t.updater.action('check');
     t.answer(reply);
     await t.updater.action('update');
     expect(t.updater.state).toEqual({ kind: 'failed', currentVersion: '0.1.0', version: '0.2.0', dismissed: false });
-    expect(t.log).toHaveBeenCalledWith('update failed', { version: '0.2.0', message });
+    expect(t.log).toHaveBeenCalledWith('update failed', { version: '0.2.0', error: expect.stringContaining(`Error (${code}) at `) });
     expect(t.squirrel.touched).toBe(0);
     expect(t.files.download).not.toHaveBeenCalled();
     expect(t.files.discard).toHaveBeenCalledTimes(1);
@@ -398,7 +394,7 @@ describe('Updater', () => {
     await t.updater.action('update');
     expect(t.files.download).toHaveBeenCalledWith(ZIP_URL, '0.2.0', expect.any(Function), SHA);
     expect(t.updater.state).toEqual({ kind: 'failed', currentVersion: '0.1.0', version: '0.2.0', dismissed: false });
-    expect(t.log).toHaveBeenCalledWith('update failed', { version: '0.2.0', message: "The download's SHA-256 doesn't match the feed's" });
+    expect(t.log).toHaveBeenCalledWith('update failed', { version: '0.2.0', error: TOLD });
     expect(t.files.offer).not.toHaveBeenCalled();
     expect(t.squirrel.touched).toBe(0);
   });
@@ -409,7 +405,7 @@ describe('Updater', () => {
     await t.updater.action('check');
     await t.updater.action('update');
     expect(t.updater.state).toEqual({ kind: 'failed', currentVersion: '0.1.0', version: '0.2.0', dismissed: false });
-    expect(t.log).toHaveBeenCalledWith('update failed', { version: '0.2.0', message: 'The download stopped at 10 of 1000 bytes: [url]' });
+    expect(t.log).toHaveBeenCalledWith('update failed', { version: '0.2.0', error: TOLD });
     expect(t.squirrel.touched).toBe(0);
     t.files.offer.mockRejectedValueOnce(new Error('listen EADDRINUSE'));
     await t.updater.action('retry');
@@ -458,7 +454,7 @@ describe('Updater', () => {
     await t.updater.action('update');
     t.squirrel.emit('error', new Error(`Could not download ${ZIP_URL}`));
     expect(t.updater.state).toEqual({ kind: 'failed', currentVersion: '0.1.0', version: '0.2.0', dismissed: false });
-    expect(t.log).toHaveBeenCalledWith('update failed', { version: '0.2.0', message: 'Could not download [url]' });
+    expect(t.log).toHaveBeenCalledWith('update failed', { version: '0.2.0', error: TOLD });
     await t.updater.action('later');
     expect(t.updater.state).toMatchObject({ kind: 'failed', dismissed: true });
     await t.updater.action('retry');
@@ -478,7 +474,7 @@ describe('Updater', () => {
     await t.updater.action('check');
     await t.updater.action('update');
     expect(t.updater.state.kind).toBe('failed');
-    expect(t.log).toHaveBeenCalledWith('update failed', { version: '0.2.0', message: 'Could not get code signature for running application' });
+    expect(t.log).toHaveBeenCalledWith('update failed', { version: '0.2.0', error: TOLD });
     expect(t.squirrel.checkForUpdates).not.toHaveBeenCalled();
   });
 
@@ -749,7 +745,7 @@ describe('Updater', () => {
       t.files.download.mockRejectedValueOnce(new Error('The download stopped at 10 of 1000 bytes'));
       await t.updater.action('check');
       expect(t.updater.state).toEqual({ kind: 'ready', currentVersion: '0.1.0', version: '0.2.0', afterJob: false, afterImport: false, onQuit: false });
-      expect(t.log).toHaveBeenCalledWith('update failed', { version: '0.2.2', message: 'The download stopped at 10 of 1000 bytes' });
+      expect(t.log).toHaveBeenCalledWith('update failed', { version: '0.2.2', error: TOLD });
       expect(t.squirrel.quitAndInstall).not.toHaveBeenCalled();
       await t.updater.action('restart');
       expect(t.updater.state).toMatchObject({ kind: 'downloading', version: '0.2.2' });
@@ -876,7 +872,7 @@ describe('Updater', () => {
       await jest.advanceTimersByTimeAsync(0);
       expect(t.squirrel.quitAndInstall).toHaveBeenCalledTimes(1);
       expect(t.host.endJob).not.toHaveBeenCalled();
-      expect(t.log).toHaveBeenCalledWith('update: the import did not stop', { message: 'stuck' });
+      expect(t.log).toHaveBeenCalledWith('update: the import did not stop', { error: TOLD });
     });
 
     it('restarts even when ending the job fails', async () => {
@@ -887,7 +883,7 @@ describe('Updater', () => {
       t.squirrel.emit('update-downloaded');
       await jest.advanceTimersByTimeAsync(0);
       expect(t.squirrel.quitAndInstall).toHaveBeenCalledTimes(1);
-      expect(t.log).toHaveBeenCalledWith('update: the job did not end', { message: 'stuck' });
+      expect(t.log).toHaveBeenCalledWith('update: the job did not end', { error: TOLD });
     });
 
     it('asks nothing of Squirrel before Update and Restart', async () => {
@@ -1076,7 +1072,7 @@ describe('Updater', () => {
       expect(t.updater.state).toMatchObject({ kind: 'failed', version: '0.2.0' });
       expect(t.files.download).not.toHaveBeenCalled();
       expect(t.squirrel.touched).toBe(0);
-      expect(t.logged()).toContain("can't run");
+      expect(t.logged()).toContain('FEED_FOR_ANOTHER_ARCH');
     });
 
     it("required by the feed's minimum: the state says the release can't run here, and Update and Restart downloads nothing", async () => {

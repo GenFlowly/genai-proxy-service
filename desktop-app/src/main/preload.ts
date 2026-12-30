@@ -69,6 +69,8 @@ export const PRELOAD_CHANNELS = {
   pauseIndexing: 'unbiase:pause-indexing',
   resumeIndexing: 'unbiase:resume-indexing',
   setActiveModel: 'unbiase:set-active-model',
+  getEmbeddingSetting: 'unbiase:get-embedding-setting',
+  setEmbeddingSetting: 'unbiase:set-embedding-setting',
   codingModels: 'unbiase:coding-models',
   device: 'unbiase:device',
   engineState: 'unbiase:engine-state',
@@ -85,6 +87,7 @@ export const PRELOAD_IDENTITY_EVENT = 'unbiase:identity-change';
 export const PRELOAD_SYNC_STATUS_EVENT = 'unbiase:sync-status-change';
 export const PRELOAD_ATTACH_OFFER_EVENT = 'unbiase:attach-offer';
 export const PRELOAD_NOTICE_EVENT = 'unbiase:notice';
+export const PRELOAD_NOTICE_LISTENING_CHANNEL = 'unbiase:notice-listening';
 export const PRELOAD_SEARCH_STATUS_EVENT = 'unbiase:search-status-change';
 export const PRELOAD_MODEL_DOWNLOAD_EVENT = 'unbiase:model-download';
 export const PRELOAD_ENGINE_EVENT = 'unbiase:engine-change';
@@ -109,6 +112,17 @@ function subscription(name: string, channel: string) {
   };
 }
 
+/** `onNotice`, which also says to the main process whether anything listens: a notice sent before that is lost. */
+function noticeSubscription(handler: unknown): () => void {
+  const said = () => ipcRenderer.send(PRELOAD_NOTICE_LISTENING_CHANNEL, ipcRenderer.listenerCount(PRELOAD_NOTICE_EVENT) > 0);
+  const stop = subscription('onNotice', PRELOAD_NOTICE_EVENT)(handler);
+  said();
+  return () => {
+    stop();
+    said();
+  };
+}
+
 export function exposeBridge(): void {
   if (!appOrigins(process.argv).includes(window.location.origin)) return;
   const call = (channel: string) => (...args: unknown[]) => ipcRenderer.invoke(channel, ...args);
@@ -119,7 +133,7 @@ export function exposeBridge(): void {
     onIdentityChange: subscription('onIdentityChange', PRELOAD_IDENTITY_EVENT),
     onSyncStatus: subscription('onSyncStatus', PRELOAD_SYNC_STATUS_EVENT),
     onAttachOffer: subscription('onAttachOffer', PRELOAD_ATTACH_OFFER_EVENT),
-    onNotice: subscription('onNotice', PRELOAD_NOTICE_EVENT),
+    onNotice: noticeSubscription,
     onSearchStatus: subscription('onSearchStatus', PRELOAD_SEARCH_STATUS_EVENT),
     onModelDownload: subscription('onModelDownload', PRELOAD_MODEL_DOWNLOAD_EVENT),
     onEngine: subscription('onEngine', PRELOAD_ENGINE_EVENT),

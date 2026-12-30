@@ -11,7 +11,8 @@ const repo = path.resolve(__dirname, '../../..')
  * and what the Mac app sends in its place: its facade codes (desktop-app/src/facade/types.ts)
  * the codes a coding-only turn ends with on the Mac (orchestrator/messages.ts TURN_MESSAGES),
  * why a run left a server out (mcp-bridge/host.ts LEFT_OUT_MESSAGES), and why "Sync this Mac" was
- * refused over a key (sync/syncError.ts KEYS_REFUSED).
+ * refused over a key (sync/syncError.ts KEYS_REFUSED); and the search that failed (SearchModels.kt), whose other code,
+ * SEARCH_NOT_CONFIGURED, is shown in the words of its reason (services/searchError.ts).
  */
 function serverCodes(): string[] {
     const kotlinDir = path.join(repo, 'genai-proxy-server/src/main/kotlin/messages')
@@ -23,6 +24,8 @@ function serverCodes(): string[] {
     const retrieval = ['genai-engine/engine/graph/messages.py', 'genai-engine/engine/graph_tools/messages.py']
         .map((file) => fs.readFileSync(path.join(repo, file), 'utf8'))
         .flatMap((text) => Array.from(text.matchAll(/^ {4}"([A-Z][A-Z0-9_]+)":/gm), (m) => m[1]))
+    const search = fs.readFileSync(path.join(repo, 'genai-proxy-server/src/main/kotlin/models/api/SearchModels.kt'), 'utf8')
+    const searchCodes = Array.from(search.matchAll(/const val UNAVAILABLE = "([A-Z_]+)"/g), (m) => m[1])
     const facade = fs.readFileSync(path.join(repo, 'desktop-app/src/facade/types.ts'), 'utf8')
     const sync = fs.readFileSync(path.join(repo, 'desktop-app/src/sync/syncError.ts'), 'utf8')
     const facadeCodes = Array.from(`${facade}\n${sync}`.matchAll(/^ {2}([A-Z][A-Z0-9_]+): '\1',$/gm), (m) => m[1])
@@ -32,7 +35,7 @@ function serverCodes(): string[] {
     const host = fs.readFileSync(path.join(repo, 'desktop-app/src/runner/mcp-bridge/host.ts'), 'utf8')
     const leftOut = host.slice(host.indexOf('export const LEFT_OUT_MESSAGES'), host.indexOf('\n} as const;', host.indexOf('export const LEFT_OUT_MESSAGES')))
     const leftOutCodes = Array.from(leftOut.matchAll(/^ {2}([A-Z][A-Z0-9_]+):/gm), (m) => m[1])
-    return [...kotlin, ...retrieval, ...facadeCodes, ...turnCodes, ...leftOutCodes]
+    return [...kotlin, ...retrieval, ...facadeCodes, ...turnCodes, ...leftOutCodes, ...searchCodes]
 }
 
 describe('serverMessageText', () => {

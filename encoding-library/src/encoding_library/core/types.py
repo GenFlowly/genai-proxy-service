@@ -16,6 +16,9 @@ MATCH_SEMANTIC = "semantic"
 MATCH_KEYWORD = "keyword"
 MATCH_BOTH = "both"
 
+# A key of Doc.meta. True: the item is found by its words and is never embedded.
+WORDS_ONLY = "words_only"
+
 MODE_HYBRID = "hybrid"
 MODE_KEYWORD_ONLY = "keyword_only"
 MODE_SEMANTIC_ONLY = "semantic_only"

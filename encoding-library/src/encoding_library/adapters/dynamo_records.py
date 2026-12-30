@@ -10,7 +10,8 @@ customer's:
   customer's own Conversation row (customer id, conversation id) was.
 * Instructions and Parts are keyed by the item id: a load is the latest
   version by id with `creator = partition` as the request's filter, read
-  consistently; results and listings come from the creator index, whose
+  consistently, and results are read the same way, one item per hit, however
+  many items their creator has. Listings come from the creator index, whose
   partition key is the customer id.
 
 A conversation document's key is the assistant message id, which does not
@@ -26,6 +27,7 @@ Never writes. Never scans.
 """
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Iterator, Mapping, Optional, Sequence
 
@@ -39,6 +41,8 @@ from encoding_library.core.types import Doc, Hit, Item
 
 ADAPTER = "dynamo_records"
 BATCH_GET_KEYS = 100
+# Reads of the versioned items of one page of results at a time, within a boto client's ten connections.
+LATEST_AT_ONCE = 8
 CODE_PARENT_UNKNOWN = "RECORD_PARENT_UNKNOWN"
 CODE_BATCH_INCOMPLETE = "RECORD_BATCH_INCOMPLETE"
 
@@ -193,9 +197,9 @@ class DynamoRecords:
             if not key.startswith(documents.MEMORY_KEY_PREFIX):
                 return None
             return documents.memory_doc(partition, self._get(tables.memories, {"customerId": partition, "memoryId": key}))
-        if kind == KIND_INSTRUCTION:
-            return documents.instruction_doc(partition, self._latest(tables.instructions, "instructionId", key, partition))
-        return documents.part_doc(partition, self._latest(tables.parts, "partId", key, partition))
+        table, _, id_attribute = self._versioned(kind)
+        build = documents.instruction_doc if kind == KIND_INSTRUCTION else documents.part_doc
+        return build(partition, self._latest(table, id_attribute, key, partition))
 
     def _exchange(self, partition: str, key: str, parent: Optional[str]) -> Optional[Doc]:
         if parent is None:
@@ -246,11 +250,12 @@ class DynamoRecords:
 
     # --- results ---------------------------------------------------------------
     def _rows_of(self, hits: Sequence[Hit]) -> dict[tuple, dict]:
-        """The rows the hits need, by (kind, partition, row id): one batch read per table."""
+        """The rows the hits need, by (kind, partition, row id): one batch
+        read per table, and one query per versioned item."""
         tables = self._tables
         conversations: dict[tuple[str, str], None] = {}
         memories: dict[tuple[str, str], None] = {}
-        creators: dict[tuple[str, str], None] = {}
+        versioned: dict[tuple[str, str, str], None] = {}
         for hit in hits:
             partition, kind, key = hit.ref.partition, hit.ref.kind, hit.ref.key
             if kind == KIND_CONVERSATION:
@@ -261,17 +266,37 @@ class DynamoRecords:
                 if key.startswith(documents.MEMORY_KEY_PREFIX):
                     memories[(partition, key)] = None
             elif kind in (KIND_INSTRUCTION, KIND_PART):
-                creators[(kind, partition)] = None
+                versioned[(kind, partition, key)] = None
         rows: dict[tuple, dict] = {}
         for kind, table, attribute, wanted in ((KIND_CONVERSATION, tables.conversations, "conversationId", conversations),
                                                (KIND_MEMORY, tables.memories, "memoryId", memories)):
             keys = [{"customerId": _s(partition), attribute: _s(row_id)} for partition, row_id in wanted]
             for row in self._batch_get(table, keys):
                 rows[(kind, row.get("customerId"), row.get(attribute))] = row
-        for kind, partition in creators:
-            for item_id, row in self._latest_by_creator(kind, partition).items():
-                rows[(kind, partition, item_id)] = row
+        rows.update(self._latest_of(list(versioned)))
         return rows
+
+    def _latest_of(self, wanted: Sequence[tuple[str, str, str]]) -> dict[tuple, dict]:
+        """The newest version's row of each (kind, partition, item id) that the partition created."""
+        def read(item: tuple[str, str, str]) -> Optional[dict]:
+            kind, partition, item_id = item
+            table, _, id_attribute = self._versioned(kind)
+            return self._latest(table, id_attribute, item_id, partition, consistent=False)
+
+        if len(wanted) < 2:
+            found = [read(item) for item in wanted]
+        else:
+            self._client()
+            with ThreadPoolExecutor(min(LATEST_AT_ONCE, len(wanted)), thread_name_prefix="records") as pool:
+                found = list(pool.map(read, wanted))
+        return {item: row for item, row in zip(wanted, found) if row is not None}
+
+    def _versioned(self, kind: str) -> tuple[str, str, str]:
+        """(table, creator index, id attribute)"""
+        tables = self._tables
+        if kind == KIND_INSTRUCTION:
+            return tables.instructions, tables.instructions_by_creator, "instructionId"
+        return tables.parts, tables.parts_by_creator, "partId"
 
     def _item(self, hit: Hit, rows: Mapping[tuple, dict]) -> Optional[Item]:
         partition, kind, key = hit.ref.partition, hit.ref.kind, hit.ref.key
@@ -302,22 +327,21 @@ class DynamoRecords:
         item = response.get("Item")
         return plain_item(item) if item else None
 
-    def _latest(self, table: str, id_attribute: str, item_id: str, partition: str) -> Optional[dict]:
+    def _latest(self, table: str, id_attribute: str, item_id: str, partition: str, *,
+                consistent: Optional[bool] = None) -> Optional[dict]:
         """The newest version's row when the partition created it."""
         response = self._client().query(
             TableName=table, KeyConditionExpression="#id = :id", FilterExpression="#creator = :partition",
             ExpressionAttributeNames={"#id": id_attribute, "#creator": "creator"},
             ExpressionAttributeValues={":id": _s(item_id), ":partition": _s(partition)},
-            ScanIndexForward=False, Limit=1, ConsistentRead=self._consistent)
+            ScanIndexForward=False, Limit=1, ConsistentRead=self._consistent if consistent is None else consistent)
         items = response.get("Items") or []
         row = plain_item(items[0]) if items else None
         return row if row is not None and row.get("creator") == partition else None
 
     def _latest_by_creator(self, kind: str, partition: str) -> dict[str, dict]:
         """The newest version's row of every item the partition created, by item id."""
-        tables = self._tables
-        table, index, id_attribute = ((tables.instructions, tables.instructions_by_creator, "instructionId")
-                                      if kind == KIND_INSTRUCTION else (tables.parts, tables.parts_by_creator, "partId"))
+        table, index, id_attribute = self._versioned(kind)
         latest: dict[str, dict] = {}
         for row in self._query(table, "creator", partition, index=index):
             item_id = row.get(id_attribute)

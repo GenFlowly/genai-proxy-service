@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import type { LogFields } from '../runner/log';
+import { describeError, LogFields } from '../runner/log';
 import { FeedFetch, fetchResumable, FetchResponse, packageAddressAllowed, PackageFetchError, partialSize } from '../models/packageFetch';
 import { extractEntry, listZip, safeEntryPath, ZipError } from '../models/zip';
 import { EngineUnavailableError, PreparedEngine } from './supervisor';
@@ -322,7 +322,7 @@ export class EnginePackages {
       });
     } catch (error) {
       if (error instanceof PackageFetchError && error.kind === 'corrupt') fs.rmSync(partial, { recursive: true, force: true });
-      this.options.log('engine download failed', { version, message: (error as Error).message.slice(0, 200) });
+      this.options.log('engine download failed', { version, error: describeError(error) });
       throw new EngineUnavailableError(error instanceof PackageFetchError && error.kind === 'corrupt' ? 'ENGINE_CORRUPT' : 'ENGINE_DOWNLOAD_FAILED', (error as Error).message);
     }
     const unpacked = path.join(partial, 'unpacked');
@@ -330,7 +330,7 @@ export class EnginePackages {
       await this.unpack(zip, unpacked, entry.manifestSha256);
     } catch (error) {
       fs.rmSync(partial, { recursive: true, force: true });
-      this.options.log('engine package refused', { version, message: (error as Error).message.slice(0, 200) });
+      this.options.log('engine package refused', { version, error: describeError(error) });
       throw new EngineUnavailableError('ENGINE_CORRUPT', `The engine package ${version} is not what the feed describes.`);
     }
     if (this.options.inUse?.() === root) throw new EngineUnavailableError('ENGINE_DOWNLOAD_FAILED', `The engine ${version} is in use; it is replaced at the next start.`);

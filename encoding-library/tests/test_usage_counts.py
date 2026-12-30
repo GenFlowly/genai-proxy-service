@@ -183,7 +183,7 @@ class EmbeddingCallTests(unittest.TestCase):
         responses = [SimpleNamespace(embeddings=[[0.1]], total_tokens=n) for n in (10, 20, 30)]
         client = SimpleNamespace(embed=mock.Mock(side_effect=responses))
         encoder = SimpleNamespace(
-            _client=client, model="voyage-3.5", truncation=True, output_dimension=None,
+            _client=client, model="voyage-3.5", truncation=True, output_dimension=None, batch_size=1,
             _is_context_model=lambda: False,
             _build_batches=lambda chunks: [([chunk], 1) for chunk in chunks],
         )

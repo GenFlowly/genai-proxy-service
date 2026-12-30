@@ -274,8 +274,12 @@ class Rag:
     def search(self, partitions: Sequence[str], query: str, *, kinds: Optional[Sequence[str]] = None,
                scopes: Optional[Sequence[str]] = None, parents: Optional[Sequence[str]] = None, top_n: int = 20,
                policy: Optional[Policy] = None, targets: Optional[Mapping[str, EmbedTarget]] = None,
-               grants: Optional[Mapping[str, Collection[tuple[str, str]]]] = None) -> SearchResult:
+               grants: Optional[Mapping[str, Collection[tuple[str, str]]]] = None,
+               earlier: Optional[Callable[[str, ModelSpec], Optional[EmbedTarget]]] = None,
+               embedded: Optional[Mapping[str, Sequence[float]]] = None, searcher: Optional[str] = None) -> SearchResult:
+        """See core.search.hybrid."""
         from encoding_library.core.search import hybrid
 
         return hybrid.hybrid(self, partitions, query, kinds=kinds, scopes=scopes, parents=parents, top_n=top_n,
-                             policy=policy or search_policy(self.config), targets=targets or {}, grants=grants)
+                             policy=policy or search_policy(self.config), targets=targets or {}, grants=grants,
+                             earlier=earlier, embedded=embedded, searcher=searcher)

@@ -201,8 +201,8 @@ def _mark_failed(storage, account_id, part_id, instruction_id, code: Optional[st
 
 # --- the re-render cascade (PartRenderCascade) --------------------------------
 
-def cascade(storage, account_id: str, part_id: str, to: int, author_id: str) -> list[str]:
-    """The part's v`to` re-rendered into each instruction that follows it at
+def cascade(storage, account_id: str, part_id: str, to: int, author_id: str, only: Optional[str] = None) -> list[str]:
+    """The part's v`to` re-rendered into each instruction (`only` one) that follows it at
     latest, oldest placement first, each as a version of its own (PART_UPDATED,
     by the part's committer, details partId, from, to and by). One already at
     that version is left as it is; one whose render is refused keeps its text
@@ -211,7 +211,7 @@ def cascade(storage, account_id: str, part_id: str, to: int, author_id: str) -> 
 
     done = []
     for follower in followers_of(storage, account_id, part_id):
-        if follower.get("mode") != MODE_LATEST:
+        if follower.get("mode") != MODE_LATEST or only not in (None, follower["instructionId"]):
             continue
         instruction_id = follower["instructionId"]
         latest = instructions.latest_row(storage, account_id, instruction_id)

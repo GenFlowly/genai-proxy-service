@@ -70,7 +70,7 @@ describe('keys the cloud wrapped for this Mac (UA-634)', () => {
     expect(notices).toEqual([]);
 
     const again = await port().apply(ACCOUNT, [item('llm', 'CLAUDE', 'llm', 'anthropic', 'sk-ant-1', { setHere: true })]);
-    expect(again).toEqual({ accepted: [], kept: [{ kind: 'llm', vendor: 'CLAUDE' }] });
+    expect(again).toEqual({ accepted: [], kept: [{ kind: 'llm', vendor: 'CLAUDE', same: true }] });
     expect(notices).toEqual([]);
     expect(logged.join('\n')).not.toContain('sk-ant-1');
   });
@@ -104,6 +104,23 @@ describe('keys the cloud wrapped for this Mac (UA-634)', () => {
     expect(await vault.get('vectordb', `${ACCOUNT}/zilliz`)).toBe('tok-1');
     const broken = await port().apply(ACCOUNT, [item('vectordb', 'Zilliz', 'vectordb', 'zilliz', 'not json')]);
     expect(broken.kept).toEqual([{ kind: 'vectordb', vendor: 'Zilliz' }]);
+  });
+
+  it("a vector DB's key is the same one only at the same address: where just that differs, the later one stays (UA-844)", async () => {
+    const [before, set, later] = ['2026-12-19T00:00:00Z', '2026-12-20T00:00:00Z', '2026-12-21T00:00:00Z'];
+    const id = { kind: 'vectordb', vendor: 'Zilliz' };
+    await vault.set('vectordb', `${ACCOUNT}/zilliz`, 'tok-1');
+    const pulled = async (extra: Partial<WrappedKeyItem>) =>
+      port().apply(ACCOUNT, [item('vectordb', 'Zilliz', 'vectordb', 'zilliz', JSON.stringify({ token: 'tok-1', endpoint: 'https://cloud.example' }), { updatedAt: set, setHere: true, ...extra })]);
+
+    expect(await pulled({ localEndpoint: 'https://cloud.example', localUpdatedAt: later })).toEqual({ accepted: [], kept: [{ ...id, same: true }] });
+    expect(await pulled({ localEndpoint: 'https://mine.example', localUpdatedAt: later })).toEqual({ accepted: [], kept: [id] });
+    expect(notices).toEqual([]);
+    for (const older of [{ localEndpoint: 'https://mine.example', localUpdatedAt: before }, { localEndpoint: null, localUpdatedAt: before }, {}]) {
+      expect(await pulled(older)).toEqual({ accepted: [{ ...id, endpoint: 'https://cloud.example' }], kept: [] });
+    }
+    expect(notices).toHaveLength(3);
+    expect(await vault.get('vectordb', `${ACCOUNT}/zilliz`)).toBe('tok-1');
   });
 
   it('while a "Sync this Mac" runs none is taken: the sidecar is told to ask again (UA-663)', async () => {
@@ -177,9 +194,30 @@ describe('keys the cloud wrapped for this Mac (UA-634)', () => {
       expect(logged.join('\n')).not.toContain('sk-ant-9');
     });
 
+    it('puts no key in the vault once the sidecar hung up: one may have been typed here since', async () => {
+      const [get, gone] = [vault.get.bind(vault), new AbortController()];
+      const looked = new Promise<void>((resolve) => {
+        vault.get = async (...given) => {
+          const its = await get(...given);
+          resolve();
+          await new Promise((go) => setTimeout(go, 200));
+          return its;
+        };
+      });
+      const asked = engineRequest(socket, token, { method: 'POST', path: '/host/keys/wrapped', partition: ACCOUNT, body: JSON.stringify({ keys: [item('llm', 'CLAUDE', 'llm', 'anthropic', 'sk-cloud')] }), signal: gone.signal });
+      await looked;
+      gone.abort();
+      await expect(asked).rejects.toThrow();
+      while (!logged.some((line) => line.startsWith('engine wrapped keys not opened'))) await new Promise((go) => setTimeout(go, 20));
+      expect([...vault.values.keys()]).toEqual([]);
+    });
+
     it('refuses a body that is not a list of wrapped keys, and a partition this Mac does not know', async () => {
       expect((await post({ keys: 'x' })).status).toBe(400);
       expect((await post({ keys: [{ kind: 'llm', vendor: 'CLAUDE', namespace: 'ssh', name: 'anthropic', blob: {}, updatedAt: 'x', setOn: 'y' }] })).status).toBe(400);
+      const vector = item('vectordb', 'Zilliz', 'vectordb', 'zilliz', JSON.stringify({ token: 'tok-1', endpoint: 'https://z.example' }));
+      expect((await post({ keys: [{ ...vector, localEndpoint: 7 }] })).status).toBe(400);
+      expect((await post({ keys: [{ ...vector, localEndpoint: null }] })).status).toBe(200);
       expect((await post({ keys: [] }, 'cus_other')).status).toBe(403);
       expect((await post({ keys: [] }, null)).status).toBe(400);
     });

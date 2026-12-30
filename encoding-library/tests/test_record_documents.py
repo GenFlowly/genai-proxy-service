@@ -3,7 +3,7 @@ held to the strings the proxy and the Lambdas build."""
 import unittest
 
 from encoding_library.adapters import _documents as documents
-from encoding_library.core.types import ChunkRef, Hit
+from encoding_library.core.types import WORDS_ONLY, ChunkRef, Hit
 
 
 def _hit(kind="memory", key="k", **fields):
@@ -35,12 +35,12 @@ class ExchangeTextTest(unittest.TestCase):
         self.assertEqual(documents.trimmed("\u0085x\u0085"), "\u0085x\u0085")
         self.assertEqual(documents.trimmed(" \n "), "")
 
-    def test_the_shortest_exchange_indexed_has_20_units(self):
+    def test_the_shortest_exchange_embedded_has_20_units(self):
         """ConversationIndexingService.MIN_EXCHANGE_CHARS = 20, on the trimmed, uncut sides."""
-        self.assertFalse(documents.exchange_indexable("ok", "thanks"))
-        self.assertFalse(documents.exchange_indexable(" " * 30, "1234567890123456789"))
-        self.assertTrue(documents.exchange_indexable("", "12345678901234567890"))
-        self.assertTrue(documents.exchange_indexable("12345678901234567890", ""))
+        self.assertFalse(documents.exchange_embedded("ok", "thanks"))
+        self.assertFalse(documents.exchange_embedded(" " * 30, "1234567890123456789"))
+        self.assertTrue(documents.exchange_embedded("", "12345678901234567890"))
+        self.assertTrue(documents.exchange_embedded("12345678901234567890", ""))
 
 
 class ItemTextTest(unittest.TestCase):
@@ -143,6 +143,28 @@ class ConversationDocTest(unittest.TestCase):
                 ("no message", self.CONVERSATION, None)):
             with self.subTest(name):
                 self.assertIsNone(doc("CU-1", conversation, reply, self._question()))
+        self.assertIsNone(doc("CU-1", self.CONVERSATION, self._reply(text=" "), self._question(text="\n")), "no word")
+
+    def test_a_short_exchange_is_found_by_its_words_only(self):
+        short = documents.conversation_doc("CU-1", self.CONVERSATION, self._reply(text="Yes."), self._question(text="Visa?"))
+        self.assertEqual((short.text, short.meta[WORDS_ONLY]), ("User: Visa?\nAssistant: Yes.", True))
+        whole = documents.conversation_doc("CU-1", self.CONVERSATION, self._reply(), self._question())
+        self.assertNotIn(WORDS_ONLY, whole.meta)
+
+    def test_a_question_without_a_reply(self):
+        doc = documents.question_doc("CU-1", self.CONVERSATION, self._question(createdAt="2026-12-20T10:00:00Z"))
+        self.assertEqual((doc.key, doc.parent, doc.scope, doc.text), ("M1", "C1", "chat", "User: Where to in May?\nAssistant: "))
+        self.assertTrue(documents.question_doc("CU-1", self.CONVERSATION, self._question(text="Visa?")).meta[WORDS_ONLY])
+        for name, conversation, question in (
+                ("no conversation", None, self._question()),
+                ("archived", {**self.CONVERSATION, "archivedAt": "2026-12-21T00:00:00Z"}, self._question()),
+                ("a reply", self.CONVERSATION, self._reply()),
+                ("a test run", self.CONVERSATION, self._question(testRun=True)),
+                ("deleted", self.CONVERSATION, self._question(is_delete=True)),
+                ("without text", self.CONVERSATION, self._question(text=" ")),
+                ("of another conversation", self.CONVERSATION, self._question(conversationId="C2"))):
+            with self.subTest(name):
+                self.assertIsNone(documents.question_doc("CU-1", conversation, question))
 
     def test_the_client_is_the_replys_or_web(self):
         """ConversationIndexingService.retryExchange: client = response.client.ifBlank { "web" }."""

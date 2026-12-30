@@ -214,7 +214,7 @@ describe('the agent data watcher', () => {
     await settle();
     expect(watcher.version).toBe(2);
     expect(heard).toEqual([1, 2]);
-    expect(log).toHaveBeenCalledWith('live import failed', { vendor: 'codex', message: 'index locked' });
+    expect(log).toHaveBeenCalledWith('live import failed', { vendor: 'codex', error: expect.stringMatching(/^Error at (?!.*locked)/) });
 
     stop();
     watch.fire(codex, 'AGENTS.md');
@@ -263,7 +263,7 @@ describe('the agent data watcher', () => {
     watcher.start();
     watch.handles[0].error?.(new Error('EMFILE'));
     expect(watch.open.map((h) => h.dir)).toEqual([codex]);
-    expect(log).toHaveBeenCalledWith('watch failed, will look again', { vendor: 'claude-code', path: claude, message: 'EMFILE' });
+    expect(log).toHaveBeenCalledWith('watch failed, will look again', { vendor: 'claude-code', path: claude, error: expect.stringMatching(/^Error at /) });
     jest.advanceTimersByTime(30_000);
     expect(watch.open.map((h) => h.dir)).toEqual([codex, claude]);
   });

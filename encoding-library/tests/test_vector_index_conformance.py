@@ -194,7 +194,7 @@ def _cross_spec(name: str) -> ModelSpec:
 
 
 def _top(index, spec, query, partition="CU-CROSS") -> list[tuple[str, int]]:
-    return [(h.ref.key, h.ref.n) for h in index.search([partition], spec, query, top_k=10)]
+    return [(h.ref.key, h.ref.n) for h in index.search(partition, spec, query, top_k=10)]
 
 
 @unittest.skipUnless(HAS_NUMPY, "numpy is not installed")
@@ -226,8 +226,8 @@ class CrossAdapterTest(unittest.TestCase):
         for index in (memory, sqlite):
             self.assertEqual(index.upsert("CU-CROSS", "memory", spec, self._rows(self.halves)), CROSS_COUNT)
         for query in self.queries:
-            expected = memory.search(["CU-CROSS"], spec, query, top_k=10)
-            found = sqlite.search(["CU-CROSS"], spec, query, top_k=10)
+            expected = memory.search("CU-CROSS", spec, query, top_k=10)
+            found = sqlite.search("CU-CROSS", spec, query, top_k=10)
             self.assertEqual([h.ref for h in found], [h.ref for h in expected])
             for mine, theirs in zip(found, expected):
                 self.assertAlmostEqual(mine.cosine, theirs.cosine, places=5)
@@ -238,8 +238,8 @@ class CrossAdapterTest(unittest.TestCase):
         memory.upsert("CU-CROSS", "memory", spec, self._rows(self.raw))
         sqlite.upsert("CU-CROSS", "memory", spec, self._rows(self.raw))
         for query in self.queries:
-            exact = {h.ref: h.cosine for h in memory.search(["CU-CROSS"], spec, query, top_k=20)}
-            found = sqlite.search(["CU-CROSS"], spec, query, top_k=10)
+            exact = {h.ref: h.cosine for h in memory.search("CU-CROSS", spec, query, top_k=20)}
+            found = sqlite.search("CU-CROSS", spec, query, top_k=10)
             self.assertGreaterEqual(len({h.ref for h in found} & set(list(exact)[:10])), 9)
             for hit in found:
                 if hit.ref in exact:
@@ -256,8 +256,8 @@ class CrossAdapterTest(unittest.TestCase):
         self.assertEqual(zilliz.count("CU-CROSS", spec), CROSS_COUNT)
         overlaps = []
         for query in self.queries:
-            expected = memory.search(["CU-CROSS"], spec, query, top_k=10)
-            found = zilliz.search(["CU-CROSS"], spec, query, top_k=10)
+            expected = memory.search("CU-CROSS", spec, query, top_k=10)
+            found = zilliz.search("CU-CROSS", spec, query, top_k=10)
             overlaps.append(len({h.ref for h in found} & {h.ref for h in expected}))
             cosines = {h.ref: h.cosine for h in expected}
             for hit in found:

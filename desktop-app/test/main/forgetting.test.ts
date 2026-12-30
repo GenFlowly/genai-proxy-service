@@ -188,6 +188,9 @@ describe('what this Mac keeps beside the account, once a sync ran (UA-681, UA-80
     expect(main).toContain('syncing: () => localAttach()?.syncing ?? false,');
     // What goes out for an account goes with its own token, while it is the one in use (UA-840).
     expect(main).toContain('token: (account) => identityService.accountToken(account),');
+    expect(main.match(/token: \(account\) => (identityService|who)\.accountToken\(account\)/g)).toHaveLength(4);
+    expect(main).not.toMatch(/token: \(\) => (identityService|who)\.accessToken/);
+    expect(main).toContain('accountGone: (account) => who.accountGone(account),');
     expect(main).toMatch(/token: \(partition\) => identityService\.accountToken\(partition\),\s+signedIn: \(partition\) => identityService\.signedInTo\(partition\),/);
     expect(main).toContain('inUse: (partition) => partition === LOCAL_PARTITION || identityService.inUse(partition),');
     expect(main.match(/tokenRejected: \(account\) => identityService\.accountTokenRejected\(account\)/g)).toHaveLength(3);
@@ -208,6 +211,14 @@ describe('what this Mac keeps beside the account, once a sync ran (UA-681, UA-80
     expect(main).toContain("if (identity.mode === 'signedIn' && identity.user.id === partition) void uploadKeys(partition);");
     // The offer, the approval dialog, the sign-out question and the upload go by one rule about the cloud's copy.
     expect(main).toContain('attachableConnectorKeys(keys, connectorsNow, (account, ref) => keyUploader()?.cloudHasOne(account, ref) ?? false);');
+    // What a key typed now may replace in the cloud (UA-890), and that the person hears of one that wasn't taken.
+    expect(main).toContain('inCloud: (partition, ref) => keyUploader()?.known(partition, ref) ?? null,');
+    expect(main).toContain('cloudKeys: (partition) => engine.items.cloudKeys(partition),');
+    expect(main).toMatch(/new KeyUploader\(\{[\s\S]*?notice: \(code, params\) => listening\.now && sendNotice\(mainWindow\?\.webContents \?\? null, \{ code, params \}, config\.appOrigins\),[\s\S]*?\}\);/);
+    // Only a page that listens hears it, and one that begins to hears what waited.
+    expect(main).toContain('new NoticeListening(() => keyUploader()?.tell());');
+    expect(main).toContain('registerNoticeListening(ipcMain, listening, (event) => fromSettingsPage(event, mainWindow?.webContents ?? null, config.appOrigins));');
+    expect(main).toMatch(/on\('did-navigate', \(\) => \{\s+noticeListening\?\.pageLeft\(\);/);
     expect(main).toContain('goesUp: (partition, credentialRef, origin) => keyUploader()?.followsLeave(partition, credentialRef, origin) ?? false,');
     expect(main).toMatch(/keyUploader = \(\) => sync\.keyUploader;[\s\S]*keyUploader = \(\) => uploader;/);
   });

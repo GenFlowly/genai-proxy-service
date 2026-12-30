@@ -187,10 +187,13 @@ describe('a Build turn with an instruction picked (UA-547)', () => {
   describe('serverGet: the Mac\'s own GET to our API', () => {
     it('sends the path below /api with the account\'s token and the app\'s User-Agent; null without a token or a connection', async () => {
       const sent: { url: string; init: RequestInit }[] = [];
-      const get = serverGet({ apiOrigin: 'https://api.example.test', userAgent: 'UnbiaseCode/1', token: async () => 'tok', fetch: async (url, init) => {
+      const get = serverGet({ apiOrigin: 'https://api.example.test', userAgent: 'UnbiaseCode/1', token: async (account) => (account === 'cust_1' ? 'tok' : null), fetch: async (url, init) => {
         sent.push({ url, init });
         return new Response('{}', { status: 200 });
       } });
+      // The app is another account's by now: its token isn't sent for this one's call (UA-859).
+      expect(await get('cust_2', '/v1/instruction/version?instructionId=a&version=2')).toBeNull();
+      expect(sent).toEqual([]);
       expect((await get('cust_1', '/v1/instruction/version?instructionId=a&version=2'))?.status).toBe(200);
       expect(sent[0].url).toBe('https://api.example.test/api/v1/instruction/version?instructionId=a&version=2');
       const headers = new Headers(sent[0].init.headers);

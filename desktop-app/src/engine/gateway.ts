@@ -75,6 +75,8 @@ export interface GatewayOptions {
   /** A vendor key from the vault: namespace, partition, vendor. Null when none is kept. */
   key(namespace: KeyNamespace, partition: string, vendor: string): Promise<string | null>;
   log(event: string, fields?: LogFields): void;
+  /** A vendor gave no answer: it may be the network. */
+  unreachable?(): void;
   bases?: Record<string, URL>;
   /** Extra roots of trust, for tests' own certificates; never set in a release. */
   ca?: string | Buffer;
@@ -228,7 +230,7 @@ export class VendorGateway {
     });
     upstream.on('timeout', () => upstream.destroy(new Error('the vendor timed out')));
     upstream.on('error', (error: NodeJS.ErrnoException) => {
-      const code = TLS_ERRORS.test(String(error.code ?? '')) ? GATEWAY_CODES.VENDOR_TLS : GATEWAY_CODES.VENDOR_UNREACHABLE;
+      const code = this.noAnswer(error);
       if (res.headersSent) {
         res.destroy();
         this.logCall(routed, req.method ?? '', 0, started, sent, received, code);
@@ -295,7 +297,7 @@ export class VendorGateway {
       this.logCall(routed, 'GET', answer.statusCode ?? 502, started, 0, 0);
     });
     upstream.on('error', (error: NodeJS.ErrnoException) => {
-      const code = TLS_ERRORS.test(String(error.code ?? '')) ? GATEWAY_CODES.VENDOR_TLS : GATEWAY_CODES.VENDOR_UNREACHABLE;
+      const code = this.noAnswer(error);
       if (socket.writable) socket.end('HTTP/1.1 502 Bad Gateway\r\nconnection: close\r\ncontent-length: 0\r\n\r\n');
       this.logCall(routed, 'GET', 502, started, 0, 0, code);
     });
@@ -348,6 +350,12 @@ export class VendorGateway {
 
   private vendorLabel(vendor: string): string {
     return VENDORS[vendor] ? vendor : 'unknown';
+  }
+
+  private noAnswer(error: NodeJS.ErrnoException): string {
+    if (TLS_ERRORS.test(String(error.code ?? ''))) return GATEWAY_CODES.VENDOR_TLS;
+    this.options.unreachable?.();
+    return GATEWAY_CODES.VENDOR_UNREACHABLE;
   }
 
   private refuse(res: http.ServerResponse, vendor: string, method: string, error: unknown, started: number): void {

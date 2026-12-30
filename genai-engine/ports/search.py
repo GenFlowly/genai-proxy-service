@@ -3,6 +3,9 @@ knowledge search, memory recall and the search_memories tool.
 
 Installed on the Mac (hosts/mac/search.py: SQLite FTS5 and vectors, granite);
 absent in the cloud, where those paths keep the customer's Zilliz.
+
+An empty answer says that nothing matches. Both calls raise when nothing was
+found and a part of what there is could not be searched.
 """
 from typing import Iterable, Optional, Protocol
 

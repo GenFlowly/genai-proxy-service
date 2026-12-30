@@ -28,6 +28,8 @@ export interface PartListResponse {
     parts: PartResponse[];
     /** Pass as `cursor` for the next page; null on the last one. */
     nextCursor?: string | null;
+    /** The code of a message about how a search ran (SEARCH_KEYWORD_ONLY). */
+    notice?: string | null;
 }
 
 export interface CreatePartRequest {

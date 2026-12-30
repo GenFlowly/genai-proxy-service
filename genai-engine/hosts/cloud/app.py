@@ -41,6 +41,7 @@ from encoding_library.observability import configure_observability, gauge, set_r
 from encoding_library.utils import secrets_cache
 from graph import allocator, vector_db_endpoints
 from graph.attachment_cache import CACHE as ATTACHMENT_CACHE
+from ports.cloud import rag as unified_search
 
 import content_logging
 import service_auth
@@ -148,6 +149,7 @@ async def lifespan(app: FastAPI):
     if durable_runtime is not None:
         await durable_runtime.startup()
     threading.Thread(target=_warm_platform_keys, name="platform-key-warmup", daemon=True).start()
+    threading.Thread(target=unified_search.check, name="unified-search-check", daemon=True).start()
     tasks = [asyncio.create_task(allocator.release_periodically(_purge_expired_caches))]
     if turns_router is not None and durable_runtime is not None and durable_runtime.dbos_constructed():
         import replies_due

@@ -97,7 +97,7 @@ def _delete_orphans() -> dict:
 async def erase() -> bool:
     """What was deleted leaves the file too. SQLite only marks a deleted row's page as free, the search index keeps
     a word until its parts are merged, and the WAL holds both, so all three are written anew. False when something
-    else was at the file: then it stays due (db.ERASE_DUE), and `maintain` does it."""
+    else was at the file, or the search index still has what is to go: then it stays due (db.ERASE_DUE), and `maintain` does it."""
     db = _database()
     try:
         done = await in_thread(_erase, db)
@@ -105,21 +105,21 @@ async def erase() -> bool:
         logger.warning("Deleted rows are still in the file: %s", type(e).__name__)
         return False
     if not done:
-        logger.warning("Deleted rows are still in the file's log")
+        logger.warning("Deleted rows are still in the file or in its log")
     return done
 
 
 def _erase(db) -> bool:
-    from hosts.mac import search
-    from hosts.mac.db import ERASE_DUE
+    from encoding_library.adapters.sqlite_text import SqliteText
 
-    conn = db.conn()
+    from hosts.mac import legacy_index
+    from hosts.mac.db import ERASE_DUE, index_due
+
+    if index_due(db):
+        return False
     due = db.meta(ERASE_DUE)
-    for table, merge in search.MERGE_WORDS.items():
-        if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)).fetchone():
-            conn.execute(merge)
-    conn.execute("VACUUM")
-    if conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
+    legacy_index.merge_words(db)
+    if not SqliteText(db).erase_deleted(vacuum=True):
         return False
     db.forget_meta(ERASE_DUE, due)
     db.set_meta("last_vacuum_at", str(time.time()))
@@ -127,8 +127,10 @@ def _erase(db) -> bool:
 
 
 async def maintain(vacuum_interval_sec: int, *, force_vacuum: bool = False) -> dict:
-    """Truncate the WAL; VACUUM once a week while no run is live, and an `erase` that is due."""
+    """Takes deleted words out of the search index and truncates the WAL; VACUUM once a week while no run is live, and
+    an `erase` that is due."""
     import durable_runtime
+    from encoding_library.adapters.sqlite_text import SqliteText
 
     from hosts.mac.db import ERASE_DUE
 
@@ -137,7 +139,7 @@ async def maintain(vacuum_interval_sec: int, *, force_vacuum: bool = False) -> d
     if db.meta(ERASE_DUE) and not await durable_runtime.pending_runs():
         out["vacuumed"] = await erase()
         return out
-    await asyncio.to_thread(lambda: db.conn().execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone())
+    await in_thread(lambda: SqliteText(db).erase_deleted())
     last = float(db.meta("last_vacuum_at") or 0)
     if not force_vacuum and time.time() - last < vacuum_interval_sec:
         return out

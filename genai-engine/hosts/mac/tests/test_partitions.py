@@ -2,6 +2,7 @@
 findings 4-6): nothing of a removed account remains, and neither operation
 runs while a run is pending."""
 import asyncio
+import contextlib
 import json
 import os
 import sqlite3
@@ -31,13 +32,13 @@ class StartingTest(unittest.TestCase):
 
         client = TestClient(api.create_app(b"token", version="1").app)
         with patch.object(durable_runtime, "is_ready", return_value=False):
-            for method, path, body in (("GET", "keys-in-cloud", None), ("GET", "keys-in-cloud?ask=1", None),
-                                       ("POST", "key-set", {"namespace": "llm", "vendor": "openai"})):
+            for method, path, body in (("GET", "keys-in-cloud", None), ("GET", "keys-in-cloud?ask=1", None), ("GET", "key-address/zilliz", None),
+                                       ("GET", "connector-keys", None), ("POST", "key-set", {"namespace": "llm", "vendor": "openai"})):
                 said = client.request(method, f"/engine/partitions/cust-1/{path}", json=body)
                 self.assertEqual((said.status_code, said.json()["code"]), (503, "ENGINE_STARTING"), path)
 
     def test_a_removal_ends_the_accounts_sync_and_learning_first(self):
-        from hosts.mac import api, memory, sync, use_mac_bindings
+        from hosts.mac import api, cleanup, memory, sync, use_mac_bindings
 
         use_mac_bindings()
         import durable_runtime
@@ -55,20 +56,59 @@ class StartingTest(unittest.TestCase):
             async def leave(self, account_id):
                 await left("learning", account_id)
 
+        @contextlib.asynccontextmanager
+        async def leaving(account_id):
+            await left("sync", account_id)
+            yield
+            await left("taken again", account_id)
+
         class Store:
             def remove_partition(self, account_id):
                 done.append(("rows", account_id))
                 return {"items": 1}
 
-        async def erased():
+        async def erase():
             done.append(("file", None))
 
         with patch.object(durable_runtime, "is_ready", return_value=True), patch.object(durable_runtime, "pending_runs", pending), \
-                patch.object(memory, "learner", Learner), patch.object(sync, "leave", lambda account: left("sync", account)), \
-                patch.object(ports, "installed", lambda _name: Store()), patch.object(api, "_erased", erased):
-            said = TestClient(api.create_app(b"token", version="1").app).delete("/engine/partitions/cust-1")
-        self.assertEqual((said.status_code, said.json()), (200, {"items": 1}))
-        self.assertEqual(done, [("learning", "cust-1"), ("sync", "cust-1"), ("rows", "cust-1"), ("file", None)])
+                patch.object(memory, "learner", Learner), patch.object(sync, "leaving", leaving), \
+                patch.object(ports, "installed", lambda _name: Store()), patch.object(cleanup, "erase", erase), patch.object(api, "_erasing", None), \
+                TestClient(api.create_app(b"token", version="1").app) as client:
+            said = client.delete("/engine/partitions/cust-1")
+            self.assertEqual((said.status_code, said.json()), (200, {"items": 1}))
+            self.assertEqual(client.get("/engine/partitions/erased").json(), {"erased": True})
+        self.assertEqual(done, [("sync", "cust-1"), ("learning", "cust-1"), ("rows", "cust-1"), ("taken again", "cust-1"), ("file", None)])
+
+    def test_the_answer_doesnt_wait_for_the_file_which_the_app_asks_for_once_it_is_signed_out(self):
+        from hosts.mac import api, cleanup, memory, sync, use_mac_bindings
+
+        use_mac_bindings()
+        import durable_runtime
+        import ports
+
+        async def pending():
+            return 0
+
+        async def erase():
+            await asyncio.sleep(60)
+
+        class Learner:
+            async def leave(self, account_id):
+                pass
+
+        class Store:
+            def remove_partition(self, account_id):
+                return {"items": 1}
+
+        with patch.object(memory, "learner", Learner), patch.object(durable_runtime, "is_ready", return_value=True), patch.object(durable_runtime, "pending_runs", pending), \
+                patch.object(sync, "leaving", lambda account: contextlib.nullcontext()), patch.object(ports, "installed", lambda _name: Store()), \
+                patch.object(cleanup, "erase", erase), patch.object(api, "_erasing", None), patch.object(api, "ERASE_WAIT_S", 0.2), \
+                TestClient(api.create_app(b"token", version="1").app) as client:
+            started = time.monotonic()
+            self.assertEqual(client.delete("/engine/partitions/cust-1").status_code, 200)
+            self.assertLess(time.monotonic() - started, 10)
+            self.assertEqual(client.get("/engine/partitions/erased").json(), {"erased": False})
+            client.portal.call(lambda: api._erasing.cancel())
 
 
 class AttachTest(unittest.TestCase):
@@ -284,6 +324,30 @@ class PartitionTest(_Durable):
                     pass
         return sorted(found)
 
+    def test_files_that_a_crash_kept_from_following_their_rows_do_at_the_next_start(self):
+        self.sidecar.kill9()
+        folder = os.path.join(self.sidecar.data_dir, "blobs", "customers")
+        for partition in ("cust-1", "local"):
+            os.makedirs(os.path.join(folder, partition, "attachments"))
+            with open(os.path.join(folder, partition, "attachments", "a.png"), "wb") as f:
+                f.write(b"png")
+        conn = sqlite3.connect(os.path.join(self.sidecar.data_dir, "engine.sqlite"))
+        try:
+            for name, source, target in (("1", "customers/cust-1/", None), ("2", "customers/local/", "customers/cust-2/")):
+                conn.execute("INSERT INTO engine_meta (key, value) VALUES (?, ?)", (
+                    f"files_due:{name}", json.dumps({"keys": [f"{source}attachments/a.png"], "sources": [source], "target": target})))
+            conn.commit()
+        finally:
+            conn.close()
+        self.sidecar.start()
+        self.assertEqual([os.path.relpath(os.path.join(at, name), folder) for at, _, names in os.walk(folder) for name in names], ["cust-2/attachments/a.png"])
+        self.assertEqual(os.listdir(folder), ["cust-2"])
+        conn = self.sidecar.db()
+        try:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM engine_meta WHERE key LIKE 'files_due:%'").fetchone()[0], 0)
+        finally:
+            conn.close()
+
     def test_no_word_of_a_removed_account_can_be_read_in_a_file_and_this_macs_own_stay(self):
         theirs, mine = "quittenmus", "zwetschgen"
         _seed(self.sidecar, "cust-1")
@@ -299,7 +363,7 @@ class PartitionTest(_Durable):
         conn = self.sidecar.db()
         try:
             deadline = time.time() + 30
-            while conn.execute("SELECT COUNT(*) FROM search_fts WHERE search_fts MATCH ?", (theirs,)).fetchone()[0] < 2:
+            while conn.execute("SELECT COUNT(*) FROM rag_chunks WHERE text LIKE ?", (f"%{theirs}%",)).fetchone()[0] < 2:
                 self.assertLess(time.time(), deadline, "the search index never had it")
                 time.sleep(0.1)
         finally:
@@ -307,7 +371,8 @@ class PartitionTest(_Durable):
         self.assertTrue(self._on_disk(theirs))
         with self.sidecar.client(timeout=60) as c:
             removed = c.delete("/engine/partitions/cust-1")
-        self.assertEqual(removed.status_code, 200, removed.text)
+            self.assertEqual(removed.status_code, 200, removed.text)
+            self.assertEqual(c.get("/engine/partitions/erased").json(), {"erased": True})
         self.assertEqual(self._on_disk(theirs), [])
         self.assertTrue(self._on_disk(mine))
         self.assertNotIn(theirs, self.sidecar.logs().lower())
@@ -316,7 +381,7 @@ class PartitionTest(_Durable):
             left = [r[0] for r in conn.execute("SELECT key FROM engine_meta WHERE key = 'erase_due' OR key LIKE '%cust-1%'")]
             self.assertEqual(left, [])
             self.assertEqual(conn.execute("PRAGMA integrity_check").fetchone()[0], "ok")
-            self.assertTrue(conn.execute("SELECT COUNT(*) FROM search_fts WHERE search_fts MATCH ?", (mine,)).fetchone()[0])
+            self.assertTrue(conn.execute("SELECT COUNT(*) FROM rag_chunks WHERE text LIKE ?", (f"%{mine}%",)).fetchone()[0])
         finally:
             conn.close()
 
@@ -362,6 +427,14 @@ class PartitionTest(_Durable):
         finally:
             conn.close()
 
+    def test_says_which_connector_keys_the_cloud_has_of_the_account_alone(self):
+        for partition, said in (("cust-1", '{"GITHUB": "2026-12-28T09:15:02.123400Z"}'), ("cust-3", "null")):
+            self._write("INSERT INTO engine_meta (key, value) VALUES (?, ?)", (f"cloud_connector_keys:{partition}", said))
+        with self.sidecar.client() as c:
+            said = [c.get(f"/engine/partitions/{partition}/connector-keys").json()["connectorKeys"] for partition in ("cust-1", "cust-2", "cust-3")]
+            self.assertEqual(said, [{"GITHUB": "2026-12-28T09:15:02.123400Z"}, None, None])
+            self.assertEqual(c.get("/engine/partitions/bad%20id/connector-keys").status_code, 400)
+
     def test_says_which_of_a_partitions_keys_the_cloud_has_and_whether_it_was_asked(self):
         self._vendor_key("cust-1", "llm/openai", cloudUpdatedAt="2026-12-20T00:00:00Z")
         self._vendor_key("cust-1", "llm/xai")
@@ -391,6 +464,10 @@ class PartitionTest(_Durable):
             for vendor in ("vectordb/zilliz", "llm/openai"):
                 namespace, name = vendor.split("/")
                 self.assertEqual(c.post("/engine/partitions/cust-1/key-set", json={"namespace": namespace, "vendor": name}).status_code, 200)
+            self.assertEqual([c.get(f"/engine/partitions/{path}").json() for path in ("cust-1/key-address/zilliz", "cust-2/key-address/zilliz")],
+                             [{"address": "https://this-mac.example"}, {"address": None}], "the account's own alone")
+            for path in ("bad%20id/key-address/zilliz", "cust-1/key-address/zil-liz"):
+                self.assertEqual(c.get(f"/engine/partitions/{path}").status_code, 400, path)
         rows = self._vendor_rows("cust-1")
         row = rows["vectordb/zilliz"]
         self.assertEqual((row["endpoint"], row["cloudUpdatedAt"], row["customerId"]), ("https://this-mac.example", "2026-12-20T00:00:00Z", "cust-1"))

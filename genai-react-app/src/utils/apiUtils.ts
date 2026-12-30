@@ -39,6 +39,8 @@ export interface FetchRetryOptions extends RequestInit {
 const DEFAULT_RETRIES = 3;
 const DEFAULT_BACKOFF = 1000;
 const DEFAULT_RETRY_ON = [429, 500, 502, 503, 504];
+/** An answer the server gave after tries of its own: a search whose vendor or vector store failed. The person asks again. */
+const TRIED_BY_SERVER: readonly string[] = ['SEARCH_UNAVAILABLE'];
 const LOST = { code: 'ANSWER_LOST' };
 /** A host's refusals that leave open what became of a change: its engine stopped with it, or our cloud was out of reach at some point of it. */
 const OPEN_ENDS: readonly string[] = ['ENGINE_STOPPED', 'OFFLINE'];
@@ -206,7 +208,7 @@ export async function fetchWithRetry(url: string, options: FetchRetryOptions = {
 
             // check if status is in retryOn list
             if ((repeatable || outcome !== 'said') && retryOn.includes(response.status)) {
-                if (attempt < retries && !isPaygoRefusalResponse(response, message)) {
+                if (attempt < retries && !isPaygoRefusalResponse(response, message) && !TRIED_BY_SERVER.includes(message?.code ?? '')) {
                     const delay = backoff * Math.pow(2, attempt);
                     console.warn(`Request failed with status ${response.status}. Retrying in ${delay}ms (Attempt ${attempt + 1}/${retries})...`);
                     await pause(delay, changes);

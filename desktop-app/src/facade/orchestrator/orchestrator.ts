@@ -14,6 +14,7 @@ import { ActivityEvent, CodingStepPlan, CodingTurnLog, persistedActivity } from 
 import { RUNNER_CODES, turnError, type TurnError } from './messages';
 import { DoneStatus, errFrame, StreamTimers, TurnStream } from './stream';
 import { renderTemplate, type TemplateState } from './template';
+import { describeError } from '../../runner/log';
 
 /** coding_agent.DEFAULT_TIME_LIMIT_MINUTES and MAX_TIME_LIMIT_MINUTES */
 export const DEFAULT_TIME_LIMIT_MINUTES = 30;
@@ -282,7 +283,7 @@ export class LocalOrchestrator {
           try {
             await this.options.pullBeforeTurn(found.id);
           } catch (failure) {
-            this.log('pull before turn failed', { conversationId: found.id, message: (failure as Error).message });
+            this.log('pull before turn failed', { conversationId: found.id, error: describeError(failure) });
           }
           // Another request for the same prompt may have started the turn while the pull ran.
           const meanwhile = this.byConversation.get(found.id);
@@ -349,7 +350,7 @@ export class LocalOrchestrator {
     try {
       return (await fetchInstruction(this.options.server, this.options.store, partition, prompt.instructionId, prompt.instructionVersion)) ?? local;
     } catch (failure) {
-      this.log('instruction not fetched', { message: (failure as Error).message });
+      this.log('instruction not fetched', { error: describeError(failure) });
       return local;
     }
   }
@@ -500,7 +501,7 @@ export class LocalOrchestrator {
         for (const event of turn.log.turnEnd('error')) emit(event);
       }
     } catch (failure) {
-      this.log('turn failed', { runId: turn.runId, message: (failure as Error).message });
+      this.log('turn failed', { runId: turn.runId, error: describeError(failure) });
       error = turnError('TURN_FAILED');
       status = 'error';
       try {
@@ -621,7 +622,7 @@ export class LocalOrchestrator {
         model: input.model,
       });
     } catch (failure) {
-      this.log('reply not saved', { runId: turn.runId, message: (failure as Error).message });
+      this.log('reply not saved', { runId: turn.runId, error: describeError(failure) });
     }
   }
 

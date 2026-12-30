@@ -4,7 +4,7 @@ import http from 'http';
 import path from 'path';
 import { pipeline } from 'stream/promises';
 import { Readable, Transform } from 'stream';
-import type { LogFields } from '../runner/log';
+import { describeError, LogFields } from '../runner/log';
 import { APP_NAME } from './config';
 
 /** Bytes as they land, and the whole when the server said how much there is. */
@@ -160,7 +160,7 @@ export class UpdateServer {
       response.writeHead(200, { 'content-type': 'application/zip', 'content-length': stat.size });
       const stream = fs.createReadStream(release.file);
       stream.on('error', (error) => {
-        this.log('update server: the zip could not be read', { message: error.message });
+        this.log('update server: the zip could not be read', { error: describeError(error) });
         response.destroy();
       });
       stream.pipe(response);

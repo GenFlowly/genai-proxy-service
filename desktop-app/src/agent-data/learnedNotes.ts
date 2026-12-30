@@ -113,9 +113,9 @@ export function checkLearnedNotes(store: AgentDataStore, dir: string, before: Le
 }
 
 /** The line the run's record ends with about its notes, or null when it wrote none. */
-export function describeLearned(outcome: LearnedOutcome): string | null {
+export function describeLearned(outcome: LearnedOutcome): { text: string; kept: number; setAside: number } | null {
   if (!outcome.kept.length && !outcome.quarantined.length) return null;
   const kept = outcome.kept.length ? `${outcome.kept.length} learned ${outcome.kept.length === 1 ? 'note' : 'notes'} kept` : '';
   const aside = outcome.quarantined.length ? `${outcome.quarantined.length} set aside (${outcome.quarantined.map((q) => `${q.name}: ${q.reason}`).join('; ')})` : '';
-  return `Notes for next time: ${[kept, aside].filter(Boolean).join(', ')}.`;
+  return { text: `Notes for next time: ${[kept, aside].filter(Boolean).join(', ')}.`, kept: outcome.kept.length, setAside: outcome.quarantined.length };
 }

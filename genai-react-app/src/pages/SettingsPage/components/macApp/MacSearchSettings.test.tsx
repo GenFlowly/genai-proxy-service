@@ -24,7 +24,7 @@ const UP_TO_DATE: MacSearchStatus = {
     lastError: null,
 }
 
-type SearchCalls = Pick<MacSearchBridge, 'searchStatus' | 'indexNow' | 'pauseIndexing' | 'resumeIndexing' | 'setActiveModel' | 'onSearchStatus'>
+type SearchCalls = Pick<MacSearchBridge, 'searchStatus' | 'indexNow' | 'pauseIndexing' | 'resumeIndexing' | 'setActiveModel' | 'onSearchStatus' | 'getEmbeddingSetting' | 'setEmbeddingSetting'>
 
 /** A Mac app with the search calls, reporting `status`. */
 function install(status: MacSearchStatus | Error = UP_TO_DATE, overrides: Partial<SearchCalls> = {}) {
@@ -143,6 +143,47 @@ describe('MacSearchSettings', () => {
         expect(screen.queryByTestId('mac-search-model-loaded')).not.toBeInTheDocument()
         expect(showToast).toHaveBeenCalledWith('Now using qwen3-embedding-0.6b.')
         expect(screen.getAllByTestId('mac-search-phase')[0]).toHaveTextContent('Waiting')
+    })
+
+    test("the account's embedding key: off until the person turns it on, and the switch shows what the app answered", async () => {
+        const getEmbeddingSetting = jest.fn().mockResolvedValue({ useAccountKey: false, hasKey: true })
+        const setEmbeddingSetting = jest.fn().mockImplementation(async (useAccountKey: boolean) => ({ useAccountKey, hasKey: true }))
+        install(UP_TO_DATE, { getEmbeddingSetting, setEmbeddingSetting })
+        renderSettingsPage(<MacSearchSettings />)
+
+        const toggle = await screen.findByRole('switch', { name: /Use my embedding key on this Mac/ })
+        expect(toggle).not.toBeChecked()
+        expect(screen.getByText('Costs tokens; history is re-embedded.')).toBeInTheDocument()
+        await userEvent.click(toggle)
+        expect(setEmbeddingSetting).toHaveBeenCalledWith(true)
+        await waitFor(() => expect(screen.getByRole('switch', { name: /Use my embedding key on this Mac/ })).toBeChecked())
+
+        setEmbeddingSetting.mockRejectedValueOnce(new Error('refused'))
+        await userEvent.click(screen.getByRole('switch', { name: /Use my embedding key on this Mac/ }))
+        await waitFor(() => expect(showToast).toHaveBeenCalledWith("The Mac app couldn't do that. Please try again."))
+        expect(screen.getByRole('switch', { name: /Use my embedding key on this Mac/ })).toBeChecked()
+    })
+
+    test.each([
+        ['This Mac, which has no account', async () => null],
+        ['an account without an embedding key here', async () => ({ useAccountKey: false, hasKey: false })],
+        ['a Mac app that cannot say', async () => Promise.reject(new Error('older engine'))],
+        ['an older Mac app', undefined],
+    ])('no switch for %s', async (_, getEmbeddingSetting) => {
+        install(UP_TO_DATE, { getEmbeddingSetting })
+        renderSettingsPage(<MacSearchSettings />)
+
+        expect(await screen.findByTestId('mac-search-indexed')).toBeInTheDocument()
+        expect(screen.queryByRole('switch')).not.toBeInTheDocument()
+    })
+
+    test("offline with a provider's model: the page says search is by words only", async () => {
+        const { push } = install({ ...UP_TO_DATE, semantic: 'paused_offline' })
+        renderSettingsPage(<MacSearchSettings />)
+
+        expect(await screen.findByTestId('mac-search-offline')).toHaveTextContent('Offline: search is by words only')
+        push({ ...UP_TO_DATE, semantic: 'ready' })
+        await waitFor(() => expect(screen.queryByTestId('mac-search-offline')).not.toBeInTheDocument())
     })
 
     test('an error from the app shows in its own words, and no model says so', async () => {

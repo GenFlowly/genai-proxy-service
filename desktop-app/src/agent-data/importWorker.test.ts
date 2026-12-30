@@ -64,7 +64,7 @@ describe('the import worker', () => {
     await runWorker(port, exit);
     deliver({ type: 'start', vendor: 'cursor', storeRoot: path.join(root, 'agent-data'), homes: vendorHomes({}, home.root, home.root) });
     await new Promise((r) => setTimeout(r, 20));
-    expect(out).toEqual([{ type: 'failed', message: 'No importer for cursor.' }]);
+    expect(out).toEqual([{ type: 'failed', message: 'No importer for cursor.', error: 'NO_IMPORTER' }]);
     expect(exit).toHaveBeenCalledWith(2);
   });
 });

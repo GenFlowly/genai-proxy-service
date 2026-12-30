@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import type { LogFields } from '../runner/log';
+import { describeError, LogFields } from '../runner/log';
 import { readInstalled } from './registry';
 import type { InstalledModel, ModelManifest, Pooling } from './types';
 import { FeedFetch, fetchResumable, FetchResponse, packageAddressAllowed, PackageFetchError, sha256Of } from './packageFetch';
@@ -309,7 +309,7 @@ export class ModelDownloader {
         if (error.code === 'MODEL_PACKAGE_CORRUPT') fs.rmSync(partialDir, { recursive: true, force: true });
         this.fail(id, error.code, error.message);
       }
-      this.fail(id, 'MODEL_DOWNLOAD_FAILED', `The download of ${id} failed.`, { message: (error as Error).message.slice(0, 200) });
+      this.fail(id, 'MODEL_DOWNLOAD_FAILED', `The download of ${id} failed.`, { error: describeError(error) });
     }
     this.emit({ id, phase: 'verifying', received: model.bytes, total: model.bytes });
     const unpacked = path.join(partialDir, 'unpacked');

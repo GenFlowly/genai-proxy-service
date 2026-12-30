@@ -23,10 +23,11 @@ internal class CurrentText(name: String, text: String, category: String? = null,
      * The current text from the place where a search for [query] found it, or null when it is found by nothing it still
      * says. [indexed] is the chunk that was found: by the query's words ([byWords]), or by what it means, which holds as
      * long as a line or a sentence of it is still here and the query has no word that only the chunk says. An item found
-     * by its name or a label shows its beginning.
+     * by its name or a label shows its beginning. [unified] has the query's words as the unified index reads them, when
+     * that is what found the item.
      */
-    fun passage(query: String, indexed: String, byWords: Boolean): String? =
-        ((if (byWords || onlyIndexedSays(query, indexed)) null else placeOf(indexed)) ?: placeOfWords(query))?.let(::from)
+    fun passage(query: String, indexed: String, byWords: Boolean, unified: IndexWords? = null): String? =
+        ((if (byWords || onlyIndexedSays(query, indexed)) null else placeOf(indexed)) ?: if (unified == null) placeOfWords(query) else placeOfWords(unified))?.let(::from)
 
     /** Whether a word of [query] is in [indexed] and nowhere in the item now, punctuation aside. */
     private fun onlyIndexedSays(query: String, indexed: String): Boolean =
@@ -64,6 +65,13 @@ internal class CurrentText(name: String, text: String, category: String? = null,
         val words = query.onOneLine().split(' ').map { it.replace(QUOTE_OR_STAR, "").take(MAX_WORD_CHARS).trimEnd('%') }
             .filter { it.length >= MIN_WORD_CHARS }.distinctBy { it.lowercase() }.sortedByDescending { it.length }.take(MAX_WORDS)
         if (words.isEmpty() || !words.all(::says)) return null
+        return firstOf(words)
+    }
+
+    private fun placeOfWords(unified: IndexWords): Int? =
+        if (unified.foundIn(said.joinToString("\n"))) firstOf(unified.terms) else null
+
+    private fun firstOf(words: List<String>): Int {
         val at = words.map { body.indexOf(it, ignoreCase = true) }.filter { it >= 0 }.minOrNull() ?: return 0
         return if (at <= WORDS_BEFORE) 0 else (body.indexOf(' ', at - WORDS_BEFORE) + 1).takeIf { it in 1..at } ?: at
     }

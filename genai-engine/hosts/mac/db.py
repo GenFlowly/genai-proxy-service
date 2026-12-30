@@ -176,14 +176,28 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     DELETE FROM sync_marks WHERE tbl = 'ItemTombstones' AND (pk LIKE 'CustomerTools#%' OR pk LIKE 'CodingPreferences#%')
         AND account_id NOT IN (SELECT account_id FROM sync_state WHERE last_pull_at IS NOT NULL);
     """),
+    # The vectors made here stay here: nothing of the push to the account's vector database is left.
+    (9, """
+    DROP TABLE vector_deletes;
+    DELETE FROM engine_meta WHERE substr(key, 1, 24) = 'account_embedding_model:';
+    """),
+    # The search index asks for the messages of a conversation and the replies to a message at every change of one.
+    (10, """
+    CREATE INDEX items_by_conversation ON items (account_id, tbl, json_extract(body, '$.conversationId'));
+    CREATE INDEX items_by_previous_message ON items (account_id, tbl, json_extract(body, '$.previousMessageId'));
+    """),
 )
 
 SCHEMA_VERSION = MIGRATIONS[-1][0]
 # In engine_meta while an account was removed whose rows can still be read in the file (cleanup.erase).
 ERASE_DUE = "erase_due"
-# Our tables that hold account rows (vector tables are listed in vector_collections).
+# While a partition's rows are gone, or are another's now, and the search index still has them (hosts/mac/search.py).
+INDEX_DUE = "index_due:"
+# engine_meta, one per attach or removal under way: the files that follow its rows (storage.SqliteStorage.finish_files).
+FILES_DUE = "files_due:"
+# Our tables that hold account rows. The search index's are encoding_library's (hosts/mac/rag.py).
 ACCOUNT_TABLES = ("runs", "run_events", "items", "coding_jobs", "coding_job_events", "coding_job_diffs", "sync_marks", "sync_state", "blob_sync",
-                  "vector_deletes", "usage_sync")
+                  "usage_sync")
 
 
 def prepare_file(path: str) -> None:
@@ -277,8 +291,11 @@ class Database:
         return conn
 
     def write(self, fn):
-        """Run fn(conn) in one IMMEDIATE transaction, retrying a busy file."""
+        """Run fn(conn) in one IMMEDIATE transaction, retrying a busy file; inside another write on this
+        thread, in that one."""
         conn = self.conn()
+        if conn.in_transaction:
+            return fn(conn)
         for attempt in range(5):
             try:
                 conn.execute("BEGIN IMMEDIATE")
@@ -287,13 +304,24 @@ class Database:
                 if "locked" not in str(e) or attempt == 4:
                     raise
                 time.sleep(0.05 * (attempt + 1))
+        self._local.after = after = []
         try:
             out = fn(conn)
             conn.execute("COMMIT")
-            return out
         except BaseException:
             conn.execute("ROLLBACK")
             raise
+        for run in after:
+            run()
+        return out
+
+    def once_written(self, fn) -> None:
+        """Run fn() once the write this thread is in is in the file, where other threads can read it; at
+        once outside a write, and never when it is rolled back."""
+        if self.conn().in_transaction:
+            self._local.after.append(fn)
+        else:
+            fn()
 
     def meta(self, key: str):
         row = self.conn().execute("SELECT value FROM engine_meta WHERE key = ?", (key,)).fetchone()
@@ -323,3 +351,9 @@ class Database:
                     pass
             self._all.clear()
         self._local = threading.local()
+
+
+def index_due(db) -> list[str]:
+    """The partitions the search index is still to let go of."""
+    return [r[0][len(INDEX_DUE):] for r in db.conn().execute(
+        "SELECT key FROM engine_meta WHERE substr(key, 1, ?) = ?", (len(INDEX_DUE), INDEX_DUE)).fetchall()]

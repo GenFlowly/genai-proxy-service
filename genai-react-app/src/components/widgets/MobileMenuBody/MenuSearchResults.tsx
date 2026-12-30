@@ -6,6 +6,7 @@ import { useAuth } from '../../../context/AuthContext'
 import { useContentSearch } from '../../../hooks/queries/useContentSearch'
 import { SearchDataType, SearchResultItem } from '../../../services/searchService'
 import { isSearchNotConfigured, searchSetupMessageKey, searchSetupPath } from '../../../services/searchError'
+import SearchNotice from '../../common/SearchNotice/SearchNotice'
 import { Space } from '../../../models/conversationHistory.models'
 
 interface MenuSearchResultsProps {
@@ -38,7 +39,7 @@ export default function MenuSearchResults({
     const navigate = useNavigate()
     const { isSignedOut } = useAuth()
     const { data, isFetching, isError, error } = useContentSearch(query, types, space)
-    const results = data ?? []
+    const results = data?.results ?? []
     const notConfigured = isSearchNotConfigured(error) ? error : null
 
     return (
@@ -76,6 +77,8 @@ export default function MenuSearchResults({
                         }}
                         testId="menu-search-open-settings"
                     />
+                ) : data?.notice && !isFetching ? (
+                    <SearchNotice notice={data.notice} onLeave={onLeave} />
                 ) : undefined,
             }}
         />

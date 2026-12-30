@@ -18,6 +18,7 @@ MODES = (MODE_SYNC, MODE_BATCH)
 POLICY_SEARCH = "search"
 POLICY_TOOL = "tool"
 POLICY_RECALL = "recall"
+POLICIES = (POLICY_SEARCH, POLICY_TOOL, POLICY_RECALL)
 
 TEXT_INDEXES = ("postgres", "sqlite")
 VECTOR_STORES = ("zilliz", "sqlite", "s3vectors")
@@ -42,6 +43,19 @@ def _parse_modes(raw: str, variable: str) -> dict[str, str]:
     return modes
 
 
+def _parse_floors(raw: str, variable: str) -> dict[str, float]:
+    out: dict[str, float] = {}
+    for pair in (p.strip() for p in raw.split(",")):
+        if not pair:
+            continue
+        policy, _, value = pair.partition(":")
+        try:
+            out[policy.strip()] = float(value)
+        except ValueError:
+            raise ConfigError(f"{variable}: {pair!r} is not <policy>:<cosine>") from None
+    return out
+
+
 def _parse_min_terms(raw: str, variable: str) -> dict[str, int]:
     out: dict[str, int] = {}
     for pair in (p.strip() for p in raw.split(",")):
@@ -59,6 +73,8 @@ def _parse_min_terms(raw: str, variable: str) -> dict[str, int]:
 class RagConfig:
     rrf_k: int = 60
     floor: float = 0.6
+    # The floor of one policy, over the models' own and `floor`.
+    floors: Mapping[str, float] = field(default_factory=dict)
     min_terms: Mapping[str, int] = field(default_factory=lambda: {POLICY_SEARCH: 1, POLICY_TOOL: 2, POLICY_RECALL: 2})
     candidates: int = 50
     query_max_chars: int = 32_000
@@ -99,6 +115,9 @@ class RagConfig:
             raise ConfigError("RAG_RRF_K must be positive")
         if not 0.0 <= self.floor <= 1.0:
             raise ConfigError("RAG_FLOOR is a cosine between 0 and 1")
+        for policy, floor in self.floors.items():
+            if policy not in POLICIES or not 0.0 <= floor <= 1.0:
+                raise ConfigError(f"RAG_FLOORS: a cosine between 0 and 1 for each of {', '.join(POLICIES)}")
         if self.default_mode not in MODES:
             raise ConfigError(f"RAG_DEFAULT_MODE is one of {', '.join(MODES)}")
         for kind, mode in self.type_modes.items():
@@ -205,6 +224,8 @@ class RagConfig:
                 values[key] = value
         if text("RAG_TYPE_MODES") is not None:
             values["type_modes"] = _parse_modes(text("RAG_TYPE_MODES"), "RAG_TYPE_MODES")
+        if text("RAG_FLOORS") is not None:
+            values["floors"] = _parse_floors(text("RAG_FLOORS"), "RAG_FLOORS")
         if text("RAG_MIN_TERMS") is not None:
             defaults = dict(cls.__dataclass_fields__["min_terms"].default_factory())
             values["min_terms"] = {**defaults, **_parse_min_terms(text("RAG_MIN_TERMS"), "RAG_MIN_TERMS")}
