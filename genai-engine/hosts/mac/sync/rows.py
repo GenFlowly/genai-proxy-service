@@ -27,7 +27,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Optional
 
-from hosts.mac.sync import items, jobs, memory_ops, settings, usage
+from hosts.mac.sync import gaps, items, jobs, memory_ops, settings, usage
 from hosts.mac.sync import state as sync_state
 from hosts.mac.sync.state import TOMBSTONE_WIRE, WIRE_TOMBSTONE, applying, key_of
 from ports.storage import TABLE_KEYS
@@ -678,16 +678,32 @@ def apply_page(storage, state: sync_state.SyncState, account: str, page: dict, b
     whatever its time. Nothing is left pending but what differs from the cloud. Each row is compared
     and written in one write, so nothing written here falls in between. Returns what was written, per table."""
     counts = {"projects": 0, "conversations": 0, "pins": 0, "messages": 0, "tombstones": 0}
-    apply = {"projects": lambda row: _apply_project(storage, state, account, row, began),
-             "conversations": lambda row: _apply_conversation(storage, state, account, row, began),
-             "pins": lambda row: _apply_pin(storage, state, account, row, began),
-             "messages": lambda row: _apply_message(storage, account, row),
-             "tombstones": lambda row: _apply_tombstone(storage, state, account, row)}
-    with applying():
-        for table in counts:
-            for row in _dicts(page.get(table)):
-                counts[table] += storage.db.write(lambda _conn: apply[table](row))
+    apply = appliers(storage, state, account, began)
+    for table in counts:
+        for row in _dicts(page.get(table)):
+            if table != "tombstones" or str(row.get("table")) not in items.KIND_OF_BODY:
+                counts[table] += state.gaps.apply(account, table, row, lambda: apply[table](row))
     return counts
+
+
+def appliers(storage, state: sync_state.SyncState, account: str, began: int) -> dict:
+    """What writes one pulled row, each in one write, by the page's name for its kind."""
+    def one(fn):
+        def apply(row: dict) -> int:
+            with applying():
+                return storage.db.write(lambda _conn: fn(row))
+
+        return apply
+
+    return {"projects": one(lambda row: _apply_project(storage, state, account, row, began)),
+            "conversations": one(lambda row: _apply_conversation(storage, state, account, row, began)),
+            "pins": one(lambda row: _apply_pin(storage, state, account, row, began)),
+            "messages": one(lambda row: _apply_message(storage, account, row)),
+            "tombstones": one(lambda row: _apply_tombstone(storage, state, account, row))}
+
+
+def of_a_deleted_chat(storage, account: str, row: dict) -> bool:
+    return _tombstoned(storage, account, CONVERSATION, str(row.get("conversationId")))
 
 
 def _apply_project(storage, state, account: str, pulled: dict, began: int) -> int:
@@ -763,6 +779,8 @@ def _settle_conversation(storage, state, account: str, row: dict) -> None:
 def _apply_pin(storage, state, account: str, pulled: dict, began: int) -> int:
     conversation_id, updated_at = _text(pulled.get("id")), _text(pulled.get("updatedAt"))
     local = storage.get_item(account, CONVERSATION, {"conversationId": conversation_id}) if conversation_id and updated_at else None
+    if local is None and state.gaps.has(account, "conversations", pulled):
+        raise gaps.Waits
     copy = (local or {}).get(CLOUD_COPY)
     if copy is None or (copy.get("pinUpdatedAt") and not after(updated_at, copy["pinUpdatedAt"])):
         return 0

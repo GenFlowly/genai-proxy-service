@@ -15,6 +15,7 @@ import json
 import logging
 from typing import Callable, Optional
 
+from hosts.mac.sync import gaps
 from hosts.mac.sync import state as sync_state
 from hosts.mac.sync.state import TOMBSTONES_TABLE, applying, key_of
 from ports.storage import TABLE_KEYS
@@ -404,14 +405,28 @@ def apply_snapshot(storage, state, account: str, settings: dict, began: int) -> 
         return storage.db.write(lambda _conn: _snapshot(storage, state, account, settings, began))
 
 
+def appliers(storage, state, account: str, began: int) -> dict:
+    """What writes one connector, Mac-run server or coding preference, each in one write, by the snapshot's name for its kind."""
+    def one(fn):
+        def apply(row: dict) -> int:
+            with applying():
+                return storage.db.write(lambda _conn: fn(storage, state, account, row, began))
+
+        return apply
+
+    return {WIRE[CONNECTORS]: one(_apply_connector), WIRE[SERVERS]: one(_apply_server), WIRE[PREFERENCES]: one(_apply_preference)}
+
+
 def _snapshot(storage, state, account: str, settings: dict, began: int) -> dict:
     out = {"written": 0, "removed": 0, "removedKeys": [], "removedServers": []}
+    # The snapshot is all of them: what an earlier one left to apply is in it, or was removed.
+    state.gaps.drop(account, gaps.SETTINGS)
     _keep_connector_keys(storage, account, settings.get("connectorKeys"))
     seen = set()
     for pulled in settings.get("connectors") or []:
         if isinstance(pulled, dict) and _text(pulled.get("id")):
             seen.add(pulled["id"])
-            out["written"] += _apply_connector(storage, state, account, pulled, began)
+            out["written"] += state.gaps.apply(account, "connectors", pulled, lambda: _apply_connector(storage, state, account, pulled, began))
     removed_refs = set()
     for row in storage.query(account, CONNECTORS):
         connector_id = connector_id_of(row)
@@ -429,7 +444,7 @@ def _snapshot(storage, state, account: str, settings: dict, began: int) -> dict:
     for pulled in settings.get("localMcpServers") or []:
         if isinstance(pulled, dict) and _text(pulled.get("id")):
             seen.add(pulled["id"])
-            out["written"] += _apply_server(storage, state, account, pulled, began)
+            out["written"] += state.gaps.apply(account, "localMcpServers", pulled, lambda: _apply_server(storage, state, account, pulled, began))
     for row in storage.query(account, SERVERS):
         if row["serverId"] in seen or not _removable(state, account, SERVERS, row["serverId"]):
             continue
@@ -440,7 +455,7 @@ def _snapshot(storage, state, account: str, settings: dict, began: int) -> dict:
     for pulled in settings.get("codingPreferences") or []:
         if isinstance(pulled, dict) and isinstance(pulled.get("scope"), str) and _text(pulled.get("id")):
             seen.add(f"{pulled['scope']}#{pulled['id']}")
-            out["written"] += _apply_preference(storage, state, account, pulled, began)
+            out["written"] += state.gaps.apply(account, "codingPreferences", pulled, lambda: _apply_preference(storage, state, account, pulled, began))
     for row in storage.query(account, PREFERENCES):
         pk = row["scope"]
         if pk in seen or pk.startswith(BUNDLED_PREFERENCE) or not _removable(state, account, PREFERENCES, pk):
