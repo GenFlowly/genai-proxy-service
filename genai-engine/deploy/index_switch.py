@@ -16,7 +16,8 @@ certificate, the tables, both of the Lambdas' secrets, the Lambdas and the queue
 database where another stage's Lambdas sign in too is refused. When something is missing nothing is changed, and
 the run says what. Otherwise the proxy gets INDEX_SET_UP=done with its deploy. Nothing here takes it away again,
 so a database that is away during a later deploy switches nothing back. When the new proxy will not feed the
-index, the engine stops answering from it here.
+index, or the live one no longer does (a release from before the index, put back by hand), the engine stops
+answering from it here.
 
 `after` asks the live proxy (GET /health, X-Index-Saves) and gives the engine RAG_INDEX_FED=on, or takes it
 away. It restarts the engine only when that changes something, and gives it only after a deploy that succeeded.
@@ -47,6 +48,8 @@ README = "encoding-server/postgres/README.md"
 # A worker signs in every few minutes, and the indexer every half an hour. More than this and they don't run.
 LATELY_SECONDS = 2 * 60 * 60
 CONNECT_SECONDS, ANSWER_SECONDS = 10, 30
+# A call of flyctl that takes longer hangs. `secrets deploy` waits for a rolling restart.
+FLY_SECONDS, FLY_RESTART_SECONDS = 45, 300
 # One answer of /health is one machine's.
 IN_A_ROW = 5
 # What a release says that does not feed the index.
@@ -100,9 +103,14 @@ def setting(config: str, name: str) -> str:
 
 # --- Fly ------------------------------------------------------------------------
 def flyctl(*arguments: str, given: str = "", tries_left: int = 3) -> str:
-    """Tried again: whatever is asked of it here may be done twice."""
+    """Tried again: whatever is asked of it here may be done twice. A call that hangs is not, so that the step ends within its
+    time and the proxy is deployed."""
+    seconds = FLY_RESTART_SECONDS if arguments[:2] == ("secrets", "deploy") else float(os.environ.get("FLY_SECONDS", FLY_SECONDS))
     while True:
-        done = subprocess.run(["flyctl", *arguments], input=given, stdout=subprocess.PIPE, text=True)
+        try:
+            done = subprocess.run(["flyctl", *arguments], input=given, stdout=subprocess.PIPE, text=True, timeout=seconds)
+        except subprocess.TimeoutExpired:
+            raise Failed(f"flyctl {arguments[0]} {arguments[1]} did not end in time") from None
         if not done.returncode:
             return done.stdout
         tries_left -= 1
@@ -262,9 +270,20 @@ def take_engine_back(fed: bool = True) -> None:
         feed_engine(False)
 
 
+def hold_engine_back() -> None:
+    """For an engine that is fed: not when the index is known to have missed something, or when the live proxy says that it does
+    not feed it. A proxy that doesn't answer says nothing."""
+    if not has_secret(engine_app(), FED):
+        return
+    if has_secret(engine_app(), BEHIND) or any(proxy_says() in NOT_FED for _ in range(IN_A_ROW)):
+        take_engine_back()
+        say(f"The unified index of {stage()} has missed what was saved while the live proxy did not feed it: the engine answers as "
+            f"before it. genai-proxy-server/development.md says what comes before {BEHIND} is removed.", "warning")
+
+
 def before() -> None:
     saves, uses = setting("PROXY_CONFIG", "INDEX_SAVES") == "on", setting("ENGINE_CONFIG", "RAG_SEARCH_USES")
-    set_up = is_set_up()
+    set_up = was_set_up = is_set_up()
     if set_up is None:
         if not saves:
             raise Failed("Neither Fly nor the live proxy says whether the engine answers from the index, and the new proxy stops feeding it")
@@ -284,7 +303,15 @@ def before() -> None:
     feeds = ("on" if saves else "off") if set_up else ""
     with open(os.environ["GITHUB_OUTPUT"], "a") as f:
         f.write(f"feeds={feeds}\n")
-    if set_up is None or feeds == "on":
+    if set_up is None:
+        return
+    if feeds == "on":
+        try:
+            hold_engine_back()
+        except Failed as e:
+            if was_set_up:
+                raise
+            say(f"Whether the engine of {stage()} already answers from the index could not be asked: {e}.", "warning")
         return
     try:
         fed = has_secret(engine_app(), FED)

@@ -4,7 +4,6 @@ the two settings that take it back win. flyctl, curl and psql are fakes, and the
 
 Run with `python -m unittest tests.test_index_switch`."""
 import json
-import os
 import pathlib
 import re
 import subprocess
@@ -53,6 +52,8 @@ FAKE = textwrap.dedent("""\
         print("HTTP/2 200\\r\\ncontent-type: application/json\\r\\n" + saves + "\\r")
         sys.exit(0)
     app = args[args.index("--app") + 1]
+    if " ".join(args[:2]) in world["hangs"]:
+        time.sleep(60)
     if world["fails"].get(" ".join(args[:2])):
         world["fails"][" ".join(args[:2])] -= 1
         keep()
@@ -88,7 +89,7 @@ class _Deploy(unittest.TestCase):
             fake = self.folder / "bin" / name
             fake.write_text(FAKE.format(python=sys.executable, world=str(self.world_file)))
             fake.chmod(0o755)
-        self.world(database="60 90 0", health=[""], checks="passing", fails={}, called="name", images=["new", "new"], secrets={ENGINE: ["DATABASE_URL"], PROXY: ["KMS_KEY_ID"]}, did=[], psql=[])
+        self.world(database="60 90 0", health=[""], checks="passing", fails={}, hangs=[], called="name", images=["new", "new"], secrets={ENGINE: ["DATABASE_URL"], PROXY: ["KMS_KEY_ID"]}, did=[], psql=[])
         self.configure()
 
     def world(self, **changes) -> dict:
@@ -283,6 +284,42 @@ class SwitchTest(_Deploy):
         self.configure(saves="off")
         self.world(fails={"secrets list": 30})
         self.before(fails=True)
+
+    def test_a_call_that_hangs_ends_and_keeps_no_proxy_from_its_deploy_on_a_stage_without_an_index(self):
+        for call, feeds in (("secrets list", "on"), ("secrets import", "")):
+            with self.subTest(call):
+                self.world(hangs=[call], secrets={ENGINE: [], PROXY: []}, did=[])
+                self.assertIn("did not end in time", self.before(FLY_SECONDS="1"))
+                self.assertEqual(self.feeds, feeds)
+        self.world(hangs=["secrets list"], did=[])
+        self.before(dsn="", FLY_SECONDS="1")
+        self.assertEqual((self.feeds, self.did()), ("", []))
+        self.world(health=["on"])
+        self.assertIn("::error::flyctl secrets list did not end in time", self.before(fails=True, FLY_SECONDS="1"))
+
+    def test_a_release_from_before_the_index_put_back_by_hand_leaves_the_note(self):
+        for answer in ("", "off"):
+            with self.subTest(answer=answer):
+                self.world(secrets={ENGINE: ["RAG_INDEX_FED"], PROXY: ["INDEX_SET_UP"]}, health=["down", "on", answer, "on"])
+                self.assertIn("has missed what was saved", self.before(dsn=""))
+                self.assertEqual((self.feeds, self.did()), ("on", FED_OFF))
+                self.assertIn("RAG_INDEX_BEHIND is removed", self.after())
+                self.assertEqual(self.did(), [])
+        for health in (["down"], ["on", "down"] * 6):
+            with self.subTest(health=health[:2]):
+                self.world(secrets={ENGINE: ["RAG_INDEX_FED"], PROXY: ["INDEX_SET_UP"]}, health=health)
+                self.before(dsn="")
+                self.assertEqual((self.feeds, self.did()), ("on", []))
+
+    def test_an_engine_that_kept_the_index_beside_the_note_loses_it_at_the_next_deploy(self):
+        self.switched_on()
+        self.configure(saves="off")
+        self.world(fails={"secrets unset": 3})
+        self.before(dsn="", fails=True)
+        self.assertEqual(self.did(), FED_OFF[:1])
+        self.configure()
+        self.before(dsn="")
+        self.assertEqual((self.feeds, self.did()), ("on", FED_OFF[1:]))
 
     def test_a_list_in_another_form_never_hides_that_the_engine_is_fed(self):
         self.switched_on()

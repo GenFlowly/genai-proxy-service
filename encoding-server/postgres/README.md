@@ -107,7 +107,8 @@ deploy's own switch, each with a deploy:
   "`RAG_INDEX_BEHIND`: the index missed something".
 
 After a proxy release from before the index was put back by hand, also set `RAG_SEARCH_USES = ""` and deploy: such a release
-does not feed the index, and nothing takes the engine back until the next deploy.
+does not feed the index, and nothing takes the engine back until the next deploy. Before the setting is put back, what was
+saved in between has to be reindexed: genai-proxy-server/development.md, "By hand".
 
 **For good, for example before the Supabase project is deleted.** No deploy ever makes a stage "not set up" again, so:
 
