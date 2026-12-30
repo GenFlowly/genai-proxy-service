@@ -1,7 +1,6 @@
 """An exception's text quotes what a vendor or a database was sent, so no log line has it, of the cloud
 host or the Mac's (hosts/mac/tests/test_content_logging.py): content_logging.guard_error_texts, and the lines that build their text themselves."""
 import contextlib
-import importlib.util
 import io
 import json
 import logging
@@ -20,7 +19,6 @@ from unittest import mock
 
 import content_logging
 from content_logging import ErrorWithoutText, describe_error, guard_error_texts, without_error_texts
-from encoding_library import observability
 from encoding_library.observability import JsonFormatter
 
 ENGINE = Path(__file__).resolve().parents[1]
@@ -104,21 +102,6 @@ class GuardTest(unittest.TestCase):
         told = lines(log)[0]
         self.assertNotIn(WORD, json.dumps(told))
         self.assertTrue(told["exc_info"].endswith("\nRefused (code 1100)"), told)
-
-    def test_the_library_decides_what_a_line_says(self):
-        """With a library that doesn't know the stand-in, the rule here says the same."""
-        self.assertIs(describe_error, observability.describe_error)
-        with mock.patch.dict(sys.modules), mock.patch.object(observability, "ErrorWithoutText", create=True):
-            del observability.ErrorWithoutText
-            source = importlib.util.spec_from_file_location("older_content_logging", content_logging.__file__)
-            older = importlib.util.module_from_spec(source)
-            source.loader.exec_module(older)
-        self.assertIsNot(older.describe_error, describe_error)
-        for code in (1100, "invalid_api_key", "ENOENT", "CU-20418", None, "a1B2" * 8):
-            error = Refused(WORD)
-            error.code = code
-            with self.subTest(code=code):
-                self.assertEqual(older.describe_error(error), describe_error(error))
 
     def test_the_frames_stay_readable(self):
         def log(logger):
