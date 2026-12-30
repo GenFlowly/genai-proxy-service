@@ -9,7 +9,12 @@ on:
       - 'genai-react-app/**'
       # genai-react-app/src/config/endpointsOnTheMac.test.ts holds the web app's paths against this folder's table.
       - 'desktop-app/src/facade/**'
-      # The iPhone app's texts for the server's message codes, held against the web app's.
+      # genai-react-app/src/utils/serverMessage.test.ts holds the web app's texts against every message code that is sent,
+      # and against the iPhone app's texts for them.
+      - 'genai-proxy-server/src/main/kotlin/messages/**'
+      - 'genai-proxy-server/src/main/kotlin/models/api/SearchModels.kt'
+      - 'desktop-app/src/sync/syncError.ts'
+      - 'desktop-app/src/runner/mcp-bridge/host.ts'
       - 'IOS App/AI Wrapper/en.lproj/Localizable.strings'
       - '.github/actions/github-packages-token/**'
       - '.github/workflows/web-app-tests.yml'
