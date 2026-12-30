@@ -10,6 +10,8 @@ from unittest import mock
 from hosts.mac import db, exit_codes, removals
 from hosts.mac.blobs import FolderBlobs
 from hosts.mac.storage import SqliteStorage
+from hosts.mac.sync import gaps as gaps_of
+from hosts.mac.sync.state import SyncState
 from hosts.mac.tests.test_durability import _Durable, _seed
 
 
@@ -114,6 +116,41 @@ class NoteTest(unittest.TestCase):
         self.assertEqual((removals.run(self.store, self.dir), len(self.left()), removals.is_open()), ([], 3, False))
         self.write(noted("cust-A"))
         self.assertEqual((removals.run(self.store, self.dir), self.left(), removals.is_open(), os.path.exists(self.note)), (["cust-A"], ["cust-B", "local"], False, False))
+
+    def test_what_the_sync_kept_of_an_account_goes_with_it(self):
+        gaps = SyncState(self.database).gaps
+
+        def not_applied():
+            raise ValueError("x")
+
+        def keep(account):
+            with mock.patch("hosts.mac.sync.gaps.MAX_KEPT", 1), self.assertLogs("hosts.mac.sync.gaps"):
+                for kind, row in ((gaps_of.TOMBSTONES, {"table": "parts", "id": "P1"}), ("parts", {"id": "P2"}), ("parts", {"id": "P3"})):
+                    self.database.write(lambda conn, kind=kind, row=row: gaps.apply(account, kind, row, not_applied))
+            self.database.write(lambda conn: gaps.start(account, "cursor"))
+
+        def kept(account):
+            return {r[0] for r in self.database.conn().execute("SELECT kind FROM sync_gaps WHERE account_id = ?", (account,))}
+
+        every = {gaps_of.TOMBSTONES, "parts", gaps_of.MORE, gaps_of.START}
+        for account in ("cust-A", "cust-B", "cust-D"):
+            keep(account)
+            self.assertEqual(kept(account), every)
+        self.write(noted("cust-A"))
+        self.assertEqual(removals.run(self.store, self.dir), ["cust-A"])
+        self.assertEqual((kept("cust-A"), kept("cust-B")), (set(), every))
+        self.store.remove_partition("cust-B", lambda ids: None)
+        self.assertEqual((kept("cust-B"), kept("cust-D")), (set(), every))
+
+        # cust-D has nothing but that here, and the app no line for it.
+        self.write("not json")
+        with mock.patch.object(removals.logger, "warning"):
+            removals.run(self.store, self.dir)
+        removals.list_accounts([])
+        for account, still in (("cust-C", True), ("cust-D", False)):
+            self.store.remove_partition(account, lambda ids: None)
+            removals.settle(self.store, self.dir, account)
+            self.assertEqual(removals.is_open(), still)
 
     def test_a_note_that_cant_be_read_is_an_open_removal_and_stays_until_an_account_is_removed(self):
         for text in ('{"cust-B": 1}', "", "not json"):
