@@ -22,18 +22,16 @@ rules for changing the code.
 
 **Who uses it.** A *host* is a program that uses the library.
 
-| Host | Its job | Today | Moves to the new core |
+| Host | Its job | On the core | Still uses of the earlier API |
 | -- | -- | -- | -- |
-| Ingestion Lambdas (`encoding-server/`) | write the cloud's indexes | the earlier API | project 2, with the *index Lambdas* |
-| Cloud engine (`genai-engine/hosts/cloud`) | search the cloud's indexes | the earlier API and its own search; it still writes some vectors itself | writes stop in project 2, search moves in project 3 |
+| Index Lambdas (`encoding-server/`) | write the cloud's indexes | yes | keys and clusters |
+| Cloud engine (`genai-engine/hosts/cloud`) | search the cloud's indexes | yes | keys, clusters, deletions, usage, and embeddings that are not the index's |
 | Mac sidecar (`genai-engine/hosts/mac`) | write and search, on SQLite, offline | yes | |
 | A later desktop app | the same as the Mac | | |
 
 - The projects are those of Linear initiative I-11, "Unified RAG".
-- **The new core (`core/` and `adapters/`) is built and tested, and no host calls it yet.** The first will be the
-  index Lambdas (project 2).
-- The *earlier API* is `utils/`, `chunkers/`, `processors/` and `models/`. The Lambdas and the engine
-  run on it today. Project 5 removes it. Do not add to it. (`utils/retry.py` stays: the adapters use it.)
+- The *earlier API* is `utils/`, `chunkers/`, `processors/` and `models/`. The Lambdas and the engine use parts of
+  `utils/`. `processors/` is what the tests hold the rows of the stored collections to. Project 5 removes it. Do not add to it. (`utils/retry.py` stays: the adapters use it.)
 
 **Goals.**
 
@@ -101,8 +99,7 @@ encoding_library/
 
 ### The cloud write path
 
-The library's part is built, but not in use: the Lambdas around it, their queue and their alarms are not in this
-repository yet, and the proxy does not send the events (project 2).
+The Lambdas around it, their queue and their alarms: `encoding-server/development.md`.
 
 ```
 item saved ─▶ Lambda ─▶ rag.ingest(doc)
@@ -124,7 +121,7 @@ Before each of these sends a text or stores a vector, it asks the host whether t
 
 ### The read path
 
-The Mac searches with it, and so does the cloud engine where its settings name it (`genai-engine/development.md`).
+The Mac and the cloud engine both search with it (`genai-engine/development.md`).
 
 ```
 query
@@ -160,7 +157,7 @@ both lists ─▶ fuse by rank ─▶ record store: add titles, drop hidden item
 
 | Decision | Why |
 | -- | -- |
-| Lambdas own every cloud write | One writer means one queue, one set of retries, and one place to check. (The engine still writes some vectors until project 2.) |
+| Lambdas own every cloud write | One writer means one queue, one set of retries, and one place to check. |
 | One chunker for every model, the Mac's included: the recursive splitter, 1,000 tokens with 200 of overlap | A text has the same chunks on every host. The cloud's stored vectors were made from these chunks, so they stay valid. A model whose limit is under 1,000 tokens gets smaller chunks. |
 | The text index is Postgres in the cloud and SQLite on the Mac | The cloud already has a Postgres (Supabase) covered by a BAA, the contract HIPAA asks for. SQLite needs no server. The library cuts the words itself, so both stores find and rank the same. |
 | Old items are not copied into the text index (owner, 2026-12-26) | The vectors the customer already has find them. An item enters the text index when it is saved again. Until then only its owner finds it: for whoever it is shared with, words are all there is. |

@@ -1,6 +1,6 @@
 # Grafana dashboards
 
-Dashboard JSONs for the Fly apps (Prometheus) and encoding lambdas (CloudWatch), one file per environment.
+Dashboard JSONs for the Fly apps (Prometheus) and the index Lambdas (CloudWatch), one file per environment.
 
 ## Datasources (as code)
 

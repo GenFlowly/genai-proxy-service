@@ -2,17 +2,17 @@
 
 ## Python version
 
-The Lambdas run the repository's one Python version, the series in the root `.python-version` (3.12): the `public.ecr.aws/lambda/python` base of every `Dockerfile.*`, the locks compiled for it (`--python-version`), and CI (`python-version-file: .python-version`). Make the local venv with the same series (`python3.12 -m venv .venv`); `python3 tools/ci/check-python-version.py .` fails on a pin that names another.
+The Lambdas run the repository's one Python version, the series in the root `.python-version` (3.12): the `public.ecr.aws/lambda/python` base of `Dockerfile.index`, the lock compiled for it (`--python-version`), and CI (`python-version-file: .python-version`). Make the local venv with the same series (`python3.12 -m venv .venv`); `python3 tools/ci/check-python-version.py .` fails on a pin that names another.
 
 ## The shared library
 
 `encoding-library/` is installed from this repository, by path, by the Lambdas and the cloud's engine: `python3 tools/ci/check-installs.py .` (in `security-checks.yml`) fails on a requirement, a Dockerfile, a workflow or a script that would take it from an index, except the Mac engine's, which its `PENDING` lists.
 
-- **The images** build from the repository's root (`docker build -f encoding-server/Dockerfile.ingestion .`; the root `.dockerignore` names what they may copy). Third-party packages come from the hash-pinned lock (`pip install --require-hashes --no-deps`), then the library from `encoding-library/` with `--no-index --no-build-isolation --no-deps`, built by the setuptools pinned in `encoding-library/requirements-build.lock.txt`. The engine's image does the same.
-- **Which third-party packages:** each `requirements*.txt` names the folder with the extras that image needs (`../encoding-library[legacy]`; `[ml]`, `[zilliz]`), and its lock holds what those extras resolve to, without the library. `legacy` is what `encoding_library.utils`, `.chunkers` and `.processors` import, which the handlers still call. After changing a `requirements*.txt` or an extra in `encoding-library/pyproject.toml`, recompile the locks that use it: each lock's header has its command, run from the lock's service folder (`encoding-server/`, `genai-engine/`), and uv keeps every version that need not move.
+- **The image** builds from the repository's root (`docker build -f encoding-server/Dockerfile.index .`; the root `.dockerignore` names what they may copy). Third-party packages come from the hash-pinned lock (`pip install --require-hashes --no-deps`), then the library from `encoding-library/` with `--no-index --no-build-isolation --no-deps`, built by the setuptools pinned in `encoding-library/requirements-build.lock.txt`. The engine's image does the same.
+- **Which third-party packages:** each `requirements*.txt` names the folder with the extras that image needs (`requirements-index.txt` here; `[legacy,zilliz,prometheus]` in the engine's), and its lock holds what those extras resolve to, without the library. After changing a `requirements*.txt` or an extra in `encoding-library/pyproject.toml`, recompile the locks that use it: each lock's header has its command, run from the lock's service folder (`encoding-server/`, `genai-engine/`), and uv keeps every version that need not move.
 - **A push that changes `encoding-library/**`** runs both deploys (`*-encoding-server.yml` for the Lambdas, `*-proxy-server.yml` for the engine) and `publish-encoding-library.yml`. The two deploys finish at different times, so for some minutes the Lambdas and the engine run different versions of the library: what one writes, the other's version before and after the change must be able to read. The Mac's engine gets a change when the library is published under a new version and its lock names that one.
-- **Working on it:** `pip install -e '../encoding-library[legacy]'` in the service's venv (or `-e '.[dev]'` in `encoding-library/` for its own tests): the service then runs the source as you edit it.
-- **The token encoding:** the library's chunker counts tokens with tiktoken's `gpt2`, which tiktoken would download on first use. `encoding-library/tiktoken_cache/` holds the two files `encoding_library.core.chunk.recursive.export_encoding()` writes, committed, so no build fetches them; tiktoken checked the downloads they came from against the sha256 its own source pins, and `encoding-library/tests/test_tiktoken_cache.py` exports them again and compares. The Lambda images and the engine's hold them in `/opt/tiktoken_cache`; `RAG_TIKTOKEN_CACHE_DIR` names that folder once a host runs the library's core. Each image's build loads the encoding from there, with no network, which checks the token table against the sha256 in its manifest.
+- **Working on it:** `pip install --no-deps -e ../encoding-library` in the service's venv (or `-e '.[dev]'` in `encoding-library/` for its own tests): the service then runs the source as you edit it.
+- **The token encoding:** the library's chunker counts tokens with tiktoken's `gpt2`, which tiktoken would download on first use. `encoding-library/tiktoken_cache/` holds the two files `encoding_library.core.chunk.recursive.export_encoding()` writes, committed, so no build fetches them; tiktoken checked the downloads they came from against the sha256 its own source pins, and `encoding-library/tests/test_tiktoken_cache.py` exports them again and compares. The Lambdas' image and the engine's hold them in `/opt/tiktoken_cache`; `RAG_TIKTOKEN_CACHE_DIR` names that folder once a host runs the library's core. Each image's build loads the encoding from there, with no network, which checks the token table against the sha256 in its manifest.
 
 **On the Mac.** The Mac's engine package carries `encoding-library/` as it is in the checkout it is built from (`genai-engine/hosts/mac/README.md`). Nothing here installs `genflowly-encoding-library` from PyPI; `publish-encoding-library.yml` still uploads a version once, on the push that first carries its number.
 
@@ -25,7 +25,7 @@ Use the shared util from `encoding_library.observability`. In Lambda the metric 
 Checklist for every lambda handler in this service:
 
 ```python
-from encoding_library.observability import count, set_request_id, setup_logging, track
+from encoding_library.observability import count, setup_logging, track
 from services.content_logging import default_log_level
 
 setup_logging("encoding-server", level=default_log_level())   # module level: JSON log lines
@@ -33,52 +33,37 @@ logger = logging.getLogger()
 
 @track("my_operation")                    # -> my_operation_total{status} + _duration_seconds
 def handler(event, context):
-    # First thing: bind the correlation id for this invocation's logs.
-    # API Gateway handlers:  set_request_id(request_id_from_lambda_event(event))
-    # Pipeline lambdas:      set_request_id(state.request_id)
     ...
-    count("vector_store_chunks_total", n, data_type=state.data_type)   # value metrics
+    count("index_events_total", operation=event_name, result="done")
 ```
 
-**Request-id propagation**: the id originates from the proxy's `X-Request-Id` header. Ingest lambdas stamp it into `MemoryRequestInternalState.request_id`, which rides the SQS message and Step Functions payloads to every downstream lambda. When adding a new lambda or constructing a new state object, **preserve `request_id`** and call `set_request_id` first thing in the handler — otherwise the correlation chain breaks at your step.
-
-**Swallowed failures must still count.** If you catch-and-continue (e.g. the DDB write-back after a successful Milvus insert), emit a counter in the except block — see `vector_store_ddb_writeback_failure_total` in `store_embeddings_lambda.py`. A failure that only produces a log line is invisible to alarms.
+**Swallowed failures must still count.** If you catch and go on, emit a counter in the except block. A failure that only produces a log line is invisible to alarms.
 
 **Logging**: emit structured context via `extra={...}` (rendered as JSON fields) for anything a CloudWatch Logs Insights query might filter on. Never rely on log-message wording for alarms — that's what the counters are for.
 
-**Production logs problems only — and never user content.** Repo-wide policy: `genai-proxy-server/development.md` → "Logging policy". The lambda wiring lives in `services/content_logging.py`, driven by `APP_ENV` (stamped on every lambda by the CDK stacks from the deploy `STAGE`; unset — a local run — means development): `default_log_level()` gives WARNING in production / INFO elsewhere (explicit `LOG_LEVEL` env overrides), `LOG_USER_CONTENT` gates content dumps, `mask_sub()` masks auth subs in WARN/ERROR lines. **Never log the raw `event`** of an API-Gateway handler outside a `LOG_USER_CONTENT` guard — it carries the user's note/email content *and* the `Authorization` header. Caveat for the selectively-copied images (`Dockerfile.create_and_store`, `.parse_and_chunk`, `.store_embeddings`): they `COPY services/content_logging.py` (and the first two `services/content_source.py`) explicitly — a new handler dependency on another `services/` module needs its own COPY line.
-
-**Pipeline payloads carry ids, never text.** SQS messages, Step Functions input and state, and the dead-letter queue (which receives the execution input) hold record keys only; AWS keeps Step Functions execution history for 90 days whatever the log settings, so text must never enter it. `services/content_source.py` enforces this: `to_pointer_state()` cuts `raw_data` down to the per-type allowlist in `_POINTER_FIELDS` (ingest and trigger both apply it), and `load_raw_data()` reloads the text from the source table with a consistent read, checking it belongs to the message's customer. `parse_and_chunk` returns chunk plans, not chunks; `create_and_store` reloads, verifies the plan's `content_sha256` and re-chunks. A new indexed data type needs a `_POINTER_FIELDS` entry, a loader with its ownership check, the table's env var and a `GetItem` grant on both pipeline lambdas (`encoding-server-cdk/lib/lambda-stack.ts`), and a case in `tests/test_content_source.py`. Production state-machine logging is `ERROR` without execution data; dev keeps `ALL` with data. One `cdk deploy` updates every lambda, in parallel unless told otherwise, so a change to a payload's shape needs either consumers that read both shapes or an update order: `lambda-stack.ts` pins create-and-store → parse-and-chunk → ingest-notes with `addDependency` for this reason.
+**Production logs problems only — and never user content.** Repo-wide policy: `genai-proxy-server/development.md` → "Logging policy". `services/content_logging.py` has the level: `default_log_level()` gives WARNING in production and INFO elsewhere, by `APP_ENV`, which the CDK sets from the deploy's `STAGE` (`LOG_LEVEL` overrides it). A line names a code: never a customer, an item, a word or an exception's message.
 
 ## Third-party calls: retry with exponential backoff
 
-Every outbound call to a third-party API MUST go through `encoding_library.utils.retry`. Each retry emits `retry_attempt_total{operation}`; giving up emits `retry_exhausted_total{operation}`.
+Every outbound call to a vendor or a cluster goes through the library, which tries again (`encoding_library.utils.retry`). Each retry emits `retry_attempt_total{operation}`; giving up emits `retry_exhausted_total{operation}`.
 
 - **Milvus/Zilliz**: `get_milvus_client()` already returns a retry-wrapped client — use it, never construct `MilvusClient` directly.
-- **Embeddings**: `create_embeddings()` retries internally (covers the realtime and batch paths); the Voyage HTTP call retries transient failures. A refused key (401/403, an invalid key) or exhausted credits is never retried; a refused key raises `EmbeddingKeyRejected`, which names only the provider, so the vendor's text stays out of the logs and the Step Functions history. Semantic chunking's embed calls follow the same rule.
-- **HTTP calls**: pass `retry_if=is_transient_http_error` so only connection errors, 429 and 5xx retry. Call `raise_for_status()` *inside* the retried function, or 429/5xx responses won't trigger a retry.
-- **boto3 (SQS/DynamoDB/S3/Step Functions)** has its own built-in backoff — don't double-wrap.
-
-Note: these are call-level retries. The Step Functions tasks themselves have no `addRetry`/`addCatch` yet (`encoding-server-cdk/lib/stepfunctions-v2-stack.ts`) — a crashed invocation (timeout/OOM) is not re-driven.
+- **boto3 (SQS, DynamoDB, Secrets Manager)** has its own built-in backoff — don't double-wrap.
 
 ## The unified index: the write path
 
-It replaces the pipeline above. On a stage that is switched over, the proxy
-sends its events here and nothing to `/encode-*` (`genai-proxy-server/development.md`,
-"Telling the index"), so each text is embedded once; elsewhere it is the other way round.
-The vectors go into the same collections as before, and items saved earlier keep theirs. The
-owner sets a stage up (`postgres/README.md`), and the next deploy of the proxy workflow switches
-the proxy and the engine's search over by itself. Each run of a worker notes in `rag.rag_sign_ins`
-that it reaches the database, and about every half an hour the embedding worker sends the indexer the event `sign-in`, for
-which it notes the same; that is how the deploy knows. The design is in
-`encoding-library/README.md`; the Lambdas here (`handlers/index_*_lambda.py`) wire it up.
+It is the only way anything is embedded in the cloud. The proxy sends an event for what a customer saves or deletes
+(`genai-proxy-server/development.md`, "Telling the index"), and the vectors go into the collections named in
+`encoding-library/README.md`. Setting a stage's database up is the owner's (`postgres/README.md`). Each run of a worker
+notes in `rag.rag_sign_ins` that it reached the database: the engine searches only a database that this stage's own Lambdas
+write to. The design is in `encoding-library/README.md`; the Lambdas here (`handlers/index_*_lambda.py`) wire it up.
 
 ```
 proxy ── event (ids only) ──> index-events queue ──> indexer ──> Postgres (the words, at once)
                                    │  ▲                  │
                        5 failed    │  └─ second pass ────┤  instructions, parts: vectors at once
                        tries ──> DLQ + alarm             └─ conversations, memories: the queue table
-                                                                     │
+                                 (the sweep returns them)            │
                       sweep (30 min) ── batch jobs ──> vendor <──────┤
                       poll (10 min) ── results, and what waited 12 hours ──> the customer's vector database
                       embed (5 min) ── vectors a save could not make at once ──┘
@@ -138,10 +123,8 @@ proxy ── event (ids only) ──> index-events queue ──> indexer ──>
 - **One customer's trouble stays theirs.** A run takes one event, so nothing waits behind a cluster that hangs. Whoever
   sends to the queue sets `MessageGroupId` to the customer's id: SQS then hands out the others' events first while one
   customer has many (fair queues).
-- **A failed event** comes again after 1, 4, 16 and 60 minutes, then goes to `...-index-events-dlq`. Fix the cause and
-  redrive it from the SQS console. Only the identity in `INDEX_EVENTS_OPERATOR_ARN` can do that. An old
-  `delete-vectors` still deletes when it is redriven, also vectors made since; the next `queue-missing` brings
-  those back.
+- **A failed event** comes again after 1, 4, 16 and 60 minutes, then goes to `...-index-events-dlq`, and
+  [comes back from there](#failed-events-come-back) by itself.
 - **How a customer's items stand** is told by the Lambda `encoding-service-<stage>-index-status-lambda`
   (`services/index_status.py`): counts, times and codes from the queue table. It has no route: AWS lets the proxy's
   identity call it by its name, and nobody else is given that right. Each worker keeps when its last run ended, and how, in
@@ -154,6 +137,8 @@ What to look at, in CloudWatch metrics (`GenFlowly`), besides the library's own 
 | -- | -- |
 | `index_events_total` (`operation`, `result`, `code`) | events taken: `done` or `failed` |
 | `index_events_dead_total` (`operation`, `code`, `source`) | events that failed for the fifth time: at the `customer`'s own cluster or vendor, or by a cause of ours (`service`) |
+| `index_events_returned_total` | failed events that the sweep sent again |
+| `index_events_return_failed_total` (`code`) | sweeps that could not read or empty the dead letter queue |
 | `rag_partition_deleted_total` | customers whose first pass is done |
 | `index_worker_runs_total` (`operation`, `result`, `code`) | runs of the workers: `done`, `stopped` at the deadline, `failed`, `not_configured` |
 | `index_schema_total` (`result`) | `ready`, `not_configured` or `rolling_back`, once per deploy |
@@ -172,12 +157,13 @@ Their tests run over a real Postgres and DynamoDB Local; the command is in `AGEN
 - **Numbers:** the Grafana dashboard "Unified RAG write path" of the stage (`observability/grafana/`). It charts the
   metrics above.
 - **Logs of the Lambdas:** CloudWatch, `/aws/lambda/encoding-service-<stage>-index-<lambda>-lambda`, where `<lambda>` is
-  `events`, `sweep`, `poll`, `embed`, `status` or `schema`. Kept three months (`LOG_RETENTION_DAYS`).
+  `events`, `sweep`, `poll`, `embed`, `status`, `schema` or `heartbeat`. Kept three months (`LOG_RETENTION_DAYS`).
 - **Logs of the proxy and the engine:** Fly (`fly logs -a <app>`). No server log is in Loki, so do not look there.
 
 | Line in the log | Says |
 | -- | -- |
 | `index_event_failed operation= code= try= message=` | one try of an event. After the fifth, the message with this id is in the dead letter queue |
+| `index_events_returned events=` | so many failed events were sent again |
 | `index_worker operation= report=` | what a run of a worker did, in counts |
 | `index_worker_skipped operation= code=` | the secret has no address of Postgres yet (`postgres/README.md`) |
 | `index_target_unreadable code=` | a customer's settings, key or cluster address could not be read |
@@ -196,12 +182,14 @@ filter @message like "index_event_failed"
 | stats count() by operation, code
 ```
 
-**The alarms** mail the subscribers of the pipeline's alerts topic (`encoding-server-cdk/lib/index-*.ts`). Each name starts
+**The alarms** mail the addresses in the stage's GitHub secret `ADMIN_EMAILS`, over the topic
+`encoding-service-<stage>-index-alerts` (`encoding-server-cdk/lib/index-alarms.ts`). AWS writes to a new address first, and it
+gets no alarm until the link in that mail is followed. Each name starts
 with `encoding-service-<stage>-`:
 
 | Alarm | Means | Do |
 | -- | -- | -- |
-| `index-events-dlq-not-empty` | events failed five times, whoever caused it. On until the queue is empty | [redrive them](#redrive-the-dead-letter-queue) |
+| `index-events-dlq-not-empty` | events failed five times, whoever caused it. On until the queue is empty | repair the cause; [they come back](#failed-events-come-back) by themselves |
 | `index-event-dead` | another event failed for good, by a cause of ours | its `code` in the log, then the same |
 | `index-event-dead-customer` | another one, at the customer's own vector database or vendor | wait until theirs works again, then the same |
 | `index-events-too-old` | events have stood ready for more than ten minutes: what is saved cannot be found | whether the indexer runs, is throttled, or hangs on Postgres |
@@ -217,35 +205,28 @@ with `encoding-service-<stage>-`:
 | `index-batch-off` | nobody can read the results of a model's batch jobs, so for a day none are sent and its items cost the full price | the `code` of `rag_adapter_errors_total` with `operation` `batch_off` |
 | `index-vendor-jobs-left` | a deleted customer's batch jobs, with their texts, are left at a vendor, because no stored key can delete them | nothing: the vendor deletes them after 30 days. Whoever deleted the customer may have to know |
 
-#### Redrive the dead letter queue
+#### Failed events come back
 
-1. Look at the messages (SQS console, `encoding-service-<stage>-index-events-dlq`, "Poll for messages"). They hold ids and
-   times, no texts.
-2. Find the code in the log by the message's id, and repair the cause. Without that they fail again within 80 minutes.
-3. "Start DLQ redrive", to the source queue. AWS sends as you, and the queue takes messages only from the proxy, the
-   indexer, the embedding worker and the identity in `INDEX_EVENTS_OPERATOR_ARN` (`postgres/README.md`, step 1).
+`services/index_returns.py`: once the index answers, the `sweep` Lambda sends the events of the dead letter queue to the
+index's queue again. An event waits there for six hours, and after each further failure twice as long: it returns after
+about 6, 12, 24, 48, 96 and 192 hours. While the database is away or not set up, none is sent.
 
-The order does not matter, and neither does an event that has been overtaken: the indexer reads what is there now. Only an
-old `delete-vectors` still deletes, also vectors made since. The next `queue-missing` brings those back.
-
-Messages are gone 14 days after they were sent. A [reindex](#reindex-a-customer) makes up for a lost `upsert`, and the
-proxy sends an open deletion of a customer again. Any other event has to be sent once more, as a reindex is below: a
-reindex does not find what is in the index without a record.
+- **The limit** is 14 days from the save or deletion the event tells of. An event that is older stays in the dead letter
+  queue, with the alarm on, until SQS drops it 14 days after it was last put there.
+- **What a person does:** find the code in the log by the message's id, and repair the cause. Nothing has to be moved by
+  hand, and nobody has a right to: the queue takes messages from the proxy, the indexer and the sweep only. Of the messages
+  that stay (SQS console, `encoding-service-<stage>-index-events-dlq`, "Poll for messages"; they hold ids and times, no
+  texts) a lost `upsert` is made up for by a [reindex](#reindex-a-customer). The proxy sends an open deletion of a customer
+  again. Of any other deletion the item may be left in the index, which a reindex does not find.
+- **The order does not matter**, and neither does an event that has been overtaken: the indexer reads what is there now. Only
+  a late `delete-vectors` still deletes, also vectors made since. A reindex brings those back.
 
 #### Reindex a customer
 
-After items were given up or events were lost. It costs nothing for items that are as they were, and takes about an
-hour for 10,000. Several customers' reindexes share what the saves leave free, so they take longer and the saves do not.
-`index-events-too-old` may be on meanwhile. Until the admin panel can (UA-766), the identity in
-`INDEX_EVENTS_OPERATOR_ARN` sends the event itself:
-
-```sh
-aws sqs send-message --queue-url <the output IndexEventsQueueUrl> --message-group-id reindex \
-  --message-body '{"v": 1, "event": "reindex", "customerId": "<customerId>", "occurredAt": "<now, as 2026-12-27T17:00:00Z>"}'
-```
-
-`"kind"` narrows it to one of `instruction`, `part`, `conversation` and `memory`. It is at work while the dashboard's
-"Events by result" shows `reindex done` and many `upsert done`.
+After items were given up or events were lost: the admin panel's page of the customer, "Search index". It costs nothing for
+items that are as they were, and takes about an hour for 10,000. Several customers' reindexes share what the saves leave free,
+so they take longer and the saves do not. `index-events-too-old` may be on meanwhile. It is at work while the dashboard's "Events
+by result" shows `reindex done` and many `upsert done`.
 
 #### Switch a kind between batch and direct
 
@@ -279,8 +260,8 @@ such a key only to a caller that says `for_deletion=True`, so nothing is embedde
 4. **A missing row never means done.** The event has not been taken yet, or the row has expired.
 5. **While it is open, send the event again once a day.** This is a must: after the first day only a new sending closes
    what is open. When an open deletion has not been sent for two days, the alarm `index-deletion-unattended` is raised,
-   until the row expires. An event fails for good after some 80 minutes and is gone from the dead letter queue after 14
-   days; the row expires 30 days after the deletion began. A deletion that is sent again goes on with the parts that are
+   until the row expires. An event is in the dead letter queue after some 80 minutes, and comes back from there a few times
+   at most; the row expires 30 days after the deletion began. A deletion that is sent again goes on with the parts that are
    open, one whose row has expired begins anew, and for one that is done nothing happens. Sent again within 12 hours it
    does no harm, and only the first pass goes on.
 6. **It takes** 15 minutes when all is well, 30 when a vendor was working on a batch job, some hours when a vendor
@@ -294,7 +275,7 @@ such a key only to a caller that says `for_deletion=True`, so nothing is embedde
 
 ### What the admin panel gets through the proxy (UA-766)
 
-Nothing calls either of these yet. The examples the proxy's tests read too are `tests/fixtures/index_events.json` and
+The examples the proxy's tests read too are `tests/fixtures/index_events.json` and
 `tests/fixtures/index_status.json`. Both routes belong inside `adminRoutes(adminGuard)`, with the customer as
 `targetCustomerId` and an entry in the audit log; the Lambdas believe the customer id they are given.
 
@@ -302,7 +283,7 @@ Nothing calls either of these yet. The examples the proxy's tests read too are `
 | -- | -- | -- |
 | Route | `POST /api/v1/admin/customers/{targetCustomerId}/index/reindex`, body `{}` or `{"kind": "memory"}` | `GET /api/v1/admin/customers/{targetCustomerId}/index` |
 | The proxy | sends `{"v": 1, "event": "reindex", "customerId", "kind"?, "occurredAt"}` to `encoding-service-<stage>-index-events`, `MessageGroupId` = `reindex` | invokes `encoding-service-<stage>-index-status-lambda` (`RequestResponse`) with `{"customerId"}` and nothing else |
-| Its right to | comes with the proxy's sending (`FlyioIamStack`); the queue's own policy lets it in already | is there (the Lambda's permission). The AWS SDK's `lambda` module is new to the proxy |
+| Its right to | comes with the proxy's sending (`FlyioIamStack`); the queue's own policy lets it in already | is there (the Lambda's permission) |
 | Answer | 202. The end is not announced: the status shows it | the Lambda's, as it is. It takes up to 30 seconds after a pause, so the client waits longer than that |
 | Refuse | a `kind` that is none of the four; a second one while the first may still run (three items a second) | an id that is no customer's. The Lambda answers `{"v": 1, "refused": "<code>"}` to it, and to a request with other fields |
 | When it fails | the event is tried again by itself | `FunctionError` is set and `errorMessage` is a code, or the call is throttled (`TooManyRequestsException`: two answers at once). Show "not available now" and log the code |

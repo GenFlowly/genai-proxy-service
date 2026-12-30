@@ -62,7 +62,7 @@ aws = [
     "cryptography"
 ]
 # What the earlier API (encoding_library.utils, .chunkers, .processors) imports.
-# The Lambdas and the engine install it until they call encoding_library.core.
+# The engine installs it.
 legacy = [
     "requests>=2.31.0",
     "boto3",
