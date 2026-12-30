@@ -463,10 +463,14 @@ def unanswered(state: sync_state.SyncState, account: str, batch: Batch) -> None:
     """The push got no answer, so the server may have taken it. Its parts, instructions and agents have a
     time of the server's own then: one written again since goes after the pull that brings it. Every
     other row goes by this Mac's time and is pushed again as it is."""
-    since = _written_since(state, account, batch)
-    timed = [k for k in batch.pushed if k[0] in items.KIND_OF_TABLE]
-    state.went(account, timed)
-    state.hold(account, [k for k in timed if k in since])
+    def settle(_conn):
+        # In one write: a change made meanwhile is either seen here, or waits by itself (SyncState.mark).
+        since = _written_since(state, account, batch)
+        timed = [k for k in batch.pushed if k[0] in items.KIND_OF_TABLE]
+        state.went(account, timed)
+        state.hold(account, [k for k in timed if k in since])
+
+    state.db.write(settle)
 
 
 def refuse(storage, state: sync_state.SyncState, account: str, batch: Batch, refused: dict[tuple[str, str], str]) -> None:
