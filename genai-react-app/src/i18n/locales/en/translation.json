@@ -2547,7 +2547,11 @@
             "lockPrompt": "Type {{word}} to confirm",
             "lockButton": "Lock this model",
             "lockedToast": "{{model}} is now your embedding model.",
-            "alreadyLockedToast": "Your embedding model is already locked to {{model}}."
+            "alreadyLockedToast": "Your embedding model is already locked to {{model}}.",
+            "olderItems": "Older items",
+            "olderItemsText": "Search by meaning misses what you saved before this model. {{vendor}} charges you for adding it.",
+            "olderItemsAdd": "Add older items",
+            "olderItemsStarted": "Your older items are being added. This can take a while."
         },
         "codingPermissions": {
             "whatTitle": "What these are",
@@ -3847,6 +3851,8 @@
         "SEARCH_INDEXED_CHATS_DELETE_FAILED": "Failed to delete indexed chats",
         "SEARCH_USAGE_DATE_INVALID": "from/to must be YYYY-MM-DD",
         "SEARCH_KEYWORD_ONLY": "Results by keyword. Add an embedding key for meaning-based search.",
+        "SEARCH_OLDER_ITEMS_UP_TO_DATE": "Your older items don't need to be processed again.",
+        "SEARCH_OLDER_ITEMS_FAILED": "Your older items couldn't be sent. Try again.",
         "USAGE_RANGE_INVALID": "from and to must be dates (YYYY-MM-DD), from no later than to, at most {{max}} days apart",
         "TOOL_DRY_RUN_RUNNER_FAILED": "The tool runner could not complete the test call ({{status}}).",
         "TOOL_DRY_RUN_RUNNER_UNREACHABLE": "The tool runner is unreachable right now. Please try again.",

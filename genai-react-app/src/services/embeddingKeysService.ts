@@ -3,7 +3,7 @@ import { endpoints } from '../config/endpoints'
 import { fetchWithRetry } from '../utils/apiUtils'
 import { APIKeyStatus } from '../models/storeCustomerVendorAPIKeys.models'
 import { queryClient } from '../queryClient'
-import { EMBEDDING_MODELS_QUERY_KEY } from '../hooks/queries/queryKeys'
+import { EMBEDDING_MODELS_QUERY_KEY, OLDER_ITEMS_QUERY_KEY } from '../hooks/queries/queryKeys'
 import { serverMessageErrorFrom } from '../utils/serverMessage'
 import { vendorKeyAad } from '../utils/credentialSealing'
 import { changeKey, KEEPS_KEY, learnEmbeddingKeys, listKeys, NO_KEY, vendorKey } from './keyChanges'
@@ -14,6 +14,7 @@ import { forgetSealingKey, sealForAccount } from './keySealing'
 // call site.
 function invalidateEmbeddingModelsQuery(): void {
     void queryClient.invalidateQueries({ queryKey: [EMBEDDING_MODELS_QUERY_KEY] })
+    void queryClient.invalidateQueries({ queryKey: [OLDER_ITEMS_QUERY_KEY] })
 }
 
 // Mirrors genai-proxy-server models/api/EmbeddingKeyModels.kt
@@ -56,6 +57,13 @@ export interface EmbeddingVendorModels {
     models: string[]
 }
 
+/** Whether what was saved before the embedding model changed can be embedded again, and with which model. */
+export interface OlderItems {
+    canEmbedAgain: boolean
+    model?: string | null
+    vendor?: EmbeddingVendor | null
+}
+
 export interface GetEmbeddingModelsResponse {
     vendorModels: EmbeddingVendorModels[]
 }
@@ -77,6 +85,24 @@ export async function getEmbeddingKeys(token: string): Promise<GetEmbeddingKeysR
 
         return (await response.json()) as GetEmbeddingKeysResponse
     }, ({ statuses }) => learnEmbeddingKeys(statuses ?? []))
+}
+
+export async function getOlderItems(token: string): Promise<OlderItems> {
+    const response = await fetchWithRetry(endpoints.olderItems, {
+        method: HttpMethod.GET,
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    })
+    if (!response.ok) throw await serverMessageErrorFrom(response, 'Get older items failed')
+    return (await response.json()) as OlderItems
+}
+
+/** Starts it on the server, once for each change of model; it goes on there by itself. */
+export async function embedOlderItemsAgain(token: string): Promise<void> {
+    const response = await fetchWithRetry(endpoints.embedOlderItemsAgain, {
+        method: HttpMethod.POST,
+        headers: { Authorization: `Bearer ${token}` },
+    })
+    if (!response.ok) throw await serverMessageErrorFrom(response, 'Embed older items again failed')
 }
 
 /**
