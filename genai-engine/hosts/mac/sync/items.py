@@ -420,13 +420,26 @@ def _stays(storage, state, account: str, kind: str, item_id: str, row: Optional[
     return True
 
 
+def _stands(state, account: str, kind: str, tombstone: dict) -> bool:
+    """Whether a deletion here holds against a copy the cloud sends: until the cloud has it. A copy sent after that is
+    later, whatever its time: the feed shows an item as it is when it is asked. An agent's deletion here never goes
+    up, so that one ends only when the cloud deletes the agent too."""
+    if kind == AGENT:
+        return tombstone.get("syncOrigin") != CLOUD
+    return state.is_marked(account, TOMBSTONES_TABLE, tombstone["tombstoneKey"])
+
+
 def _local(storage, state, account: str, kind: str, item_id: str, client_id: Optional[str], updated_at: str, began: int):
     """What the pull finds here of an item: (its row or None, whether the server's copy may be written).
     A lost push reply left it here under the Mac's id, which it changes for the server's before anything
-    of the server's is written; a deletion here stands under either id."""
+    of the server's is written; a deletion here stands under either id, and one that no longer does goes."""
     table = TABLE[kind]
-    if any(storage.get_item(account, TOMBSTONES_TABLE, {"tombstoneKey": f"{table}#{known}"}) is not None for known in (item_id, client_id) if known):
+    deletions = [found for known in dict.fromkeys((item_id, client_id)) if known
+                 and (found := storage.get_item(account, TOMBSTONES_TABLE, {"tombstoneKey": f"{table}#{known}"})) is not None]
+    if any(_stands(state, account, kind, tombstone) for tombstone in deletions):
         return None, False
+    for tombstone in deletions:
+        storage.delete_item(account, TOMBSTONES_TABLE, {"tombstoneKey": tombstone["tombstoneKey"]})
     if client_id and client_id != item_id and (row := _latest(storage, account, kind, client_id)) is not None:
         if _stays(storage, state, account, kind, client_id, row, updated_at, began):
             return row, False
@@ -443,7 +456,6 @@ def _local(storage, state, account: str, kind: str, item_id: str, client_id: Opt
 
 def _apply_item(storage, state, account: str, kind: str, pulled: dict, began: int) -> int:
     from items import versions
-    from items.common import Refused
 
     module = _module(kind)
     table = TABLE[kind]
@@ -455,10 +467,7 @@ def _apply_item(storage, state, account: str, kind: str, pulled: dict, began: in
         return 0
     version = pulled.get("version") if isinstance(pulled.get("version"), int) and pulled.get("version") > 0 else 1
     role = pulled.get("role") if pulled.get("role") in PULLED_ROLES else module.VIEW
-    try:
-        snapshot = module.snapshot_from(pulled.get("snapshot"))
-    except Refused:
-        return 0
+    snapshot = module.snapshot_from(pulled.get("snapshot"))
     if kind == INSTRUCTION and local is not None and state.is_refused(account, table, item_id):
         deleted = _deleted_there(storage, account, item_id, _text(pulled.get("name")) or snapshot["name"], snapshot)
         if deleted is not None:
@@ -507,22 +516,25 @@ def _apply_agent(storage, state, account: str, pulled: dict, began: int) -> int:
     local, may = _local(storage, state, account, AGENT, graph_id, _text(pulled.get("clientId")), updated_at, began)
     if not may:
         return 0
-    try:
-        request = agent_spec.create_request(storage, account, json.dumps(pulled["spec"]), "json")
-        if local is None:
-            agents.create_graph_agent(storage, account, request, author_id=account, reason=agents.IMPORTED, graph_id=graph_id)
-        else:
-            row, stored = agents.plan_commit(storage, account, graph_id, local, agents._snapshot_of_request(request),
-                                             agents._version(local) + 1, bool(local.get("isDefault")), validate=False)
-            agents._commit(storage, account, row, stored, local, agents.IMPORTED)
-    except Exception as error:
-        logger.warning("sync agent not applied id=%s (%s)", graph_id, type(error).__name__)
-        return 0
+    request = agent_spec.create_request(storage, account, json.dumps(pulled["spec"]), "json")
+    if local is None:
+        agents.create_graph_agent(storage, account, request, author_id=account, reason=agents.IMPORTED, graph_id=graph_id)
+    else:
+        row, stored = agents.plan_commit(storage, account, graph_id, local, agents._snapshot_of_request(request),
+                                         agents._version(local) + 1, bool(local.get("isDefault")), validate=False)
+        agents._commit(storage, account, row, stored, local, agents.IMPORTED)
     row = storage.get_item(account, TABLE[AGENT], {"graphId": graph_id})
     if row is not None:
         storage.put_item(account, TABLE[AGENT], {**row, "syncOrigin": CLOUD, "updatedAt": updated_at})
     state.unmark(account, [(TABLE[AGENT], graph_id)])
     return 1
+
+
+def _the_cloud_deleted_agent(storage, account: str, graph_id: str) -> None:
+    key = {"tombstoneKey": f"{TABLE[AGENT]}#{graph_id}"}
+    tombstone = storage.get_item(account, TOMBSTONES_TABLE, key)
+    if tombstone is not None:
+        storage.put_item(account, TOMBSTONES_TABLE, {**tombstone, "syncOrigin": CLOUD})
 
 
 def _apply_tombstone(storage, state, account: str, kind: str, item_id: str, deleted_at: Optional[str]) -> int:
@@ -535,11 +547,13 @@ def _apply_tombstone(storage, state, account: str, kind: str, item_id: str, dele
         from items.common import Refused
 
         if _latest(storage, account, AGENT, item_id) is None:
+            _the_cloud_deleted_agent(storage, account, item_id)
             return 0
         try:
             agents.delete_agent(storage, account, item_id)
         except Refused:
             return 0
+        _the_cloud_deleted_agent(storage, account, item_id)
     else:
         from items import parts
 
@@ -566,23 +580,32 @@ def apply_page(storage, state, account: str, page: dict, began: int) -> dict:
     updatedAt, but for an item written here after the run `began`, which stays; nothing written is left
     pending. Each item is compared and written in one write, so nothing written here falls in between.
     Returns what was written, per kind."""
+    counts = {"parts": 0, "instructions": 0, "agents": 0, "tombstones": 0}
+    apply = appliers(storage, state, account, began)
+    for table in counts:
+        for row in page.get(table) or []:
+            if isinstance(row, dict) and (table != "tombstones" or str(row.get("table")) in KIND_OF_BODY):
+                counts[table] += state.gaps.apply(account, table, row, lambda: apply[table](row))
+    return counts
+
+
+def appliers(storage, state, account: str, began: int) -> dict:
+    """What writes one pulled item, each in one write, by the page's name for its kind."""
     from hosts.mac.sync.state import applying
 
-    counts = {"parts": 0, "instructions": 0, "agents": 0, "tombstones": 0}
-    with applying():
-        for kind in (PART, INSTRUCTION):
-            for pulled in page.get(BODY[kind]) or []:
-                if isinstance(pulled, dict):
-                    counts[BODY[kind]] += write_whole(storage, lambda _conn: _apply_item(storage, state, account, kind, pulled, began))
-        for pulled in page.get(BODY[AGENT]) or []:
-            if isinstance(pulled, dict):
-                counts["agents"] += write_whole(storage, lambda _conn: _apply_agent(storage, state, account, pulled, began))
-        for tombstone in page.get("tombstones") or []:
-            kind = KIND_OF_BODY.get(str((tombstone or {}).get("table"))) if isinstance(tombstone, dict) else None
-            if kind and _text(tombstone.get("id")):
-                counts["tombstones"] += write_whole(storage, lambda _conn: _apply_tombstone(
-                    storage, state, account, kind, tombstone["id"], _text(tombstone.get("deletedAt"))))
-    return counts
+    def one(fn):
+        def apply(row: dict) -> int:
+            with applying():
+                return write_whole(storage, lambda _conn: fn(row))
+
+        return apply
+
+    def tombstone(row: dict) -> int:
+        kind = KIND_OF_BODY[row["table"]]
+        return _apply_tombstone(storage, state, account, kind, row["id"], _text(row.get("deletedAt"))) if _text(row.get("id")) else 0
+
+    return {**{BODY[kind]: one(lambda row, kind=kind: _apply_item(storage, state, account, kind, row, began)) for kind in (PART, INSTRUCTION)},
+            BODY[AGENT]: one(lambda row: _apply_agent(storage, state, account, row, began)), "tombstones": one(tombstone)}
 
 
 def _after(a, b) -> bool:

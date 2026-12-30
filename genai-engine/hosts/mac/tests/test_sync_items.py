@@ -5,6 +5,7 @@ last writer wins both ways, tombstones, SYNC_UNKNOWN_PART requeued after the
 next pull, the pinned clamp, SYNC_FORBIDDEN and PART_IN_USE, read-only parts
 never pushed, the server's numbering after a sync, and the counts."""
 import unittest
+from unittest import mock
 
 from hosts.mac.sync import items as sync_items
 from hosts.mac.sync.engine import BACKOFF_MS
@@ -524,6 +525,160 @@ class PartsAndInstructions(ItemsTest):
         await h.synced()
         self.assertEqual((len(h.server.parts), len(h.server.instructions)), (1, 1))
         self.assertEqual(h.state.pending_count(P), 0)
+
+
+class SharedAgain(ItemsTest):
+    """A deletion the cloud has gives way to what it sends later; one that is only here doesn't."""
+
+    async def asyncSetUp(self):
+        self.h.agent("Mine")
+        self.h.sign_in()
+        await self.h.synced()
+        self.spec = next(iter(self.h.server.agents.values()))["spec"]
+        self.made = self.h.stamp()
+
+    def deletions(self) -> list[str]:
+        return sorted(t["itemId"] for t in self.h.storage.query(P, "ItemTombstones"))
+
+    def there_again(self, table: str, item_id: str) -> None:
+        """As it was, its time too: sharing isn't an edit."""
+        getattr(self.h.server, table)[item_id].update({"deletedAt": None, "updatedAt": self.made})
+        self.h.server._record(table, item_id)
+
+    def kinds(self) -> dict:
+        """By table: what makes the item there, what takes it from the account, and what of it is here."""
+        h = self.h
+
+        def agent_name(item_id):
+            return (h.storage.get_item(P, "CustomerGraphs", {"graphId": item_id}) or {}).get("name")
+
+        return {
+            "parts": (lambda: h.server.put_part(name="Tone", text="Kind", role="VIEW", creator="someone-else", creator_name="maria"),
+                      lambda i: h.server.delete_item("parts", i), lambda i: (h.latest_part(i) or {}).get("name"), "Tone"),
+            "instructions": (lambda: h.server.put_instruction(name="Analyst", blocks=[text("Look twice.")], role="VIEW", creator="someone-else"),
+                             lambda i: h.server.delete_item("instructions", i), lambda i: (h.latest_instruction(i) or {}).get("name"), "Analyst"),
+            "agents": (lambda: h.server.put_agent({"spec": {**self.spec, "name": "Theirs"}, "updatedAt": self.made}),
+                       h.server.delete_agent, agent_name, "Theirs"),
+        }
+
+    async def test_what_is_shared_again_comes_back_each_time(self):
+        h = self.h
+        for table, (make, take_away, here, name) in self.kinds().items():
+            with self.subTest(table):
+                item = make()["id"]
+                await h.client.sync_now()
+                self.assertEqual(here(item), name)
+                for _ in range(2):
+                    h.clock.now += 60
+                    take_away(item)
+                    await h.client.sync_now()
+                    self.assertEqual((here(item), self.deletions()), (None, [item]))
+                    h.clock.now += 60
+                    self.there_again(table, item)
+                    await h.client.sync_now()
+                    self.assertEqual((here(item), self.deletions()), (name, []))
+                self.assertEqual(h.state.marked(P), {})
+
+    async def test_what_is_shared_again_comes_back_with_a_pull_from_the_start(self):
+        h = self.h
+        for table, (make, take_away, here, name) in self.kinds().items():
+            with self.subTest(table):
+                item, other = make()["id"], make()["id"]
+                await h.client.sync_now()
+                take_away(item)
+                take_away(other)
+                await h.client.sync_now()
+                self.there_again(table, item)
+                h.state.set(P, cursor=None)
+                await h.client.sync_now()
+                self.assertEqual((here(item), here(other), self.deletions().count(other)), (name, None, 1))
+
+    async def test_a_page_that_comes_again_changes_nothing(self):
+        h = self.h
+        for table, (make, take_away, here, name) in self.kinds().items():
+            with self.subTest(table):
+                item = make()["id"]
+                await h.client.sync_now()
+                before = h.state.get(P)["cursor"]
+                take_away(item)
+                for _ in range(2):
+                    h.state.set(P, cursor=before)
+                    await h.client.sync_now()
+                    self.assertEqual((here(item), self.deletions()), (None, [item]))
+                self.there_again(table, item)
+                for _ in range(2):
+                    h.state.set(P, cursor=before)
+                    await h.client.sync_now()
+                    self.assertEqual((here(item), self.deletions()), (name, []))
+
+    async def test_a_deletion_made_here_offline_holds_against_a_later_copy_until_the_cloud_has_it(self):
+        from items import instructions, parts
+
+        h = self.h
+        for table, delete in (("parts", parts.delete), ("instructions", instructions.delete)):
+            with self.subTest(table):
+                here = self.kinds()[table][2]
+                item = (h.server.put_part(name="Tone", text="Kind") if table == "parts" else h.server.put_instruction(name="Analyst", blocks=[text("x")]))["id"]
+                await h.client.sync_now()
+                delete(h.storage, P, item)
+                h.clock.now += 60
+                rows = getattr(h.server, table)
+                rows[item]["updatedAt"] = h.stamp()
+                h.server._record(table, item)
+                h.server.refuse[("tombstones", item)] = "VERSION_DRAFT_CHANGED"
+                await h.client.sync_now()
+                self.assertEqual((here(item), h.state.pending_count(P)), (None, 1), "a later copy came, and the deletion waits")
+                h.server.refuse.clear()
+                await h.client.sync_now()
+                self.assertEqual((here(item), bool(rows[item]["deletedAt"]), h.state.pending_count(P)), (None, True, 0))
+                self.there_again(table, item)
+                await h.client.sync_now()
+                self.assertIsNotNone(here(item), "there again after the cloud had the deletion")
+
+    async def test_an_agent_deleted_here_stays_deleted_until_the_cloud_deletes_it_too(self):
+        from items import agents
+
+        h = self.h
+        make, take_away, here, name = self.kinds()["agents"]
+        item = make()["id"]
+        await h.client.sync_now()
+        agents.delete_agent(h.storage, P, item)
+        for cursor in ({}, {"cursor": None}):
+            h.clock.now += 60
+            h.server.agents[item]["updatedAt"] = h.stamp()
+            h.server._record("agents", item)
+            h.state.set(P, **cursor)
+            await h.client.sync_now()
+            self.assertIsNone(here(item))
+        take_away(item)
+        await h.client.sync_now()
+        self.assertIsNone(here(item))
+        self.there_again("agents", item)
+        await h.client.sync_now()
+        self.assertEqual(here(item), name)
+
+    async def test_a_copy_kept_from_before_a_deletion_doesnt_bring_the_item_back(self):
+        from items import parts
+
+        h = self.h
+        part = h.server.put_part(name="Tone", text="Kind")["id"]
+        await h.client.sync_now()
+        for from_the_start in (False, True):
+            with self.subTest(from_the_start=from_the_start):
+                h.clock.now += 60
+                h.server.put_part(id=part, name="Tone", text="Kinder")
+                with mock.patch.object(sync_items, "_apply_item", side_effect=ValueError):
+                    await h.client.sync_now()
+                self.assertEqual(h.state.gaps.count(P), 1)
+                parts.delete(h.storage, P, part)
+                if from_the_start:
+                    h.state.pull_from_the_start(P)
+                await h.client.sync_now()
+                await h.client.sync_now()
+                self.assertEqual((h.latest_part(part), h.state.gaps.count(P), bool(h.server.parts[part]["deletedAt"])), (None, 0, True))
+                self.there_again("parts", part)
+                await h.client.sync_now()
+                self.assertIsNotNone(h.latest_part(part))
 
 
 class Agents(ItemsTest):
