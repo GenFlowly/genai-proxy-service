@@ -5,6 +5,7 @@ again; an instruction the job names takes the server's id; an attach moves the
 jobs with the rest."""
 import json
 import unittest
+from unittest import mock
 
 from hosts.mac import sync
 from hosts.mac.tests import sandbox
@@ -73,6 +74,20 @@ class JobsTest(unittest.IsolatedAsyncioTestCase):
         stored = h.server.jobs[job]
         self.assertEqual((stored["record"]["status"], len(stored["events"]), stored["diff"]), ("finished", 2, "--- a\n+++ b\n"))
         self.assertEqual(h.state.pending_count(P), 0)
+
+    async def test_no_row_is_kept_without_the_mark_that_sends_it_up(self):
+        h = self.h
+        job = h.job()
+        with mock.patch.object(sync, "changed", side_effect=OSError("the file is full")):
+            with self.assertRaises(OSError):
+                await h.event(job, 1, {"type": "text"})
+            with self.assertRaises(OSError):
+                await h.finish(job, 2, {"diff": "--- a\n"})
+            with self.assertRaises(OSError):
+                await h.coding.create_job(P, "run-2", "n1", "mac", {}, "fix it", job_id="job_2")
+        rows = h.database.conn().execute("SELECT (SELECT COUNT(*) FROM coding_job_events), (SELECT COUNT(*) FROM coding_job_diffs),"
+                                         " (SELECT group_concat(job_id || ' ' || status) FROM coding_jobs)").fetchone()
+        self.assertEqual(tuple(rows), (0, 0, f"{job} running"))
 
     async def test_a_gap_in_the_events_re_marks_them_from_the_sequence_the_server_expects(self):
         h = self.h

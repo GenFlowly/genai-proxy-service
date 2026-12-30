@@ -89,7 +89,8 @@ def _row(job_id: str):
 
 
 def _mark(account_id: str, table: str, pk: str) -> None:
-    """The sync client hears a job row written (hosts/mac/sync): the record, an event or a diff chunk."""
+    """The sync client hears a job row written (hosts/mac/sync): the record, an event or a diff chunk. Called inside
+    that write, so no row is kept without its mark, which is all that sends it up."""
     from hosts.mac import sync
 
     sync.changed(account_id, table, pk)
@@ -135,12 +136,14 @@ async def create_job(customer_id: str, run_id: str, node_id: str, runner_id: str
             "INSERT INTO coding_jobs (job_id, account_id, run_id, node_id, status, record, turn_key)"
             " VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
             (job_id, customer_id, run_id, node_id, QUEUED, json.dumps(record), turn_key))
-        return conn.execute("SELECT * FROM coding_jobs WHERE job_id = ?", (job_id,)).fetchone()
+        row = conn.execute("SELECT * FROM coding_jobs WHERE job_id = ?", (job_id,)).fetchone()
+        if row is not None:
+            _mark(customer_id, "coding_jobs", job_id)
+        return row
 
     row = await asyncio.to_thread(_db().write, insert)
     if row is None:
         raise TurnTaken(turn_key or "")
-    _mark(customer_id, "coding_jobs", job_id)
     await _send_to_runner(_view(row))
     _watch(job_id)
     return _view(row)
@@ -244,13 +247,11 @@ async def _end(job_id: str, status: str, code: Optional[str] = None, result: Opt
         if cur.rowcount:
             conn.executemany("INSERT OR IGNORE INTO coding_job_diffs (job_id, chunk, account_id, text) VALUES (?, ?, ?, ?)",
                              [(job_id, i, row["account_id"], text) for i, text in enumerate(chunks)])
-        return row["account_id"] if cur.rowcount else None
+            _mark(row["account_id"], "coding_jobs", job_id)
+            for i in range(len(chunks)):
+                _mark(row["account_id"], "coding_job_diffs", f"{job_id}#{i}")
 
-    account = await asyncio.to_thread(_db().write, end)
-    if account is not None:
-        _mark(account, "coding_jobs", job_id)
-        for i in range(len(chunks)):
-            _mark(account, "coding_job_diffs", f"{job_id}#{i}")
+    await asyncio.to_thread(_db().write, end)
 
 
 async def _notify_run(run_id: str, message: dict) -> None:
@@ -363,10 +364,12 @@ async def _dispatch(job_id: str, kind: str, seq: Optional[int], data: str) -> bo
     job = _view(row)
     if kind in ("event", "message"):
         if seq is not None:
-            await asyncio.to_thread(_db().write, lambda conn: conn.execute(
-                "INSERT OR IGNORE INTO coding_job_events (job_id, seq, account_id, event) VALUES (?, ?, ?, ?)",
-                (job_id, seq, row["account_id"], json.dumps(payload))))
-            _mark(row["account_id"], "coding_job_events", f"{job_id}#{seq}")
+            def keep(conn):
+                conn.execute("INSERT OR IGNORE INTO coding_job_events (job_id, seq, account_id, event) VALUES (?, ?, ?, ?)",
+                             (job_id, seq, row["account_id"], json.dumps(payload)))
+                _mark(row["account_id"], "coding_job_events", f"{job_id}#{seq}")
+
+            await asyncio.to_thread(_db().write, keep)
         await _advance(job_id, seq, RUNNING)
         await publish_events({**job, "status": RUNNING}, [payload])
         return False
