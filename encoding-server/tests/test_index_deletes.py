@@ -1182,12 +1182,12 @@ class ClustersTest(ClustersCase):
 
 
 class ManyCollectionsTest(ClustersCase):
-    """A customer who has used four models has sixteen collections, here on each of two clusters: the parts have
-    earlier ones of their own."""
+    """A customer who has used four models: on each of two clusters the three collections by size, and the sixteen of
+    before those."""
     MODELS = ("voyage/voyage-4-large", "voyage/voyage-4", "openai/text-embedding-3-small", "openai/text-embedding-3-large")
 
     def setUp(self):
-        from encoding_library.adapters import zilliz
+        import engine_rows
         from encoding_library.core.index.vectors import VectorRow
         from services import index_rag
 
@@ -1201,11 +1201,15 @@ class ManyCollectionsTest(ClustersCase):
                         entry.key, 0, [1.0] + [0.0] * (spec.dims - 1), version=1, text="old", parent=entry.parent)])
         clusters = [cluster for host, cluster in self.clusters.items()
                     if self.host_of(self.customer_of_all) in host[0] or PLATFORM_HOST in host[0]]
-        earlier = zilliz.ZillizKind("parts", "part_key", versioned=True)
-        for cluster, spec in itertools.product(clusters, map(rag.spec, self.MODELS)):
-            schema, index_params = zilliz.schema_for(cluster, earlier, spec.dims, "")
-            cluster.create_collection(zilliz.collection_name(earlier, spec.name), schema=schema, index_params=index_params)
-        self.assertEqual(32, sum(len(cluster.list_collections()) for cluster in clusters))
+        for cluster, spec, entry in itertools.product(clusters, map(rag.spec, self.MODELS), self.items(self.customer_of_all)):
+            name = engine_rows.lambda_write(cluster, entry.kind, spec.name, spec.dims, engine_rows.lambda_rows(
+                entry.kind, entry.key, [("old", [1.0] + [0.0] * (spec.dims - 1))], customer_id=self.customer_of_all, title="",
+                client="", created_at="", parent=entry.parent or "", version=1), vendor=spec.vendor)
+            earlier = name.replace("instructions_", "parts_")
+            if not cluster.has_collection(earlier):
+                schema, index_params = engine_rows.lambda_collection(cluster, "part", spec.dims)
+                cluster.create_collection(earlier, schema=schema, index_params=index_params)
+        self.assertEqual(2 * (3 + 16), sum(len(cluster.list_collections()) for cluster in clusters))
 
     def test_no_event_outlasts_the_lambda(self):
         from handlers.index_events_lambda import SPARE_SECONDS

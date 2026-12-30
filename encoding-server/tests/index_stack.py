@@ -545,15 +545,16 @@ class IndexCase(unittest.TestCase):
         return [key for key, in rows]
 
     def vectors(self, customer) -> list[tuple]:
-        """(collection, item key, chunk text) of every vector row of the customer, in every cluster."""
+        """(what it is labelled with, item key) of every vector of the customer, in every cluster: the kind and the
+        model's family, or the collection of one from before there were labels."""
         out = []
         for cluster in self.clusters.values():
             for name in cluster.list_collections():
                 for row in cluster._collection(name).rows:
                     if row["customer_id"] == customer:
-                        key = next(row[f] for f in ("message_key", "memory_key", "instruction_key", "part_key")
+                        key = next(row[f] for f in ("item_key", "message_key", "memory_key", "instruction_key", "part_key")
                                    if row.get(f))
-                        out.append((name, key))
+                        out.append((f"{row['kind']} of {row['family']}" if "family" in row else name, key))
         return sorted(out)
 
     def queue(self, customer) -> list[dict]:

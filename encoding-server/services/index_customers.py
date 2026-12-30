@@ -10,7 +10,7 @@ platform key or assigns a platform cluster.
 """
 import logging
 import os
-from typing import Any, Callable, Mapping, Optional
+from typing import Any, Callable, Iterator, Mapping, Optional
 
 from encoding_library.adapters.dynamo_registry import FAMILIES
 from encoding_library.adapters.zilliz import ZillizVectors
@@ -207,7 +207,7 @@ class CustomerVectors(ZillizVectors):
     platform cluster they were assigned to before they connected their own."""
 
     def __init__(self, timeout_seconds: float):
-        super().__init__(self._own_client, timeout_seconds=timeout_seconds, own_cluster=True)
+        super().__init__(self._own_client, timeout_seconds=timeout_seconds)
         self._seconds = timeout_seconds
 
     @staticmethod
@@ -258,6 +258,30 @@ class CustomerVectors(ZillizVectors):
         for keys in self._in_each(partition, lambda vectors: vectors.keys(partition, kind, parent=parent)):
             found.update(keys)
         return found
+
+
+def with_own_cluster() -> Iterator[tuple[str, str]]:
+    """(customer, the stored address, which is sealed) of each who has a cluster of their own."""
+    request: dict[str, Any] = {
+        "TableName": os.environ.get("CUSTOMER_VECTOR_DB_CONFIG_TABLE", "CustomerVectorDBConfig"),
+        "ProjectionExpression": "#customer, #endpoint", "FilterExpression": "attribute_exists(#endpoint)",
+        "ExpressionAttributeNames": {"#customer": "customerId", "#endpoint": "endpoint"}}
+    while True:
+        page = dynamodb().scan(**request)
+        for row in page["Items"]:
+            yield row["customerId"]["S"], row["endpoint"].get("S", "")
+        if not page.get("LastEvaluatedKey"):
+            return
+        request["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+
+
+def own_vectors(customer_id: str, timeout_seconds: float) -> ZillizVectors:
+    """The customer's own cluster alone, for work that is none of their usage."""
+    def connect(_):
+        endpoint, token = get_zilliz_credentials(customer_id)
+        return vector_db._own_client(customer_id, endpoint, token, record_usage=False)
+
+    return ZillizVectors(connect, timeout_seconds=timeout_seconds)
 
 
 # --- usage -------------------------------------------------------------------

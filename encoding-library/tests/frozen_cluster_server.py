@@ -1,5 +1,5 @@
-"""A gRPC server that answers a Milvus client's connection and the names of
-its collections, for a test to stop in the middle. Prints its port."""
+"""A gRPC server that answers a Milvus client's connection and that it has
+no collection, for a test to stop in the middle. Prints its port."""
 from concurrent import futures
 
 import grpc
@@ -9,6 +9,8 @@ STATUS = common_pb2.Status()
 ANSWERS = {
     "Connect": milvus_pb2.ConnectResponse(status=STATUS, identifier=1),
     "GetVersion": milvus_pb2.GetVersionResponse(status=STATUS, version="v2.6.0"),
+    "DescribeCollection": milvus_pb2.DescribeCollectionResponse(
+        status=common_pb2.Status(error_code=common_pb2.CollectionNotExists)),
     "ShowCollections": milvus_pb2.ShowCollectionsResponse(status=STATUS),
 }
 

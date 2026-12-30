@@ -4,6 +4,7 @@ the two is a failure here, not a fault that the other tests can't see. For the r
 import contextlib
 import functools
 import io
+import itertools
 import time
 import unittest
 import uuid
@@ -124,6 +125,70 @@ class _Contract:
                 fill()
                 self.delete(deletions.delete_customer_vectors, deletions.DeleteCustomerVectorsRequest(customer_id=ME, data_type=data_type))
                 self.assertEqual(self.ids(name=INSTRUCTIONS), left)
+
+    # What a route is asked to delete, and the item of `by_size` it deletes with that.
+    ROUTES = {
+        "conversation": (deletions.delete_conversation_vectors, deletions.DeleteConversationVectorsRequest, "conversation_key", "talk"),
+        "memory": (deletions.delete_memory_vectors, deletions.DeleteMemoryVectorsRequest, "memory_key", "X"),
+        "instruction": (deletions.delete_instruction_vectors, deletions.DeleteInstructionVectorsRequest, "instruction_key", "X"),
+        "part": (deletions.delete_part_vectors, deletions.DeletePartVectorsRequest, "part_key", "X"),
+    }
+    DATA_TYPES = {"conversation": "conversation", "memory": "memory", "instruction": "instructions", "part": "parts"}
+
+    def by_size(self):
+        """An item of each kind under one key, of two models of one size and one of another, for two customers."""
+        from encoding_library.adapters.zilliz import ZillizVectors
+        from encoding_library.core.registry import ModelSpec
+        from encoding_library.core.types import VectorRow
+
+        vectors = ZillizVectors(lambda _: self.client, consistency_level="Strong")
+        for name, dims in (("one", 4), ("two", 4), ("wide", 6)):
+            spec = ModelSpec(id=f"test/{name}", vendor="test", name=name, dims=dims, max_tokens=512)
+            for customer, kind in itertools.product((ME, NEIGHBOUR), self.ROUTES):
+                vectors.upsert(customer, kind, spec, [VectorRow("X", 0, [1.0] * dims, 1, "t", parent="talk" if kind == "conversation" else None)])
+
+    def kinds(self, customer: str = ME) -> list[str]:
+        """The kind of each entry the customer has in the collections by size."""
+        return sorted(row["kind"] for name in ("rag_vectors_4", "rag_vectors_6") for row in self.client.query(
+            collection_name=name, filter=customer_filter(customer), output_fields=["kind"], consistency_level="Strong"))
+
+    def test_a_deletion_reaches_the_collections_by_size_and_there_what_it_names_only(self):
+        self.by_size()
+        everything = self.kinds()
+        self.assertEqual(everything, sorted(3 * list(self.ROUTES)))
+        for kind, (route, body, field, key) in self.ROUTES.items():
+            others = [one for one in everything if one != kind]
+            with self.subTest(kind=kind):
+                self.by_size()
+                self.assertEqual(self.delete(route, body(customer_id=ME, **{field: "none"})), {"rag_vectors_4": 0, "rag_vectors_6": 0})
+                self.assertEqual(self.delete(route, body(customer_id=ME, **{field: key})), {"rag_vectors_4": 2, "rag_vectors_6": 1})
+                self.assertEqual(self.kinds(), others)
+                self.by_size()
+                self.delete(deletions.delete_customer_vectors, deletions.DeleteCustomerVectorsRequest(customer_id=ME, data_type=self.DATA_TYPES[kind]))
+                self.assertEqual(self.kinds(), others)
+        self.by_size()
+        for data_type, left in (("notes", everything), (None, [])):
+            self.delete(deletions.delete_customer_vectors, deletions.DeleteCustomerVectorsRequest(customer_id=ME, data_type=data_type))
+            self.assertEqual(self.kinds(), left)
+        self.assertEqual(self.kinds(NEIGHBOUR), everything)
+
+    def test_rows_that_are_copied_from_go_before_the_ones_they_are_copied_to(self):
+        self.collection()
+        self.by_size()
+        asked = []
+        client = mock.Mock(wraps=self.client)
+        client.delete.side_effect = lambda **how: asked.append(how["collection_name"]) or self.client.delete(**how)
+        client.list_collections.side_effect = lambda: sorted(self.client.list_collections(), reverse=True)
+        self.delete_memory("X", client=client)
+        self.delete(deletions.delete_customer_vectors, deletions.DeleteCustomerVectorsRequest(customer_id=ME), client)
+        self.assertEqual(asked, 2 * [MEMORIES, "rag_vectors_6", "rag_vectors_4"])
+
+    def test_a_collection_of_the_customers_own_with_such_a_name_is_left_alone(self):
+        self.collection("rag_vectors_2")
+        self.put(memory("a"), into="rag_vectors_2")
+        self.assertEqual(self.delete_memory("a"), {})
+        self.assertEqual(self.delete(deletions.delete_customer_vectors, deletions.DeleteCustomerVectorsRequest(customer_id=ME)), {})
+        self.assertEqual(self.ids(name="rag_vectors_2"), ["a"])
 
     def test_a_platform_cluster_takes_the_filters_with_their_scope_only(self):
         self.collection()

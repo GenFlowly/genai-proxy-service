@@ -302,7 +302,7 @@ def _is_older(rag: "Rag", doc: Doc, spec: Optional[ModelSpec]) -> bool:
     try:
         if spec is not None and doc.key in _held(rag, doc.partition, spec, doc.kind, [doc.key]):
             return False
-        for model_id in rag.vectors.models(doc.partition, kinds=[doc.kind], besides=[spec.id] if spec is not None else ()):
+        for model_id in rag.vectors.models(doc.partition, kinds=[doc.kind], besides=[spec] if spec is not None else ()):
             try:
                 other = rag.spec(model_id)
             except UnknownModel:
@@ -319,12 +319,12 @@ def _is_older(rag: "Rag", doc: Doc, spec: Optional[ModelSpec]) -> bool:
 
 def _may_buy(rag: "Rag", doc: Doc, spec: ModelSpec, hold: Hold, now: float) -> bool:
     """Whether an item of a partition that has a hold is embedded in its save:
-    when that is over, and the vector store answers something free."""
+    when that is over, and the vector store is ready."""
     if hold.until > now:
         _count_waiting(ON_HOLD)
         return False
     try:
-        rag.vectors.count(doc.partition, spec, doc.kind)
+        rag.vectors.ready(doc.partition, spec)
     except Exception as e:
         _count_waiting(batch.error_code(e))
         _hold_back(rag, doc.partition, hold, e, now)
@@ -422,7 +422,7 @@ def _held(rag: "Rag", partition: str, spec: ModelSpec, kind: str, keys: Sequence
     """The version of each item's vectors in the model, or in another one of
     its space, the newest of them. None where a store records none."""
     held = dict(rag.vectors.versions(partition, spec, kind, keys))
-    others = rag.vectors.models(partition, kinds=[kind], besides=[spec.id]) if spec.family is not None else ()
+    others = rag.vectors.models(partition, kinds=[kind], besides=[spec]) if spec.family is not None else ()
     for model_id in others:
         try:
             other = rag.spec(model_id)

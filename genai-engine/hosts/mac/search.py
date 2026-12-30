@@ -86,8 +86,9 @@ class Index:
 
     def earlier_models(self, partition: str) -> list[str]:
         """The models that embedded items of the partition before, but for those whose vectors its own model finds."""
-        current = self.models.spec(self.models.of(partition))
-        return [model for model in self.rag.vectors.models(partition, besides=[self.models.of(partition)])
+        own = self.models.of(partition)
+        current = self.models.spec(own)
+        return [model for model in self.rag.vectors.models(partition, besides=[current] if current else []) if model != own
                 if current is None or (spec := self.models.spec(model)) is None or spec.space != current.space]
 
     def _asks_with(self, partition: str) -> Optional[EmbedTarget]:
@@ -260,7 +261,7 @@ class Index:
 
     def _embedded(self, partition: str, kind: str) -> int:
         spec = self.models.spec(self.models.of(partition))
-        same = [spec, *(other for model in self.rag.vectors.models(partition, kinds=[kind], besides=[spec.id])
+        same = [spec, *(other for model in self.rag.vectors.models(partition, kinds=[kind], besides=[spec])
                         if (other := self.models.spec(model)) and other.space == spec.space)] if spec else []
         return sum(self.rag.vectors.count(partition, each, kind) for each in same)
 

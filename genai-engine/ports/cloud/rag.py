@@ -35,9 +35,6 @@ SEARCH, TOOL, RECALL = "search", "tool", "recall"
 CONVERSATION, MEMORY, INSTRUCTION, PART = "conversation", "memory", "instruction", "part"
 KINDS = (CONVERSATION, MEMORY, INSTRUCTION, PART)
 
-# What a collection that says of no model holds.
-UNDESCRIBED_MODEL = "voyage/voyage-4-large"
-
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _SUPABASE = (".supabase.com", ".supabase.co")
 _TRANSACTION_POOLER_PORT = "6543"
@@ -321,7 +318,7 @@ def _build():
     metrics.set_sink(metrics.ObservabilitySink(), host=config.metrics_host or "engine")
     rag = Rag(
         config, text=_open_text(config),
-        vectors=ZillizVectors(_client_for, timeout_seconds=config.vector_timeout_seconds, undescribed_model=UNDESCRIBED_MODEL),
+        vectors=ZillizVectors(_client_for, timeout_seconds=config.vector_timeout_seconds),
         records=DynamoRecords(_tables(), client=_dynamodb(config.aws_timeout_seconds), kinds=KINDS),
         vendors=_vendors(), registry=_registry(),
         may_embed=lambda partition, kind: False, on_usage=_record_usage)

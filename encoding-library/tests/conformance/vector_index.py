@@ -32,9 +32,6 @@ class VectorIndexConformance(OverAnAdapter):
     COSINE_PLACES = 3
     # The adapter's name in rag_adapter_calls_total; None for one that emits no metrics.
     ADAPTER: Optional[str] = None
-    # Whether the store records a parent for KIND, which has none in production's collections. One that does
-    # not leaves a parents filter out for it, and its caller checks.
-    RECORDS_KINDS_PARENT = True
     # Whether texts() has the text a row was written with.
     KEEPS_TEXT = True
 
@@ -151,9 +148,8 @@ class VectorIndexConformance(OverAnAdapter):
             with self.subTest(parent=parent):
                 self.assertEqual(self.index.keys(self.P1, self.PARENT_KIND, parent=parent),
                                  {key: under for key, under in every.items() if under == parent})
-        recorded = self.RECORDS_KINDS_PARENT
-        self.assertEqual(self.index.keys(self.P1, self.KIND), {"memo": "conv-1" if recorded else None})
-        self.assertEqual(self.index.keys(self.P1, self.KIND, parent="conv-1"), {"memo": "conv-1"} if recorded else {})
+        self.assertEqual(self.index.keys(self.P1, self.KIND), {"memo": "conv-1"})
+        self.assertEqual(self.index.keys(self.P1, self.KIND, parent="conv-1"), {"memo": "conv-1"})
         self.assertEqual(self.index.keys(self.P1, "unheard"), {})
 
     def test_keys_are_of_one_partition(self):
@@ -176,6 +172,14 @@ class VectorIndexConformance(OverAnAdapter):
         self.assertEqual(self.index.count(self.P1, self.a), 5)
         self.assertEqual(self.index.count(self.P1, self.a, self.KIND), 5)
         self.assertEqual(self.index.count(self.P1, self.a, self.OTHER_KIND), 0)
+
+    def test_ready_is_asked_before_and_after_a_write_and_stores_nothing(self):
+        self.assertIsNone(self.index.ready(self.P1, self.a))
+        self.assertEqual((self.index.count(self.P1, self.a), self.index.models(self.P1), self.index.keys(self.P1, self.KIND)),
+                         (0, [], {}))
+        self.seed()
+        self.assertIsNone(self.index.ready(self.P1, self.a))
+        self.assertEqual(self.index.count(self.P1, self.a), 5)
 
     def test_an_empty_upsert_writes_nothing(self):
         self.assertEqual(self.index.upsert(self.P1, self.KIND, self.a, []), 0)
@@ -386,11 +390,9 @@ class VectorIndexConformance(OverAnAdapter):
             VectorRow("msg-3", 0, vec(0.6, 0.8), parent="conv-1")])
         self.index.upsert(self.P1, self.KIND, self.a, [VectorRow("no-parent", 0, vec(1))])
         search = self.index.search
-        unrecorded = [] if self.RECORDS_KINDS_PARENT else ["no-parent"]
         for parents, expected in ((["conv-1"], ["msg-1", "msg-3"]), (["conv-2", "conv-9"], ["msg-2"]), (["conv-9"], [])):
             hits = search(self.P1, self.a, vec(1), parents=parents)
-            self.assertEqual([h.ref.key for h in hits if h.parent is not None], expected)
-            self.assertEqual([h.ref.key for h in hits if h.parent is None], unrecorded)
+            self.assertEqual([h.ref.key for h in hits], expected)
             hits = search(self.P1, self.a, vec(1), parents=parents, kinds=[self.PARENT_KIND])
             self.assertEqual([h.ref.key for h in hits], expected)
         self.assertEqual(search(self.P1, self.a, vec(1), parents=[]), [])
@@ -515,9 +517,9 @@ class VectorIndexConformance(OverAnAdapter):
                 self.index.upsert(partition, kind, spec, [VectorRow(key, n, vec(1), version=1, text=f"old {n}")
                                                           for key in ("edited", "same", "unnamed", 'q"d_1') for n in (0, 1)])
         items = {"edited": CurrentText(2, ["new"]), "same": CurrentText(1, ["old 0", "old 1"]), 'q"d_1': CurrentText(2, ["new"])}
-        self.assertEqual(self.index.delete_outdated(self.P1, self.KIND, items, besides=b.id, sure=lambda: False), 0)
+        self.assertEqual(self.index.delete_outdated(self.P1, self.KIND, items, besides=b, sure=lambda: False), 0)
         self.assertEqual(self.index.count(self.P1, self.a, self.KIND), 8)
-        self.assertEqual(self.index.delete_outdated(self.P1, self.KIND, items, besides=b.id, sure=lambda: True), 4)
+        self.assertEqual(self.index.delete_outdated(self.P1, self.KIND, items, besides=b, sure=lambda: True), 4)
         self.assertEqual(set(self.index.keys(self.P1, self.KIND)), {"edited", "same", "unnamed", 'q"d_1'})
         self.assertEqual([self.index.count(partition, spec, kind) for spec in (self.a, b) for partition, kind in kinds],
                          [4, 8, 8, 8, 8, 8])
@@ -526,8 +528,8 @@ class VectorIndexConformance(OverAnAdapter):
         self.seed()
         sure = mock.Mock(return_value=True)
         for items in ({}, {"k-none": CurrentText(1, ["x"])}):
-            self.assertEqual(self.index.delete_outdated(self.P1, self.KIND, items, besides=self.spec("b").id, sure=sure), 0)
-        self.assertEqual(self.index.delete_outdated(self.P1, self.KIND, {"k-one": CurrentText(1, ["x"])}, besides=self.a.id,
+            self.assertEqual(self.index.delete_outdated(self.P1, self.KIND, items, besides=self.spec("b"), sure=sure), 0)
+        self.assertEqual(self.index.delete_outdated(self.P1, self.KIND, {"k-one": CurrentText(1, ["x"])}, besides=self.a,
                                                     sure=sure), 0)
         sure.assert_not_called()
 
@@ -549,8 +551,8 @@ class VectorIndexConformance(OverAnAdapter):
         for expected, asked in (([self.a.id], {"kinds": [self.KIND]}), ([b.id], {"kinds": [self.PARENT_KIND]}),
                                 ([self.a.id, b.id], {"kinds": [self.PARENT_KIND, self.KIND]}),
                                 ([], {"kinds": [self.OTHER_KIND]}), ([], {"kinds": []}), ([], {"kinds": ["unregistered"]}),
-                                ([b.id], {"besides": [self.a.id]}), ([], {"besides": [self.a.id, b.id]}),
-                                ([], {"kinds": [self.KIND], "besides": [self.a.id]})):
+                                ([b.id], {"besides": [self.a]}), ([], {"besides": [self.a, b]}),
+                                ([], {"kinds": [self.KIND], "besides": [self.a]})):
             with self.subTest(**asked):
                 self.assertEqual(self.index.models(self.P1, **asked), expected)
 
@@ -584,12 +586,15 @@ class VectorIndexConformance(OverAnAdapter):
                                            [VectorRow("third", 0, vec(1))]), 1)
         self.assertEqual(self.index.count(self.P1, self.a), 3)
         info = self.describe(self.index, self.KIND, self.a)
-        self.assertEqual((info.revision, dict(info.chunk_params)), ("r1", self.a.chunk_params.as_dict()))
+        written = [self.a, replace(self.a, revision="r2"), replace(self.a, chunk_size_tokens=300)]
+        self.assertIn((info.revision, dict(info.chunk_params)),
+                      [(spec.revision, spec.chunk_params.as_dict()) for spec in written])
         if self.ADAPTER:
             total = self.sink.total
-            self.assertEqual(total(metrics.COLLECTION_PARAM_MISMATCH, adapter=self.ADAPTER, code="revision"), 1)
+            self.assertGreaterEqual(total(metrics.COLLECTION_PARAM_MISMATCH, adapter=self.ADAPTER, code="revision"), 1)
             self.assertEqual(total(metrics.COLLECTION_PARAM_MISMATCH, adapter=self.ADAPTER, code="chunk_params"), 1)
-            self.assertEqual(total(metrics.COLLECTION_PARAM_MISMATCH, kind=self.KIND, model=self.a.id), 2)
+            self.assertEqual(total(metrics.COLLECTION_PARAM_MISMATCH),
+                             total(metrics.COLLECTION_PARAM_MISMATCH, kind=self.KIND, model=self.a.id))
 
     # --- metrics ---------------------------------------------------------------
     def test_every_method_counts_its_call(self):
@@ -604,7 +609,8 @@ class VectorIndexConformance(OverAnAdapter):
         self.index.keys(self.P1, self.KIND)
         self.holds()
         self.index.models(self.P1)
-        for operation in ("upsert", "search", "count", "describe", "delete", "texts", "keys", "holds", "models"):
+        self.index.ready(self.P1, self.a)
+        for operation in ("ready", "upsert", "search", "count", "describe", "delete", "texts", "keys", "holds", "models"):
             self.assertEqual(self.sink.total(metrics.ADAPTER_CALLS, adapter=self.ADAPTER, operation=operation), 1, operation)
         with self.assertRaises(ValueError):
             self.index.upsert(self.P1, self.KIND, self.a, [VectorRow("short", 0, [1.0])])

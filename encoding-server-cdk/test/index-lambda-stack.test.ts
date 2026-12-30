@@ -140,7 +140,7 @@ for (const stage of [STAGES.BETA, STAGES.PROD]) {
     for (const name of ['events', ...Object.keys(WORKERS)]) assert.equal(modes(name), modes('status'), name);
   });
 
-  test(`${stage}: only the daily heartbeat lists the customers with a cluster, and nobody else scans a table`, () => {
+  test(`${stage}: only the daily heartbeat and the sweep, which copies older vectors, list the customers with a cluster, and nobody scans another table`, () => {
     const table = (name: string) => `arn:aws:dynamodb:${REGION}:${ACCOUNT}:table/${name}`;
     assert.deepEqual(allowed('heartbeat'), {
       dynamodb: {
@@ -150,8 +150,8 @@ for (const stage of [STAGES.BETA, STAGES.PROD]) {
       kms: { '<KMSKeyArn>': ['Decrypt'], '<SealingKMSKeyArn>': ['Decrypt'] },
     });
     for (const name of functions.keys()) {
-      const scans = Object.values(allowed(name).dynamodb ?? {}).some((actions) => actions.includes('Scan'));
-      assert.equal(scans, name === 'heartbeat', name);
+      const scanned = Object.entries(allowed(name).dynamodb ?? {}).filter(([, actions]) => actions.includes('Scan')).map(([arn]) => arn);
+      assert.deepEqual(scanned, ['heartbeat', 'sweep'].includes(name) ? [table('CustomerVectorDBConfig')] : [], name);
     }
     const { id } = functions.get('heartbeat')!;
     const rules = ofType('AWS::Events::Rule').map(([, r]) => r.Properties).filter((r) => r.Targets.some((t: any) => t.Arn['Fn::GetAtt'][0] === id));

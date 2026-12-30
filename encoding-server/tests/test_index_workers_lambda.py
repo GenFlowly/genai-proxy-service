@@ -140,7 +140,7 @@ class PollTest(WorkersCase):
         self.finish(customer)
         self.work("poll")
 
-        self.assertEqual([("memory_voyage_4_large", f"MEM#00{n}") for n in range(3)], self.vectors(customer))
+        self.assertEqual([("memory of voyage-4", f"MEM#00{n}") for n in range(3)], self.vectors(customer))
         self.assertEqual([], self.queued(customer))
         rag = index_rag.index()
         hits = rag.vectors.search(customer, rag.spec("voyage/voyage-4-large"), hash_vector("A kettle, the 1th.", 1024),
@@ -168,7 +168,7 @@ class PollTest(WorkersCase):
         self.source.delete("memory", {"customerId": customer, "memoryId": "MEM#000"})
         self.finish(customer)
         self.work("poll")
-        self.assertEqual([("memory_voyage_4_large", "MEM#001")], self.vectors(customer))
+        self.assertEqual([("memory of voyage-4", "MEM#001")], self.vectors(customer))
         self.assertEqual((["MEM#001"], []), (self.words(customer), self.queued(customer)))
 
     def test_a_no_given_while_the_job_runs_keeps_its_vectors_out(self):
@@ -227,7 +227,7 @@ class EmbedTest(WorkersCase):
         self.vendors.accounts[self.key_of(customer)] = account
         self.later(HOUR)
         self.work("embed")
-        self.assertEqual([("instructions_voyage_4_large", "I-1")], self.vectors(customer))
+        self.assertEqual([("instruction of voyage-4", "I-1")], self.vectors(customer))
         self.assertEqual([], self.queued(customer))
 
 
@@ -552,7 +552,7 @@ class RunTest(WorkersCase):
                             self.work("sweep")
                             self.finish(customer)
                             self.work("poll")
-                    self.assertEqual([("memory_voyage_4_large", f"MEM#00{n}") for n in range(3)], self.vectors(customer))
+                    self.assertEqual([("memory of voyage-4", f"MEM#00{n}") for n in range(3)], self.vectors(customer))
                     self.assertEqual([], self.queued(customer))
 
     def test_no_log_names_a_customer_an_item_or_a_word(self):

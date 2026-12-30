@@ -116,7 +116,7 @@ proxy ── event (ids only) ──> index-events queue ──> indexer ──>
 - **Time.** Nothing is asked of a vendor after a run's deadline, which lies `SPARE_SECONDS` before the Lambda's limit
   (100 of 180 seconds for the indexer, 120 of 900 for the workers). In them what was brought is stored. A request to a
   cluster, or connecting to it, has `RAG_VECTOR_TIMEOUT_SECONDS` (10), and may end that long after the deadline; the
-  first write of a kind and model makes the collection and may take 90. Every AWS call ends in some 20 seconds
+  first write of a vector size makes the collection and may take 90. Every AWS call ends in some 20 seconds
   (`services/index_aws.py`).
 - **A customer with two clusters**, their own and one of the platform's, has both cleared by every deletion, ours
   first. One that is away keeps the event, not the other cluster's vectors.
@@ -125,6 +125,13 @@ proxy ── event (ids only) ──> index-events queue ──> indexer ──>
   customer has many (fair queues).
 - **A failed event** comes again after 1, 4, 16 and 60 minutes, then goes to `...-index-events-dlq`, and
   [comes back from there](#failed-events-come-back) by itself.
+- **Older vectors** are copied to the collections by size when the sweep's own work is done, up to 500 items or two minutes
+  a run, and after a run that was cut short or killed another customer comes first
+  (`services/index_copy.py`, and "Older vectors in Zilliz" in the library's README). How far a customer's copy is stands in
+  the queue table (`pk = copy#<customerId>`, `sk = copy`), and `done` ends it for good. One that cannot go on, as in a
+  full cluster (`VectorStoreFull`), is tried again after half an hour, then after twice as long each time, a day at most
+  and with a full cluster an hour.
+  Nothing else waits for it. The customer's deletion takes the row first. Nobody drops a collection but the owner.
 - **How a customer's items stand** is told by the Lambda `encoding-service-<stage>-index-status-lambda`
   (`services/index_status.py`): counts, times and codes from the queue table. It has no route: AWS lets the proxy's
   identity call it by its name, and nobody else is given that right. Each worker keeps when its last run ended, and how, in
@@ -146,6 +153,9 @@ What to look at, in CloudWatch metrics (`GenFlowly`), besides the library's own 
 | `index_deletions_unattended_total` | deletions of customers that are open and have not been sent again for two days, counted by each sweep |
 | `index_vendor_jobs_left_total` (`code`) | batch jobs of a deleted customer that no stored key can delete at the vendor (`key_missing`) |
 | `index_long_holds_total` (`code`) | customers for whom nothing has worked for hours: counted after six or more, and then about once a day |
+| `index_copied_items_total` (`result`) | older items the sweep looked at: `copied`, or why not: `has_vectors`, `not_the_items` (no record, or vectors of another text), `waits` in the queue, `not_allowed`, `taken_back` (it changed meanwhile) |
+| `index_copies_total` (`result`, `code`) | customers whose copy is `done`, and tries that got no further (`held`): the `code` is `VectorStoreFull`, `NameTaken` or their cluster's failure |
+| `index_copy_failed_total` (`code`) | sweeps that could not read or keep how far the copies are |
 | `index_usage_unpriced_total` (`vendor`, `model`) | embeddings recorded without a cost: `AIModelCatalog` has no price for the model |
 
 Their tests run over a real Postgres and DynamoDB Local; the command is in `AGENTS.md`.
@@ -329,7 +339,8 @@ The status, for each kind (`conversation`, `memory`, `instruction`, `part`):
 | `oldestAt` | since when the oldest pending or submitted one waits, or null |
 
 `holds` says why nothing is tried for the customer now: `code` (a class name is their vector database, a word like
-`key_rejected` their vendor), `waits` in a row, and `until`. `workers` has the last run of `sweep`, `poll` and
+`key_rejected` their vendor), `waits` in a row, and `until`. A copy of older vectors that cannot go on is told there too,
+though nothing else waits for it. `workers` has the last run of `sweep`, `poll` and
 `embed_pending`: `at`, `result` (`done`, `stopped` at its deadline, `failed`, `not_configured`) and, when it failed,
 `code`; null before the first one. A run that was cut off leaves the one before it, so an old `at` is a warning too:
 they run every 30, 10 and 5 minutes. Every time is in UTC.

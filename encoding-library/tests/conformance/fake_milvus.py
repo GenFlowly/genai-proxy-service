@@ -12,7 +12,8 @@ adapter makes, behaving as Milvus 2.6 was seen to behave.
 * a search with another metric than the index's is refused, as is limit 0;
   output fields a row lacks are left out of its entity;
 * delete answers {"delete_count": n}, or {} when nothing matched;
-* create_collection of an existing name with the same schema does nothing.
+* create_collection of an existing name with the same schema does nothing;
+  with `most_collections`, one more than that is refused, as by a plan's limit.
 
 `calls` keeps every request as (method, keyword arguments).
 """
@@ -181,7 +182,8 @@ class _Collection:
 
 
 class FakeMilvus:
-    def __init__(self):
+    def __init__(self, most_collections=None):
+        self.most_collections = most_collections
         self.collections: dict[str, _Collection] = {}
         self.calls: list[tuple[str, dict]] = []
 
@@ -223,6 +225,8 @@ class FakeMilvus:
             if existing.schema.to_dict() != schema.to_dict():
                 raise FakeMilvusError("create duplicate collection with different parameters")
             return
+        if self.most_collections is not None and len(self.collections) >= self.most_collections:
+            raise FakeMilvusError(f"exceeded the limit number of collections[limit={self.most_collections}]", code=102)
         self.collections[collection_name] = _Collection(collection_name, schema, index_params)
 
     def drop_collection(self, collection_name, **kwargs):
@@ -236,7 +240,7 @@ class FakeMilvus:
         try:
             return self.collections[name]
         except KeyError:
-            raise FakeMilvusError(f"can't find collection[collection={name}]") from None
+            raise FakeMilvusError(f"can't find collection[collection={name}]", code=100) from None
 
     # --- rows ------------------------------------------------------------------
     def insert(self, collection_name, data, **kwargs):

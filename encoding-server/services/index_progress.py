@@ -50,9 +50,13 @@ class Progress:
     sent_at: Optional[float]
 
 
-def _row(event: IndexEvent) -> dict:
+def _key(customer_id: str) -> dict:
     return {"TableName": os.environ["EMBEDDING_QUEUE_TABLE"],
-            "Key": {"pk": {"S": f"deletion#{event.customer_id}"}, "sk": {"S": _SORT_KEY}}}
+            "Key": {"pk": {"S": f"deletion#{customer_id}"}, "sk": {"S": _SORT_KEY}}}
+
+
+def _row(event: IndexEvent) -> dict:
+    return _key(event.customer_id)
 
 
 def _at(event: IndexEvent) -> str:
@@ -113,6 +117,11 @@ def is_open(event: IndexEvent, part: str) -> bool:
     """Whether the event's own deletion still has the part to do."""
     row = _stored(event)
     return row is not None and row["occurredAt"]["S"] == _at(event) and part in _open(row)
+
+
+def is_deleted(customer_id: str) -> bool:
+    """Whether a deletion of the customer was begun, for as long as its row is kept."""
+    return "Item" in dynamodb().get_item(**_key(customer_id), ConsistentRead=True)
 
 
 def second_pass_sent(event: IndexEvent, now: float) -> None:

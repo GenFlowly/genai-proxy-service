@@ -1,21 +1,19 @@
 """Items from before the text index: their vectors are all there is of them.
 
-The rows are the ones the Lambdas wrote (engine_rows.py), the records are rows as
-the proxy's repositories write them, and the text index starts EMPTY. Over
-the fake Milvus, and over the server RAG_TEST_MILVUS_URI names.
+The entries are written as the copy of them leaves them (adapters.zilliz_copy),
+the records are rows as the proxy's repositories write them, and the text index
+starts EMPTY. Over the fake Milvus, and over the server RAG_TEST_MILVUS_URI names.
 """
 import importlib.util
-import os
 import sys
 import unittest
-import uuid
 from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import engine_rows  # noqa: E402
 import records_fixtures as fx  # noqa: E402
+from conformance import database_on_milvus  # noqa: E402
 from conformance.fake_milvus import FakeMilvus  # noqa: E402
 from encoding_library.adapters.memory import (  # noqa: E402
     HashVendor, MemoryPending, MemoryRecords, MemoryText, MemoryVectors, hash_vector,
@@ -32,7 +30,6 @@ from encoding_library.core.types import (  # noqa: E402
 )
 
 HAS_PYMILVUS = importlib.util.find_spec("pymilvus") is not None
-MILVUS_URI = os.environ.get("RAG_TEST_MILVUS_URI")
 ME, OTHER = "CU-OLDER-ME", "CU-OLDER-OTHER"
 QUERY = "blood pressure plan"
 DIMS = 64
@@ -68,13 +65,11 @@ class _Older:
         metrics.set_sink(self.sink, strict=True)
         self.addCleanup(metrics.set_sink, metrics.NullSink())
         self.client = self.connect()
-        name = f"older-{uuid.uuid4().hex[:10]}"
-        self.spec = ModelSpec(id=f"hash/{name}", vendor="hash", name=name, dims=DIMS, max_tokens=512, floor=0.1)
-        self.addCleanup(self._drop)
+        self.spec = ModelSpec(id="hash/older", vendor="hash", name="older", dims=DIMS, max_tokens=512, floor=0.1)
         self.rows = fx.SqliteSandbox()
         self.addCleanup(self.rows.close)
         self.text = MemoryText()
-        self.vectors = ZillizVectors(lambda partition: self.client, consistency_level="Strong", own_cluster=True)
+        self.vectors = ZillizVectors(lambda partition: self.client, consistency_level="Strong")
         self.calls = []
         self.vendor = HashVendor()
         self.rag = self.make(self.rows.records())
@@ -89,18 +84,11 @@ class _Older:
             rag.register_kind(kind)
         return rag
 
-    def _drop(self):
-        for name in self.client.list_collections():
-            if name.endswith(self.spec.name.replace("-", "_")):
-                self.client.drop_collection(name)
-
-    # --- writing as the Lambdas did ------------------------------------------------
-    def store(self, kind, *items, customer=ME):
-        """`items`: (key, title, the kind's own fields, [chunk, ...])."""
-        rows = [row for key, title, fields, chunks in items for row in engine_rows.lambda_rows(
-            kind, key, [(c, hash_vector(c, DIMS)) for c in chunks], customer_id=customer, title=title, client="react-app",
-            created_at=CREATED, **fields)]
-        engine_rows.lambda_write(self.client, kind, self.spec.name, DIMS, rows, vendor="hash")
+    def store(self, kind, *items, customer=ME, **fields):
+        """`items`: (key, [chunk, ...], fields of its own)."""
+        self.vectors.upsert(customer, kind, self.spec, [
+            VectorRow(key, n, hash_vector(chunk, DIMS), text=chunk, created_at=CREATED, **{**fields, **own})
+            for key, chunks, own in items for n, chunk in enumerate(chunks)])
 
     def exchanges(self, *items, customer=ME, rows=True):
         """`items`: (message id, conversation id, space, [chunk, ...])."""
@@ -109,12 +97,12 @@ class _Older:
                 self.rows.put("conversation", fx.conversation_row(customer, conversation, title=f"About {conversation}",
                                                                   space=space))
                 self.rows.put("message", fx.message_row(customer, conversation, key, "assistant", "a long enough answer"))
-        self.store("conversation", *[(key, "", {"parent": conversation}, chunks) for key, conversation, _, chunks in items],
-                   customer=customer)
+        self.store("conversation", *[(key, chunks, {"parent": conversation, "scope": space or "chat"})
+                                     for key, conversation, space, chunks in items], customer=customer)
 
     def instruction(self, key, *chunks, customer=ME, title="A title", deleted=False):
         self.rows.put("instruction", {**fx.instruction_row(customer, key, 1, title, "body"), "is_delete": deleted})
-        self.store("instruction", (key, title, {"version": 1}, chunks), customer=customer)
+        self.store("instruction", (key, chunks, {}), customer=customer, version=1, meta={"title": title})
 
     def search(self, rag=None, query=QUERY, **options):
         self.calls.clear()
@@ -132,8 +120,6 @@ class _Older:
 class _OlderItems(_Older):
     def test_an_edit_after_a_change_of_model_leaves_nothing_of_the_old_text(self):
         newer = replace(self.spec, id=f"{self.spec.id}-b", name=f"{self.spec.name}-b")
-        self.addCleanup(lambda: [self.client.drop_collection(name) for name in self.client.list_collections()
-                                 if name.endswith(newer.name.replace("-", "_"))])
         self.rag.registry = StaticRegistry([self.spec, newer])
         self.instruction("mine", QUERY, "blood pressure")
         self.instruction("mine-too", f"{QUERY} tram")
@@ -151,11 +137,11 @@ class _OlderItems(_Older):
         chunk = "the pressure plan for next week, in full"
         self.exchanges(("m1", "c1", None, [chunk]))
         self.rows.put("memory", fx.memory_row(ME, "MEM#1", "Takes pressure pills", category="health"))
-        self.store("memory", ("MEM#1", "", {}, [chunk]))
+        self.store("memory", ("MEM#1", [chunk], {}))
         self.rows.put("instruction", fx.instruction_row(ME, "i1", 4, "Coach", "Be kind"))
-        self.store("instruction", ("i1", "Coach", {"version": 4}, [chunk]))
+        self.store("instruction", ("i1", [chunk], {}), version=4, meta={"title": "Coach"})
         self.rows.put("part", fx.part_row(ME, "p1", 2, "Tone", "Warm"))
-        self.store("part", ("p1", "Tone", {"version": 2}, [chunk]))
+        self.store("part", ("p1", [chunk], {}), version=2, meta={"title": "Tone"})
         titles = {"m1": "About c1", "MEM#1": "Takes pressure pills", "i1": "Coach", "p1": "Tone"}
         for policy in (search_policy, tool_policy, recall_policy):
             with self.subTest(policy=policy.__name__):
@@ -231,7 +217,7 @@ class _OlderItems(_Older):
 
     def test_a_search_in_one_conversation_finds_its_exchanges_only(self):
         chunk = "the pressure plan"
-        self.exchanges(("m1", "c1", None, [chunk]), ("m2", "c1", "build", [chunk]), ("m3", "c3", None, [chunk]))
+        self.exchanges(("m1", "c1", None, [chunk]), ("m2", "c1", None, [chunk]), ("m3", "c3", None, [chunk]))
         self.instruction("n1", chunk)
         self.assertEqual(set(self.keys(parents=["c3"])), {"m3"})
         self.assertEqual(set(self.keys(parents=["c1", "c9"])), {"m1", "m2"})
@@ -280,20 +266,11 @@ class OlderItemsFakeTest(_OlderItems, unittest.TestCase):
     def connect(self):
         return FakeMilvus()
 
-    def test_a_chat_behind_a_thousand_nearer_builds_is_found_by_the_one_wider_search(self):
+    def test_a_chat_behind_a_thousand_nearer_builds_is_found_by_the_one_search(self):
         self.exchanges(("chat", "c-chat", None, ["pressure cooker"]),
                        *[(f"b{n:04d}", f"c-build-{n % 40}", "build", [f"blood pressure plan {n}"]) for n in range(1000)])
         self.assertEqual(self.keys(scopes=["chat"]), ["chat"])
-        self.assertEqual(self.count("vectors.search"), 2)
-
-    def test_memories_are_not_searched_wider_for_a_scope_they_never_have(self):
-        self.store("memory", *[(f"MEM#{n}", "", {}, [f"blood pressure plan {n}"]) for n in range(210)])
-        for n in range(210):
-            self.rows.put("memory", fx.memory_row(ME, f"MEM#{n}", "body"))
-        self.assertEqual(self.keys(scopes=["chat"]), [])
         self.assertEqual(self.count("vectors.search"), 1)
-        self.assertEqual(self.keys(parents=["c1"]), [])
-        self.assertEqual((self.count("vectors.search"), self.count("records.hydrate")), (1, 1))
 
     def test_a_text_that_cannot_be_read_leaves_the_result_without_a_snippet(self):
         self.instruction("n1", "the pressure plan", title="Heart")
@@ -310,14 +287,12 @@ class OlderItemsFakeTest(_OlderItems, unittest.TestCase):
         self.assertEqual(self.sink.total(metrics.ADAPTER_ERRORS, adapter="search", operation="vector_texts"), 1)
 
 
-@unittest.skipUnless(HAS_PYMILVUS and MILVUS_URI, "RAG_TEST_MILVUS_URI names no Milvus server")
+@unittest.skipUnless(HAS_PYMILVUS and database_on_milvus.URI, database_on_milvus.SKIP_REASON)
 class OlderItemsMilvusServerTest(_OlderItems, unittest.TestCase):
     def connect(self):
-        from pymilvus import MilvusClient
-
-        client = MilvusClient(uri=MILVUS_URI, token=os.environ.get("RAG_TEST_MILVUS_TOKEN", ""))
-        self.addCleanup(client.close)
-        return client
+        database = database_on_milvus.MilvusDatabase()
+        self.addCleanup(database.close)
+        return database.client
 
 
 class CostTest(unittest.TestCase):
@@ -414,6 +389,45 @@ class CostTest(unittest.TestCase):
         self.assertEqual(len(result.items), 51)
         self.assertEqual(self.reads(), [("text.get", 50), ("records.hydrate", 50), ("records.hydrate", 1), ("vectors.texts", 50)])
         self.assertEqual({h.ref: h.text for h in result.hits}[ChunkRef(OTHER, "memory", "theirs", 0)], theirs.text)
+
+    def many_archived(self):
+        for n in range(60):
+            self.write(f"archived{n:03d}", "blood pressure plan", text=False)
+            self.records.hidden.add((ME, "memory", f"archived{n:03d}"))
+
+    def test_the_second_answer_is_held_to_the_floor_and_the_searcher(self):
+        self.many_archived()
+        self.write("live", "pressure cooker")
+        self.write("under-the-floor", "marble lantern")
+        self.vectors.upsert(OTHER, "memory", self.SPEC, [VectorRow("private", 0, hash_vector("pressure", DIMS))])
+        real = self.vectors.search
+
+        def leaky(partition, spec, vector, *, top_k, **filters):
+            return real(partition, spec, vector, top_k=top_k, **filters) + (
+                real(OTHER, spec, vector, top_k=5) if top_k > 50 else [])
+
+        self.vectors.search = leaky
+        self.assertEqual((self.search(), self.searches()), (["live"], 2))
+
+    def test_a_second_search_that_fails_leaves_what_was_found(self):
+        self.many_archived()
+        self.write("near", QUERY + " zebra")
+        sink = metrics.MemorySink()
+        metrics.set_sink(sink, strict=True)
+        self.addCleanup(metrics.set_sink, metrics.NullSink())
+        real = self.vectors.search
+
+        def search(partition, spec, vector, *, top_k, **filters):
+            if top_k > 50:
+                raise RuntimeError("private words")
+            return real(partition, spec, vector, top_k=top_k, **filters)
+
+        self.vectors.search = search
+        with self.assertLogs("encoding_library.core.search.hybrid", level="WARNING") as logs:
+            result = self.rag.search([ME], QUERY + " zebra", targets={ME: EmbedTarget(self.SPEC.id)}, top_n=100)
+        self.assertEqual(([i.key for i in result.items], result.part_failed), (["near"], True))
+        self.assertNotIn("private", "".join(logs.output))
+        self.assertEqual(sink.total(metrics.ADAPTER_ERRORS, adapter="search", operation="vector_search_wider"), 1)
 
     def searches(self):
         return sum(1 for name, _ in self.calls if name == "vectors.search")

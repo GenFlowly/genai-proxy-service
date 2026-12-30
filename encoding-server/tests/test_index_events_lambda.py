@@ -34,14 +34,14 @@ class SavesTest(IndexCase):
 
         self.assertEqual(KEYS, self.words(customer, "kettle"))
         self.assertEqual([(kind, key, "pending") for kind, key in BATCH.items()], self.queued(customer))
-        self.assertEqual([("instructions_voyage_4_large", "instruction"), ("instructions_voyage_4_large", "part")],
+        self.assertEqual([("instruction of voyage-4", "instruction"), ("part of voyage-4", "part")],
                          self.vectors(customer))
 
     def test_the_model_is_the_customers_own_choice(self):
         customer = self.customer(vendor="openai")
         self.save(*one_of_each(customer))
-        self.assertEqual({"instructions_text_embedding_3_small"},
-                         {collection for collection, _ in self.vectors(customer)})
+        self.assertEqual({"instruction of openai/text-embedding-3-small", "part of openai/text-embedding-3-small"},
+                         {label for label, _ in self.vectors(customer)})
 
     def test_the_same_event_twice_changes_nothing(self):
         customer = self.customer()
@@ -192,8 +192,8 @@ class CustomersWithoutTest(IndexCase):
         self.save(one_of_each(customer)[2])
         self.assertEqual(["pending"], [state for _, _, state in self.queued(customer)])
         self.work("embed")
-        self.assertEqual({"instructions_voyage_4_large", "instructions_text_embedding_3_small"},
-                         {collection for collection, _ in self.vectors(customer)})
+        self.assertEqual({"instruction of voyage-4", "instruction of openai/text-embedding-3-small"},
+                         {label for label, _ in self.vectors(customer)})
         self.assertEqual([], self.queued(customer))
 
     def test_a_model_the_registry_does_not_know_yet_delays_the_vectors_only(self):
@@ -216,7 +216,7 @@ class CustomersWithoutTest(IndexCase):
         self.new_process()
         clock.on += 3600
         self.work("embed")
-        self.assertEqual([("instructions_voyage_99", "instruction"), ("instructions_voyage_99", "part")], self.vectors(customer))
+        self.assertEqual([("instruction of voyage/voyage-99", "instruction"), ("part of voyage/voyage-99", "part")], self.vectors(customer))
         self.work("sweep")
         self.assertEqual({"submitted"}, {state for _, _, state in self.queued(customer)})
 

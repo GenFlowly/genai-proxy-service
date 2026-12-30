@@ -1,9 +1,10 @@
-"""The vector row of a stored item is the row the earlier pipeline wrote for it: customers' clusters hold both.
+"""The vector entry of a stored item says what the earlier pipeline's row said of it: the copy of those rows
+(adapters.zilliz_copy) relies on their texts being the item's.
 
 An item is seeded as the proxy stores it, loaded by a record store, and taken
 through the text index and the pipeline's store step to ZillizVectors.record.
 Beside it, the request the proxy once sent for the same item becomes a row as the
-Lambdas made it (engine_rows.py). The two are equal, field for field."""
+Lambdas made it (engine_rows.py). What the row says, the entry says."""
 import json
 import unittest
 import uuid
@@ -12,7 +13,8 @@ from pathlib import Path
 import engine_rows
 import records_fixtures as fx
 from encoding_library.adapters.memory import MemoryPending, MemoryText
-from encoding_library.adapters.zilliz import DEFAULT_KINDS, ZillizVectors, chunk_id
+from encoding_library.adapters.zilliz import ZillizVectors, chunk_id, made_with
+from encoding_library.adapters.zilliz_by_type import PLACES
 from encoding_library.core import ModelSpec, Rag, RagConfig, StaticRegistry, embed_everything
 from encoding_library.core.pipeline import batch
 from encoding_library.core.pipeline.stores import PendingItem
@@ -42,7 +44,7 @@ class _Written:
         self.records: list[dict] = []
 
     def upsert(self, partition, kind, spec, rows) -> int:
-        self.records += [self.index.record(partition, kind, row) for row in rows]
+        self.records += [self.index.record(partition, kind, spec, row) for row in rows]
         return len(rows)
 
 
@@ -118,25 +120,30 @@ class _VectorRows:
         key, parent, client, data = request
         text, records = self.stored(kind, key, parent)
         expected = self.earlier(kind, key, parent, client, data)
-        named = DEFAULT_KINDS[kind].id_prefix + key
-        self.assertEqual([row["id"] for row in expected[1]], [chunk_id(self.me, named, n) for n in range(len(records))])
-        # The one field the Lambdas did not write.
+        self.assertEqual(text, expected[0])
         self.assertEqual(len({row.pop("made_from") for row in records}), 1)
-        self.assertEqual((text, records), expected)
+        scope = "chat" if kind == "conversation" else ""
+        same = ("customer_id", "vector", "title", "client", "created_at")
+        stored = self.sandbox.records().load(self.me, kind, key, parent=parent)
+        self.assertEqual(records, [
+            {**{name: row[name] for name in same}, "text": row["note_value"], "category": row.get("category", ""),
+             "version": row.get("version", stored.version), "id": chunk_id(self.me, kind, SPEC.id, key, n), "kind": kind,
+             "family": SPEC.id, "model": SPEC.id, "made_with": made_with(SPEC), "item_key": row[PLACES[kind][0].key_field],
+             "n": n, "parent": parent or "", "scope": scope} for n, row in enumerate(expected[1])])
         return records[0]
 
     def test_every_kinds_row_is_the_earlier_pipelines(self):
         requests = {"conversation": self.conversation(), "memory": self.memory(category="travel", kind="CORE"),
                     "instruction": self.instruction(category="Writing", tags=["poetry", "short"]),
                     "part": self.part()}
-        self.assertEqual(set(requests), set(DEFAULT_KINDS))
+        self.assertEqual(set(requests), set(PLACES))
         found = {}
         for kind, request in requests.items():
             with self.subTest(kind=kind):
                 record = self.agree(kind, request)
                 found[kind] = (record["title"], record["client"], record.get("category"))
         self.assertEqual(found, {
-            "conversation": ("", "REACT_APP", None), "memory": ("[memory] travel", "memory", None),
+            "conversation": ("", "REACT_APP", ""), "memory": ("[memory] travel", "memory", ""),
             "instruction": ("Haiku", "instruction", "Writing"),
             "part": ("Tone of voice", "part", "")})
 

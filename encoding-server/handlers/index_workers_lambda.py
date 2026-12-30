@@ -1,6 +1,7 @@
 """The scheduled halves of the write path: sweep() returns the events that failed
 and sends what waits to the vendors' batch endpoints, poll() stores what they answered and embeds what has
-waited too long, embed() makes the vectors a save could not make at once.
+waited too long, embed() makes the vectors a save could not make at once. At its end the sweep
+copies older vectors to the collections by size (services/index_copy.py).
 
 Each is a Lambda of its own that runs one at a time (reserved concurrency 1).
 A run ends in time by its deadline; what it leaves is the next one's, and so is
@@ -17,7 +18,7 @@ from services import index_aws  # noqa: F401
 from encoding_library.observability import configure_observability, count, setup_logging, track
 from encoding_library.utils.usage_tracking import flush_vector_db_ops
 
-from services import index_customers, index_progress, index_rag, index_returns, index_status
+from services import index_copy, index_customers, index_progress, index_rag, index_returns, index_status
 from services.content_logging import default_log_level
 from services.index_codes import code_of
 from services.index_text import NotConfigured
@@ -71,6 +72,8 @@ def _run(operation: str, context, **more) -> dict:
     finally:
         flush_vector_db_ops()
     counts = dataclasses.asdict(report)
+    if operation == "sweep" and not report.stopped:
+        _copy_older(rag, deadline)
     logger.info("index_worker operation=%s report=%s", operation, counts)
     _ended(operation, "stopped" if report.stopped else "done")
     return {"result": "done", **counts}
@@ -86,6 +89,17 @@ def _count_unattended() -> None:
     if left:
         logger.warning("index_deletions_unattended deletions=%d", left)
         count("index_deletions_unattended_total", left)
+
+
+def _copy_older(rag, deadline: float) -> None:
+    """The sweep's own work is done by then, and is what it is."""
+    try:
+        index_copy.run(rag, deadline)
+    except Exception as e:
+        count("index_copy_failed_total", code=code_of(e))
+        logger.warning("index_copy_failed code=%s", code_of(e))
+    finally:
+        flush_vector_db_ops()
 
 
 @track("index_sweep")

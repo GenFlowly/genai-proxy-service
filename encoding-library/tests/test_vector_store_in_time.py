@@ -14,7 +14,7 @@ from unittest import mock
 from conformance.fake_milvus import FakeMilvus
 from pipeline_case import HOUR, SMALL, PipelineCase, once
 
-from encoding_library.adapters import zilliz
+from encoding_library.adapters import zilliz_requests
 from encoding_library.adapters.zilliz import ZillizVectors
 from encoding_library.core.config import MODE_BATCH, MODE_SYNC, RagConfig
 from encoding_library.core.net.time_limit import seconds_left, time_limit
@@ -35,6 +35,7 @@ READS = {
     "describe": lambda index: index.describe("memory", SPEC, partition="P"),
 }
 WRITES = {
+    "ready": lambda index: index.ready("P", SPEC),
     "upsert": lambda index: index.upsert("P", "memory", SPEC, ROWS),
     "delete": lambda index: index.delete("P", "memory", keys=["n1"]),
     "delete of a partition": lambda index: index.delete("P"),
@@ -79,7 +80,7 @@ class RequestsInTimeTest(unittest.TestCase):
         self.time = Time(FakeMilvus())
         self.index = ZillizVectors(lambda partition: self.time, timeout_seconds=self.LIMIT, load_wait_seconds=30.0,
                                    insert_batch=1)
-        patch = mock.patch.object(zilliz, "time", self.time)
+        patch = mock.patch.object(zilliz_requests, "time", self.time)
         patch.start()
         self.addCleanup(patch.stop)
 
@@ -140,7 +141,7 @@ class RequestsInTimeTest(unittest.TestCase):
 
     def test_a_loading_collection_is_not_waited_for_past_it(self):
         class Loading(Exception):
-            code = zilliz.NOT_LOADED
+            code = zilliz_requests.NOT_LOADED
 
         self.written()
         began = self.time.at
@@ -174,7 +175,7 @@ class RequestsInTimeTest(unittest.TestCase):
         self.assertEqual(given, [self.LIMIT])
 
     def test_the_limit_is_the_configurations_and_above_zero(self):
-        self.assertEqual(ZillizVectors(lambda partition: None)._timeout_seconds, RagConfig().vector_timeout_seconds)
+        self.assertEqual(ZillizVectors(lambda partition: None)._requests.timeout_seconds, RagConfig().vector_timeout_seconds)
         for seconds in (0, -1):
             with self.assertRaises(ValueError):
                 ZillizVectors(lambda partition: None, timeout_seconds=seconds)
@@ -187,7 +188,7 @@ class PassInTimeTest(PipelineCase):
 
     def make_vectors(self, takes):
         self.time = Time(FakeMilvus())
-        for patch in (mock.patch.object(zilliz, "time", self.time),
+        for patch in (mock.patch.object(zilliz_requests, "time", self.time),
                       mock.patch.object(pipeline_batch, "_timer", self.time.monotonic)):
             patch.start()
             self.addCleanup(patch.stop)

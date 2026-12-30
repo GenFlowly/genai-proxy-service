@@ -21,7 +21,7 @@ from encoding_library.core.pipeline.batch import KEY_MISSING
 from encoding_library.core.rag import Rag
 from encoding_library.observability import count
 
-from services import index_customers, index_progress, index_reindex
+from services import index_copy, index_customers, index_progress, index_reindex
 from services.index_customers import CustomersOwnFailure
 from services.index_events import FIRST_PASS, REINDEX, SECOND_PASS, IndexEvent
 from services.index_progress import DELETION, JOBS
@@ -162,6 +162,7 @@ def _delete_partition(rag: Rag, event: IndexEvent, send) -> None:
         progress = index_progress.begin(event, (DELETION, JOBS, *kinds))
     except index_progress.LaterDeletion:
         return
+    index_copy.end(event.customer_id)
     now = time.time()
     if progress.sent_at is None or now - progress.sent_at > SENT_AGAIN_SECONDS:
         # Before the deletion: while the customer's cluster is away that fails, and their vendor is asked all the same.

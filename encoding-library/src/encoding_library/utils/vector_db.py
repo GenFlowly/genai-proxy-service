@@ -377,7 +377,8 @@ def is_platform_client(client) -> bool:
 #     has already checked the caller may read. A key is never empty: an empty
 #     instruction_key marks a part's row, whichever customer's it is.
 #   * insert, upsert: every row must carry customer_id == cid.
-#   * create_collection: only a shared '{type}_{model}' name, with a schema
+#   * create_collection: only a shared '{type}_{model}' or 'rag_vectors_{size}'
+#     name, with a schema
 #     whose customer_id field is the partition key.
 #   * list_collections, has_collection, describe_collection: metadata only.
 #   * get, drop_collection, flush, iterators and everything else: refused.
@@ -522,7 +523,7 @@ class TenantGuardedClient:
         if args:
             self._refuse("create_collection", "quick-setup collections are not allowed")
         if collection_data_type(str(collection_name)) is None:
-            self._refuse("create_collection", "only shared '{type}_{model}' collections are allowed")
+            self._refuse("create_collection", "only shared collections are allowed")
         fields = getattr(schema, "fields", None) or []
         if not any(getattr(f, "name", None) == CUSTOMER_ID_FIELD and getattr(f, "is_partition_key", False)
                    for f in fields):
@@ -548,9 +549,17 @@ CUSTOMER_ID_FIELD = "customer_id"
 KNOWN_TYPE_TOKENS = ("email", "notes", "memory", "conversation", "instructions", "parts")
 
 
+# The collections by vector size (encoding_library.adapters.zilliz), which hold every data type but notes and emails.
+VECTORS_BY_SIZE = "rag_vectors"
+_BY_SIZE_NAME = re.compile(VECTORS_BY_SIZE + r"_[1-9][0-9]*")
+
+
 def collection_data_type(name: str) -> str:
-    """Data-type token of a shared collection name, or None for anything else
-    (legacy per-customer collections, unknown names)."""
+    """Data-type token of a shared collection name, VECTORS_BY_SIZE for one of
+    those, or None for anything else (legacy per-customer collections, unknown
+    names)."""
+    if _BY_SIZE_NAME.fullmatch(name):
+        return VECTORS_BY_SIZE
     token = name.split("_", 1)[0]
     return token if token in KNOWN_TYPE_TOKENS else None
 

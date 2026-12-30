@@ -664,13 +664,13 @@ class _Run:
         """Whether something failed for the partition and nothing has worked since."""
         return self.held(partition) is not None or partition in self.doubtful
 
-    def reachable(self, partition: str, spec: ModelSpec, kind: str) -> bool:
-        """Asks a partition's vector store something free before a job's results
+    def reachable(self, partition: str, spec: ModelSpec) -> bool:
+        """Asks a partition's vector store whether it is ready, which is free, before a job's results
         are read for a partition where nothing has worked since a failure."""
         if not self.wary(partition):
             return True
         try:
-            self.rag.vectors.count(partition, spec, kind)
+            self.rag.vectors.ready(partition, spec)
         except Exception as e:
             return not self.no_answer(partition, e)
         return True
@@ -686,9 +686,14 @@ class _Run:
 
     def to_buy(self, partition: str, spec: ModelSpec, rows: Sequence[PendingItem]) -> list[PendingItem]:
         """The rows whose items have no vectors of the model; the others are
-        closed. The store is asked once for each kind of the page, then about
-        each item it names. A failure that is not an item's own is the
-        store's: nothing is bought until it answers."""
+        closed. The store is asked whether it is ready to take some, then once
+        for each kind of the page, then about each item it names. A failure
+        that is not an item's own is the store's: nothing is bought until it answers."""
+        try:
+            self.rag.vectors.ready(partition, spec)
+        except Exception as e:
+            if self.no_answer(partition, e):
+                raise _StopPartition() from None
         named: dict[str, Mapping[str, Optional[int]]] = {}
         for kind in dict.fromkeys(row.kind for row in rows):
             try:
@@ -1211,7 +1216,7 @@ def drop_outdated(rag: "Rag", targets: Optional[TargetResolver], spec: ModelSpec
 
     try:
         now = {item.key: CurrentText(item.version, [chunk.text for chunk in chunks]) for item, chunks, _ in stored}
-        gone = rag.vectors.delete_outdated(partition, kind, now, besides=spec.id, sure=sure)
+        gone = rag.vectors.delete_outdated(partition, kind, now, besides=spec, sure=sure)
         metrics.count(metrics.CHUNKS_DELETED, gone, store=STORE_VECTORS, kind=kind)
     except Exception as e:
         logger.warning("Vectors of an earlier text could not be deleted: code=%s items=%d", error_code(e), len(stored))
@@ -2018,7 +2023,7 @@ def _read(run: _Run, row: JobRow, model: _Model, embedder: BatchEmbedder, state:
             rows = run.permitted(partition, waiting)
             # A row without an answer keeps its job: the results are read again when there is one.
             unread = any(run.answer(partition, item.kind) is None for item in waiting)
-            if rows and not run.reachable(partition, model.spec, rows[0].kind) or unread and not rows:
+            if rows and not run.reachable(partition, model.spec) or unread and not rows:
                 later()
                 break
             loaded, all_loaded = _load_waiting(run, partition, rows, job.vendor)

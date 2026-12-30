@@ -20,7 +20,7 @@ their alarms.
 | Lambda, `encoding-service-<stage>-…` | Runs | Does |
 | -- | -- | -- |
 | `index-events-lambda` | for each event of the proxy | writes or removes what the event names |
-| `index-sweep-lambda` | every 30 minutes | sends batch jobs to the vendors, and has [failed events tried again](development.md#failed-events-come-back) |
+| `index-sweep-lambda` | every 30 minutes | sends batch jobs to the vendors, has [failed events tried again](development.md#failed-events-come-back), and copies older vectors |
 | `index-poll-lambda` | every 10 minutes | stores the results of the batch jobs |
 | `index-embed-lambda` | every 5 minutes | makes the vectors that a save could not make at once |
 | `index-status-lambda` | when the proxy asks | tells how a customer's items stand |
