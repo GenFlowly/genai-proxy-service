@@ -446,7 +446,7 @@ class OwnKeysOnlyTest(unittest.TestCase):
         for patched in (*(patch.object(unified_search, name, function) for name, function in real.items()),
                         patch.object(unified_search, "_has_cluster", return_value=True),
                         patch.object(unified_search, "_preferences", return_value={}),
-                        patch(keys + "_get_decrypted_key", lambda customer, vendor: self.stored.get((customer, vendor))),
+                        patch(keys + "_get_decrypted_key", lambda customer, vendor, *_: self.stored.get((customer, vendor))),
                         patch(keys + "_has_own_key", lambda customer, vendor: (customer, vendor) in self.stored),
                         patch(keys + "paygo.account_of", return_value=MagicMock(platform_tier="PAID")),
                         patch(keys + "paygo.check_caps", return_value=None),

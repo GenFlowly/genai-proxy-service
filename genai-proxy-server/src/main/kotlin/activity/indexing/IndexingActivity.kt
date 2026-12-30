@@ -65,6 +65,7 @@ fun Route.registerIndexingRoutes(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                e.refusal()?.let { return@post call.respondRefusal(it) }
                 logger.error("Older items could not be sent", e.redactedForLog())
                 return@post call.respondMessage(HttpStatusCode.InternalServerError, SearchMessage.SEARCH_OLDER_ITEMS_FAILED)
             }

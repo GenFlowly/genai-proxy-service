@@ -507,7 +507,7 @@ class LongChatTest {
             when (++asked % 3) {
                 1 -> throw ProvisionedThroughputExceededException.builder().message("slow down").awsErrorDetails(AwsErrorDetails.builder().errorCode("ProvisionedThroughputExceededException").build()).build()
                 2 -> {
-                    ddb.batchWriteItem { it.requestItems(mapOf(MESSAGE_TABLE to writes.take(10))) }
+                    ddb.batchWriteItem(firstArg<BatchWriteItemRequest>().toBuilder().requestItems(mapOf(MESSAGE_TABLE to writes.take(10))).build())
                     BatchWriteItemResponse.builder().unprocessedItems(mapOf(MESSAGE_TABLE to writes.drop(10))).build()
                 }
                 else -> ddb.batchWriteItem(firstArg<BatchWriteItemRequest>())
