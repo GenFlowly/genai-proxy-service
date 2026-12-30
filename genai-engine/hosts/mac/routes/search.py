@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 from encoding_library.core.search.terms import snippet
 from encoding_library.core.types import MODE_KEYWORD_ONLY
 
-from hosts.mac import keys, search, sync
+from hosts.mac import at_work, keys, search, sync
 from hosts.mac.embed_gateway import ACCOUNT_VENDORS
 from hosts.mac.embedding import ModelRefused
 from hosts.mac.identity import NOT_SIGNED_IN, PARTITION, identity_of
@@ -395,7 +395,8 @@ async def set_embedding_setting(account_id: str, request: Request):
     except ModelRefused as e:
         return message(409, e.code)
     if on:
-        await account_embedding.account_model().settle(account_id)
+        with at_work.current().waiting():
+            await account_embedding.account_model().settle(account_id)
     else:
         search.models_changed()
     return await in_thread(_embedding_setting, account_id)

@@ -25,6 +25,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
+from hosts.mac import at_work
 from hosts.mac.identity import identity_of
 
 logger = logging.getLogger(__name__)
@@ -94,9 +95,10 @@ async def client_secret(request: Request):
     transcription = _text(body, "inputTranscriptionModel") or None
     async with _host().async_client(timeout=TIMEOUT_SEC, partition=ident.partition) as client:
         for with_transcription in ([True, False] if transcription else [True]):
-            response = await client.post(CLIENT_SECRETS, headers={"Authorization": "Bearer gateway"}, json={
-                "session": _session(model, instructions, _text(body, "voice") or None,
-                                    transcription if with_transcription else None)})
+            with at_work.current().waiting():
+                response = await client.post(CLIENT_SECRETS, headers={"Authorization": "Bearer gateway"}, json={
+                    "session": _session(model, instructions, _text(body, "voice") or None,
+                                        transcription if with_transcription else None)})
             if response.is_success:
                 data = response.json()
                 nested = data.get("client_secret") or {}
@@ -125,8 +127,9 @@ async def call(request: Request):
         return message(400, "VOICE_MODEL_AND_INSTRUCTIONS_REQUIRED")
     session = _session(model, instructions, _text(body, "voice") or None, None)
     async with _host().async_client(timeout=TIMEOUT_SEC, partition=ident.partition) as client:
-        response = await client.post(CALLS, headers={"Authorization": "Bearer gateway"},
-                                     files={"sdp": (None, body["sdp"]), "session": (None, json.dumps(session))})
+        with at_work.current().waiting():
+            response = await client.post(CALLS, headers={"Authorization": "Bearer gateway"},
+                                         files={"sdp": (None, body["sdp"]), "session": (None, json.dumps(session))})
     if _key_missing(response):
         return message(422, "VOICE_NO_OPENAI_KEY")
     if not response.is_success:

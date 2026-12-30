@@ -23,6 +23,7 @@ from typing import Callable, Optional
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 
+from hosts.mac import at_work
 from hosts.mac.identity import identity_of
 from ports import clock
 
@@ -339,6 +340,9 @@ async def keep(partition: str, namespace: str, vendor: str, value: str, *, check
     await vault_put(partition, namespace, vendor, value, staged=True)
     try:
         verdict = await models.check_key(partition, namespace, vendor, staged=True) if check else "valid"
+    except at_work.TurnedAway:
+        await vault_delete(partition, namespace, vendor, staged=True)
+        raise
     except Exception as e:
         logger.warning("The %s key could not be checked (%s)", vendor, type(e).__name__)
         verdict = "unavailable"

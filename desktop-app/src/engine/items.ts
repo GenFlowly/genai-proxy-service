@@ -32,8 +32,7 @@ export interface ItemSource {
   preference(partition: Partition, scope: CodingScope, id: string): Pick<CodingPreference, 'level' | 'mcpServers'> | null;
   resolvePreference(partition: Partition, query: { conversationId?: string | null; agentId?: string | null; testRun?: boolean }): ResolvedPreference;
   savePreference(partition: Partition, input: { scope: CodingScope; id: string; level: string; mcpServers?: McpServerRef[] }): Promise<SavedPreference>;
-  /** The partition's memories that match, best first, at most `limit`. */
-  /** Rejects when they could not be searched. */
+  /** The partition's memories that match, best first, at most `limit`. Rejects when they could not be searched. */
   memories(partition: Partition, query: string, limit: number): Promise<RecalledMemory[]>;
   memory(partition: Partition, id: string): Promise<RecalledMemory | null>;
 }

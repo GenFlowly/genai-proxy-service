@@ -328,7 +328,7 @@ class AwakeTest(_Durable):
         self.parked(run)
         self.resume(run)
         self.assertEqual(self.done(run)["event"]["status"], "completed")
-        self.assertEqual([active for active, _ in self.script.run_active][:2], [True, False])
+        self.wait_awake([(True, "local"), (False, "local")] * 2)
 
 
 class ChildWorkflowTest(_Durable):

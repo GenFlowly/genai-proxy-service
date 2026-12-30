@@ -17,7 +17,8 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from hosts.mac.identity import identity_of
+from hosts.mac import at_work
+from hosts.mac.identity import NOT_SIGNED_IN, identity_of
 
 logger = logging.getLogger(__name__)
 
@@ -83,7 +84,12 @@ async def start_turn(ident, body: dict, ai_config: dict, beside=None):
 
     from hosts.mac import chat
 
-    await _check_attachments(body, ident.partition)
+    call = at_work.current()
+    try:
+        with call.waiting():
+            await _check_attachments(body, ident.partition)
+    except at_work.TurnedAway:
+        raise turns.TurnRefused(409, NOT_SIGNED_IN)
     ai_config = ai_config if isinstance(ai_config, dict) else {}
     try:
         await asyncio.to_thread(chat.preflight, ident.partition, body, ai_config)
@@ -92,10 +98,15 @@ async def start_turn(ident, body: dict, ai_config: dict, beside=None):
     if ident.mode == "signedIn" and isinstance(body.get("conversationId"), str) and body["conversationId"]:
         from hosts.mac import sync
 
-        await sync.pull_before_turn(ident.partition, body["conversationId"])
+        try:
+            with call.waiting():
+                await sync.pull_before_turn(ident.partition, body["conversationId"])
+        except at_work.TurnedAway:
+            raise turns.TurnRefused(409, NOT_SIGNED_IN)
     run_id = f"run_{uuid.uuid4().hex}"
     started = await turns.start(_store(), turns.Identity(ident.partition, runner_id=RUNNER_ID), body,
                                 ai_config, run_id=run_id, beside=beside)
+
     def record(conn):
         conn.execute(
             "INSERT INTO runs (run_id, account_id, conversation_id, message_id, response_message_id, generation_id)"
@@ -247,7 +258,20 @@ async def generate_text(request: Request):
         first = await start_turn(ident, body, configs[0])
     except turns.TurnRefused as e:
         return JSONResponse(e.body(), status_code=e.status)
-    return {"results": await results.answers(_store(), first, body, configs[1:], lambda *model: start_turn(ident, *model))}
+    call = at_work.current()
+
+    async def start_next(*model):
+        try:
+            call.writes()
+        except at_work.TurnedAway:
+            raise turns.TurnRefused(409, NOT_SIGNED_IN)
+        try:
+            return await start_turn(ident, *model)
+        finally:
+            call.waits()
+
+    call.waits()
+    return {"results": await results.answers(_store(), first, body, configs[1:], start_next)}
 
 
 def _run_row(account_id: str, run_id: str):

@@ -55,7 +55,7 @@ function webCalls(): { method: string; path: string; pattern: string }[] {
   const routes = buildRoutes().filter((route) => route.pattern !== '/v1/*');
   const calls = new Map<string, { method: string; path: string; pattern: string }>();
   for (const match of source.matchAll(/\$\{BASE\}\$\{API_PREFIX\}([^`]*)`/g)) {
-    const filled = `/v1${match[1].replace(/\$\{[^}]*\}/g, 'p1').split('?')[0]}`;
+    const filled = `/v1${match[1].replace(/\$\{queryOf\([^}]*\}/g, '?').replace(/\$\{[^}]*\}/g, 'p1').split('?')[0]}`;
     const lines = routes.filter((r) => matchPath(r.pattern, filled));
     const ownMethod = lines.some((r) => r.method !== '*');
     for (const route of lines) {
