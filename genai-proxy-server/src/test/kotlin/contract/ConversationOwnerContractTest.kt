@@ -99,7 +99,7 @@ class ConversationOwnerContractTest {
     )
     private val service = service(conversations)
     private val management = ConversationManagementService(
-        service, conversations, shares, projects, mockk(relaxed = true), mockk(relaxed = true), mockk(), mockk(), deletions, mockk(), mockk(relaxed = true),
+        service, conversations, shares, projects, mockk(relaxed = true), mockk(), mockk(), deletions, mockk(), mockk(relaxed = true),
         ContentFilter(emptyList()),
     )
     private val fixture = AgentSpecFixture()
@@ -460,7 +460,7 @@ class ConversationOwnerContractTest {
         fun rows() = ConversationRepository(ddb, logger, mockk(relaxed = true), sequence, reads)
         fun manages() = rows().let {
             ConversationManagementService(
-                service(it), it, shares, projects, mockk(relaxed = true), mockk(relaxed = true), mockk(), mockk(), deletions, mockk(), mockk(relaxed = true),
+                service(it), it, shares, projects, mockk(relaxed = true), mockk(), mockk(), deletions, mockk(), mockk(relaxed = true),
                 ContentFilter(emptyList()),
             )
         }

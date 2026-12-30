@@ -51,7 +51,7 @@ export interface EngineAppDeps {
   /** The Code agents the sidecar may run that Electron holds: the bundled ones and the Build store's (UA-614). */
   agents?: Pick<AgentCatalog, 'get'>;
   /** Our API as the signed-in account, for the sidecar's sync (UA-829); it needs this Mac's runner id. */
-  cloud?: Omit<CloudGatewayOptions, 'runnerId' | 'engineVersion' | 'log' | 'allowLoopbackHttp'>;
+  cloud?: Omit<CloudGatewayOptions, 'runnerId' | 'log' | 'allowLoopbackHttp'>;
   /** A vendor gave no answer (main/connectivity.ts asks whether it is the network). */
   vendorUnreachable?(): void;
   /** The sync client's status whenever it changed (`POST /host/sync-status`, UA-630). */
@@ -274,7 +274,7 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
     }),
     ...(deps.keysNotTaken && { keysNotTaken: deps.keysNotTaken }),
     ...(deps.agents && { agents: { get: (partition, graphId) => agentRecord(deps.agents!, partition, graphId) } }),
-    ...(deps.cloud && deps.runnerId && { cloud: new CloudGateway({ ...deps.cloud, runnerId: deps.runnerId, engineVersion: pin.version, log: deps.log, allowLoopbackHttp: testHttp }) }),
+    ...(deps.cloud && deps.runnerId && { cloud: new CloudGateway({ ...deps.cloud, runnerId: deps.runnerId, log: deps.log, allowLoopbackHttp: testHttp }) }),
     ...(deps.syncStatus && { syncStatus: deps.syncStatus }),
     ...(deps.syncKeys && { syncKeys: deps.syncKeys }),
     ...(deps.macKeys && { macKeys: deps.macKeys }),

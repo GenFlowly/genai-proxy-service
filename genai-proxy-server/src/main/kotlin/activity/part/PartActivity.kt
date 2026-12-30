@@ -36,7 +36,6 @@ import com.genflowly.service.PartService
 import com.genflowly.service.PartSnapshot
 import com.genflowly.service.UserBlockedException
 import com.genflowly.service.VersioningService
-import com.genflowly.utils.bearerToken
 import com.genflowly.utils.ensureAiDataConsent
 import com.genflowly.utils.requireAuthenticatedCustomerId
 import io.github.smiley4.ktoropenapi.config.ResponsesConfig
@@ -88,7 +87,7 @@ fun Route.registerPartRoutes(
             call.parts(customerProfileService) { customerId ->
                 if (!call.ensureAiDataConsent(customerProfileService)) return@parts
                 val request = call.receive<CreatePartRequest>()
-                call.respond(partService.createPart(customerId, request.name, request.text, request.fromInstructionId, call.bearerToken()))
+                call.respond(partService.createPart(customerId, request.name, request.text, request.fromInstructionId))
             }
         }
 

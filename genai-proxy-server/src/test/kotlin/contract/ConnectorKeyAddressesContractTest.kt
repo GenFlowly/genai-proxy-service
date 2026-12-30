@@ -80,7 +80,7 @@ class ConnectorKeyAddressesContractTest {
     private val customerTools = CustomerToolsService(tools, json, http, "http://retrieval:5001", keyAddresses = addresses)
 
     private fun credentials(required: Boolean = false, repository: CustomerCredentialsRepository = keys) = CustomerCredentialsService(
-        kms, repository, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), appScope, mockk(relaxed = true),
+        kms, repository, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), appScope, mockk(relaxed = true),
         mockk(relaxed = true), requireKeyAddresses = required, keyAddresses = addresses,
         hostResolver = HostResolver { listOf(InetAddress.getByAddress(byteArrayOf(93, 184.toByte(), 216.toByte(), 34))) },
     )

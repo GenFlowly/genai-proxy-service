@@ -54,7 +54,7 @@ class UnsavedReplyTest {
         CustomerBlockRepository(ddb, logger), ContentFilter(emptyList()),
     )
     private val management = ConversationManagementService(
-        service, conversations, ShareRepository(ddb, logger), ProjectRepository(ddb, logger), mockk(relaxed = true), mockk(relaxed = true), mockk(),
+        service, conversations, ShareRepository(ddb, logger), ProjectRepository(ddb, logger), mockk(relaxed = true), mockk(),
         mockk(), mockk(relaxed = true), mockk(), mockk(relaxed = true), ContentFilter(emptyList()), reads = reads,
     )
     private val threads = CopyOnWriteArrayList<List<ThreadMessage>>()

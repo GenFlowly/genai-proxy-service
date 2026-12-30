@@ -154,7 +154,7 @@ class SyncRowTooLargeTest {
         PartRepository(ddb, logger), lists.shares, blocks, ContentFilter(emptyList()), profiles, versions, followers, sharedUsers = sharedUsers, syncChanges = feed,
     )
     private val instructions = InstructionService(
-        instructionRepository, lists.shares, profiles, sharedUsers, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
+        instructionRepository, lists.shares, profiles, sharedUsers, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
         com.genflowly.di.AppScope(), entitlementServiceWith(), blocks, ContentFilter(emptyList()), versions, parts, followers, syncChanges = feed,
     )
     private val versioning = VersioningService(versions, null, listOf(InstructionVersionAdapter(instructions), PartVersionAdapter(parts)))
@@ -176,7 +176,7 @@ class SyncRowTooLargeTest {
     )
     private val memoryOps = MemoryOpLog(ddb, sequence)
     private val memories = MemoryRepository(ddb, logger, versions, ops = memoryOps)
-    private val memoryService = MemoryService(memories, mockk(), mockk(relaxed = true), mockk(relaxed = true), projects, mockk(relaxed = true), com.genflowly.di.AppScope())
+    private val memoryService = MemoryService(memories, mockk(), mockk(relaxed = true), projects, mockk(relaxed = true), com.genflowly.di.AppScope())
     private val usage = UsageSyncRepository(ddb)
     private val management = mockk<ConversationManagementService>()
     private val sync = BuildSyncService(
@@ -505,7 +505,7 @@ class SyncRowTooLargeTest {
         push("agents" to listOf(agent(a1, 10)))
         // Someone imports the same spec while the Mac's change is on its way: it reuses the helper and the instruction.
         beforeAgent = {
-            runBlocking { specs.import(ada, agentSpec("late", 10), "json", null) }
+            runBlocking { specs.import(ada, agentSpec("late", 10), "json") }
             overtake()
         }
         assertEquals(listOf("agents:$a1:SYNC_UNKNOWN_PARENT"), push("agents" to listOf(change("late"))).codes())
@@ -520,7 +520,7 @@ class SyncRowTooLargeTest {
             agentSpec("late", 10).replace(""""instruction_id":"careful",""", "").replace(""""whenToUse"""", """"instruction":"careful","whenToUse"""")
         )
         beforeAgent = {
-            runBlocking { specs.import(ada, spec.toString(), "json", null) }
+            runBlocking { specs.import(ada, spec.toString(), "json") }
             overtake()
         }
         val row = """{"id":"$a1","updatedAt":"${Instant.now().plusSeconds(60)}","spec":$spec}"""

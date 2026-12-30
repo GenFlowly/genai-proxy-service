@@ -83,7 +83,7 @@ class SealedVendorKeysTest {
     private val devices = mockk<CustomerDeviceRepository>()
     private val staged = slot<String>()
     private val service = CustomerCredentialsService(
-        kms, repository, mockk(relaxed = true), mockk(relaxed = true), retrieval,
+        kms, repository, mockk(relaxed = true), retrieval,
         mockk(relaxed = true), AppScope(), mockk(relaxed = true), mockk(relaxed = true),
         sealingKeys = SealingKeyProvider(kmsClient, keyArn), devices = devices,
     )
@@ -182,7 +182,7 @@ class SealedVendorKeysTest {
     fun `sealed values pass with the plaintext refusal on, and are never counted as plaintext`() = runTest {
         val registry = PrometheusMeterRegistry(PrometheusConfig.DEFAULT).also { Metrics.init(it, service = "test-svc") }
         val refusing = CustomerCredentialsService(
-            kms, repository, mockk(relaxed = true), mockk(relaxed = true), retrieval,
+            kms, repository, mockk(relaxed = true), retrieval,
             mockk(relaxed = true), AppScope(), mockk(relaxed = true), mockk(relaxed = true),
             sealingKeys = SealingKeyProvider(kmsClient, keyArn), refusePlaintextVendorKeys = true,
         )

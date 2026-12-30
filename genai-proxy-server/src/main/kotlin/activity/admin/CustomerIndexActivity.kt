@@ -18,7 +18,7 @@ private val logger = LoggerFactory.getLogger("CustomerIndexActivity")
 
 /**
  * The admin Customers page's index card: how a customer's items stand in the index, in counts and times, and a reindex.
- * Behind [adminRoutes], hidden from the public spec; both are audited with the customer id as their target, refused or not.
+ * Behind [adminRoutes], hidden from the public spec; what the guard lets through is audited with the customer id as its target, refused later or not.
  */
 fun Route.registerCustomerIndexRoutes(customerIndex: CustomerIndexAdminService, adminGuard: AdminGuard) {
     adminRoutes(adminGuard) {

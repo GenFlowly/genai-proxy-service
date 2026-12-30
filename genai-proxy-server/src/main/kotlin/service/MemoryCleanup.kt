@@ -1,7 +1,10 @@
 package com.genflowly.service
 
 import com.genflowly.di.AppScope
+import com.genflowly.models.IndexEvent
 import com.genflowly.models.IndexKind
+import com.genflowly.observability.Metrics
+import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.repository.MemoryHistory
 import com.genflowly.repository.MemoryRepository
 import com.genflowly.repository.PurgeJob
@@ -37,7 +40,7 @@ class MemoryCleanup(
     private val memories: MemoryRepository,
     private val conversations: ConversationService,
     private val purge: PurgeRepository,
-    private val vectors: MemoryVectorService,
+    private val engine: RetrievalServerClient,
     private val appScope: AppScope,
     /** What an unreachable vector DB leads to; without it the job just keeps retrying. */
     private val escalation: PurgeEscalation? = null,
@@ -175,11 +178,18 @@ class MemoryCleanup(
         check(purgeJobs.leaveVectors(customerId, memoryId, clock())) { "The account's job has as many vectors left as it takes" }
     }
 
-    /** Deletes the vectors of a memory that isn't there; one made again while that ran gets its own back. */
+    /** Deletes the vectors of a memory that isn't there; one made again while that ran is indexed again. */
     private suspend fun deleteVectorsOf(customerId: String, memoryId: String) {
         if (memories.exists(customerId, memoryId)) return
-        vectors.delete(customerId, memoryId)
-        if (memories.exists(customerId, memoryId)) memories.getMemory(customerId, memoryId)?.let { vectors.encode(customerId, it) }
+        try {
+            check(engine.deleteMemoryVectors(customerId, memoryId)) { "Vector delete failed" }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Metrics.count("memory_vector_failure_total", 1.0, "operation" to "delete")
+            throw e
+        }
+        if (memories.exists(customerId, memoryId)) index?.run { request(IndexEvent.saved(customerId, IndexKind.MEMORY, memoryId, now())) }
     }
 
     /** The first that fails ends the attempt: the vector DB is the same for them all. */

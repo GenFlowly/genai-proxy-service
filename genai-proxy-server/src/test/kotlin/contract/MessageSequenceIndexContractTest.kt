@@ -74,7 +74,7 @@ class MessageSequenceIndexContractTest {
         conversations, shares, CustomerProfileRepository(ddb, logger), projects, CustomerBlockRepository(ddb, logger), ContentFilter(emptyList())
     )
     private val management = ConversationManagementService(
-        service, conversations, shares, projects, mockk(relaxed = true), mockk(), mockk(), mockk(), mockk(), mockk(), mockk(relaxed = true),
+        service, conversations, shares, projects, mockk(), mockk(), mockk(), mockk(), mockk(), mockk(relaxed = true),
         ContentFilter(emptyList()), reads = reads,
     )
 

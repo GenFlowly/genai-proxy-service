@@ -103,7 +103,6 @@ class MemorySyncService(
         } catch (e: IllegalStateException) {
             return Refused(op.id, MemoryMessage.MEMORY_CHANGED)
         }
-        memoryService.reindex(customerId, op.target)
         logger.info { "Memory sync: created ${op.target} from ${op.id} for $customerId" }
         return Applied(op.id)
     }
@@ -117,7 +116,6 @@ class MemorySyncService(
             return if (memories.recordSuperseded(customerId, memory, kept, op.cause(), op.createdAt, op.id)) Applied(op.id) else changed(op)
         }
         if (!memories.updateMemoryText(customerId, memory, text, op.cause(), at = op.createdAt, opId = op.id)) return changed(op)
-        memoryService.reindex(customerId, op.target)
         return Applied(op.id)
     }
 

@@ -75,9 +75,8 @@ fun Route.registerSaveAIConfigPreferencesRoutes(
                 // encode (e.g. voyage-multimodal-*, which the picker's LiteLLM
                 // catalog lists but the Voyage text-embed SDK rejects). The valid
                 // set is discovered by probing the key, not a hardcoded list.
-                // Without this gate the failure surfaces only days later, deep in
-                // the encoding server, and silently — the whole run aborts before
-                // the store step, so nothing ever reaches Milvus.
+                // Without this gate the failure surfaces only later, as the
+                // index embeds, and silently: nothing gets vectors.
                 val prefs = request.aiConfigPreferences
                 val embeddingModel = prefs?.embeddingModel?.trim()?.takeIf { it.isNotEmpty() }
                 try {

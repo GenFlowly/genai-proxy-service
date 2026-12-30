@@ -8,8 +8,6 @@ package com.genflowly.config
 data class AppConfig(
     val awsRegion: String,
     val retrievalServerUrl: String,
-    /** Null when ENCODING_SERVER_URL is unset — callers skip encoding-server work. */
-    val encodingServerUrl: String?,
     val kmsKeyId: String,
     /** The RSA key that seals connector keys on the device (SEALING_KMS_KEY_ID); null: sealed keys can't be stored. */
     val sealingKmsKeyId: String? = null,
@@ -91,8 +89,6 @@ data class AppConfig(
     val refusePlaintextToolCredentials: Boolean = false,
     /** REFUSE_PLAINTEXT_VENDOR_KEYS: "true" refuses LLM, embedding and vector-DB keys that aren't sealed on the device (UA-635). */
     val refusePlaintextVendorKeys: Boolean = false,
-    /** SYNC_VECTORS_MAX_ROWS: the most vector rows one Mac push may carry (UA-637). */
-    val syncVectorsMaxRows: Int = DEFAULT_SYNC_VECTORS_MAX_ROWS,
     /**
      * EMBEDDING_DEFAULT_MODELS: the model an embedding key embeds with until the account chooses one, per
      * provider ("voyage=voyage-4-large,openai=text-embedding-3-small"); EmbeddingConstants fills what is unset.
@@ -146,7 +142,6 @@ data class AppConfig(
         const val CLIENT_REACT_APP = "REACT_APP"
         const val DEFAULT_SYNC_BLOB_URL_SECONDS = 15L * 60
         const val CLIENT_ADMIN_PANEL = "ADMIN_PANEL"
-        const val DEFAULT_SYNC_VECTORS_MAX_ROWS = 200
         const val DEFAULT_DEVICE_MAX_ACTIVE = 10
         const val DEFAULT_DEVICE_REGISTRATIONS_PER_HOUR = 5
         const val DEFAULT_DEVELOPER_API_KEY_TTL_DAYS = 90L
@@ -156,7 +151,6 @@ data class AppConfig(
         fun fromEnv(): AppConfig = AppConfig(
             awsRegion = System.getenv("AWS_REGION") ?: "us-east-1",
             retrievalServerUrl = System.getenv("RETRIEVAL_SERVER_URL") ?: "http://retrieval-server:5001",
-            encodingServerUrl = System.getenv("ENCODING_SERVER_URL")?.takeIf { it.isNotBlank() },
             kmsKeyId = System.getenv("KMS_KEY_ID") ?: error("KMS_KEY_ID is not set"),
             sealingKmsKeyId = System.getenv("SEALING_KMS_KEY_ID")?.trim()?.takeIf { it.isNotEmpty() },
             attachmentsBucket = System.getenv("ATTACHMENTS_BUCKET") ?: "",
@@ -187,7 +181,6 @@ data class AppConfig(
             enginePathAll = System.getenv("ENGINE_PATH_ALL")?.trim().equals("true", ignoreCase = true),
             refusePlaintextToolCredentials = System.getenv("REFUSE_PLAINTEXT_TOOL_CREDENTIALS")?.trim().equals("true", ignoreCase = true),
             refusePlaintextVendorKeys = System.getenv("REFUSE_PLAINTEXT_VENDOR_KEYS")?.trim().equals("true", ignoreCase = true),
-            syncVectorsMaxRows = System.getenv("SYNC_VECTORS_MAX_ROWS")?.trim()?.toIntOrNull()?.takeIf { it > 0 } ?: DEFAULT_SYNC_VECTORS_MAX_ROWS,
             embeddingDefaultModels = envList("EMBEDDING_DEFAULT_MODELS").mapNotNull { entry ->
                 entry.split("=", limit = 2).takeIf { it.size == 2 && it[1].isNotBlank() }?.let { it[0].trim().lowercase() to it[1].trim() }
             }.toMap(),

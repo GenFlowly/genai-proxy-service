@@ -5,7 +5,6 @@ import com.genflowly.di.AppScope
 import com.genflowly.models.AIVendor
 import com.genflowly.models.APIKeyStatus
 import com.genflowly.models.EmbeddingVendor
-import com.genflowly.providers.EncodingServerClient
 import com.genflowly.providers.KMSProvider
 import com.genflowly.providers.KeyContext
 import com.genflowly.providers.KeyValidationResult
@@ -37,12 +36,11 @@ class CustomerCredentialsHuggingFaceTest {
     private val kms = mockk<KMSProvider>()
     private val credsRepo = mockk<CustomerCredentialsRepository>(relaxed = true)
     private val profileRepo = mockk<CustomerProfileRepository>()
-    private val encoding = mockk<EncodingServerClient>(relaxed = true)
     private val retrieval = mockk<RetrievalServerClient>()
     private val allowlist = mockk<VendorAllowlistService>()
     private val catalog = mockk<EmbeddingModelCatalogService>(relaxed = true)
     private val service = CustomerCredentialsService(
-        kms, credsRepo, profileRepo, encoding, retrieval, allowlist, AppScope(), catalog,
+        kms, credsRepo, profileRepo, retrieval, allowlist, AppScope(), catalog,
         mockk<CustomerEntitlementService>(relaxed = true)
     )
 

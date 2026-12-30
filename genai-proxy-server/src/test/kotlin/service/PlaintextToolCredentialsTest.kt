@@ -34,7 +34,7 @@ class PlaintextToolCredentialsTest {
     }
 
     private fun service(refuse: Boolean) = CustomerCredentialsService(
-        kms, repository, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
+        kms, repository, mockk(relaxed = true), mockk(relaxed = true),
         mockk(relaxed = true), AppScope(), mockk(relaxed = true), mockk(relaxed = true), refusePlaintextCredentials = refuse,
     )
 

@@ -206,7 +206,7 @@ class ResearchChatTest {
             assertTrue(failed.all { it["messageId"] is JsonNull? }, "nothing was saved for them")
             val saved = answered.map { it.getValue("messageId").jsonPrimitive.content }
             assertTrue(saved.all { instance.conversations.getMessage("chat", it)?.text == "An answer." })
-            coVerify(exactly = 1) { effects.launchAsync(ada, "chat", any(), any(), saved.first(), any(), any(), any(), any(), any()) }
+            coVerify(exactly = 1) { effects.launchAsync(ada, "chat", saved.first(), any(), any(), any(), any()) }
 
             val others = listOf("CU-b", "CU-c").map { instance.reads.holdThread(it, weight * 9 / 4) }
             val busy = ask()

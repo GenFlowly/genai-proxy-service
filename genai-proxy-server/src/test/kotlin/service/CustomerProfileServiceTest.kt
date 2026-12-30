@@ -46,7 +46,7 @@ class CustomerProfileServiceTest {
             "customerId" to s("cust-1")
         )
 
-        val profile = service.onboardCustomer(sub, client, "John", null)
+        val profile = service.onboardCustomer(sub, client, "John")
 
         assertEquals(true, profile.onboardingCompleted)
     }
@@ -58,7 +58,7 @@ class CustomerProfileServiceTest {
             "onboardingCompleted" to AttributeValue.builder().bool(false).build()
         )
 
-        val profile = service.onboardCustomer(sub, client, "John", null)
+        val profile = service.onboardCustomer(sub, client, "John")
 
         assertEquals(false, profile.onboardingCompleted)
     }
@@ -68,7 +68,7 @@ class CustomerProfileServiceTest {
         coEvery { profileRepo.getCustomerProfile(sub, client) } returns null
         coEvery { profileRepo.onboardCustomer(sub, client, any(), null, "Jane", null) } returns "jane-abc123"
 
-        val profile = service.onboardCustomer(sub, client, "Jane", null)
+        val profile = service.onboardCustomer(sub, client, "Jane")
 
         assertEquals(false, profile.onboardingCompleted)
     }
@@ -99,13 +99,13 @@ class CustomerProfileServiceTest {
         for (refusal in listOf(ListRefusedException(InstructionMessage.INSTRUCTIONS_TOO_LARGE), ConversationRefusedException.busy(2))) {
             coEvery { instructionService.getLatestCustomerInstructions("cust-1") } throws refusal
 
-            val response = service.onboardAndBootstrap(sub, client, "John", null)
+            val response = service.onboardAndBootstrap(sub, client, "John")
 
             assertEquals("cust-1", response.customerId)
             assertNull(response.customerInstructions, "null, so the app asks for its list; an empty list would say there are none")
         }
         coEvery { instructionService.getLatestCustomerInstructions("cust-1") } throws IllegalStateException("the table is gone")
-        assertFailsWith<IllegalStateException> { service.onboardAndBootstrap(sub, client, "John", null) }
+        assertFailsWith<IllegalStateException> { service.onboardAndBootstrap(sub, client, "John") }
     }
 
     @Test
@@ -113,7 +113,7 @@ class CustomerProfileServiceTest {
         existingProfile()
         stubBootstrapReads()
 
-        val response = service.onboardAndBootstrap(sub, client, "John", null)
+        val response = service.onboardAndBootstrap(sub, client, "John")
 
         assertEquals(true, response.aiDataConsentRequired)
         assertNull(response.aiDataConsentAt)
@@ -128,7 +128,7 @@ class CustomerProfileServiceTest {
         )
         stubBootstrapReads()
 
-        val response = service.onboardAndBootstrap(sub, client, "John", null)
+        val response = service.onboardAndBootstrap(sub, client, "John")
 
         assertEquals(false, response.aiDataConsentRequired)
         assertEquals("2026-11-08T21:00:00Z", response.aiDataConsentAt)
@@ -140,7 +140,7 @@ class CustomerProfileServiceTest {
         existingProfile("aiDataConsentVersion" to n(CURRENT_AI_DATA_CONSENT_VERSION - 1))
         stubBootstrapReads()
 
-        assertEquals(true, service.onboardAndBootstrap(sub, client, "John", null).aiDataConsentRequired)
+        assertEquals(true, service.onboardAndBootstrap(sub, client, "John").aiDataConsentRequired)
     }
 
     @Test
@@ -150,7 +150,7 @@ class CustomerProfileServiceTest {
         every { appConfig.adminEmailDomain } returns "genflowly.com"
         stubBootstrapReads()
 
-        val response = service.onboardAndBootstrap(sub, "ADMIN_PANEL", "John", null) {
+        val response = service.onboardAndBootstrap(sub, "ADMIN_PANEL", "John") {
             com.genflowly.providers.Auth0UserInfo(sub, "john@genflowly.com", "John", null)
         }
 
@@ -200,5 +200,5 @@ class CustomerProfileServiceTest {
 
 /** What POST /onboard does: signs the customer up or in, then answers their bootstrap state. */
 internal suspend fun CustomerProfileService.onboardAndBootstrap(
-    sub: String, client: String, displayName: String?, authHeader: String?, userInfo: suspend () -> com.genflowly.providers.Auth0UserInfo? = { null },
-) = bootstrap(onboardCustomer(sub, client, displayName, authHeader, userInfo), client)
+    sub: String, client: String, displayName: String?, userInfo: suspend () -> com.genflowly.providers.Auth0UserInfo? = { null },
+) = bootstrap(onboardCustomer(sub, client, displayName, userInfo), client)

@@ -51,7 +51,7 @@ class MemoryListLimitsTest {
     private val logger = KotlinLogging.logger("MemoryListLimitsTest")
     private val reads = ConversationReads(ConversationLimits(readHeapBytes = 600_000, wait = 50.milliseconds))
     private val memories = MemoryRepository(ddb, logger, EntityVersionRepository(ddb, logger))
-    private val service = MemoryService(memories, mockk(), mockk(relaxed = true), mockk(relaxed = true), mockk(), mockk(), AppScope(), reads)
+    private val service = MemoryService(memories, mockk(), mockk(relaxed = true), mockk(), mockk(), AppScope(), reads)
 
     private val ada = "CU-ada"
     private val bob = "CU-bob"
@@ -102,7 +102,7 @@ class MemoryListLimitsTest {
     fun `a list is refused for now while other answers hold the memory`() = runBlocking<Unit> {
         learn(ada, 2)
         val full = ConversationReads(ConversationLimits(readHeapBytes = 600_000, budgetBytes = 1, clientBudgetBytes = 1, wait = 50.milliseconds))
-        val service = MemoryService(memories, mockk(), mockk(relaxed = true), mockk(relaxed = true), mockk(), mockk(), AppScope(), full)
+        val service = MemoryService(memories, mockk(), mockk(relaxed = true), mockk(), mockk(), AppScope(), full)
         full.leased(bob) {
             full.current()!!.hold(8L * 1024 * 1024)
             testApplication {

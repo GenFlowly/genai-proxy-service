@@ -39,7 +39,7 @@ class VersionHistoryContractTest {
             Published(owner, VERSIONS, JsonPrimitive("v$VERSIONS"), editable = customerId == owner).takeIf { id == this@VersionHistoryContractTest.id }
         override fun normalize(snapshot: JsonElement) = snapshot
         override suspend fun publish(
-            authorId: String, id: String, published: Published?, snapshot: JsonElement, version: Int, bearerToken: String?
+            authorId: String, id: String, published: Published?, snapshot: JsonElement, version: Int
         ) = Publication(emptyList(), snapshot)
         override suspend fun render(customerId: String, snapshot: JsonElement, ownerId: String) = snapshot.toString()
     }

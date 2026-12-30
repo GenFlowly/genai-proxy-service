@@ -21,8 +21,7 @@ import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
 
 /**
  * What [com.genflowly.config.IndexedWrites] saw and [IndexEvents] still has to send. A save leaves its event here and goes
- * on: nothing waits for the queue. Kept in memory, at most [CAPACITY]; where the index doesn't embed what is saved ([on],
- * from [EmbeddingPath]) nothing is.
+ * on: nothing waits for the queue. Kept in memory, at most [CAPACITY]; without a queue ([on]) nothing is.
  */
 class IndexSaves(val on: Boolean) {
     private val waiting = Channel<IndexEvent>(CAPACITY)
@@ -54,7 +53,7 @@ class IndexSaves(val on: Boolean) {
  */
 class IndexEvents(
     private val saves: IndexSaves,
-    /** Null where the stage has no index: nothing is stored or sent. */
+    /** Null on a developer's machine: nothing is stored or sent. */
     private val queue: IndexEventQueue?,
     private val jobs: PurgeJobRepository,
     private val appScope: AppScope,
@@ -72,7 +71,7 @@ class IndexEvents(
     val on: Boolean get() = queue != null
 
     fun start() {
-        if (queue == null) return logger.info("The stage has no index (INDEX_SET_UP, INDEX_EVENTS_QUEUE): it is told of nothing")
+        if (queue == null) return logger.info("There is no INDEX_EVENTS_QUEUE: the index is told of nothing")
         appScope.launch {
             while (true) {
                 val events = listOf(saves.next()) + saves.more(BATCH - 1)
@@ -178,12 +177,11 @@ class IndexEvents(
     }
 
     /**
-     * One attempt of the sweep at a stored event. The queue being away is no error of the job's. On a stage whose index was
-     * taken away, what would only add to it is dropped; what takes something out of it waits, because the index still has it.
+     * One attempt of the sweep at a stored event. The queue being away is no error of the job's, and neither is having none:
+     * the event waits.
      */
     override suspend fun run(job: PurgeJob): PurgeOutcome {
         val event = job.itemId?.let { IndexEvent.of(job.customerId, it, job.requestedAt) } ?: return PurgeOutcome.Done
-        if (queue == null && !event.removes) return PurgeOutcome.Done
         if (withheld(event)) return PurgeOutcome.Done
         // Asked before the event goes: a reply that is stored in between is looked for again.
         val more = replyToCome(event)
@@ -216,8 +214,9 @@ class IndexEvents(
         if (withheld || queue?.send(listOf(event))?.isEmpty() == true) dropped(job)
     }
 
-    /** `queue-missing` also queues what has vectors of another family, at the customer's cost: theirs to decide. */
-    private suspend fun withheld(event: IndexEvent): Boolean = event.type == IndexEventType.QUEUE_MISSING && undecided(event.customerId)
+    /** These also embed what has vectors of another family, at the customer's cost: theirs to decide. */
+    private suspend fun withheld(event: IndexEvent): Boolean =
+        (event.type == IndexEventType.QUEUE_MISSING || event.type == IndexEventType.REINDEX) && undecided(event.customerId)
 
     /** Longer than any run lasts, with all the answers it may wait for: a run still named after that never took itself out. */
     private suspend fun replyToCome(event: IndexEvent): Boolean {

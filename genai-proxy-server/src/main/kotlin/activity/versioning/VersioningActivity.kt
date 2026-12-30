@@ -25,7 +25,6 @@ import com.genflowly.service.ContentBlockedException
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.GraphValidationException
 import com.genflowly.service.VersioningService
-import com.genflowly.utils.bearerToken
 import com.genflowly.utils.isDeveloperApiKey
 import com.genflowly.utils.requireAuthenticatedCustomerId
 import io.github.smiley4.ktoropenapi.config.RouteConfig
@@ -133,7 +132,7 @@ fun Route.registerVersioningRoutes(
             responses<CommitResponse>()
         }) {
             call.versioning(customerProfileService) { customerId, type, id ->
-                call.respond(versioningService.commit(customerId, type, id, call.receive<CommitRequest>(), call.bearerToken()))
+                call.respond(versioningService.commit(customerId, type, id, call.receive<CommitRequest>()))
             }
         }
 

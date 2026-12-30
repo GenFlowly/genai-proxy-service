@@ -288,7 +288,7 @@ class BuildSyncService(
         push.tombstones.filter { it.string("table") == table }.mapNotNull { it.string("id") }.toSet()
 
     /** One push's bookkeeping. */
-    private inner class PushContext(val customerId: String, val bearerToken: String?, agentIds: Map<String, String>) {
+    private inner class PushContext(val customerId: String, agentIds: Map<String, String>) {
         val now: Instant = clock()
         val rejected = mutableListOf<Rejected>()
         val clamped = mutableListOf<Clamped>()
@@ -329,15 +329,13 @@ class BuildSyncService(
 
     /**
      * Applies [body]'s rows for [customerId] and answers the cursor to pull from, the id maps,
-     * the rows refused and the clocks clamped. A part or an instruction a push creates is indexed
-     * for search on [bearerToken], the caller's, as any create is; a win over a known one isn't,
-     * as a re-render isn't.
+     * the rows refused and the clocks clamped.
      * @throws com.genflowly.messages.InvalidInputException SYNC_BAD_ID when a row's id isn't one the Mac makes; nothing is applied then.
      */
-    suspend fun push(customerId: String, body: JsonObject, bearerToken: String? = null, deviceId: String? = null): PushResult {
+    suspend fun push(customerId: String, body: JsonObject, deviceId: String? = null): PushResult {
         val push = Push(body)
         validateIds(push)
-        val context = PushContext(customerId, bearerToken, agentIdsByClientId(customerId))
+        val context = PushContext(customerId, agentIdsByClientId(customerId))
 
         val deletedParts = push.tombstones.filter { it.string("table") == PARTS }.mapNotNull { it.string("id") }.toSet()
         val deletedInstructions = push.tombstones.filter { it.string("table") == INSTRUCTIONS }.mapNotNull { it.string("id") }.toSet()
@@ -487,7 +485,7 @@ class BuildSyncService(
 
     private suspend fun applyAgent(context: PushContext, id: String, updatedAt: String, text: String, format: String?) {
         try {
-            agentSpecs.importing(context.customerId, text, format, null) { request ->
+            agentSpecs.importing(context.customerId, text, format) { request ->
                 // Every step kind runs on the Mac (I-9), so any agent syncs; a Coding agent step makes it a Code agent.
                 val category = AgentCategory.of(request.nodes.map { it.nodeType }, request.category ?: AgentCategory.CONVERSATION.name)
                 var stored = false
@@ -591,7 +589,7 @@ class BuildSyncService(
                 context.parts.apply(
                     id,
                     create = {
-                        parts.createPart(context.customerId, name, draft.text, bearerToken = context.bearerToken, syncClientId = id).id
+                        parts.createPart(context.customerId, name, draft.text, syncClientId = id).id
                             .also { logger.info { "Build sync: created part $it from the Mac's $id for ${context.customerId}" } }
                     },
                     update = { partId -> ontoNewest update@{
@@ -636,7 +634,7 @@ class BuildSyncService(
                     create = create@{
                         val blocks = takenBlocks(context, id, draft.content, published = null) ?: return@create null
                         instructions.createInstructionWithGeneratedPersona(
-                            context.customerId, name, "", null, bearerToken = context.bearerToken, blocks = blocks, syncClientId = id,
+                            context.customerId, name, "", null, blocks = blocks, syncClientId = id,
                         ).id.also {
                             taken(blocks, context.now.toString())
                             logger.info { "Build sync: created instruction $it from the Mac's $id for ${context.customerId}" }

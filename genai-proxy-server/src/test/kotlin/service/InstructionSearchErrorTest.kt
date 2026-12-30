@@ -33,10 +33,10 @@ class InstructionSearchErrorTest {
 
     private val service = InstructionService(
         instructionRepository, shareRepository, mockk(relaxed = true), mockk(relaxed = true),
-        mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), retrievalServerClient,
+        mockk(relaxed = true), mockk(relaxed = true), retrievalServerClient,
         mockk(relaxed = true),
         CustomerEntitlementService(
-            mockk { coEvery { getEntitlements(any()) } answers { entitlements } }, mockk(), mockk(), path = EmbeddingPath(byTheIndex = false)
+            mockk { coEvery { getEntitlements(any()) } answers { entitlements } }, mockk(), mockk()
         ), mockk(relaxed = true), ContentFilter(emptyList())
     )
 

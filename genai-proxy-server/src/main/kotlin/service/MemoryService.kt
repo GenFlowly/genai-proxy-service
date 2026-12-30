@@ -39,7 +39,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.flow.toSet
-import kotlinx.coroutines.launch
 import org.slf4j.LoggerFactory
 
 class MemoryNotFoundException : Exception(MemoryMessage.MEMORY_NOT_FOUND.english), HasServerMessage {
@@ -83,7 +82,6 @@ data class MemorySettings(
 class MemoryService(
     private val memoryRepository: MemoryRepository,
     private val customerProfileRepository: CustomerProfileRepository,
-    private val memoryVectorService: MemoryVectorService,
     private val cleanup: MemoryCleanup,
     private val projectRepository: ProjectRepository,
     private val conversationService: ConversationService,
@@ -143,7 +141,6 @@ class MemoryService(
             cause = MemoryChangeCause(MemoryChangeType.ADDED_BY_YOU),
         )
         Metrics.count("memory_user_change_total", 1.0, "operation" to "create")
-        appScope.launch { memoryVectorService.encode(customerId, memory) }
         return memory
     }
 
@@ -159,9 +156,7 @@ class MemoryService(
             throw refusal(customerId, memoryId)
         }
         Metrics.count("memory_user_change_total", 1.0, "operation" to "edit")
-        val updated = getMemory(customerId, memoryId)
-        appScope.launch { memoryVectorService.encode(customerId, updated) }
-        return updated
+        return getMemory(customerId, memoryId)
     }
 
     /**
@@ -407,13 +402,6 @@ class MemoryService(
             throw if (seen == null) MemoryNotFoundException() else refusal(customerId, memoryId)
         }
         cleanup.start(customerId, listOf(memoryId))
-    }
-
-    /** Re-encodes the memory for search after its text changed. */
-    fun reindex(customerId: String, memoryId: String) {
-        appScope.launch {
-            memoryRepository.getMemory(customerId, memoryId)?.let { memoryVectorService.encode(customerId, it) }
-        }
     }
 
     /** Where [placements] apply, in words: "Profile · core", "Project Launch · episodic". */

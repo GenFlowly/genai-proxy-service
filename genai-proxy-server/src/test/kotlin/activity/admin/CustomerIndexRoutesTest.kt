@@ -15,8 +15,8 @@ import com.genflowly.providers.IndexStatusUnavailableException
 import com.genflowly.repository.AdminAuditLogRepository
 import com.genflowly.service.AdminAuditService
 import com.genflowly.service.CustomerIndexAdminService
-import com.genflowly.service.EmbeddingPath
 import com.genflowly.service.IndexEvents
+import com.genflowly.service.OlderItems
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.get
 import io.ktor.client.request.post
@@ -56,9 +56,12 @@ class CustomerIndexRoutesTest {
     private val status = mockk<IndexStatusClient> { coEvery { of(any()) } returns counts }
     private val asked = mutableListOf<IndexEvent>()
     private val index = mockk<IndexEvents> {
+        every { on } returns true
         every { now() } returns NOW
         coEvery { requestWith(any(), any()) } answers { asked += firstArg<IndexEvent>(); true }
     }
+
+    private val olderItems = mockk<OlderItems> { coEvery { undecided(any()) } returns false }
 
     init {
         coEvery { world.profileRepo.getAccount(any()) } returns null
@@ -66,9 +69,9 @@ class CustomerIndexRoutesTest {
         every { world.profileRepo.reindexNoted(any(), any(), any()) } returns mockk()
     }
 
-    private fun ApplicationTestBuilder.setUp(takesSaves: Boolean = true, status: IndexStatusClient? = this@CustomerIndexRoutesTest.status) {
+    private fun ApplicationTestBuilder.setUp(status: IndexStatusClient? = this@CustomerIndexRoutesTest.status) {
         with(world) { installServerBasics() }
-        val service = CustomerIndexAdminService(world.profileRepo, index, EmbeddingPath(takesSaves), status)
+        val service = CustomerIndexAdminService(world.profileRepo, index, olderItems, status)
         routing { registerCustomerIndexRoutes(service, AdminGuard(world.profiles, world.appConfig, audit = audit)) }
     }
 
@@ -100,7 +103,8 @@ class CustomerIndexRoutesTest {
 
     @Test
     fun `a stage without an index says so, and reindexes nothing`() = testApplication {
-        setUp(takesSaves = false, status = null)
+        every { index.on } returns false
+        setUp()
         val answer = look().json()
         assertEquals("false", answer["setUp"]?.jsonPrimitive?.content)
         assertEquals(JsonNull, answer["status"] ?: JsonNull)
@@ -111,19 +115,32 @@ class CustomerIndexRoutesTest {
     }
 
     @Test
-    fun `while the saves are turned back the state is shown and nothing is reindexed`() = testApplication {
-        setUp(takesSaves = false)
-        assertEquals(counts, look().counts())
-        assertEquals("ADMIN_INDEX_NOT_IN_USE", reindex().code())
-        assertEquals(emptyList(), asked)
-    }
-
-    @Test
     fun `an index that can't answer is a 503 with a code`() = testApplication {
         setUp()
         coEvery { status.of(ADA) } throws IndexStatusUnavailableException()
         val response = look()
         assertEquals(HttpStatusCode.ServiceUnavailable to "ADMIN_INDEX_STATUS_UNAVAILABLE", response.status to response.code())
+    }
+
+    @Test
+    fun `without the function that knows the state only the state is missing`() = testApplication {
+        setUp(status = null)
+        val response = look()
+        assertEquals(HttpStatusCode.ServiceUnavailable to "ADMIN_INDEX_STATUS_UNAVAILABLE", response.status to response.code())
+        assertEquals(HttpStatusCode.Accepted, reindex().status)
+    }
+
+    @Test
+    fun `items of another model's family are embedded again on nobody's word but the customer's`() = testApplication {
+        setUp()
+        assertEquals("false", look().json()["olderItemsUndecided"]?.jsonPrimitive?.content)
+        coEvery { olderItems.undecided(ADA) } returns true
+        assertEquals("true", look().json()["olderItemsUndecided"]?.jsonPrimitive?.content)
+        for (body in listOf("{}", """{"kind": "memory"}""")) {
+            val refused = reindex(body)
+            assertEquals(HttpStatusCode.Conflict to "ADMIN_REINDEX_OLDER_ITEMS_UNDECIDED", refused.status to refused.code())
+        }
+        assertEquals(emptyList(), asked)
     }
 
     @Test

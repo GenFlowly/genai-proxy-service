@@ -35,7 +35,7 @@ describe('the search index card', () => {
     })
 
     it('says what waits, what holds the customer up and how the last runs went', async () => {
-        open({ body: { setUp: true, takesSaves: true, status: answer } })
+        open({ body: { setUp: true, olderItemsUndecided: false, status: answer } })
 
         expect(await screen.findByTestId('customer-index-conversation')).toHaveTextContent('12 waiting · 340 at the provider · 1 given up')
         const card = within(screen.getByTestId('customer-index'))
@@ -49,7 +49,7 @@ describe('the search index card', () => {
 
     it('is up to date when nothing waits, and needs a look when a run is long ago', async () => {
         let status = well
-        const { user } = open(() => ({ body: { setUp: true, takesSaves: true, status } }))
+        const { user } = open(() => ({ body: { setUp: true, olderItemsUndecided: false, status } }))
         expect(await screen.findByText('Up to date')).toBeInTheDocument()
 
         status = { ...well, workers: { ...well.workers, poll: { at: new Date(Date.parse(well.at) - 31 * 60_000).toISOString(), result: 'done' } } }
@@ -58,17 +58,18 @@ describe('the search index card', () => {
     })
 
     it('says that the index isn’t set up, with nothing to press', async () => {
-        open({ body: { setUp: false, takesSaves: false } })
+        open({ body: { setUp: false, olderItemsUndecided: false } })
 
         expect(await screen.findByText('The search index isn’t set up here yet.')).toBeInTheDocument()
         expect(screen.queryByTestId('customer-reindex')).not.toBeInTheDocument()
         expect(screen.queryByTestId('customer-index-refresh')).not.toBeInTheDocument()
     })
 
-    it('offers no reindex while the index takes no new items', async () => {
-        open({ body: { setUp: true, takesSaves: false, status: well } })
+    it('offers no reindex while the customer hasn’t chosen about their older items, and says why', async () => {
+        open({ body: { setUp: true, olderItemsUndecided: true, status: well } })
 
-        expect(await screen.findByTestId('customer-index-memory')).toBeInTheDocument()
+        expect(await screen.findByTestId('customer-index-undecided')).toHaveTextContent('Only they can')
+        expect(screen.getByTestId('customer-index-memory')).toBeInTheDocument()
         expect(screen.queryByTestId('customer-reindex')).not.toBeInTheDocument()
     })
 
@@ -76,7 +77,7 @@ describe('the search index card', () => {
         let away = true
         const { user } = open(() => away
             ? { status: 503, body: { error: 'The index can\'t be asked right now. Try again shortly.', code: 'ADMIN_INDEX_STATUS_UNAVAILABLE' } }
-            : { body: { setUp: true, takesSaves: true, status: well } })
+            : { body: { setUp: true, olderItemsUndecided: false, status: well } })
 
         expect(await screen.findByTestId('customer-index-error')).toHaveTextContent('The index can\'t be asked right now')
         away = false
@@ -85,7 +86,7 @@ describe('the search index card', () => {
     })
 
     it('starts a reindex for this customer once the word is typed', async () => {
-        const { user, fetchMock } = open({ body: { setUp: true, takesSaves: true, status: well } }, { [`POST ${REINDEX}`]: { status: 202, body: { status: 'accepted' } } })
+        const { user, fetchMock } = open({ body: { setUp: true, olderItemsUndecided: false, status: well } }, { [`POST ${REINDEX}`]: { status: 202, body: { status: 'accepted' } } })
 
         await user.click(await screen.findByTestId('customer-reindex'))
         expect(await screen.findByTestId('confirm-dialog')).toHaveTextContent('on their own key')

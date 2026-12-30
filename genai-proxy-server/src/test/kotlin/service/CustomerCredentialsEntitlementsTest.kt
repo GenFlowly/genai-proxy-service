@@ -24,7 +24,7 @@ class CustomerCredentialsEntitlementsTest {
     private val retrieval = mockk<RetrievalServerClient>()
     private val entitlements = mockk<CustomerEntitlementService>(relaxed = true)
     private val service = CustomerCredentialsService(
-        kms, credsRepo, mockk(relaxed = true), mockk(relaxed = true), retrieval,
+        kms, credsRepo, mockk(relaxed = true), retrieval,
         mockk(relaxed = true), AppScope(), mockk(relaxed = true), entitlements
     )
 

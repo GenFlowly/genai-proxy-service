@@ -12,7 +12,6 @@ import com.genflowly.models.retrieval.StreamChunk
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.RunsClient
 import com.genflowly.repository.GraphRepository
-import com.genflowly.service.ConversationIndexingService
 import com.genflowly.service.ConversationManagementService
 import com.genflowly.service.ConversationService
 import com.genflowly.service.CustomerCredentialsService
@@ -52,7 +51,7 @@ import kotlin.test.assertTrue
 /**
  * Try it over HTTP: POST /generate-text-stream with testRun=true through the
  * real orchestrator (retrieval and DynamoDB mocked) streams the answer and
- * the activity log, saves nothing and triggers no learning or indexing; its
+ * the activity log, saves nothing and triggers no learning; its
  * durable run can be reattached and resumed by its owner only.
  */
 class TestRunRoutesTest {
@@ -63,7 +62,6 @@ class TestRunRoutesTest {
     private val conversationService = mockk<ConversationService>(relaxed = true)
     private val runsClient = mockk<RunsClient>()
     private val memoryExtraction = mockk<MemoryExtractionService>(relaxed = true)
-    private val indexing = mockk<ConversationIndexingService>(relaxed = true)
     private val credentials = mockk<CustomerCredentialsService>()
     private val memoryService = mockk<MemoryService>()
     private val graphRepository = mockk<GraphRepository>()
@@ -119,7 +117,7 @@ class TestRunRoutesTest {
         }
         routing {
             registerGenerateTextStreamRoutes(
-                orchestrator, mockk(relaxed = true), ExchangeSideEffects(memoryExtraction, indexing, AppScope()),
+                orchestrator, mockk(relaxed = true), ExchangeSideEffects(memoryExtraction, AppScope()),
             )
             registerRunRoutes(runsClient, sessionProfiles, conversationService)
         }
@@ -173,7 +171,6 @@ class TestRunRoutesTest {
         coVerify(exactly = 0) { conversationService.addPendingRun(any(), any(), any()) }
         verify(exactly = 0) { titles.launchTitleGenerationAsync(any(), any(), any(), any()) }
         coVerify(exactly = 0) { memoryExtraction.enqueueConversationExtraction(any(), any(), any(), any(), any()) }
-        verify(exactly = 0) { indexing.indexExchangeAsync(any(), any(), any(), any(), any(), any()) }
     }
 
     @Test

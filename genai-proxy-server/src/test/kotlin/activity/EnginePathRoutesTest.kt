@@ -13,7 +13,6 @@ import com.genflowly.di.AppScope
 import com.genflowly.messages.ConversationRefusedException
 import com.genflowly.models.ApiKeyPrincipal
 import com.genflowly.models.BatchGenerateTextResponse
-import com.genflowly.models.retrieval.StreamChunk
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.providers.EngineAnswerLostException
 import com.genflowly.providers.EngineStream
@@ -44,7 +43,6 @@ import io.ktor.server.testing.testApplication
 import io.mockk.clearMocks
 import io.mockk.coEvery
 import io.mockk.coVerify
-import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.serialization.json.Json
@@ -72,10 +70,9 @@ class EnginePathRoutesTest {
     private val engine = mockk<EngineTurnsClient>()
     private val relay = EngineTurnRelay(engine, runs)
     private val memoryExtraction = mockk<com.genflowly.service.MemoryExtractionService>(relaxed = true)
-    private val indexing = mockk<com.genflowly.service.ConversationIndexingService>(relaxed = true)
     private val conversations = mockk<com.genflowly.service.ConversationService>(relaxed = true)
     private val index = mockk<com.genflowly.service.IndexEvents>(relaxed = true)
-    private val sideEffects = ExchangeSideEffects(memoryExtraction, indexing, AppScope(), index)
+    private val sideEffects = ExchangeSideEffects(memoryExtraction, AppScope(), index)
     private var engineRunStarts = true
 
     private val requestJson = """
@@ -154,7 +151,7 @@ class EnginePathRoutesTest {
         assertEquals("RESP-E", response.headers["X-Response-Message-Id"])
         assertEquals(null, response.headers["X-Engine-Run-Id"])
         kotlinPathRan(0)
-        io.mockk.verify(timeout = 5_000) { indexing.indexExchangeAsync(customer, "CONV-E", "web", "hi", "RESP-E", "gfy_test") }
+        io.mockk.verify(timeout = 5_000) { index.expectReply(any(), "CONV-E", "RESP-E") }
     }
 
     @Test

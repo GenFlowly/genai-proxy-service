@@ -29,7 +29,7 @@ import com.genflowly.activity.search.registerSearchRoutes
 import com.genflowly.activity.sync.registerBlobSyncRoutes
 import java.time.Duration
 import com.genflowly.activity.sync.registerBuildSyncRoutes
-import com.genflowly.activity.sync.registerVectorSyncRoutes
+import com.genflowly.activity.sync.registerSyncEmbeddingModelRoute
 import com.genflowly.activity.conversation.registerForkConversationRoutes
 import com.genflowly.activity.conversation.registerMarkConversationReadRoutes
 import com.genflowly.activity.conversation.registerPinConversationRoutes
@@ -144,10 +144,8 @@ object Routes {
     const val SYNC_BUILD = "$API_V1/sync/build"
     // The Mac's attachments both ways (UA-638): presigned S3 URLs for the blobs a sync named.
     const val SYNC_BLOBS = "$API_V1/sync/blobs"
-    // The Mac app's vectors into the account's own vector DB, and the model it embeds with (UA-637).
+    // The model the account embeds with: a Mac makes its own vectors with the same one (UA-637).
     const val SYNC_EMBEDDING_MODEL = "$API_V1/sync/embedding-model"
-    const val SYNC_VECTORS = "$API_V1/sync/vectors"
-    const val SYNC_VECTORS_DELETE = "$API_V1/sync/vectors/delete"
     const val DESKTOP_RELEASE_DOWNLOAD = "$API_V1/desktop/releases/download"
     // The Macs signed in to an account (UA-633): registered at sign-in, listed and revoked from Settings.
     const val DEVICES = "$API_V1/devices"
@@ -370,7 +368,7 @@ fun Application.configureRouting(
     usageSummaryService: com.genflowly.service.UsageSummaryService,
     usageRateCardRepository: com.genflowly.repository.UsageRateCardRepository,
     accountDeletionService: com.genflowly.service.AccountDeletionService,
-    conversationIndexingService: com.genflowly.service.ConversationIndexingService,
+    indexedChats: com.genflowly.service.IndexedChats,
     contentReportService: com.genflowly.service.ContentReportService,
     blockService: com.genflowly.service.BlockService,
     helperService: com.genflowly.service.HelperService,
@@ -394,11 +392,8 @@ fun Application.configureRouting(
     buildSync: com.genflowly.service.BuildSyncService? = null,
     devices: com.genflowly.repository.CustomerDeviceRepository? = null,
     deviceKeys: com.genflowly.service.DeviceKeyDeliveryService? = null,
-    vectorSync: com.genflowly.providers.EngineVectorsClient? = null,
-    embeddingPath: com.genflowly.service.EmbeddingPath? = null,
     olderItems: com.genflowly.service.OlderItems,
     accountEmbeddingModel: com.genflowly.service.AccountEmbeddingModelService? = null,
-    readableItems: com.genflowly.service.ReadableItems? = null,
     partService: com.genflowly.service.PartService? = null,
     enginePath: com.genflowly.service.EnginePathSwitch = com.genflowly.service.EnginePathSwitch.OFF,
     engineRelay: com.genflowly.service.EngineTurnRelay? = null,
@@ -411,10 +406,7 @@ fun Application.configureRouting(
             call.respondText("Hello World!")
         }
 
-        registerHealthRoute(
-            com.genflowly.providers.EngineServiceAuth.signs(appConfig.engineServiceKey?.value),
-            indexSaves = appConfig.index?.let { com.genflowly.service.EmbeddingPath(it).byTheIndex },
-        )
+        registerHealthRoute(com.genflowly.providers.EngineServiceAuth.signs(appConfig.engineServiceKey?.value))
 
         // The generated OpenAPI spec, Swagger UI and the Scalar docs page: public when served,
         // and served only when API_DOCS_ENABLED=true (off by default on every stage).
@@ -449,9 +441,7 @@ fun Application.configureRouting(
         buildSync?.let { registerBuildSyncRoutes(it, customerProfileService, desktopReleases, conversationReads) }
         registerBlobSyncRoutes(attachmentService, customerProfileService, Duration.ofSeconds(appConfig.syncBlobUrlSeconds), desktopReleases)
         devices?.let { registerDeviceRoutes(it, customerProfileService, desktopReleases, deviceKeys, com.genflowly.repository.DeviceLimits.of(appConfig), com.genflowly.activity.desktop.DeviceAccess.of(appConfig)) }
-        if (vectorSync != null && accountEmbeddingModel != null && readableItems != null) {
-            registerVectorSyncRoutes(vectorSync, accountEmbeddingModel, customerProfileService, readableItems, appConfig.syncVectorsMaxRows, requireNotNull(embeddingPath), desktopReleases)
-        }
+        accountEmbeddingModel?.let { registerSyncEmbeddingModelRoute(it, customerProfileService, desktopReleases) }
         codingAudit?.let { registerCodingJobRecordRoutes(it, customerProfileService) }
         registerCodingPreferenceRoutes(codingPreferenceService, customerProfileService)
         localMcpServers?.let { registerLocalMcpServerRoutes(it, customerProfileService) }
@@ -515,7 +505,7 @@ fun Application.configureRouting(
         registerAttachmentRoutes(attachmentService, customerProfileService)
         registerMemoryRoutes(memoryService, customerProfileService, conversationService, conversationReads)
         registerAccountRoutes(accountDeletionService, customerCredentialsService, customerProfileService)
-        registerIndexingRoutes(conversationIndexingService, customerProfileService, olderItems)
+        registerIndexingRoutes(indexedChats, customerProfileService, olderItems)
         registerDeveloperApiKeysRoutes(developerApiKeyService, customerProfileService)
         registerSystemVendorApiKeysRoutes(systemApiKeyService, aiModelsService, modelCatalogService, adminGuard, cacheVersionService)
         registerRequestAgentMapRoutes(requestAgentMapAdminService, adminGuard, cacheVersionService)
@@ -542,16 +532,13 @@ fun Application.configureRouting(
 /**
  * Liveness probe. A proxy that signs its engine calls says so in
  * X-Engine-Calls-Signed: the deploy workflows keep the engine in report mode
- * until the live proxy does (UA-679). One whose stage has its index says in
- * X-Index-Saves whether that embeds what is saved, by which the deploys order
- * the switch of the engine's search.
+ * until the live proxy does (UA-679).
  */
-fun Route.registerHealthRoute(signsEngineCalls: Boolean, indexSaves: Boolean? = null) {
+fun Route.registerHealthRoute(signsEngineCalls: Boolean) {
     get("/health") {
         if (signsEngineCalls) {
             call.response.header(com.genflowly.providers.EngineServiceAuth.SIGNS_HEADER, com.genflowly.providers.EngineServiceAuth.SIGNS_VERSION)
         }
-        indexSaves?.let { call.response.header("X-Index-Saves", if (it) "on" else "off") }
         call.respondText("""{"status":"healthy"}""", ContentType.Application.Json)
     }
 }

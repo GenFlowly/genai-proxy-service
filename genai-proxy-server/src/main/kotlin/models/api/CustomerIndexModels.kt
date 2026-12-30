@@ -7,8 +7,8 @@ import kotlinx.serialization.Serializable
 data class AdminCustomerIndexResponse(
     /** Whether the stage has an index. */
     val setUp: Boolean,
-    /** Whether the index embeds what is saved; a reindex needs that. */
-    val takesSaves: Boolean,
+    /** The customer hasn't asked yet for their items of another model's family to be embedded again; until then nobody may. */
+    val olderItemsUndecided: Boolean = false,
     val status: CustomerIndexStatus? = null,
 )
 

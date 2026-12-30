@@ -147,7 +147,7 @@ class CompatibilityWindowTest {
     fun `inside the window an older app's push in the old shape gets today's cursor, id map, refusals and clamps`() = testApplication {
         setUp(minimum = "0.2.0")
         val bodies = mutableListOf<JsonObject>()
-        coEvery { sync.push("CU-A", capture(bodies), "CU-A", runner) } returns BuildSyncService.PushResult(
+        coEvery { sync.push("CU-A", capture(bodies), runner) } returns BuildSyncService.PushResult(
             cursor = "c1",
             agentIds = emptyMap(),
             rejected = listOf(BuildSyncService.Rejected("messages", "m1", SyncMessage.SYNC_UNKNOWN_PARENT)),
@@ -215,13 +215,13 @@ class CompatibilityWindowTest {
         coEvery { sync.pull("CU-A", null, 50, null, setOf(Space.BUILD), emptySet()) } returns buildJsonObject { put("cursor", "c0"); put("hasMore", false) }
         assertEquals(HttpStatusCode.OK, pull(current).status)
         confirmVerified(codingJobs)
-        coVerify(exactly = 0) { sync.push(any(), any(), any(), any()) }
+        coVerify(exactly = 0) { sync.push(any(), any(), any()) }
     }
 
     @Test
     fun `a push from an older app that still sends a body the service refuses hears the same code it always did`() = testApplication {
         setUp(minimum = "0.2.0")
-        coEvery { sync.push("CU-A", any(), "CU-A", runner) } throws InvalidInputException(SyncMessage.SYNC_BAD_ID, mapOf("id" to "../etc", "table" to "conversations"))
+        coEvery { sync.push("CU-A", any(), runner) } throws InvalidInputException(SyncMessage.SYNC_BAD_ID, mapOf("id" to "../etc", "table" to "conversations"))
         for (version in older) {
             val response = push(version, """{"conversations":[{"id":"../etc"}]}""")
             assertEquals(HttpStatusCode.BadRequest, response.status, version)

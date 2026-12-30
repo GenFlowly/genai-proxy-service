@@ -40,7 +40,7 @@ class UnifiedSearchServiceTest {
     private val service = UnifiedSearchService(
         retrieval, conversations, memories,
         CustomerEntitlementService(
-            mockk { coEvery { getEntitlements(any()) } answers { entitlements } }, mockk(), mockk(), path = EmbeddingPath(byTheIndex = false)
+            mockk { coEvery { getEntitlements(any()) } answers { entitlements } }, mockk(), mockk()
         ),
         instructions = mockk(), parts = mockk(),
     )

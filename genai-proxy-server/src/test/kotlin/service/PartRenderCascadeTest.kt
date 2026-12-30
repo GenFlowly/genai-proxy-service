@@ -14,7 +14,6 @@ import com.genflowly.models.TextBlock
 import com.genflowly.models.VersionedType
 import com.genflowly.models.api.CommitRequest
 import com.genflowly.models.api.SaveDraftRequest
-import com.genflowly.providers.EncodingServerClient
 import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.InstructionRepository
 import com.genflowly.repository.ShareRepository
@@ -87,7 +86,6 @@ class PartRenderCascadeTest {
         coEvery { it.relatedCustomerIds(any()) } returns emptySet()
     }
     private val executor = mockk<GenerationAgentExecutor>(relaxed = true)
-    private val encoding = mockk<EncodingServerClient>(relaxed = true)
     private val scope = AppScope()
     private val cache = FakeCacheVersions()
     private lateinit var cascade: PartRenderCascade
@@ -105,7 +103,7 @@ class PartRenderCascadeTest {
     )
     private val service: InstructionService = InstructionService(
         instructionRepo, instructionShareRepo, mockk(relaxed = true), resolver, mockk(relaxed = true),
-        executor, encoding, mockk(relaxed = true), scope,
+        executor, mockk(relaxed = true), scope,
         entitlementServiceWith(), blocks, filter, store.repo, parts = partService, followers = followers.repo,
         healer = RenderHealer { cascade.heal(it) }, cacheVersions = cache.service,
     )
@@ -202,14 +200,13 @@ class PartRenderCascadeTest {
     }
 
     @Test
-    fun `a re-render neither indexes for search nor generates a persona`() = runTest {
+    fun `a re-render generates no persona`() = runTest {
         create(author, "Mine", PartBlock(prt))
 
         commitPart("Cite every source.")
         backgroundWorkDone()
 
         coVerify(exactly = 0) { executor.executeWithCustomerFailover<Any>(any(), any(), any(), any(), any(), any(), any()) }
-        coVerify(exactly = 0) { encoding.encodeInstruction(any(), any()) }
         coVerify(exactly = 0) { instructionRepo.updatePersona(any(), any(), any()) }
     }
 

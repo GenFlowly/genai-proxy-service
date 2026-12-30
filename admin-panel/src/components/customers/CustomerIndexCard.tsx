@@ -56,7 +56,7 @@ export default function CustomerIndexCard({ customer }: { customer: AdminCustome
     const { showToast, showError } = useToast()
     const index = useQuery(queries.customerIndex(customer.customerId))
     const [starting, setStarting] = useState(false)
-    const { setUp, takesSaves, status } = index.data ?? {}
+    const { setUp, olderItemsUndecided, status } = index.data ?? {}
     const waiting = status && waitingText(status)
 
     const reindex = async () => {
@@ -87,7 +87,11 @@ export default function CustomerIndexCard({ customer }: { customer: AdminCustome
                 {index.isError && <p className={styles.muted} data-testid="customer-index-error">{errorToastText(index.error)}</p>}
                 {setUp === false && <p className={styles.muted}>The search index isn’t set up here yet.</p>}
                 {status && <IndexStatusList status={status} />}
-                {setUp && !takesSaves && <p className={styles.muted}>New items don’t go to the index at the moment, so there is nothing to reindex.</p>}
+                {olderItemsUndecided && (
+                    <p className={styles.muted} data-testid="customer-index-undecided">
+                        Their embedding model moved to another family, and they haven’t chosen to embed their older items again. Only they can, so there is no reindex until then.
+                    </p>
+                )}
                 {(setUp || index.isError) && (
                     <PillButton
                         label={index.isFetching ? 'Checking…' : 'Check again'}
@@ -101,7 +105,7 @@ export default function CustomerIndexCard({ customer }: { customer: AdminCustome
                         data-testid="customer-index-refresh"
                     />
                 )}
-                {setUp && takesSaves && (
+                {setUp && !olderItemsUndecided && (
                     <PillButton
                         label={starting ? 'Starting…' : 'Reindex'}
                         size="sm"

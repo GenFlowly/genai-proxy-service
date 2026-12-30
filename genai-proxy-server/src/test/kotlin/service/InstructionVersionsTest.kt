@@ -21,7 +21,6 @@ import com.genflowly.models.VersionedType
 import com.genflowly.models.api.CommitRequest
 import com.genflowly.models.api.SaveDraftRequest
 import com.genflowly.di.AppScope
-import com.genflowly.providers.EncodingServerClient
 import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.InstructionRepository
 import io.mockk.coEvery
@@ -84,7 +83,6 @@ class InstructionVersionsTest {
             CustomerProfile(customerId = viewer, sub = "", client = "", role = ShareRole.VIEW),
         )
     }
-    private val encoding = mockk<EncodingServerClient>(relaxed = true)
     private val profiles = mockk<CustomerProfileRepository>(relaxed = true).also {
         coEvery { it.getAIConfigPreferences(any()) } returns null
     }
@@ -92,7 +90,7 @@ class InstructionVersionsTest {
     private val purge = mockk<com.genflowly.repository.PurgeRepository>(relaxed = true)
     private val service = InstructionService(
         instructionRepo, mockk(relaxed = true), profiles, resolver, mockk(relaxed = true),
-        executor, encoding, mockk(relaxed = true), AppScope(),
+        executor, mockk(relaxed = true), AppScope(),
         entitlementServiceWith(), mockk(relaxed = true), ContentFilter(emptyList()), store.repo, purge = purge,
     )
     private val versioning = VersioningService(store.repo, null, listOf(InstructionVersionAdapter(service)))
@@ -126,18 +124,6 @@ class InstructionVersionsTest {
         assertEquals(owner, rows.getValue(ins to 3).creator)
         val top = versioning.history(owner, VersionedType.INSTRUCTION, ins, null, 10).versions.first()
         assertEquals(Triple(3, "COMMITTED", "Shorter"), Triple(top.version, top.reason, top.message))
-    }
-
-    @Test
-    fun `a version its creator commits is indexed for search, and one an editor commits is not`() = runTest {
-        seed("one")
-        val mine = versioning.saveDraft(owner, VersionedType.INSTRUCTION, ins, SaveDraftRequest(1, null, draft("two")))
-        versioning.commit(owner, VersionedType.INSTRUCTION, ins, CommitRequest(mine.draft!!.rev), bearerToken = "tok")
-        val theirs = versioning.saveDraft(editor, VersionedType.INSTRUCTION, ins, SaveDraftRequest(2, null, draft("three")))
-        versioning.commit(editor, VersionedType.INSTRUCTION, ins, CommitRequest(theirs.draft!!.rev), bearerToken = "their-tok")
-
-        coVerify(timeout = 5_000) { encoding.encodeInstruction(match { it.data.version == 2 && it.data.instructions == "two" }, "tok") }
-        coVerify(exactly = 0) { encoding.encodeInstruction(match { it.data.version == 3 }, any()) }
     }
 
     @Test

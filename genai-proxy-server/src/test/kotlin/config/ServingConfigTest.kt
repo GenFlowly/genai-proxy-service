@@ -57,9 +57,8 @@ class ServingConfigTest {
         assertEquals(15L, defaults.requestBodyIdleTimeoutSeconds)
         assertEquals(120L, defaults.requestBodyReadTimeoutSeconds)
         assertEquals(256L * 1024, defaults.webSocketMaxFrameBytes)
-        val set = config("production", "REQUEST_BODY_LIMIT_BYTES" to "1024", "RATE_LIMIT_PER_IP_PER_MINUTE" to "0", "SYNC_VECTORS_BODY_LIMIT_BYTES" to "-5")
+        val set = config("production", "REQUEST_BODY_LIMIT_BYTES" to "1024", "RATE_LIMIT_PER_IP_PER_MINUTE" to "0")
         assertEquals(1024L, set.requestBodyLimitBytes)
         assertEquals(0, set.rateLimitPerIpPerMinute)
-        assertEquals(ServingConfig.DEFAULT_SYNC_VECTORS_BODY_LIMIT_BYTES, set.syncVectorsBodyLimitBytes)
     }
 }

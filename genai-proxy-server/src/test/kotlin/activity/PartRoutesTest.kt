@@ -100,7 +100,7 @@ class PartRoutesTest {
     @Test
     fun `create answers v1 of the new part`() = testApplication {
         setUp()
-        coEvery { parts.createPart("CU-1", "Citations", "Cite.", "INS-1", "t") } returns part
+        coEvery { parts.createPart("CU-1", "Citations", "Cite.", "INS-1") } returns part
 
         val response = create()
 

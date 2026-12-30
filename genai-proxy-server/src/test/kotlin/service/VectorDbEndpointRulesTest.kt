@@ -29,7 +29,7 @@ class VectorDbEndpointRulesTest {
         }
     }
     private val service = CustomerCredentialsService(
-        kms, repository, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
+        kms, repository, mockk(relaxed = true), mockk(relaxed = true),
         mockk(relaxed = true), AppScope(), mockk(relaxed = true), mockk(relaxed = true), hostResolver = resolver,
     )
 

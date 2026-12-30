@@ -10,7 +10,6 @@ import com.genflowly.models.api.ForkConversationResponse
 import com.genflowly.service.ConversationAccessDeniedException
 import com.genflowly.service.ConversationManagementService
 import com.genflowly.service.CustomerProfileService
-import com.genflowly.utils.bearerToken
 import com.genflowly.utils.requireAuthenticatedCustomerId
 import io.github.smiley4.ktoropenapi.post
 import io.ktor.http.HttpStatusCode
@@ -88,7 +87,6 @@ fun Route.registerForkConversationRoutes(
                     conversationId = conversationId,
                     forkAtMessageId = messageId,
                     callerCustomerId = customerId,
-                    bearerToken = call.bearerToken()
                 )
 
                 call.respond(HttpStatusCode.OK, response)

@@ -33,7 +33,6 @@ class AdminTestWorld(
     val appConfig = AppConfig(
         awsRegion = "us-east-1",
         retrievalServerUrl = "http://localhost:9999",
-        encodingServerUrl = null,
         kmsKeyId = "test-key",
         attachmentsBucket = "test-bucket",
         adminEmails = adminEmails,

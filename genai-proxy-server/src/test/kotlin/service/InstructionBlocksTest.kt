@@ -90,7 +90,7 @@ class InstructionBlocksTest {
     private val partService = PartService(parts.repo, parts.shareRepo, blocks, ContentFilter(emptyList()), profiles, store.repo)
     private val service = InstructionService(
         instructionRepo, mockk(relaxed = true), profiles, resolver, mockk(relaxed = true),
-        mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), AppScope(),
+        mockk(relaxed = true), mockk(relaxed = true), AppScope(),
         entitlementServiceWith(), blocks, ContentFilter(emptyList()), store.repo, parts = partService,
     )
     private val versioning = VersioningService(store.repo, null, listOf(InstructionVersionAdapter(service), PartVersionAdapter(partService)))

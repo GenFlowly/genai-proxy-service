@@ -1,7 +1,6 @@
 package com.genflowly.models
 
 import com.genflowly.config.IndexConfig
-import com.genflowly.service.EmbeddingPath
 import java.io.File
 import java.time.Instant
 import kotlin.test.Test
@@ -74,33 +73,23 @@ class IndexEventTest {
     }
 
     @Test
-    fun `a stage has an index once it is set up, and one with half its settings doesn't start`() {
-        val set = mapOf("INDEX_SET_UP" to "done", "INDEX_EVENTS_QUEUE" to " events ", "INDEX_QUEUE_TABLE" to "table", "INDEX_STATUS_FUNCTION" to "status", "AWS_REGION" to "us-east-1", "AWS_ACCOUNT_ID" to "111111111111")
+    fun `a server with a queue tells the index, and one with half its settings doesn't start`() {
+        val set = mapOf("INDEX_EVENTS_QUEUE" to " events ", "INDEX_QUEUE_TABLE" to "table", "INDEX_STATUS_FUNCTION" to "status", "AWS_REGION" to "us-east-1", "AWS_ACCOUNT_ID" to "111111111111")
         val on = IndexConfig("https://sqs.us-east-1.amazonaws.com/111111111111/events", "table", "status")
         assertEquals(on, IndexConfig.fromEnv(set::get))
         assertNull(IndexConfig.fromEnv { null })
         assertNull(IndexConfig.fromEnv((set + ("INDEX_EVENTS_QUEUE" to ""))::get))
-        for (notYet in listOf(set - "INDEX_SET_UP", set + ("INDEX_SET_UP" to " "))) {
-            assertNull(IndexConfig.fromEnv(notYet::get))
-            assertNull(IndexConfig.fromEnv((notYet + ("INDEX_SAVES" to "on"))::get), "the queue is named and nothing is sent")
-        }
-        for (other in listOf("Done", "true", "no")) assertFailsWith<IllegalStateException>(other) { IndexConfig.fromEnv((set + ("INDEX_SET_UP" to other))::get) }
-        for (name in set.keys - setOf("INDEX_SET_UP", "INDEX_EVENTS_QUEUE")) assertFailsWith<IllegalStateException>(name) { IndexConfig.fromEnv((set - name)::get) }
-
-        val back = IndexConfig.fromEnv((set + ("INDEX_SAVES" to "off"))::get)
-        assertEquals(on.copy(takesSaves = false), back)
-        assertEquals(listOf(true, false, false), listOf(on, back, null).map { EmbeddingPath(it).byTheIndex }, "the collections take over, and the queue still hears of deletions")
-        assertFailsWith<IllegalStateException> { IndexConfig.fromEnv((set + ("INDEX_SAVES" to "of"))::get) }
+        assertEquals(on.copy(statusFunction = null), IndexConfig.fromEnv((set - "INDEX_STATUS_FUNCTION")::get), "only the admin's card needs it")
+        for (name in listOf("INDEX_QUEUE_TABLE", "AWS_REGION", "AWS_ACCOUNT_ID")) assertFailsWith<IllegalStateException>(name) { IndexConfig.fromEnv((set - name)::get) }
     }
 
     /** A stage names its own queue; the names are those of index-data-stack.ts and index-lambda-stack.ts in encoding-server-cdk/lib. */
     @Test
-    fun `each stage's file names its own queue and table`() {
+    fun `each stage's file names its own queue and table, and has no switch`() {
         for ((stage, file) in mapOf("development" to "fly.toml", "production" to "fly.production.toml")) {
             val set = Regex("""(?m)^  (INDEX_\w+) = "(.*)"$""").findAll(File(file).readText()).associate { it.groupValues[1] to it.groupValues[2] }
+            assertEquals(setOf("INDEX_EVENTS_QUEUE", "INDEX_QUEUE_TABLE", "INDEX_STATUS_FUNCTION"), set.keys, file)
             assertEquals("encoding-service-$stage-index-events", set["INDEX_EVENTS_QUEUE"], file)
-            assertTrue(set["INDEX_SAVES"] in setOf("on", "off"), file)
-            assertFalse("INDEX_SET_UP" in set, "$file: only a deploy that has proven the index says so")
             assertEquals("encoding-service-$stage-embedding-queue", set["INDEX_QUEUE_TABLE"], file)
             assertEquals("encoding-service-$stage-index-status-lambda", set["INDEX_STATUS_FUNCTION"], file)
         }

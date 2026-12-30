@@ -5,7 +5,7 @@ import com.genflowly.activity.indexing.registerIndexingRoutes
 import com.genflowly.models.ApiKeyPrincipal
 import com.genflowly.models.EmbeddingVendor
 import com.genflowly.service.AccountEmbeddingModel
-import com.genflowly.service.ConversationIndexingService
+import com.genflowly.service.IndexedChats
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.OlderItems
 import io.ktor.client.request.bearerAuth
@@ -37,7 +37,7 @@ import kotlinx.serialization.json.jsonObject
 /** DELETE /indexing/chats over HTTP: it deletes the customer's indexed chats and says how many went. */
 class IndexingRoutesTest {
 
-    private val indexing = mockk<ConversationIndexingService>()
+    private val indexing = mockk<IndexedChats>()
     private val olderItems = mockk<OlderItems>()
     private val profiles = mockk<CustomerProfileService>(relaxed = true)
 
@@ -52,7 +52,7 @@ class IndexingRoutesTest {
     @Test
     fun `deleting indexed chats reports how many vectors went`() = testApplication {
         setUpRoutes()
-        coEvery { indexing.deleteIndexedChats("CU-1") } returns 12
+        coEvery { indexing.delete("CU-1") } returns 12
 
         val response = client.delete(Routes.INDEXED_CHATS) { bearerAuth("CU-1") }
 
@@ -63,7 +63,7 @@ class IndexingRoutesTest {
     @Test
     fun `a vector DB that can't be cleared is a 500`() = testApplication {
         setUpRoutes()
-        coEvery { indexing.deleteIndexedChats("CU-1") } throws IllegalStateException("Vector purge failed: 500")
+        coEvery { indexing.delete("CU-1") } throws IllegalStateException("Vector purge failed: 500")
 
         assertEquals(HttpStatusCode.InternalServerError, client.delete(Routes.INDEXED_CHATS) { bearerAuth("CU-1") }.status)
     }

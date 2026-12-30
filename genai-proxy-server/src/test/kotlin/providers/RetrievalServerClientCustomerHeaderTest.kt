@@ -66,8 +66,6 @@ class RetrievalServerClientCustomerHeaderTest {
             { client.search("CU-1", "q", topN = 3, types = listOf("memory")) },
             { client.deleteInstructionVectors("CU-1", "INS-1") },
             { client.deletePartVectors("CU-1", "PRT-1") },
-            { client.encodeMemoryVector("CU-1", "MEM-1", "v", "t", "2026-12-24T00:00:00Z", null, null) },
-            { client.encodeConversationVector("CU-1", "C1", "M1", "text", "2026-12-24T00:00:00Z", "web", null, null) },
             { client.deleteMemoryVectors("CU-1", "MEM-1") },
             { client.deleteConversationVectors("CU-1", "C1") },
             { client.deleteCustomerVectors("CU-1") },

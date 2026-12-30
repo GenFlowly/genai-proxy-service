@@ -41,7 +41,7 @@ class ShareTargetDiscoverabilityTest {
     private val resolver = SharedUsersResolver(shareRepo, profiles)
     private val conversations = ConversationService(conversationRepo, shareRepo, profiles, mockk(relaxed = true), mockk(relaxed = true), ContentFilter(emptyList()))
     private val management = ConversationManagementService(
-        conversations, conversationRepo, shareRepo, mockk(relaxed = true), mockk(relaxed = true), resolver,
+        conversations, conversationRepo, shareRepo, mockk(relaxed = true), resolver,
         mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), com.genflowly.di.AppScope(), mockk(relaxed = true), ContentFilter(emptyList())
     )
     private val shares = mutableMapOf<String, ShareRow>()
@@ -131,7 +131,7 @@ class ShareTargetDiscoverabilityTest {
     private val instructionShares = mutableListOf<ShareRow>()
     private val instructions = InstructionService(
         instructionRepo, shareRepo, profiles, resolver, mockk(relaxed = true), mockk(relaxed = true),
-        mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), ContentFilter(emptyList())
+        mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), ContentFilter(emptyList())
     )
 
     @Test

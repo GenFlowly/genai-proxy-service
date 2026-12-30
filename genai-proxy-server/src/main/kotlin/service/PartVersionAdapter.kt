@@ -84,7 +84,6 @@ class PartVersionAdapter(
         published: Published?,
         snapshot: JsonElement,
         version: Int,
-        bearerToken: String?,
     ): Publication {
         val draft = PartSnapshot.from(snapshot)
         val next = when (published?.version) {
@@ -98,7 +97,6 @@ class PartVersionAdapter(
             snapshot = PartSnapshot.of(next).toJson(),
             afterCommit = {
                 parts.changed(id, next.creator)
-                parts.indexVersion(authorId, next, bearerToken)
                 cascade()?.run(id, version, authorId)
             },
         )

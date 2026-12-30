@@ -39,7 +39,7 @@ class ProfileClientRoutesTest {
 
     private val sub = "auth0|ada"
     private val appConfig = AppConfig(
-        awsRegion = "us-east-1", retrievalServerUrl = "http://localhost:9999", encodingServerUrl = null,
+        awsRegion = "us-east-1", retrievalServerUrl = "http://localhost:9999",
         kmsKeyId = "test-key", attachmentsBucket = "test-bucket", adminEmails = emptySet(), adminCustomerIds = emptySet(),
         auth0Domain = "tenant.example.com", auth0Audience = "https://api.example.com",
         reactAppAuth0ClientIds = setOf("web-azp"), adminPanelAuth0ClientIds = setOf("panel-azp"),

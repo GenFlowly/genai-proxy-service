@@ -197,7 +197,7 @@ export interface IndexStatus {
 export interface AdminCustomerIndexResponse {
     /** Whether this stage has an index. */
     setUp: boolean
-    /** Whether it embeds what is saved; a reindex needs that. */
-    takesSaves: boolean
+    /** They haven't chosen to embed their items of another model's family again; until then nobody can start a reindex. */
+    olderItemsUndecided: boolean
     status?: IndexStatus | null
 }

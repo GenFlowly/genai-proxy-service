@@ -5,13 +5,11 @@ import com.genflowly.di.AppScope
 import com.genflowly.models.AIConfig
 import com.genflowly.models.AIVendor
 import com.genflowly.models.api.AIConfigPreferences
-import com.genflowly.providers.EncodingServerClient
 import com.genflowly.providers.KMSProvider
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.repository.CustomerCredentialsRepository
 import com.genflowly.repository.CustomerProfileRepository
 import io.mockk.coEvery
-import io.mockk.coVerify
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
@@ -33,7 +31,7 @@ class CustomerCredentialsPrimaryProviderTest {
         coEvery { getAIConfigPreferences(any()) } returns null
     }
     private val service = CustomerCredentialsService(
-        kms, credsRepo, profileRepo, mockk<EncodingServerClient>(relaxed = true),
+        kms, credsRepo, profileRepo,
         mockk<RetrievalServerClient>(), mockk<VendorAllowlistService>(), AppScope(),
         mockk<EmbeddingModelCatalogService>(relaxed = true), mockk<CustomerEntitlementService>(relaxed = true)
     )

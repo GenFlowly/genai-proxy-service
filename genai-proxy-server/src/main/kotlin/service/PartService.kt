@@ -2,7 +2,6 @@ package com.genflowly.service
 
 import com.genflowly.models.IndexKind
 import com.genflowly.DynamoDBConstants
-import com.genflowly.EmbeddingConstants
 import com.genflowly.config.ConversationReads
 import com.genflowly.config.ItemLimits
 import com.genflowly.di.AppScope
@@ -25,9 +24,6 @@ import com.genflowly.models.api.DraftInfo
 import com.genflowly.models.api.PartListResponse
 import com.genflowly.models.api.PartResponse
 import com.genflowly.models.api.PartSearchResponse
-import com.genflowly.models.encoding.EncodingPartData
-import com.genflowly.models.encoding.EncodingSavePartRequest
-import com.genflowly.providers.EncodingServerClient
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.repository.CacheVersionRepository
 import com.genflowly.repository.CustomerProfileRepository
@@ -84,7 +80,6 @@ class PartService(
     private val users: PartUsers? = null,
     private val cacheVersions: CacheVersionService? = null,
     private val sharedUsers: SharedUsersResolver? = null,
-    private val encoding: EncodingServerClient? = null,
     private val retrieval: RetrievalServerClient? = null,
     private val entitlements: CustomerEntitlementService? = null,
     private val appScope: AppScope? = null,
@@ -102,64 +97,20 @@ class PartService(
 
     /**
      * Makes v1 of a new part, recorded as CREATED (from [fromInstructionId]
-     * when made from text selected there), and indexes it for search on
-     * [bearerToken].
+     * when made from text selected there).
      */
     suspend fun createPart(
         customerId: String,
         name: String,
         text: String,
         fromInstructionId: String? = null,
-        bearerToken: String? = null,
         syncClientId: String? = null,
     ): PartResponse {
         val (part, writes) = newPart(customerId, name, text, fromInstructionId, syncClientId)
         check(versions.transact(writes, "create part ${part.id}")) { "Part ${part.id} exists already" }
         logger.info { "Created part ${part.id} for $customerId" }
         changed(part.id, customerId)
-        indexVersion(customerId, part, bearerToken)
         return responseOf(part, Access(ShareRole.OWNER, PartVisibility.PRIVATE))
-    }
-
-    /**
-     * Pushes [part] into the embedding pipeline when [authorId] created it:
-     * its chunks live under the creator's customer id, and the store step
-     * replaces the part's earlier chunks only there, so a sharee's commit
-     * isn't indexed (search keyword-matches it until the creator's next
-     * one). Best-effort, after the answer; the Parts row is the truth.
-     */
-    fun indexVersion(authorId: String, part: Part, bearerToken: String?) {
-        if (bearerToken == null || part.creator != authorId) return
-        val encoding = encoding ?: return
-        val scope = appScope ?: return
-        scope.launch {
-            try {
-                if (entitlements?.embedsIntoCollections(authorId) == false) return@launch
-                val prefs = runCatching { profiles?.getAIConfigPreferences(authorId) }.getOrNull()
-                val now = Instant.now().toString()
-                encoding.encodePart(
-                    EncodingSavePartRequest(
-                        client = "part",
-                        modelType = EmbeddingConstants.modelTypeFor(prefs?.embeddingModel),
-                        modelName = prefs?.embeddingModel ?: EmbeddingConstants.MODEL_NAME,
-                        data = EncodingPartData(
-                            part_id = part.id,
-                            partId = part.id,
-                            version = part.version,
-                            name = part.name,
-                            text = part.text,
-                            created_at = part.createdAt ?: now,
-                            createdAt = part.createdAt ?: now,
-                        ),
-                    ),
-                    bearerToken,
-                )
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                logger.error(e) { "Failed to push part ${part.id} to the embedding pipeline" }
-            }
-        }
     }
 
     /** v1 of a new part and the writes that store it with its CREATED version, for a caller's transaction. */

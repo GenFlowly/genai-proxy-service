@@ -46,7 +46,7 @@ class SharingModerationTest {
     }
     private val conversations = ConversationService(conversationRepo, shareRepo, mockk(relaxed = true), mockk(relaxed = true), blockRepo, filter)
     private val management = ConversationManagementService(
-        conversations, conversationRepo, shareRepo, mockk(relaxed = true), mockk(relaxed = true), resolver,
+        conversations, conversationRepo, shareRepo, mockk(relaxed = true), resolver,
         mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), blockService, filter
     )
 
@@ -142,7 +142,7 @@ class SharingModerationTest {
     private val instructionRepo = mockk<InstructionRepository>(relaxed = true)
     private val instructionService = InstructionService(
         instructionRepo, shareRepo, mockk(relaxed = true), resolver, mockk(relaxed = true), mockk(relaxed = true),
-        mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), blockService, filter
+        mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), blockService, filter
     )
     private val ins = "INS-1"
 

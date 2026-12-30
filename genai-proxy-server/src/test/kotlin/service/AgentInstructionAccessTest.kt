@@ -115,7 +115,7 @@ class AgentInstructionAccessTest {
     private val blocks = mockk<BlockService>(relaxed = true)
     private val instructions = InstructionService(
         instructionRepo, mockk(relaxed = true), mockk(relaxed = true), resolver, mockk(relaxed = true), mockk(relaxed = true),
-        mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), blocks, ContentFilter(emptyList())
+        mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), blocks, ContentFilter(emptyList())
     )
 
     @Test

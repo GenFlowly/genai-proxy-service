@@ -45,7 +45,7 @@ class CustomerKeyRoutesTest {
         coEvery { deleteStagedApiKey(any(), any(), any()) } returns true
     }
     private val service = CustomerCredentialsService(
-        mockk<KMSProvider>(relaxed = true), credentials, mockk(relaxed = true), mockk(relaxed = true), retrieval,
+        mockk<KMSProvider>(relaxed = true), credentials, mockk(relaxed = true), retrieval,
         mockk(relaxed = true), AppScope(), mockk(relaxed = true), mockk(relaxed = true)
     )
 
