@@ -759,6 +759,17 @@ describe('the local orchestrator (UA-453)', () => {
       expect(answer.status).toBe(200);
       expect(await answer.json()).toMatchObject({ text: 'All fixed.', code: 'TURN_REPLY_NOT_SAVED', error: null });
     });
+
+    it.each([['saved', 'TURN_FAILED'], ['not saved', 'TURN_REPLY_NOT_SAVED']])('answered whole, a turn that was stopped is a 409, its reply %s', async (saved, code) => {
+      if (saved === 'not saved') noReplies();
+      const body = { aiConfig: { aiVendor: 'OPENAI', model: 'gpt-5.4-nano' }, prompt: { prompt: 'Fix it.' }, conversationId: null, agentId: CLAUDE, client: 'web', generationId: 'gen-2' };
+      const whole = t.handlers['generate.text'](t.request({ method: 'POST', path: '/v1/generate-text', body }), {});
+      await t.take();
+      expect(t.orchestrator.cancel('gen-2')).toBe(true);
+      const answer = await whole;
+      expect(answer.status).toBe(409);
+      expect(await answer.json()).toMatchObject({ code });
+    });
   });
 
   it('writes the activity log the history read returns, phases and questions included (UA-455)', async () => {

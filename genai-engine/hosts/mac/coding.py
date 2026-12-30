@@ -256,10 +256,11 @@ async def _end(job_id: str, status: str, code: Optional[str] = None, result: Opt
 
 
 async def _notify_run(run_id: str, message: dict) -> None:
+    """Tells a run how its job ended, once: DBOS keeps the message by its key, read or not, and takes no second."""
     from dbos import DBOS
 
     try:
-        await DBOS.send_async(run_id, message, topic="resume")
+        await DBOS.send_async(run_id, message, topic="resume", idempotency_key=f"end:{message['coding_job']}")
     except Exception:
         logger.exception("Could not tell run %s about its coding job", run_id)
 
@@ -282,7 +283,7 @@ async def resume_watchers() -> None:
 
 async def _tell_waiting_runs() -> None:
     """A stop of the engine between a job's end and the word of it leaves its run waiting until the step's time
-    limit. So every run that isn't over hears of its ended jobs again; one that has heard drops it."""
+    limit. So every run that isn't over is told of its ended jobs again (_notify_run: one that was told isn't)."""
     rows = await asyncio.to_thread(lambda: _db().conn().execute(
         "SELECT j.* FROM coding_jobs j JOIN workflow_status w ON w.workflow_uuid = j.run_id"
         " WHERE j.status IN (?, ?) AND w.status IN ('PENDING', 'ENQUEUED')", (FINISHED, FAILED)).fetchall())

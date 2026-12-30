@@ -12,7 +12,7 @@ import json
 import unittest
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 
@@ -71,6 +71,7 @@ class CodingOnTheMacTest(unittest.IsolatedAsyncioTestCase):
         async def notify(run_id, message):
             self.runs.append((run_id, message))
 
+        self.tell = coding._notify_run
         patcher = patch.object(coding, "_notify_run", notify)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -146,6 +147,14 @@ class CodingOnTheMacTest(unittest.IsolatedAsyncioTestCase):
         await coding.resume_watchers()
         self.assertEqual(sorted(self.runs), [("run-1", {"coding_job": "job_run-1", "status": "finished", "result": result}),
                                              ("run-2", {"coding_job": "job_run-2", "status": "failed", **failure})])
+
+    async def test_every_word_of_one_jobs_end_has_one_key(self):
+        from dbos import DBOS
+
+        with patch.object(DBOS, "send_async", AsyncMock()) as send:
+            for job_id in ("job_1", "job_1", "job_2"):
+                await self.tell("run-1", {"coding_job": job_id, "status": "finished"})
+        self.assertEqual([call.kwargs["idempotency_key"] for call in send.await_args_list], ["end:job_1", "end:job_1", "end:job_2"])
 
     async def test_a_stop_reaches_electron_and_a_failed_stream_fails_the_run_with_the_runners_code(self):
         self.electron.streams["job_local_2"] = [("fail", None, {"code": "CODING_AGENT_CLI_MISSING", "params": {"agent": "codex"}})]
