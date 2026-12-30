@@ -38,14 +38,14 @@ class CopyCase(IndexCase):
         entries = [library.memory(customer, f"MEM#{n:03d}", f"A kettle, the {n}th.") for n in range(count)]
         if record:
             self.store(*entries)
-        self.write_older(customer, *entries, cluster=cluster)
+        self.write_older(customer, *((entry, f"A kettle, the {n}th.") for n, entry in enumerate(entries)), cluster=cluster)
         return entries
 
     def write_older(self, customer, *entries, cluster=None):
         import engine_rows
 
-        for entry in entries:
-            rows = engine_rows.lambda_rows(entry.kind, entry.key, [("A kettle.", [1.0] + [0.0] * (self.DIMS - 1))],
+        for entry, text in entries:
+            rows = engine_rows.lambda_rows(entry.kind, entry.key, [(text, [1.0] + [0.0] * (self.DIMS - 1))],
                                            customer_id=customer, title="", client="", created_at="", parent=entry.parent or "")
             engine_rows.lambda_write(cluster if cluster is not None else self.cluster(customer), entry.kind, self.MODEL,
                                      self.DIMS, rows)
@@ -317,7 +317,7 @@ class UndecidedTest(CopyCase, ReindexCase):
         customer = self.customer()
         chats = [library.exchange(customer, "C-1", key, f"Which kettle, {key}?", "The copper one.") for key in ("first", "second")]
         self.store(*chats)
-        self.write_older(customer, *chats)
+        self.write_older(customer, *((chat, "Which kettle?") for chat in chats))
         self.undecided(customer)
         self.assertEqual([], self.deliver(self.event("delete", customer, "conversation", parent="C-1")))
         again, = [message for message, _ in self.sent if message["event"] == "reindex"]
@@ -336,7 +336,7 @@ class UndecidedTest(CopyCase, ReindexCase):
         self.finish(customer)
         self.work("poll")
         self.assertEqual(["memory of voyage-4"], [label for label, _ in self.vectors(customer)])
-        self.write_older(customer, library.memory(customer, "MEM#1", "A kettle of copper."))
+        self.write_older(customer, (library.memory(customer, "MEM#1", "A kettle of copper."), "A kettle of copper."))
         self.undecided(customer)
         self.store(library.memory(customer, "MEM#1", "A kettle of iron.", version=2))
         self.assertEqual(1, len(self.reindex(customer)))
