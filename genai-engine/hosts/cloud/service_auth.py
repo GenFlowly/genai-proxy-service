@@ -82,8 +82,7 @@ ENFORCE = "enforce"
 REPORT = "report"
 OFF = "off"
 MIN_KEY_LENGTH = 32
-# The largest request the proxy sends is a Mac's vector push: 200 rows of up to
-# 3072 floats as JSON (about 13 MB), and a long conversation's history.
+# Above the largest request the proxy sends: a turn with a long conversation's history.
 DEFAULT_MAX_BODY = 32 * 1024 * 1024
 SKEW_SEC = 300
 MAX_DEADLINE_SEC = 7 * 24 * 3600

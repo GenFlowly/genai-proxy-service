@@ -275,7 +275,6 @@ class LoopTest(SearchCase):
             status = self.indexer.status()
             self.assertEqual((status["lastError"], status["failed"] >= 2), ("SEARCH_INDEX_FAILED", True))
         self.assertNotIn("quittenmus", "".join(log.output))
-        self.assertFalse(self.indexer._complete(), "what failed keeps the earlier index")
 
     def test_the_wait_after_a_failure_grows_and_a_good_pass_ends_it(self):
         now = [1000.0]

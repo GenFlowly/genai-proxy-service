@@ -314,7 +314,7 @@ Rules:
   * `tests/fixtures/engine_<version>/` holds such runs as that published engine left them, and `tests/test_earlier_engine.py` holds every later engine to them. `tests/earlier_engine.py` writes one: add it when a version is published.
 * A reply whose run outlived its stream is finished at launch: every reply still `pending` gets its finalizer again.
 
-Search (`rag.py`, `search.py`, `indexer.py`; I-9 rules 29 to 31, UA-777):
+Search (`rag.py`, `search.py`, `indexer.py`; UA-777):
 
 * Everything is `encoding_library`'s (its README is the source of truth): it cuts, embeds, stores and finds, over the engine's one `Database`. `rag.py` puts it together: the SQLite adapters, granite from the models folder, the token table of the package. `search.py` is what the engine asks; `indexer.py` says when something is indexed.
 * A search that finds nothing while a part of it failed (a vendor or the vector tables) answers 502 `SEARCH_UNAVAILABLE`, never an empty list; what it did find it returns. The engine's search port raises `SearchFailed` then: the knowledge and memory tools tell the model so, and memory recall goes on with the core memories. A switch that is off, a missing key, no internet, a local model that isn't there and items that still wait for their vectors are no failure: such a search goes by words.
@@ -325,11 +325,11 @@ Search (`rag.py`, `search.py`, `indexer.py`; I-9 rules 29 to 31, UA-777):
 * Without internet a vendor's model embeds nothing and is not asked: the search goes by words and by the local vectors that are still there. What waits is embedded when Electron says the internet is back. On a network that is up but reaches nothing, the first call that gets no answer has Electron look at once (`Connectivity.suspect`); that one search counts as failed.
 * A question without a reply is found under its own id until the reply is there. An exchange of a few characters is found by its words and has no vectors.
 * A row written or deleted through the storage port reaches the indexer (`SqliteStorage.add_listener`; `search.item_changed(account_id, table, pk)` for a write around the port). At start every row is compared with the index, so what a crash left out is put right. A row that raises is counted and passed over; everything is compared again 5 s later, and after twice as long each further time, up to an hour.
-* Every hit is compared with its row (`Index.shows`), so a deleted item is found no more even before the indexer gets to it. It leaves the tables of the earlier index too.
+* Every hit is compared with its row (`Index.shows`), so a deleted item is found no more even before the indexer gets to it.
 * An item is found by its words as soon as it is saved. Its vectors are made in the background, newest first, 16 chunks at a time, and stand still while a run of the sidecar is working, or Electron says the Mac is on battery, a coding job runs or the person paused it.
 * The least cosine of a hit is the model's own (`rag.FLOORS` for granite, measured on `tests/search_fixture.py`); a hit by words alone has to match two of them for the tool and the recall.
 * A partition's removal or attach leaves a mark in `engine_meta` (`index_due:<partition>`) with its rows; the index lets go of the partition right after, or first thing at the next start. An attached partition is indexed anew under its new name.
-* An update from an engine with its own index (`search_docs`, `search_chunks`, `vec_*`; before I-11) builds the new one beside it. `legacy_index.py` answers by words from the old tables until each kind is in the new index (their vectors go at the first start), then drops them and has the file written anew. With less free disk than twice the file, the old tables go first.
+* An update from an engine with an index of its own (before 0.1.3) drops that one's tables with the migration and has the file written anew. The present index is made from the rows in the background, and Electron sends the agents' folder again: until an item is in it, no search finds it.
 * The engine's knowledge search, the memory node's recall and `search_memories` use the index through `ports.search` (`LocalSearchPort`).
 
 Memory (`memory.py`, I-9 rule 32):
@@ -348,7 +348,7 @@ Embeddings: a local model is read from `<modelsDir>/<id>/` or `<downloadedModels
 * `db.py`: the file and its migrations. `durability.py`, `events.py`, `cleanup.py`: DBOS, LangGraph, run events and retention on SQLite.
 * `coding.py`: the coding binding over the host socket. `storage.py`, `blobs.py`, `credentials.py`, `gateway.py`, `mcp.py`: the Mac's ports.
 * `bind/`: the binding modules under the names the engine imports (`durable_runtime`, `run_events`, `run_cleanup`, `coding_jobs`).
-* `rag.py`, `search.py`, `indexer.py`, `legacy_index.py`: the search index over encoding_library, and `ports.search`. `memory.py`: memories, their change log and learning.
+* `rag.py`, `search.py`, `indexer.py`: the search index over encoding_library, and `ports.search`. `memory.py`: memories, their change log and learning.
 * `routes/`: the `/api/v1` routers (`routes/memory.py`, `routes/search.py`, `routes/attachments.py`, `routes/voice.py`, ...), listed in `routes/__init__.py`, and the unknown-route answer (404 `ENGINE_ROUTE_UNKNOWN` for an /api/v1 path no module answers). `keys.py`: the key routes (`/store-api-key`, `/store-vendor-config`, `/embedding-keys*`, `/store-embedding-key`, `/store-vector-db-config`, and the WEB_SEARCH branch the `/tool-credentials` routes hand on). `models.py`: `/models`, `/providers`, `/validate-key` and the key check. `onboard.py`: `/onboard`, `/profile*`, `/save-ai-config`, consent and the first-run flags. These three live in this folder; `routes/` lists each with a one-line module.
 * `api.py`: health and partitions. `turns.py`: `/api/v1` on the engine's turn (`engine/turn_semantics/turn.py`, which the cloud serves at `/turns`), with the Mac's attachment check, run records and restart finalizers. `frames.py`: the relay over the engine's frames. `awake.py`: run activity for the power blocker.
 * `crash_reports.py`: crash and error reports through the host socket.
