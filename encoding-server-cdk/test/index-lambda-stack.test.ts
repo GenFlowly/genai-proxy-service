@@ -284,7 +284,7 @@ for (const stage of [STAGES.BETA, STAGES.PROD]) {
     wrote(join(library, 'core/metrics.py'), 'ADAPTER_ERRORS = "rag_adapter_errors_total"');
     wrote(join(library, 'core/pipeline/batch.py'), '_count_error("batch_off", code)');
     wrote(join(library, 'core/pipeline/batch.py'), 'MODEL_UNKNOWN = "unknown_model"');
-    wrote(join(SERVER, 'services/index_customers.py'), 'count("index_settings_unreadable_total", source="customer" if broken else "service"');
+    wrote(join(SERVER, 'services/index_customers.py'), 'count("index_settings_unreadable_total", source="customer" if _is_broken(error) else "service"');
     wrote(join(SERVER, 'handlers/index_workers_lambda.py'), 'count("index_deletions_unattended_total", left)');
     wrote(join(SERVER, 'services/index_deletes.py'), 'count("index_vendor_jobs_left_total", no_key, code=KEY_MISSING)');
     wrote(join(SERVER, 'handlers/index_events_lambda.py'), 'count("index_events_dead_total", operation=operation, code=code_of(e), source=_whose(e))');
