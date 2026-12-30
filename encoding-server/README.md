@@ -8,14 +8,14 @@ other way to embed.
 | Read | For |
 | -- | -- |
 | [postgres/README.md](postgres/README.md) | setting a stage's database up, once |
-| [development.md](development.md#the-unified-index-the-write-path) | how it works, the runbook, the alarms, the metrics |
+| [development.md](development.md#the-unified-index-the-write-path) | how it works, the runbook, the alerts, the metrics |
 | [../encoding-library/README.md](../encoding-library/README.md) | the design, chunking, embedding, search |
 | [AGENTS.md](AGENTS.md) | the rules for a change |
 
 ## The Lambdas
 
-All run one image (`Dockerfile.index`), each with its own handler. `../encoding-server-cdk` makes them, their queue and
-their alarms.
+All run one image (`Dockerfile.index`), each with its own handler. `../encoding-server-cdk` makes them and their
+queue; `../observability/grafana` has their alerts.
 
 | Lambda, `encoding-service-<stage>-…` | Runs | Does |
 | -- | -- | -- |

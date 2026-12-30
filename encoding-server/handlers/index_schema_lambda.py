@@ -11,6 +11,7 @@ code. While the stack rolls back nothing is done: older code does not know a
 newer table, and a failure here would leave the stack stuck.
 """
 import logging
+import time
 from pathlib import Path
 
 from encoding_library.adapters.postgres_text import PostgresText
@@ -27,6 +28,9 @@ logger = logging.getLogger(__name__)
 GRANTS = Path(__file__).resolve().parent.parent / "postgres" / "grants.sql"
 # A migration of a large table takes longer than any search may.
 STATEMENT_TIMEOUT_MS = 5 * 60 * 1000
+# The deploy that gives this Lambda its rights calls it seconds later, before IAM applies them everywhere.
+GRANT_ATTEMPTS = 10
+GRANT_WAIT_SECONDS = 6
 
 
 def _rolling_back(event) -> bool:
@@ -47,6 +51,17 @@ def _grant(dsn: str) -> None:
             conn.execute(GRANTS.read_text())
     except psycopg.Error as e:
         raise TextIndexError(f"postgres_grants_failed_{e.sqlstate or 'connection'}") from None
+
+
+def _dsn() -> str:
+    for attempt in range(GRANT_ATTEMPTS):
+        try:
+            return index_text.load_config().postgres_dsn
+        except Exception as e:
+            code = (getattr(e, "response", None) or {}).get("Error", {}).get("Code")
+            if code != "AccessDeniedException" or attempt == GRANT_ATTEMPTS - 1:
+                raise
+            time.sleep(GRANT_WAIT_SECONDS)
 
 
 def ensure_schema(dsn: str) -> None:
@@ -71,7 +86,7 @@ def handler(event, context):
     if _rolling_back(event):
         return _result("rolling_back")
     try:
-        dsn = index_text.load_config().postgres_dsn
+        dsn = _dsn()
     except index_text.NotConfigured:
         return _result("not_configured")
     ensure_schema(dsn)

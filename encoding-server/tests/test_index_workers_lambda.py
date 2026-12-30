@@ -384,8 +384,8 @@ class RunTest(WorkersCase):
         self.work("poll")
         self.assertEqual({}, voyage.files)
 
-    def test_a_run_is_counted_under_the_labels_its_alarm_names(self):
-        """The alarm of a worker that never gets through asks for exactly these (encoding-server-cdk)."""
+    def test_a_run_is_counted_under_the_labels_its_chart_names(self):
+        """The chart of the workers' runs asks for exactly these (observability/grafana)."""
         for name, operation in (("sweep", "sweep"), ("poll", "poll"), ("embed", "embed_pending")):
             self.work(name)
             self.assertIn({"operation": operation, "result": "done", "service": "encoding-server"}, self.runs_counted())
@@ -420,7 +420,7 @@ class RunTest(WorkersCase):
         self.preferences(customer, indexChats="yes")
 
     def test_what_a_customer_has_stored_and_nobody_can_ever_read_is_counted_apart(self):
-        """The alarm for the one must stay free to tell of a failure that meets everybody."""
+        """The count for the one must stay free to tell of a failure that meets everybody."""
         ann, ben = self.customer(), self.customer()
         for customer in (ann, ben):
             self.save(one_of_each(customer)[0])
@@ -435,7 +435,7 @@ class RunTest(WorkersCase):
         self.assertEqual([{"pending": 1}] * 2, [self.states(ann), self.states(ben)])
 
     def test_a_sealed_key_no_lambda_can_open_for_a_reason_of_ours_is_counted_as_ours(self):
-        """Every customer's sealed key is refused then, and theirs would be the wrong alarm."""
+        """Every customer's sealed key is refused then, and theirs would be the wrong count."""
         import botocore.exceptions
         from encoding_library.utils.sealed_keys import vendor_key_aad
         from test_sealed_keys import seal
@@ -472,8 +472,8 @@ class RunTest(WorkersCase):
         self.work("sweep")
         self.assertEqual({"submitted": 1}, self.states(customer))
 
-    def test_a_setting_that_stays_broken_is_counted_often_enough_for_one_alarm(self):
-        """The alarm is on for three hours after a count: a longer silence would end it, and the next count mail again."""
+    def test_a_setting_that_stays_broken_is_counted_once_in_a_while(self):
+        """A chart of the last three hours always shows it."""
         clock = self.clock()
         for spoil in (self.break_the_key, self.break_the_consent):
             with self.subTest(spoil.__name__):

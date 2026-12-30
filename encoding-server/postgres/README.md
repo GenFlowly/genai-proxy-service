@@ -1,14 +1,15 @@
 # Set up the search database
 
-Do this once for development and once for production. It takes about 15 minutes each time. Nothing breaks if you stop
-halfway: go on later at the same step.
+Do this once for development and once for production. It takes about 15 minutes each time. You may stop halfway and go
+on later at the same step. Only do steps 7 to 10 in one go.
 
 You need: the stage's Supabase project, its AWS account, and GitHub. If something looks different from what is written
 here, look under [If a step fails](#if-a-step-fails).
 
-**1. Open a terminal in this folder.**
+**1. Open a terminal in the repository, get its newest version, and go to this folder.**
 
 ```sh
+git pull
 cd encoding-server/postgres
 ```
 
@@ -43,7 +44,8 @@ the query, confirm it.
 
 ✅ The switch stays on.
 
-**7. Store the password in AWS.** Run the line of your stage, signed in to that stage's AWS account.
+**7. Store the password in AWS.** Run the line of your stage, signed in to that stage's AWS account. Not
+sure which account that is? Do it [in the browser](#step-7-in-the-browser) instead.
 
 Development:
 
@@ -116,7 +118,7 @@ You can do every step again. Nothing is lost by it.
 
 | Step | What you see | What to do |
 | -- | -- | -- |
-| 3 | "That is not the address of the transaction pooler" | Copy it again as in step 2. The one with `db.` in it is another one. |
+| 3 | "That is not the address of the transaction pooler" | Copy it again as in step 2. If you only see one with `db.` in it, switch to the shared pooler there (the switch may be called **Use IPv4 connection**). |
 | 3 | "does not vouch for" | Supabase has a new certificate. Do what the message says. |
 | 3 | "The files of an earlier start are still there" | If you did step 5 with them, go on after it. If not, delete them with the line it shows, and start again. |
 | 5 | An error in red | Nothing was stored in AWS or GitHub yet. Do steps 4 and 5 again. If the error stays, stop and pass it on. |

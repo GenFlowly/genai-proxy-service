@@ -123,7 +123,7 @@ and no search reads them. A deletion clears them, and the host
 
 ### The cloud write path
 
-The Lambdas around it, their queue and their alarms: `encoding-server/development.md`.
+The Lambdas around it, their queue and their alerts: `encoding-server/development.md`.
 
 ```
 item saved ─▶ Lambda ─▶ rag.ingest(doc)

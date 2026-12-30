@@ -40,6 +40,38 @@ def load(value):
         return index_text.load_config(client=Parameters(value))
 
 
+class Denied(Exception):
+    def __init__(self, code="AccessDeniedException"):
+        super().__init__(code)
+        self.response = {"Error": {"Code": code}}
+
+
+@needs_index_packages
+class LateGrantTest(unittest.TestCase):
+    def dsn(self, *answers):
+        with mock.patch.object(index_schema_lambda.index_text, "load_config", side_effect=answers) as read, \
+                mock.patch.object(index_schema_lambda.time, "sleep") as sleep:
+            try:
+                return index_schema_lambda._dsn()
+            finally:
+                self.reads, self.waited = read.call_count, sum(call.args[0] for call in sleep.call_args_list)
+
+    def test_a_right_that_does_not_work_yet_is_waited_for(self):
+        self.assertEqual(self.dsn(Denied(), Denied(), mock.Mock(postgres_dsn="there")), "there")
+        self.assertEqual(self.reads, 3)
+
+    def test_a_right_that_never_comes_fails_after_a_minute(self):
+        with self.assertRaises(Denied):
+            self.dsn(*[Denied()] * 100)
+        self.assertLessEqual(self.waited, 60)
+
+    def test_nothing_else_is_waited_for(self):
+        for error in (index_text.NotConfigured(), Denied("ThrottlingException")):
+            with self.subTest(error), self.assertRaises(type(error)):
+                self.dsn(error)
+            self.assertEqual((self.reads, self.waited), (1, 0))
+
+
 @needs_index_packages
 class ParameterTest(unittest.TestCase):
     def test_a_parameter_that_is_not_there_is_not_configured(self):
