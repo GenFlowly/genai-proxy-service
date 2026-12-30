@@ -392,7 +392,7 @@ class DeletedConversationContractTest {
     fun `a finished deletion starts again, once however many ask at the same moment`() = runBlocking<Unit> {
         val later = Instant.parse("2027-01-01T00:00:00Z")
         val otherServer = PurgeJobRepository(DynamoDbLocal.clientWith { })
-        for ((type, item) in listOf(PurgeJobType.CONVERSATION to "C1", PurgeJobType.NOTE to "N1", PurgeJobType.TEST_RUN to "test_1")) {
+        for ((type, item) in listOf(PurgeJobType.CONVERSATION to "C1", PurgeJobType.TEST_RUN to "test_1")) {
             fun requested(at: Instant) = PurgeJob(type, ada, item, at)
             suspend fun atOnce(at: Instant) = (1..12).map { i ->
                 async(Dispatchers.IO) { (if (i % 2 == 0) jobs else otherServer).createOrRestart(requested(at), at.plusSeconds(1800)) }
@@ -443,7 +443,7 @@ class DeletedConversationContractTest {
     fun `vectors an admin waived stay waived when the deletion starts again, a conversation's only`() = runBlocking<Unit> {
         val at = Instant.parse("2026-12-28T10:00:00Z")
         for ((type, item, waives) in listOf(
-            Triple(PurgeJobType.CONVERSATION, "gone", true), Triple(PurgeJobType.CONVERSATION, "there", false), Triple(PurgeJobType.NOTE, "gone", true),
+            Triple(PurgeJobType.CONVERSATION, "gone", true), Triple(PurgeJobType.CONVERSATION, "there", false), Triple(PurgeJobType.TEST_RUN, "gone", true),
         )) {
             val job = PurgeJob(type, ada, item, at)
             assertTrue(jobs.createOrRestart(job, at))

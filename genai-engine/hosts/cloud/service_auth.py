@@ -63,7 +63,7 @@ from dataclasses import dataclass
 from typing import Optional
 from urllib.parse import parse_qsl
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from prometheus_fastapi_instrumentator.routing import get_route_name
 from starlette.requests import HTTPConnection
 
@@ -518,6 +518,12 @@ def _iso(instant: Optional[float]) -> str:
 def identity(request) -> Optional[ServiceIdentity]:
     found = (request.scope.get("state") or {}).get(STATE_KEY)
     return found if isinstance(found, ServiceIdentity) else None
+
+
+def require_service_identity(request: Request) -> None:
+    """For a router's `dependencies`: nothing in it answers on an app that lacks the middleware."""
+    if identity(request) is None:
+        raise _refused(401, UNAUTHORIZED)
 
 
 def unsigned_without_customer(request) -> bool:

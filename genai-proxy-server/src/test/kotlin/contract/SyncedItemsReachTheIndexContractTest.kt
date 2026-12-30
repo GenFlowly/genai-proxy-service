@@ -92,7 +92,7 @@ class SyncedItemsReachTheIndexContractTest {
         private val conversations = ConversationRepository(ddb, logger, mockk(relaxed = true), sequence)
         private val chats = ConversationService(conversations, items.shares, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), ContentFilter(emptyList()))
         private val purge = PurgeRepository(ddb, logger)
-        private val deletions = ContentDeletionService(jobs, runner, purge, mockk(relaxed = true), mockk(relaxed = true), engine, scope, index = events) { now }
+        private val deletions = ContentDeletionService(jobs, runner, purge, mockk(relaxed = true), engine, scope, index = events) { now }
         private val log = MemoryOpLog(ddb, sequence)
         private val memoryRows = MemoryRepository(ddb, logger, EntityVersionRepository(ddb, logger), log)
         private val cleanup = MemoryCleanup(jobs, runner, memoryRows, chats, purge, engine, scope, index = events) { now }

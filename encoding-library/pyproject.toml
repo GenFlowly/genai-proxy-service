@@ -7,25 +7,10 @@ name = "genflowly-encoding-library"
 version = "0.1.55"
 description = "Chunking, embedding, text and vector indexing, and hybrid search, behind ports."
 # The core (encoding_library.core) needs only httpx and tiktoken. Every driver is
-# an extra, imported by its adapter when the adapter is used. The rest is the
-# `legacy` extra again: the Lambdas and the engine install the published package
-# without naming an extra, and leave this list when they install it from here.
+# an extra, imported by its adapter when the adapter is used.
 dependencies = [
     "httpx",
-    "tiktoken",
-    "requests>=2.31.0",
-    "boto3",
-    "cryptography",
-    "pydantic",
-    "langchain-text-splitters",
-    "langchain-experimental",
-    "langchain-openai",
-    "langchain-voyageai",
-    # voyageai 0.5.x: BaseClient.tokenizer is functools.lru_cache on an
-    # instance method — embedding_utils' client cache and per-instance
-    # tokenizer pinning are built around that layout; re-evaluate on a 0.6
-    # upgrade.
-    "voyageai>=0.5.0,<0.6"
+    "tiktoken"
 ]
 requires-python = ">=3.11"
 
@@ -61,22 +46,11 @@ aws = [
     "boto3",
     "cryptography"
 ]
-# What the earlier API (encoding_library.utils, .chunkers, .processors) imports.
-# The engine installs it.
+# What the cloud's engine needs of encoding_library.utils: the drivers of `aws`. Its requirements.txt and
+# tools/ci/tests/test_check_installs.py name the extra.
 legacy = [
-    "requests>=2.31.0",
     "boto3",
-    "cryptography",
-    "pydantic",
-    "langchain-text-splitters",
-    "langchain-experimental",
-    "langchain-openai",
-    "langchain-voyageai",
-    # voyageai 0.5.x: BaseClient.tokenizer is functools.lru_cache on an
-    # instance method — embedding_utils' client cache and per-instance
-    # tokenizer pinning are built around that layout; re-evaluate on a 0.6
-    # upgrade.
-    "voyageai>=0.5.0,<0.6"
+    "cryptography"
 ]
 # Prometheus metric backend for long-running services (the Lambda EMF backend
 # needs no extra dependency).
@@ -84,24 +58,11 @@ prometheus = [
     "prometheus-client"
 ]
 dev = [
-    "genflowly-encoding-library[legacy,onnx,zilliz,sqlite,postgres,dynamo]",
+    "genflowly-encoding-library[aws,onnx,zilliz,sqlite,postgres,dynamo]",
     "pytest",
     # The suite with the services runs its tests in parallel (encoding-library-tests.yml).
     "pytest-xdist",
     "flake8",
-    # The chunker's parity test runs the port beside LangChain's splitter.
-    "langchain-text-splitters",
     # The ONNX vendor's tests build tiny model graphs.
     "onnx"
-]
-# Local-embedding support (sentence-transformers pulls in torch, ~1GB RSS).
-# get_embedding_model imports langchain_huggingface lazily, so API-only
-# consumers (Voyage/OpenAI) can install without this extra.
-ml = [
-    "pymilvus[model]>=2.4.0",
-    "langchain-huggingface",
-    "sentence-transformers>=2.2.0",
-    "scikit-learn",
-    "scipy",
-    "numpy<2.0.0"
 ]

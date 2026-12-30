@@ -409,8 +409,8 @@ private data class ModelMetadataResponse(val vendor_models: List<WireVendorModel
 /**
  * The single HTTP/WebSocket client for the Python retrieval-server. All
  * endpoints of that server are reached through this class: /retrieve (batch +
- * SSE stream), /models, /validate-key, /models/metadata, /delete-note-vectors
- * and the /voice WebSocket. No business logic lives here — callers own
+ * SSE stream), /models, /validate-key, /models/metadata, the vector
+ * deletions and the /voice WebSocket. No business logic lives here — callers own
  * validation, persistence and policy.
  */
 class RetrievalServerClient(
@@ -1188,26 +1188,6 @@ class RetrievalServerClient(
     }
 
     /**
-     * Hard-deletes a note's embeddings in the vector DB via /delete-note-vectors,
-     * for a note's deletion that is still open.
-     * Throws on transport errors — callers decide whether that is fatal.
-     */
-    suspend fun deleteNoteVectors(customerId: String, noteKey: String): Boolean {
-        val response = httpClient.post("$retrievalServerUrl/delete-note-vectors") {
-            engineCustomer(customerId)
-            contentType(ContentType.Application.Json)
-            setBody(json.encodeToString(DeleteNoteVectorsPayload(customer_id = customerId, note_key = noteKey)))
-        }
-        if (!response.status.isSuccess()) {
-            val errorBody = response.bodyAsText()
-            logger.error { "Failed to delete vectors for note $noteKey: ${response.status} $errorBody" }
-            return false
-        }
-        logger.info { "Successfully deleted vectors for note $noteKey" }
-        return true
-    }
-
-    /**
      * Unified semantic search over the customer's vector collections via
      * /search — of the [types] named: conversation, memory, instructions, parts.
      * Returns chunk hits already grouped to one entry per source item (best
@@ -1374,9 +1354,6 @@ class RetrievalServerClient(
         return json.decodeFromString<DeleteCustomerVectorsResult>(response.bodyAsText()).deleted.values.sum()
     }
 }
-
-@Serializable
-private data class DeleteNoteVectorsPayload(val customer_id: String, val note_key: String)
 
 @Serializable
 private data class DeleteCustomerVectorsPayload(

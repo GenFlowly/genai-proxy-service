@@ -31,11 +31,6 @@ CUSTOMER_ID_PATTERN = re.compile(r"[A-Za-z0-9-]{1,64}")
 router = APIRouter()
 
 
-class DeleteNoteVectorsRequest(BaseModel):
-    customer_id: str
-    note_key: str
-
-
 class DeleteMemoryVectorsRequest(BaseModel):
     customer_id: str
     memory_key: str
@@ -100,44 +95,6 @@ def _delete_item_vectors(customer_id: str, type_token: str, item_filter: str) ->
             delete_count = result.get("delete_count", 0) if hasattr(result, "get") else 0
             deleted_counts[collection_name] = deleted_counts.get(collection_name, 0) + delete_count
     return deleted_counts
-
-
-@router.post("/delete-note-vectors")
-def delete_note_vectors(req: DeleteNoteVectorsRequest, request: Request):
-    """
-    Hard-delete every vector chunk of a note from the vector DB: the shared
-    'notes_{model}' collections (scoped to the customer's rows) plus any
-    not-yet-migrated legacy '{customer_id}_notes*' collections, on the
-    customer's own cluster and on their platform cluster. No app has notes any
-    more; the proxy calls this only to finish a note's deletion that is still open.
-    """
-    req.customer_id = service_auth.require_customer(request, req.customer_id)
-    if not req.customer_id or not req.note_key:
-        raise HTTPException(status_code=400, detail="customer_id and note_key are required")
-
-    logger.info("Deleting note vectors — customer=%s note_key=%s", req.customer_id, req.note_key)
-
-    try:
-        note_filter = f'note_key == "{_escape_filter_value(req.note_key)}"'
-        deleted_counts = _delete_item_vectors(req.customer_id, "notes", note_filter)
-        for collection_name, delete_count in deleted_counts.items():
-            logger.info(
-                "Deleted %s vectors for note_key=%s from collection '%s'",
-                delete_count, req.note_key, collection_name,
-            )
-
-        if not deleted_counts:
-            logger.info("No note collections found for customer %s; nothing to delete", req.customer_id)
-
-        return {"status": "success", "deleted": deleted_counts}
-    except VectorDBNotConfigured:
-        # No vector DB means nothing was ever stored — deletion is a no-op.
-        logger.info("No vector DB configured for customer %s; nothing to delete", req.customer_id)
-        return {"status": "success", "deleted": {}}
-    except Exception as e:
-        logger.error("Failed to delete note vectors for customer=%s note_key=%s: %s",
-                     req.customer_id, req.note_key, e, exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to delete note vectors")
 
 
 @router.post("/delete-memory-vectors")

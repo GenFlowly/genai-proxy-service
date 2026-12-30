@@ -29,49 +29,34 @@ _TOP_K_CAP = 20
 _DEFAULT_MIN_SCORE = 0.6
 
 
-# A hit's data type (its shared collection's first name token) -> the ref type
-# the apps open it by, and how the model is told what it is reading.
-_REF_TYPES = {"notes": "note", "conversation": "conversation"}
-_KIND_LABELS = {"notes": "Note", "conversation": "Past conversation"}
-
-
-def _ref(data_type: str, result: dict) -> dict | None:
-    """Where the apps open a hit: the note, or the conversation at the reply the
-    chunk came from. None when the hit lacks its key."""
+def _ref(result: dict) -> dict | None:
+    """Where the apps open a hit: the conversation, at the reply the text came
+    from. None when the hit lacks its key."""
     entity = result.get("entity") or {}
-    ref_type = _REF_TYPES.get(data_type)
-    if ref_type == "note":
-        key = entity.get("note_key")
-    elif ref_type == "conversation":
-        key = entity.get("conversation_key")
-    else:
+    if not entity.get("conversation_key"):
         return None
-    if not key:
-        return None
-    ref = {"type": ref_type, "key": key}
-    if ref_type == "conversation" and entity.get("message_key"):
+    ref = {"type": "conversation", "key": entity["conversation_key"]}
+    if entity.get("message_key"):
         ref["messageId"] = entity["message_key"]
     return ref
 
 
 def _source(result: dict) -> Source:
-    """One hit as a citable source, titled by the note's or the
-    conversation's title. The model reads what kind of item it is and its
-    similarity score (to judge relevance itself instead of trusting a cutoff)
-    above the chunk; neither is stored."""
+    """One hit as a citable source, titled by its conversation. The model reads
+    that it is a past conversation and its similarity score (to judge relevance
+    itself instead of trusting a cutoff) above the text; neither is stored."""
     entity = result.get("entity") or {}
-    data_type = str(result.get("source_collection") or "").split("_", 1)[0]
     title = entity.get("title") or result.get("conversation_title") or ""
     similarity = result.get("distance", 0.0)
     how = "matches the words" if similarity is None else f"similarity {similarity:.2f}"
-    head = f"{_KIND_LABELS.get(data_type, 'Document')} · {how}"
+    head = f"Past conversation · {how}"
     body = (entity.get("note_value") or "").strip()
     return Source(
         title=title.strip(),
         url="",
         content=f"{head}\n{body}" if body else head,
         origin="knowledge",
-        ref=_ref(data_type, result),
+        ref=_ref(result),
     )
 
 

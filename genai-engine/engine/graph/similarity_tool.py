@@ -11,17 +11,14 @@ every text in exactly one cluster; a cluster joins texts linked by a pair at
 or above the threshold, and lists those pairs with their scores.
 
 It embeds with the customer's own embedding model and key: the account's one
-embedding model (CustomerPreferences.embeddingModel, the model every category
-uses; the platform default model when none is chosen yet) on the customer's
-stored key for that provider. There is no platform key fallback: without a
-key the model reads an error it can work around and the step goes on.
+embedding model, as search uses it (ports/cloud/rag.py). There is no platform
+key fallback: without a key the model reads an error it can work around and
+the step goes on.
 
 Server-local (not in graph_tools) because it needs encoding_library.
 """
-import asyncio
 import json
 import logging
-import os
 
 from graph import off_loop
 from graph_tools.base import GraphTool, ToolContext, ToolResult
@@ -34,10 +31,6 @@ DEFAULT_THRESHOLD = 0.85
 # Pairs listed in one result, strongest first: a big cluster of 500 near
 # duplicates would otherwise list 125k pairs.
 _MAX_PAIRS = 300
-PREFERENCES_TABLE = os.environ.get("CUSTOMER_PREFERENCES_TABLE", "CustomerPreferences")
-# The model a customer embeds with until they choose one (the proxy's
-# EmbeddingConstants.MODEL_NAME).
-DEFAULT_EMBEDDING_MODEL = "voyage-4-large"
 NO_KEY_MESSAGE = (
     "No embedding key on this account, so texts can't be grouped by meaning. "
     "Group them yourself, and say the grouping wasn't checked with embeddings."
@@ -46,26 +39,6 @@ KEY_REFUSED_MESSAGE = (
     "The embedding provider refused this account's key, so texts can't be grouped by meaning. "
     "Group them yourself, and say the grouping wasn't checked with embeddings."
 )
-
-
-def _key_refused(error: Exception) -> bool:
-    text = f"{type(error).__name__} {error}".lower()
-    return "authentication" in text or "invalid api key" in text or "api key is invalid" in text or "401" in text
-
-
-def embedding_model_of(customer_id: str) -> tuple[str, str]:
-    """(model_type, model_name) the customer embeds with."""
-    from encoding_library.core.account_model import MODEL_SETTINGS
-    from graph.credentials import _shared_clients
-
-    ddb, _ = _shared_clients()
-    item = ddb.Table(PREFERENCES_TABLE).get_item(
-        Key={"customerId": customer_id},
-        ProjectionExpression=", ".join(MODEL_SETTINGS),
-    ).get("Item") or {}
-    name = next((v.strip() for k in MODEL_SETTINGS if (v := item.get(k)) and v.strip()), "")
-    name = name or DEFAULT_EMBEDDING_MODEL
-    return ("openai" if name.startswith("text-embedding") else "voyage"), name
 
 
 def threshold_of(value) -> float:
@@ -110,15 +83,6 @@ def clusters(ids: list[str], vectors, threshold: float) -> tuple[list[dict], boo
     out = [{"ids": [ids[i] for i in members], "pairs": pairs_of.get(key, [])}
            for key, members in sorted(groups.items(), key=lambda kv: kv[1][0])]
     return out, len(pairs) > len(listed)
-
-
-def _embedded(customer_id: str, texts: list[str], model_type: str, model_name: str) -> list[dict]:
-    from encoding_library.utils.embedding_utils import create_embeddings
-    from graph.nodes.retrieval import customer_embedding_model
-
-    encoder = customer_embedding_model(customer_id, model_type, model_name)
-    off_loop.check()
-    return create_embeddings(texts, encoder, customer_id)
 
 
 class SimilarityTool(GraphTool):
@@ -168,28 +132,26 @@ class SimilarityTool(GraphTool):
             return ToolResult(content="Error: every text needs its own id.")
         threshold = threshold_of(context.runtime.get("similarity_threshold"))
 
-        # Imported here: pulls in the embedding stack, which registry
-        # construction must not pay for.
-        from encoding_library.utils.embedding_utils import EmbeddingKeyMissing
+        from ports.cloud import rag
 
         try:
-            model_type, model_name = await asyncio.to_thread(embedding_model_of, context.customer_id)
-            embedded = await off_loop.search(
-                context.customer_id, _EMBED_SECONDS, _embedded, context.customer_id, bodies, model_type, model_name)
-        except EmbeddingKeyMissing:
+            model_name, vectors = await off_loop.search(
+                context.customer_id, _EMBED_SECONDS, rag.embed_texts, context.customer_id, bodies)
+        except rag.NoKey:
             logger.warning("similarity: no embedding key for customer=%s", context.customer_id)
             return ToolResult(content=NO_KEY_MESSAGE)
         except Exception as e:
-            if _key_refused(e):
-                logger.warning("similarity: embedding key refused for customer=%s — %s", context.customer_id, e)
+            code = rag.code_of(e)
+            if code == "key_rejected":
+                logger.warning("similarity: embedding key refused for customer=%s", context.customer_id)
                 return ToolResult(content=KEY_REFUSED_MESSAGE)
-            logger.error("similarity: FAILED — %s", e, exc_info=True)
+            logger.error("similarity: FAILED for customer=%s code=%s", context.customer_id, code)
             return ToolResult(content=(
                 "Grouping by meaning failed this time (the embedding provider returned an error). "
                 "Group the texts yourself."
             ))
 
-        grouped, truncated = clusters(ids, [row["vector"] for row in embedded], threshold)
+        grouped, truncated = clusters(ids, vectors, threshold)
         logger.info("similarity: customer=%s texts=%d clusters=%d threshold=%.2f model=%s",
                     context.customer_id, len(ids), len(grouped), threshold, model_name)
         result = {"threshold": threshold, "model": model_name, "clusters": grouped}
