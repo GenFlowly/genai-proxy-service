@@ -589,7 +589,7 @@ class GenerationAgentExecutorTest {
     }
 
     @Test
-    fun `a key the vendor rejects is marked INVALID and the vendor's next key answers`() = runTest {
+    fun `after a rejected key the vendor's next key answers, and the first is not marked, since a step may have run on another`() = runTest {
         platformKey("SAKA", tier = SystemKeyTier.FREE)
         platformKey("SAKB", tier = SystemKeyTier.FREE)
         paygo("CU1", "FREE")
@@ -601,14 +601,14 @@ class GenerationAgentExecutorTest {
         assertEquals("from B", executor.executeWithCustomerKey(agent(), emptyMap(), "CU1", "conv").text)
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { kotlinx.coroutines.delay(200) }
 
-        assertEquals(SystemKeyStatus.INVALID, keyTable.rows.getValue("SAKA").status)
-        assertEquals("Rejected by the vendor during a generation", keyTable.rows.getValue("SAKA").invalidReason)
+        assertEquals(SystemKeyStatus.ACTIVE, keyTable.rows.getValue("SAKA").status)
+        assertEquals("SAKB", pool.select(SystemKeyKind.LLM, "openai", SystemKeyTier.FREE, "gpt-5")?.keyId, "it sits out a cool-down")
         assertEquals(SystemKeyStatus.ACTIVE, keyTable.rows.getValue("SAKB").status)
     }
 
     @Test
     fun `the engine's word about the key decides, not only an error text`() = runTest {
-        for ((said, status) in listOf(KeyFailure.REJECTED to SystemKeyStatus.INVALID, KeyFailure.RATE_LIMITED to SystemKeyStatus.ACTIVE)) {
+        for (said in listOf(KeyFailure.REJECTED, KeyFailure.RATE_LIMITED)) {
             platformKey("SAKA", tier = SystemKeyTier.FREE)
             platformKey("SAKB", tier = SystemKeyTier.FREE)
             paygo("CU1", "FREE")
@@ -619,7 +619,7 @@ class GenerationAgentExecutorTest {
 
             assertEquals("from B", executor.executeWithCustomerKey(agent(), emptyMap(), "CU1", "conv").text, "$said")
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { kotlinx.coroutines.delay(200) }
-            assertEquals(status, keyTable.rows.getValue("SAKA").status, "$said")
+            assertEquals(SystemKeyStatus.ACTIVE, keyTable.rows.getValue("SAKA").status, "$said")
         }
     }
 

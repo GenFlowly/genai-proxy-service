@@ -464,13 +464,15 @@ class SyncClient:
         try:
             self._keys_due = None
             began = await in_thread(self._state.begin)
-            requeued = await self._push(partition, line, pulled=False)
+            # What this run sends was written before it began, so before it hears our API's clock for the first time.
+            cloud_times = clock.is_the_clouds()
+            requeued = await self._push(partition, line, pulled=False, cloud_times=cloud_times)
             due = await self._pull(partition, line, began)
             released = await in_thread(self._state.release, partition)
             # What waited for the pull: a row for want of one it names, the memory operations the first history pull gated,
             # what was written again while the push carried it, and a change to a chat the cloud has.
             if requeued or due or released:
-                await self._push(partition, line, pulled=True)
+                await self._push(partition, line, pulled=True, cloud_times=cloud_times)
             self._attempt = 0
             self._last_error = None
             self._minimum_version = None
@@ -524,9 +526,9 @@ class SyncClient:
             raise SyncError(CODES["SERVER_ERROR"])
 
     # --- push ----------------------------------------------------------------------
-    async def _push(self, partition: str, line: wire.Wire, *, pulled: bool) -> bool:
-        """Everything pending, batch by batch, before the run's pull and once it has `pulled`; True when a
-        row waits for the pull (a parent the server lacks)."""
+    async def _push(self, partition: str, line: wire.Wire, *, pulled: bool, cloud_times: bool) -> bool:
+        """Everything pending, batch by batch, before the run's pull and once it has `pulled`, said to be stamped in the
+        cloud's time when it is (`cloud_times`); True when a row waits for the pull (a parent the server lacks)."""
         requeued: set = set()
         mac_keys = await self._mac_keys(partition)
         for _ in range(MAX_PUSHES_PER_RUN):
@@ -537,7 +539,7 @@ class SyncClient:
                 break
             reply = None
             try:
-                reply = await line.push({**batch.body, "cloudTimes": True} if clock.is_the_clouds() else batch.body)
+                reply = await line.push({**batch.body, "cloudTimes": True} if cloud_times else batch.body)
             finally:
                 if reply is None or reply.status >= 500:
                     # The server may have taken it all the same. At once, for a run that is cancelled too.

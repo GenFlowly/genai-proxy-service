@@ -232,8 +232,8 @@ class GenerationAgentExecutor(
                     when (val outcome = attempt(agent, variables, customerId, operationName, candidate, responseSchema, failures, transform, maxTokens)) {
                         is Outcome.Success -> return outcome.value
                         is Outcome.Failed -> when (outcome.keyFailure) {
-                            KeyFailure.REJECTED -> platformKeys.reportRejected(selection.keyId, "Rejected by the vendor during a generation")
-                            KeyFailure.RATE_LIMITED -> platformKeys.coolDown(selection.keyId)
+                            // A step may have run on another key than this one, so a rejected one only sits out a cool-down too.
+                            KeyFailure.REJECTED, KeyFailure.RATE_LIMITED -> platformKeys.coolDown(selection.keyId)
                             KeyFailure.OTHER -> continue@vendors
                         }
                     }

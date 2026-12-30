@@ -302,7 +302,9 @@ class PaygoChatTurnTest {
         assertEquals(listOf<String?>("K1", "K2"), batchKeys)
         assertEquals("Hi", replies.single().text)
         assertEquals("K2", replies.single().platformKeyId)
-        coVerify(timeout = 2_000) { keysTable.transition("K1", "openai", any()) }
+        // A step may have run on another key, so K1 isn't marked.
+        kotlinx.coroutines.delay(200)
+        coVerify(exactly = 0) { keysTable.transition(any(), any(), any()) }
     }
 
     private companion object {

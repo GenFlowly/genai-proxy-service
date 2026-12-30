@@ -224,7 +224,17 @@ class ChatKeyResolverTest {
         assertEquals(KeyFailure.RATE_LIMITED, read(null, "429 Too Many Requests"))
         assertEquals(KeyFailure.OTHER, read("context_length", "prompt is too long"))
         assertEquals(KeyFailure.OTHER, read("transport_error", null))
-        assertEquals(KeyFailure.REJECTED, resolver.failureOf(platform, failed("500 {\"detail\":\"Graph error: AuthenticationError: 401\"}")))
+    }
+
+    @Test
+    fun `a turn whose step on a second vendor was answered 401 cools the platform key down and never marks it`() = runTest {
+        load(key("K1"), key("K2"))
+        val first = resolve(FREE)
+        val failure = resolver.failureOf(first, failed("500 ENGINE_GRAPH_FAILED").copy(keyFailure = KeyFailure.REJECTED))
+
+        assertTrue(resolver.next(first, failure)!!.platformKeyId != first.platformKeyId)
+        assertEquals(SystemKeyStatus.ACTIVE, pool.get(first.platformKeyId!!)?.status)
+        verify(exactly = 0) { pool.reportRejected(any(), any()) }
     }
 
     private fun failed(text: String) = RetrievalResult(null, null, null, null, null, failure = text)

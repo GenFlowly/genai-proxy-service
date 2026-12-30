@@ -15,6 +15,7 @@ from hosts.mac import memory
 from hosts.mac.clock import CloudClock, _steady
 from hosts.mac.tests import sandbox
 from hosts.mac.tests.fake_sync_server import iso
+from hosts.mac.sync import wire
 from hosts.mac.tests.test_sync import P, Harness
 from ports import clock
 
@@ -205,6 +206,21 @@ class TheLaterChangeStaysTest(unittest.IsolatedAsyncioTestCase):
                 h.clock.now += 600
                 await self.synced(h)
                 self.assertEqual((len(h.server.pushes), len(table[item_id]["versions"])), (pushes, versions), "nothing goes back and forth")
+
+    async def test_all_of_the_first_run_goes_up_as_times_of_a_clock_not_yet_heard(self):
+        from items import projects
+
+        h = self.mac(HOUR)
+        for n in range(3):
+            projects.create(h.storage, P, {"name": f"p{n}", "space": "build"})
+        with patch.object(wire, "MAX_ROWS_PER_TABLE", 1):
+            h.sign_in()
+            await self.synced(h)
+            first = [push.get("cloudTimes") for push in h.server.pushes]
+            projects.create(h.storage, P, {"name": "later", "space": "build"})
+            await self.synced(h)
+        self.assertEqual((len(first) > 1, set(first)), (True, {None}))
+        self.assertEqual({push.get("cloudTimes") for push in h.server.pushes[len(first):]}, {True})
 
     async def test_a_row_says_when_it_was_written_in_the_clouds_time_and_the_last_sync_goes_by_this_macs(self):
         from items import projects

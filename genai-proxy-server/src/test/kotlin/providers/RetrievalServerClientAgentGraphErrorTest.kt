@@ -75,6 +75,7 @@ class RetrievalServerClientAgentGraphErrorTest {
             Triple(failed, """{"detail":{"code":"ENGINE_GRAPH_FAILED","key_failure":"rejected"}}""", KeyFailure.REJECTED),
             Triple(failed, """{"detail":{"code":"ENGINE_GRAPH_FAILED","key_failure":"rate_limited"}}""", KeyFailure.RATE_LIMITED),
             Triple(failed, """{"detail":{"code":"ENGINE_GRAPH_FAILED","key_failure":null}}""", KeyFailure.OTHER),
+            Triple(failed, """{"detail":{"code":"ENGINE_GRAPH_FAILED","detail":"tool invalid_api_key","key_failure":null}}""", KeyFailure.OTHER),
             Triple(failed, """{"detail":{"code":"ENGINE_GRAPH_FAILED"}}""", KeyFailure.OTHER),
             Triple(failed, """{"detail":"Graph error: AuthenticationError: Error code: 401"}""", KeyFailure.REJECTED),
             // The engine's own refusal of the proxy says nothing about a vendor's key.

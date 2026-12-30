@@ -118,8 +118,12 @@ class _OurOwn(messages.CodedMessage, RuntimeError):
     status_code = 401
 
 
+def _quoting(name: str) -> str:
+    return f"Error code: 400 - {{'error': {{'message': \"Invalid value for 'tools[0].name': '{name}' is taken\", 'type': 'invalid_request_error', 'code': 'invalid_value'}}}}"
+
+
 class KeyFailureTest(unittest.TestCase):
-    """A `rejected` retires a platform key for everybody, so only the vendor's word about the key sets it."""
+    """What it says takes a platform key out of use for a while, so only the vendor's word about the key sets it."""
 
     def test_the_vendors_word_about_the_key(self):
         for expected, error in (
@@ -127,6 +131,10 @@ class KeyFailureTest(unittest.TestCase):
             ("rejected", PersistedError("AuthenticationError", "Error code: 401 - {'error': {'message': 'Incorrect API key provided'}}")),
             ("rejected", RuntimeError("400 API key not valid. Please pass a valid API key.")),
             ("rejected", _StatusError(400, "API key not valid")),
+            ("rejected", PersistedError("ChatGoogleGenerativeAIError", "Error calling model 'g' (INVALID_ARGUMENT): 400 INVALID_ARGUMENT. {'error': "
+                                        "{'code': 400, 'message': 'API key not valid. Please pass a valid API key.', 'status': 'INVALID_ARGUMENT'}}")),
+            ("rejected", PersistedError("BadRequestError", "Error code: 400 - {'error': {'message': 'No.', 'code': 'invalid_api_key'}}")),
+            ("rate_limited", PersistedError("APIError", TPM)),
             ("rate_limited", _vendor_error()),
             ("rate_limited", _StatusError(429, "slow down")),
             ("rate_limited", _StatusError(402, "Insufficient Balance")),
@@ -144,6 +152,13 @@ class KeyFailureTest(unittest.TestCase):
             RuntimeError("401 documents were read"),
             _StatusError(500, "rate limit service down"),
             _OurOwn("ENGINE_GRAPH_FAILED"),
+            *(made(name) for name in ("invalid_api_key", "rate_limit", "rate_limit_exceeded", "Invalid API key") for made in (
+                lambda name: _StatusError(400, _quoting(name)),
+                lambda name: PersistedError("BadRequestError", _quoting(name)),
+                lambda name: RuntimeError(f"tool {name} failed: too many requests"),
+                lambda name: openai.BadRequestError(_quoting(name), response=httpx.Response(400, request=httpx.Request("POST", "https://api.openai.com")),
+                                                    body={"message": f"'{name}' is taken", "code": "invalid_value"}),
+            )),
         ):
             with self.subTest(error=error):
                 self.assertIsNone(key_failure(error))

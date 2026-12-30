@@ -618,7 +618,8 @@ class RetrievalServerClient(
     private fun keyFailure(status: HttpStatusCode, detail: kotlinx.serialization.json.JsonElement?, text: String): KeyFailure {
         if (status != HttpStatusCode.InternalServerError) return KeyFailure.OTHER
         val said = (detail as? kotlinx.serialization.json.JsonObject)?.get("key_failure") as? kotlinx.serialization.json.JsonPrimitive
-        return KeyFailure.said(said?.contentOrNull) ?: KeyFailure.classify(text)
+            ?: return KeyFailure.classify(text)
+        return KeyFailure.said(said.contentOrNull)
     }
 
     /** The `detail` of an engine's refusal; null when the answer isn't one. */
