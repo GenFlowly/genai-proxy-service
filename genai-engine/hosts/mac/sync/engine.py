@@ -154,6 +154,8 @@ class SyncClient:
         self.appliers: list[Callable[[str, dict], Optional[Awaitable[None]]]] = []
         # What applies one kept row of such a table (gaps.py), by its kind: fn(account, row), in a thread.
         self.again: dict[str, Callable[[str, dict], int]] = {}
+        # Told which account's kept rows were tried again, on the event loop.
+        self.after_kept: list[Callable[[str], None]] = []
         # Told which account isn't the app's any more.
         self.leavers: list[Callable[[str], None]] = []
         # Who the app last said it is, and the accounts whose rows go from this Mac.
@@ -610,10 +612,10 @@ class SyncClient:
         """The server's changes from the stored cursor (the whole history on the first pull), page by
         page, each applied as it comes, but for what was written here after the run `began`; a refused
         cursor starts from the beginning once. True when it lets something go up: the account's memory
-        history came for the first time, or a row that one here was refused for want of. What earlier pages
-        left to apply goes first, all of it with `force`: the pages have what came later."""
-        if await in_thread(self._apply_kept, partition, began, force):
-            self._emit()
+        history came for the first time, or a row that one here was refused for want of. What couldn't be
+        applied goes again after the last page, all of it with `force`: the pages have what came later."""
+        if await in_thread(self._state.gaps.need_all, partition, force):
+            await in_thread(self._state.pull_from_the_start, partition)
         since = self._state.get(partition)["cursor"]
         restarted = False
         had_history = self._state.get(partition)["memory_history_pulled"]
@@ -648,6 +650,10 @@ class SyncClient:
                 if written:
                     self._emit()
                 if not more:
+                    if await in_thread(self._apply_kept, partition, began, force):
+                        self._emit()
+                        for hook in self.after_kept:
+                            hook(partition)
                     return not had_history or brought > 0
                 await asyncio.sleep(0)
                 continue
@@ -655,7 +661,7 @@ class SyncClient:
                 logger.info("sync cursor refused: pulling from the start")
                 restarted = True
                 since = None
-                await in_thread(self._state.set, partition, cursor=None)
+                await in_thread(self._state.pull_from_the_start, partition)
                 continue
             self._check(reply)
             raise SyncError(reply.code or CODES["REFUSED"])

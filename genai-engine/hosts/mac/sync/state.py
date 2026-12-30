@@ -314,6 +314,14 @@ class SyncState:
             f" ON CONFLICT (account_id) DO UPDATE SET {', '.join(f'{c} = excluded.{c}' for c in columns)}",
             (account_id, *values))
 
+    def pull_from_the_start(self, account_id: str) -> None:
+        """The next pull brings all that the cloud has, its settings among it."""
+        def reset(_conn):
+            self.set(account_id, cursor=None, settings_hash=None)
+            self.gaps.from_the_start(account_id)
+
+        self.db.write(reset)
+
     def clear(self, account_id: str) -> None:
         def remove(conn):
             conn.execute("DELETE FROM sync_marks WHERE account_id = ?", (account_id,))

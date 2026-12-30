@@ -443,7 +443,6 @@ def _local(storage, state, account: str, kind: str, item_id: str, client_id: Opt
 
 def _apply_item(storage, state, account: str, kind: str, pulled: dict, began: int) -> int:
     from items import versions
-    from items.common import Refused
 
     module = _module(kind)
     table = TABLE[kind]
@@ -455,10 +454,7 @@ def _apply_item(storage, state, account: str, kind: str, pulled: dict, began: in
         return 0
     version = pulled.get("version") if isinstance(pulled.get("version"), int) and pulled.get("version") > 0 else 1
     role = pulled.get("role") if pulled.get("role") in PULLED_ROLES else module.VIEW
-    try:
-        snapshot = module.snapshot_from(pulled.get("snapshot"))
-    except Refused:
-        return 0
+    snapshot = module.snapshot_from(pulled.get("snapshot"))
     if kind == INSTRUCTION and local is not None and state.is_refused(account, table, item_id):
         deleted = _deleted_there(storage, account, item_id, _text(pulled.get("name")) or snapshot["name"], snapshot)
         if deleted is not None:
@@ -507,17 +503,13 @@ def _apply_agent(storage, state, account: str, pulled: dict, began: int) -> int:
     local, may = _local(storage, state, account, AGENT, graph_id, _text(pulled.get("clientId")), updated_at, began)
     if not may:
         return 0
-    try:
-        request = agent_spec.create_request(storage, account, json.dumps(pulled["spec"]), "json")
-        if local is None:
-            agents.create_graph_agent(storage, account, request, author_id=account, reason=agents.IMPORTED, graph_id=graph_id)
-        else:
-            row, stored = agents.plan_commit(storage, account, graph_id, local, agents._snapshot_of_request(request),
-                                             agents._version(local) + 1, bool(local.get("isDefault")), validate=False)
-            agents._commit(storage, account, row, stored, local, agents.IMPORTED)
-    except Exception as error:
-        logger.warning("sync agent not applied id=%s (%s)", graph_id, type(error).__name__)
-        return 0
+    request = agent_spec.create_request(storage, account, json.dumps(pulled["spec"]), "json")
+    if local is None:
+        agents.create_graph_agent(storage, account, request, author_id=account, reason=agents.IMPORTED, graph_id=graph_id)
+    else:
+        row, stored = agents.plan_commit(storage, account, graph_id, local, agents._snapshot_of_request(request),
+                                         agents._version(local) + 1, bool(local.get("isDefault")), validate=False)
+        agents._commit(storage, account, row, stored, local, agents.IMPORTED)
     row = storage.get_item(account, TABLE[AGENT], {"graphId": graph_id})
     if row is not None:
         storage.put_item(account, TABLE[AGENT], {**row, "syncOrigin": CLOUD, "updatedAt": updated_at})

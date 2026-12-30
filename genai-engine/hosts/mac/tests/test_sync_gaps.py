@@ -1,4 +1,5 @@
 """What the cloud sends once and this Mac can't apply is kept, tried again and never in the way of the rest (sync/gaps.py)."""
+import errno
 import shutil
 import sqlite3
 import tempfile
@@ -18,6 +19,7 @@ load_tests = sandbox.whole_module(__name__)
 
 CHAT, NEXT_CHAT = "33333333-3333-4333-8333-333333333330", "33333333-3333-4333-8333-333333333331"
 MESSAGE = "44444444-4444-4444-8444-444444444440"
+PART = "PRT-55555555-5555-4555-8555-555555555550"
 FILE = f"customers/{P}/attachments/photo"
 SECRET = "the words of the row"
 TIME = "2026-12-01T00:00:00.000Z"
@@ -27,6 +29,12 @@ ALL_TRIED = len(gaps.RETRY_AFTER_S) + 1
 class NotApplied(ValueError):
     def __init__(self, *_):
         super().__init__(SECRET)
+
+
+def disk_full() -> sqlite3.OperationalError:
+    error = sqlite3.OperationalError("database or disk is full")
+    error.sqlite_errorcode = sqlite3.SQLITE_FULL
+    return error
 
 
 class GapsTest(unittest.IsolatedAsyncioTestCase):
@@ -101,7 +109,7 @@ class GapsTest(unittest.IsolatedAsyncioTestCase):
             "projects": ((rows, "_apply_project"), lambda: h.server.put_project({"id": project, "name": SECRET, "createdAt": TIME, "updatedAt": TIME}),
                          item("CustomerProjects", projectId=project), 1),
             "conversations": ((rows, "_apply_conversation", lambda *a: a[3]["id"] == CHAT), lambda: self.chat(title=SECRET, pinnedAt=TIME),
-                              lambda: title() == (SECRET, True), 1),
+                              lambda: title() == (SECRET, True), 2),
             "messages": ((rows, "_apply_message"), self.message, item("Message", messageId=MESSAGE), 1),
             "files": ((blob_sync, "attachment_keys"), photo, lambda: self.sync._blobs().size(FILE) is not None, 1),
             "parts": ((items, "_apply_item"), lambda: h.server.put_part(id=part, name="Tone", text=SECRET), lambda: part in h.part_ids(), 1),
@@ -151,7 +159,7 @@ class GapsTest(unittest.IsolatedAsyncioTestCase):
                 h.state.gaps.clock = h.clock
                 await self.run_on(wait)
                 self.assertEqual(len(seen), min(n + 2, ALL_TRIED))
-            self.assertEqual(self.left(), 1, "it still counts")
+            self.assertEqual(self.left(), 2, "they still count")
             h.state.gaps._version = "99.0.0"
             await self.run_on()
             self.assertEqual((len(seen), self.kept()[0]), (ALL_TRIED + 1, ("conversations", 1)))
@@ -232,9 +240,7 @@ class GapsTest(unittest.IsolatedAsyncioTestCase):
         before = h.state.get(P)["cursor"]
 
         def full(*_):
-            error = sqlite3.OperationalError("database or disk is full")
-            error.sqlite_errorcode = sqlite3.SQLITE_FULL
-            raise error
+            raise disk_full()
 
         for owner, name in ((rows, "_apply_conversation"), (memory.MemoryStore, "apply_remote_op"), (blob_sync, "attachment_keys")):
             with self.subTest(name):
@@ -278,12 +284,215 @@ class GapsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((h.status()["phase"], h.row(CHAT)["title"]), ("idle", "Theirs"))
         self.assertNotIn(SECRET, "".join(logs.output))
 
+    def on_pull(self, answer) -> mock._patch:
+        """`answer()` runs as a pull arrives at the server; what it returns, if anything, is the reply."""
+        respond = self.h.server.respond
+
+        def fn(method, path, *args):
+            said = answer() if method == "GET" and path == "/api/v1/sync/build" else None
+            return said or respond(method, path, *args)
+
+        return mock.patch.object(self.h.server, "respond", fn)
+
+    async def older_part_kept(self) -> str:
+        """A part that is here, and a change to it from the cloud that couldn't be applied."""
+        self.h.server.put_part(id=PART, name="Tone", text="First")
+        await self.run_on()
+        self.h.clock.now += 1
+        self.h.server.put_part(id=PART, name="Tone", text="Theirs")
+        with self.failing(items, "_apply_item"):
+            await self.run_on()
+        self.assertEqual(self.kept(), [("parts", 1)])
+        return PART
+
+    def part_text(self, part_id: str) -> tuple:
+        return self.h.latest_part(part_id)["text"], self.h.server.parts[part_id]["versions"][-1]["text"]
+
+    async def test_what_was_kept_never_goes_over_a_later_edit_made_here(self):
+        h = self.h
+        part = await self.older_part_kept()
+        h.clock.now += 1
+        h.commit_part(part, "Mine")
+        with self.on_pull(lambda: (500, {"code": "FAILED"})):
+            await self.run_on(86400)
+            self.assertEqual((h.status()["phase"], self.part_text(part), self.kept()), ("backoff", ("Mine", "Mine"), [("parts", 1)]))
+        await self.run_on(86400)
+        self.assertEqual((h.status()["phase"], self.part_text(part), self.kept()), ("idle", ("Mine", "Mine"), []))
+
+    async def test_what_was_kept_never_goes_over_an_edit_made_during_the_pull(self):
+        h = self.h
+        part = await self.older_part_kept()
+        h.clock.now += 1
+        h.commit_part(part, "Mine")
+        again = iter(["Mine again"])
+
+        def edit():
+            for words in again:
+                h.clock.now += 1
+                h.commit_part(part, words)
+
+        with self.on_pull(edit):
+            await self.run_on(86400)
+        await h.client.sync_now()
+        self.assertEqual((self.part_text(part), self.kept()), (("Mine again", "Mine again"), []))
+
+    async def test_a_connector_deleted_here_doesnt_come_back(self):
+        from items import connectors
+
+        h = self.h
+        h.server.put_mcp_connector(name="linear", url="https://linear.example/mcp", tools=[{"name": "list"}])
+        await self.run_on()
+        h.server.put_mcp_connector(name="linear", url="https://linear.example/v2", tools=[{"name": "list"}])
+        with self.failing(settings, "_apply_connector"):
+            await self.run_on()
+        self.assertEqual(self.kept(), [("connectors", 1)])
+        connectors.delete(h.storage, P, "linear")
+        with self.on_pull(lambda: (500, {"code": "FAILED"})):
+            await self.run_on(86400)
+            self.assertEqual((h.server.tools, h.storage.query(P, "CustomerTools")), ({}, []))
+        await self.run_on(86400)
+        self.assertEqual((h.server.tools, h.storage.query(P, "CustomerTools"), self.kept()), ({}, [], []))
+
+    async def test_an_agent_that_cant_be_written_is_kept_and_nothing_of_it_is_half_written(self):
+        from items import agent_spec, agents
+
+        h = self.h
+        agent = h.server.put_agent({"spec": {**self.spec, "name": "First"}, "updatedAt": h.stamp(60)})["id"]
+        await self.run_on()
+
+        def name() -> str:
+            return h.storage.get_item(P, "CustomerGraphs", {"graphId": agent})["name"]
+
+        for at, (owner, fails) in enumerate(((agent_spec, "create_request"), (agents, "_commit")), 2):
+            with self.subTest(fails):
+                h.server.put_agent({"id": agent, "spec": {**self.spec, "name": f"Name {at}"}, "updatedAt": h.stamp(60 * at)})
+                before = name()
+                with self.failing(owner, fails):
+                    await self.run_on()
+                    self.assertEqual((name(), self.kept()), (before, [("agents", 1)]))
+                await self.run_on(gaps.RETRY_AFTER_S[0])
+                self.assertEqual((name(), self.kept()), (f"Name {at}", []))
+        cursor = h.state.get(P)["cursor"]
+        h.server.put_agent({"id": agent, "spec": {**self.spec, "name": "Last"}, "updatedAt": h.stamp(600)})
+        with mock.patch.object(agent_spec, "create_request", side_effect=disk_full()):
+            await self.run_on()
+        self.assertEqual((h.status()["phase"], h.state.get(P)["cursor"], self.kept()), ("backoff", cursor, []))
+        await self.run_on()
+        self.assertEqual(name(), "Last")
+
+    async def test_a_part_whose_content_this_engine_refuses_is_kept(self):
+        from items import common, parts
+
+        h = self.h
+        h.server.put_part(id=PART, name="Tone", text="Newer than this engine")
+        with mock.patch.object(parts, "snapshot_from", side_effect=common.Refused(400, "PART_INVALID")):
+            await self.run_on()
+        self.assertEqual((h.part_ids(), self.kept()), ([], [("parts", 1)]))
+        await self.run_on(gaps.RETRY_AFTER_S[0])
+        self.assertEqual((h.part_ids(), self.kept()), ([PART], []))
+
+    async def test_unshared_and_shared_again_both_kept_leaves_it_here(self):
+        h = self.h
+        h.server.put_part(id=PART, name="Tone", text="First")
+        await self.run_on()
+        for still in (False, True):
+            with self.subTest(the_row_fails_again=still):
+                with self.failing(items, "_apply_item"), self.failing(items, "_apply_tombstone"):
+                    h.clock.now += 1
+                    h.server.delete_item("parts", PART)
+                    await self.run_on(1)
+                    h.server.parts[PART]["deletedAt"] = None
+                    h.server.put_part(id=PART, name="Tone", text="Shared again")
+                    await self.run_on()
+                self.assertEqual(self.kept(), [("parts", 1)])
+                if still:
+                    with self.failing(items, "_apply_item"):
+                        await self.run_on(gaps.RETRY_AFTER_S[0])
+                    self.assertEqual((h.part_ids(), self.kept()), ([PART], [("parts", 2)]))
+                await self.run_on(86400)
+                self.assertEqual((h.part_ids(), self.kept()), ([PART], []))
+                self.assertEqual(h.latest_part(PART)["text"], "Shared again")
+
+    async def test_a_file_that_cant_be_read_is_one_row_and_a_full_disk_ends_the_run(self):
+        h = self.h
+        self.chat()
+        self.message(attachments=[{"attachmentId": "photo", "s3Key": FILE, "mediaType": "image/png"}])
+        h.server.blobs[FILE] = b"\x89PNG\r\n\x1a\n"
+        with mock.patch.object(self.sync._blobs(), "size", side_effect=OSError(errno.EIO, "")):
+            await self.run_on()
+            self.assertEqual((h.status()["phase"], self.kept()), ("idle", [("files", 1)]))
+        with mock.patch.object(self.sync._blobs(), "size", side_effect=OSError(errno.ENOSPC, "")):
+            await self.run_on(gaps.RETRY_AFTER_S[0])
+            self.assertEqual((h.status()["phase"], self.kept()), ("backoff", [("files", 1)]))
+        await self.run_on()
+        self.assertEqual(self.kept(), [])
+        self.assertIsNotNone(self.sync._blobs().size(FILE))
+
+    async def test_a_pin_waits_only_for_a_chat_that_isnt_here(self):
+        h = self.h
+        self.chat()
+        with self.failing(rows, "_apply_conversation"):
+            await self.run_on()
+            self.assertEqual((self.kept(), self.left()), ([("conversations", 1), ("pins", 0)], 2))
+        await self.run_on(gaps.RETRY_AFTER_S[0])
+        self.assertEqual(self.kept(), [])
+        self.chat(title="Renamed", updatedAt="2026-12-02T00:00:00.000Z", pinnedAt=TIME, pinUpdatedAt="2026-12-02T00:00:00.000Z")
+        with self.failing(rows, "_apply_conversation"):
+            await self.run_on()
+        self.assertEqual((h.row(CHAT)["title"], h.row(CHAT).get("pinnedAt"), self.kept()), ("Theirs", TIME, [("conversations", 1)]))
+
+    async def test_past_so_many_rows_the_account_is_pulled_from_the_start_once_that_may_help(self):
+        h = self.h
+        h.server.put_mcp_connector(name="linear", url="https://linear.example/mcp", tools=[{"name": "list"}])
+        await self.run_on()
+        mine = h.conversation("Mine")
+        await h.client.sync_now()
+        parts = [f"PRT-{n}" for n in range(4)]
+        with mock.patch.object(gaps, "MAX_KEPT", 2), self.failing(items, "_apply_item"), self.failing(rows, "_apply_tombstone"):
+            for part in parts:
+                h.server.put_part(id=part, name="Tone", text=SECRET)
+            h.server.delete_conversation(mine)
+            await self.run_on()
+            self.assertEqual(self.kept(), [("more", 0), ("parts", 1), ("parts", 1), ("tombstones", 1)])
+            await self.run_on(gaps.RETRY_AFTER_S[0])
+        self.assertNotIn(None, [p["since"] for p in h.server.pulls[-2:]])
+        with self.failing(rows, "_apply_tombstone"):
+            h.state.gaps._version = "99.0.0"
+            await self.run_on()
+        self.assertIsNone(h.server.pulls[-1]["since"])
+        self.assertEqual((h.part_ids(), [kind for kind, _ in self.kept()]), (parts, ["tombstones"]))
+        await self.run_on(86400)
+        self.assertEqual((h.row(mine), self.kept()), (None, []))
+
+    async def test_a_refused_cursor_brings_all_again_so_nothing_older_is_kept(self):
+        h = self.h
+        h.server.put_part(id=PART, name="Tone", text=SECRET)
+        h.server.put_mcp_connector(name="linear", url="https://linear.example/mcp", tools=[{"name": "list"}])
+        with self.failing(items, "_apply_item"), self.failing(settings, "_apply_connector"):
+            await self.run_on()
+        self.assertEqual(self.kept(), [("connectors", 1), ("parts", 1)])
+        h.state.set(P, cursor="not-this-accounts")
+        await self.run_on()
+        self.assertEqual((self.kept(), h.part_ids(), len(h.storage.query(P, "CustomerTools"))), ([], [PART], 1))
+
+    def test_a_run_reads_only_the_bodies_that_are_due(self):
+        gap = self.h.state.gaps
+        for n in range(3):
+            gap.apply(P, "projects", {"id": str(n)}, mock.Mock(side_effect=NotApplied))
+        read = []
+        self.h.database.conn().set_trace_callback(lambda sql: read.append(sql) if "body" in sql else None)
+        self.addCleanup(self.h.database.conn().set_trace_callback, None)
+        self.assertEqual((gap.apply_due(P, {"projects": lambda row: 1}), read), (0, []))
+        plan = " ".join(r["detail"] for r in self.h.database.conn().execute(
+            "EXPLAIN QUERY PLAN DELETE FROM sync_gaps WHERE account_id = ? AND about = ?", (P, "x")))
+        self.assertIn("sync_gaps_about", plan)
+
     async def test_a_removed_account_leaves_none(self):
         h = self.h
         self.chat()
         with self.failing(rows, "_apply_conversation"):
             await self.run_on()
-        self.assertEqual(self.left(), 1)
+        self.assertEqual(self.left(), 2)
         async with h.client.leaving(P):
             h.storage.remove_partition(P, delete_workflows=lambda ids: None)
         self.assertEqual(self.kept(), [])

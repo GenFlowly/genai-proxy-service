@@ -190,16 +190,19 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     # digests of the names in it, `next_at` is when it is tried again, none once it was tried often enough.
     (11, """
     CREATE TABLE sync_gaps (
+        seq        INTEGER PRIMARY KEY,
         account_id TEXT    NOT NULL,
         kind       TEXT    NOT NULL,
         id         TEXT    NOT NULL,
         about      TEXT    NOT NULL,
+        deletion   INTEGER NOT NULL,
         body       TEXT    NOT NULL,
         attempts   INTEGER NOT NULL,
         next_at    REAL,
         engine     TEXT    NOT NULL,
-        PRIMARY KEY (account_id, kind, id)
+        UNIQUE (account_id, kind, id)
     );
+    CREATE INDEX sync_gaps_about ON sync_gaps (account_id, about);
     """),
 )
 

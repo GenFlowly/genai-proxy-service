@@ -58,6 +58,7 @@ def install(client, **limits) -> Optional["BlobSync"]:
     _sync = BlobSync(client, **limits)
     client.appliers.append(_sync.applier)
     client.again[FILES] = _sync.mark_named
+    client.after_kept.append(_sync.schedule)
     client._storage.add_listener(_sync.changed)
     return _sync
 

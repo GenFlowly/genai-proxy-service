@@ -27,7 +27,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Optional
 
-from hosts.mac.sync import items, jobs, memory_ops, settings, usage
+from hosts.mac.sync import gaps, items, jobs, memory_ops, settings, usage
 from hosts.mac.sync import state as sync_state
 from hosts.mac.sync.state import TOMBSTONE_WIRE, WIRE_TOMBSTONE, applying, key_of
 from ports.storage import TABLE_KEYS
@@ -779,6 +779,8 @@ def _settle_conversation(storage, state, account: str, row: dict) -> None:
 def _apply_pin(storage, state, account: str, pulled: dict, began: int) -> int:
     conversation_id, updated_at = _text(pulled.get("id")), _text(pulled.get("updatedAt"))
     local = storage.get_item(account, CONVERSATION, {"conversationId": conversation_id}) if conversation_id and updated_at else None
+    if local is None and state.gaps.has(account, "conversations", pulled):
+        raise gaps.Waits
     copy = (local or {}).get(CLOUD_COPY)
     if copy is None or (copy.get("pinUpdatedAt") and not after(updated_at, copy["pinUpdatedAt"])):
         return 0
