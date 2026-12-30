@@ -2742,35 +2742,6 @@ struct EdgeSwipeTests {
     }
 }
 
-/// L2-001: a search the API couldn't run reports why, so the app can say search isn't set up.
-struct SearchSetupReasonTests {
-    private func error(_ status: Int, _ body: String?) -> APIError {
-        APIError(status: status, message: "Request failed", body: body.map { Data($0.utf8) })
-    }
-
-    @Test func notConfiguredNamesTheMissingSetting() {
-        let vectorDb = SearchSetupReason(error(409, #"{"code":"SEARCH_NOT_CONFIGURED","reason":"VECTOR_DB_NOT_CONFIGURED"}"#))
-        #expect(vectorDb == .vectorDb)
-        #expect(vectorDb?.settingsSection == .vectorDb)
-
-        let embeddingKey = SearchSetupReason(error(409, #"{"code":"SEARCH_NOT_CONFIGURED","reason":"EMBEDDING_KEY_MISSING"}"#))
-        #expect(embeddingKey == .embeddingKey)
-        #expect(embeddingKey?.settingsSection == .embeddingKeys)
-    }
-
-    @Test func anUnknownReasonFallsBackToTheVectorDb() {
-        #expect(SearchSetupReason(error(409, #"{"code":"SEARCH_NOT_CONFIGURED"}"#)) == .vectorDb)
-    }
-
-    @Test func otherFailuresAreNotSetupProblems() {
-        #expect(SearchSetupReason(error(502, #"{"code":"SEARCH_UNAVAILABLE"}"#)) == nil)
-        #expect(SearchSetupReason(error(409, #"{"error":"Username taken"}"#)) == nil)
-        #expect(SearchSetupReason(error(409, nil)) == nil)
-        #expect(SearchSetupReason(error(409, "not json")) == nil)
-        #expect(SearchSetupReason(URLError(.timedOut)) == nil)
-    }
-}
-
 /// A search by keyword is an answer, not a failure: the app shows what it found and what a key adds.
 struct SearchNoticeTests {
     private func decoded<T: Decodable>(_ type: T.Type, _ body: String) throws -> T {

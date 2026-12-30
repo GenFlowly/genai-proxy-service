@@ -166,6 +166,16 @@ struct RepeatedChangesTests {
         }
     }
 
+    /// An index that isn't there, or a search that failed at its vendor: seconds later it is the same.
+    @Test func aSearchThatIsntAvailableIsAskedForOnceAndSignsNobodyOut() async {
+        await onServer({ _ in .status(502, #"{"code":"SEARCH_UNAVAILABLE","error":"Search is unavailable"}"#) }) {
+            let error = await failure { _ = try await SearchService.search(token: "t", query: "plants", types: ["conversation"]) } as? APIError
+            #expect(StubServer.asked.count == 1)
+            #expect(error?.message == "Search didn't work this time. Try again.")
+            #expect(error?.isAuthError == false)
+        }
+    }
+
     @Test(arguments: [429, 500, 502, 503, 504]) func aReadIsSentAgain(status: Int) async {
         await onServer({ _ in .status(status) }) {
             let error = await call(.get)

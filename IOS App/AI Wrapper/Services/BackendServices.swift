@@ -931,27 +931,6 @@ struct SearchResponse: Codable, Equatable {
     var notice: String?
 }
 
-/// The setting a search needs but the customer hasn't added (src/services/searchError.ts).
-enum SearchSetupReason: String {
-    case vectorDb = "VECTOR_DB_NOT_CONFIGURED"
-    case embeddingKey = "EMBEDDING_KEY_MISSING"
-
-    var settingsSection: AppRouter.SettingsSection { self == .embeddingKey ? .embeddingKeys : .vectorDb }
-
-    var message: String {
-        self == .embeddingKey ? L("common.search.notSetUpEmbeddingKey") : L("common.search.notSetUpVectorDb")
-    }
-
-    /// The missing setting when the API answered SEARCH_NOT_CONFIGURED; nil for any other failure.
-    init?(_ error: Error) {
-        struct Body: Decodable { let code: String?; let reason: String? }
-        guard let apiError = error as? APIError, apiError.status == 409, let data = apiError.body,
-              let body = try? JSONDecoder().decode(Body.self, from: data),
-              body.code == "SEARCH_NOT_CONFIGURED" else { return nil }
-        self = body.reason.flatMap(SearchSetupReason.init(rawValue:)) ?? .vectorDb
-    }
-}
-
 enum SearchService {
     static func search(token: String, query: String, types: [String]) async throws -> SearchResponse {
         #if DEBUG

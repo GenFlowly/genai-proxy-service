@@ -11,8 +11,7 @@ const repo = path.resolve(__dirname, '../../..')
  * and what the Mac app sends in its place: its facade codes (desktop-app/src/facade/types.ts)
  * the codes a coding-only turn ends with on the Mac (orchestrator/messages.ts TURN_MESSAGES),
  * why a run left a server out (mcp-bridge/host.ts LEFT_OUT_MESSAGES), and why "Sync this Mac" was
- * refused over a key (sync/syncError.ts KEYS_REFUSED); and the search that failed (SearchModels.kt), whose other code,
- * SEARCH_NOT_CONFIGURED, is shown in the words of its reason (services/searchError.ts).
+ * refused over a key (sync/syncError.ts KEYS_REFUSED); and the search that failed (SearchModels.kt).
  */
 function serverCodes(): string[] {
     const kotlinDir = path.join(repo, 'genai-proxy-server/src/main/kotlin/messages')

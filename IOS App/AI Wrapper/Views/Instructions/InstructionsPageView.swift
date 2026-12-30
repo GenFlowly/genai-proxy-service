@@ -148,7 +148,6 @@ struct EmojiIcon: View {
 struct InstructionPickerModal: View {
     @Environment(\.windowHeight) private var windowHeight
     @EnvironmentObject var auth: AuthStore
-    @EnvironmentObject var router: AppRouter
     var onClose: () -> Void = {}
     let onSelect: (InstructionResponse) -> Void
 
@@ -157,7 +156,6 @@ struct InstructionPickerModal: View {
     @State private var results: [InstructionResponse] = []
     @State private var isLoading = false
     @State private var hasError = false
-    @State private var setupError: SearchSetupReason?
     @State private var notice: String?
     @State private var searchTask: Task<Void, Never>?
     @State private var tilesHeight: CGFloat = 0
@@ -183,10 +181,8 @@ struct InstructionPickerModal: View {
             if isSearching && !auth.isAuthenticated {
                 stateText(L("conversation.instructionPicker.signInToSearch"))
                     .accessibilityIdentifier("instruction-picker-sign-in")
-            } else if isSearching, let setupError {
-                notSetUp(setupError)
             } else if hasError {
-                stateText(L("conversation.instructionPicker.error"))
+                stateText(L(isSearching ? "layout.mobileMenu.searchFailed" : "conversation.instructionPicker.error"))
             } else if isLoading && shown.isEmpty {
                 stateText(L("conversation.instructionPicker.loading"))
             } else if shown.isEmpty {
@@ -214,21 +210,6 @@ struct InstructionPickerModal: View {
         Text(text).webText(14.4).foregroundStyle(AppTheme.textMuted)
     }
 
-    private func notSetUp(_ reason: SearchSetupReason) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 5) {
-            stateText(reason.message)
-            Button {
-                onClose()
-                router.navigate(.settings(reason.settingsSection))
-            } label: {
-                Text(L("common.search.openSettings")).webText(14.4).foregroundStyle(AppTheme.primary)
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("instruction-picker-open-settings")
-        }
-        .accessibilityIdentifier("instruction-picker-not-set-up")
-    }
-
     /// Stale-while-revalidate: the last known list paints first, then refreshes.
     private func loadRecent() async {
         let key = auth.customerId.map { StorageSuffix.customerKey($0, StorageSuffix.recentInstructions) }
@@ -252,7 +233,6 @@ struct InstructionPickerModal: View {
         let term = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !term.isEmpty else {
             hasError = false
-            setupError = nil
             return
         }
         guard auth.isAuthenticated else { return }
@@ -261,7 +241,6 @@ struct InstructionPickerModal: View {
             guard !Task.isCancelled, let token = try? await auth.getAccessTokenSilently() else { return }
             isLoading = true
             hasError = false
-            setupError = nil
             defer { isLoading = false }
             do {
                 let found = try await InstructionService.searchInstructions(token: token, query: term)
@@ -270,7 +249,7 @@ struct InstructionPickerModal: View {
                 notice = found.notice
             } catch {
                 guard !Task.isCancelled else { return }
-                if let reason = SearchSetupReason(error) { setupError = reason } else { hasError = true }
+                hasError = true
             }
         }
     }

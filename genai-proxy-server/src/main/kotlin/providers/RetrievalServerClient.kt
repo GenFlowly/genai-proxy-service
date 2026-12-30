@@ -8,6 +8,7 @@ import com.genflowly.messages.TurnMessage
 import com.genflowly.models.AIVendor
 import io.ktor.client.*
 import io.ktor.client.plugins.HttpTimeoutConfig
+import io.ktor.client.plugins.retry
 import io.ktor.client.plugins.timeout
 import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
 import io.ktor.client.plugins.websocket.webSocket
@@ -581,29 +582,6 @@ class RetrievalServerClient(
             ?.get("message")?.jsonPrimitive?.content
     } catch (e: Exception) {
         null
-    }
-
-    /**
-     * Reads a /search 409 — `{"detail": {"error_type": ..., "message": ...}}`,
-     * or the plain-string `detail` older retrieval-servers send, which only
-     * ever reported a missing vector DB or embedding key.
-     */
-    private fun searchNotConfigured(errorBody: String): SearchNotConfiguredException {
-        val detail = try {
-            json.parseToJsonElement(errorBody).jsonObject["detail"]
-        } catch (e: Exception) {
-            null
-        }
-        val structured = detail as? kotlinx.serialization.json.JsonObject
-        val message = structured?.get("message")?.jsonPrimitive?.content
-            ?: (detail as? kotlinx.serialization.json.JsonPrimitive)?.content
-            ?: "Search is not set up"
-        val reason = when (structured?.get("error_type")?.jsonPrimitive?.content) {
-            "embedding_key_missing" -> SearchSetupReason.EMBEDDING_KEY
-            "vector_db_not_configured" -> SearchSetupReason.VECTOR_DB
-            else -> if (message.contains("embedding provider")) SearchSetupReason.EMBEDDING_KEY else SearchSetupReason.VECTOR_DB
-        }
-        return SearchNotConfiguredException(reason, message)
     }
 
     /** The engine's `model_gone` of a failed agent-graph run; false when it says nothing. */
@@ -1242,9 +1220,10 @@ class RetrievalServerClient(
      * the access control, so both the ids and their creators must come from
      * the stored rows an authoritative ACL check read.
      * Never reports a failed search as an empty one: throws
-     * [SearchNotConfiguredException] when the customer is missing a setting
-     * search needs, [SearchUnavailableException] on any other error response,
-     * and propagates transport errors.
+     * [SearchUnavailableException] on an error response, and propagates
+     * transport errors. Asked once: someone waits for the answer, the engine
+     * tries its vendors again by itself, and one without an index says so at
+     * once.
      */
     @UncheckedHits
     suspend fun search(
@@ -1255,6 +1234,7 @@ class RetrievalServerClient(
         allowedFrom: Map<String, Map<String, List<String>>>? = null
     ): SearchAnswer {
         val response = httpClient.post("$retrievalServerUrl/search") {
+            retry { noRetry() }
             engineCustomer(customerId)
             contentType(ContentType.Application.Json)
             setBody(
@@ -1274,10 +1254,6 @@ class RetrievalServerClient(
             searchRefusalOf(errorBody, response.headers[HttpHeaders.RetryAfter])?.let { refusal ->
                 logger.info { "Search refused for customer $customerId: ${refusal.serverMessage.name} ${refusal.params}" }
                 throw refusal
-            }
-            if (response.status == HttpStatusCode.Conflict) {
-                logger.warn { "Search not configured for customer $customerId: $errorBody" }
-                throw searchNotConfigured(errorBody)
             }
             logger.error { "Unified search failed for customer $customerId: ${response.status} $errorBody" }
             throw SearchUnavailableException(response.status.value, "Search failed: ${response.status}")
@@ -1450,15 +1426,6 @@ private data class SearchWireHit(
 private data class SearchWireResponse(
     val results: List<SearchWireHit> = emptyList(), val mode: String? = null, val part_failed: Boolean = false
 )
-
-/** The customer setting a search needs but doesn't have; [code] is what API clients see. */
-enum class SearchSetupReason(val code: String) {
-    VECTOR_DB("VECTOR_DB_NOT_CONFIGURED"),
-    EMBEDDING_KEY("EMBEDDING_KEY_MISSING")
-}
-
-/** Search can't run until the customer configures [reason]; retrying won't help. */
-class SearchNotConfiguredException(val reason: SearchSetupReason, message: String) : RuntimeException(message)
 
 /** The retrieval-server failed the search with HTTP [status]. */
 class SearchUnavailableException(val status: Int, message: String) : RuntimeException(message)

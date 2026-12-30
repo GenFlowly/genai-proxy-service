@@ -4,6 +4,7 @@ import com.genflowly.messages.PaygoMessage
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
+import io.ktor.client.plugins.HttpRequestRetry
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
@@ -21,9 +22,8 @@ import org.junit.jupiter.api.assertThrows
 
 /**
  * Unified /search: a failed search is never reported as an empty one (L2-001).
- * A 409 names the missing customer setting; a PAYGO refusal (a FREE cap, no
- * platform key) is relayed with its code; any other error status is a
- * generic failure.
+ * A PAYGO refusal (a FREE cap, no platform key) is relayed with its code; any
+ * other error status is a generic failure.
  */
 class RetrievalServerClientSearchErrorTest {
 
@@ -41,43 +41,22 @@ class RetrievalServerClientSearchErrorTest {
     private suspend fun RetrievalServerClient.search() = search("CU-1", "tests", topN = 10, types = listOf("conversation"))
 
     @Test
-    fun `a 409 for a missing vector DB names that setting`() = runTest {
-        val error = assertThrows<SearchNotConfiguredException> {
-            client(
-                HttpStatusCode.Conflict,
-                """{"detail":{"error_type":"vector_db_not_configured","message":"No vector DB configured for customer 'CU-1'."}}"""
-            ).search()
+    fun `a search is asked for once, as an engine without an index answers at once`() = runTest {
+        for (status in listOf(HttpStatusCode.ServiceUnavailable, HttpStatusCode.InternalServerError)) {
+            var asked = 0
+            val http = HttpClient(MockEngine {
+                asked++
+                respond("""{"detail":{"code":"SEARCH_UNAVAILABLE"}}""", status, headersOf(HttpHeaders.ContentType, "application/json"))
+            }) {
+                install(HttpRequestRetry) {
+                    retryServerErrorsButEngineRefusals(maxRetries = 3)
+                    constantDelay(millis = 1)
+                }
+            }
+            val client = RetrievalServerClient(KotlinLogging.logger("RetrievalServerClientSearchErrorTest"), json, http, "http://retrieval-server:5001")
+            assertEquals(status.value, assertThrows<SearchUnavailableException> { client.search() }.status)
+            assertEquals(1, asked)
         }
-        assertEquals(SearchSetupReason.VECTOR_DB, error.reason)
-        assertEquals("No vector DB configured for customer 'CU-1'.", error.message)
-    }
-
-    @Test
-    fun `a 409 for a missing embedding key names that setting`() = runTest {
-        val error = assertThrows<SearchNotConfiguredException> {
-            client(
-                HttpStatusCode.Conflict,
-                """{"detail":{"error_type":"embedding_key_missing","message":"No API key available for embedding provider 'voyage'"}}"""
-            ).search()
-        }
-        assertEquals(SearchSetupReason.EMBEDDING_KEY, error.reason)
-    }
-
-    @Test
-    fun `a 409 with the older plain-string detail is still read`() = runTest {
-        val vectorDb = assertThrows<SearchNotConfiguredException> {
-            client(HttpStatusCode.Conflict, """{"detail":"No vector DB configured for customer 'CU-1'."}""").search()
-        }
-        assertEquals(SearchSetupReason.VECTOR_DB, vectorDb.reason)
-        assertEquals("No vector DB configured for customer 'CU-1'.", vectorDb.message)
-
-        val embeddingKey = assertThrows<SearchNotConfiguredException> {
-            client(
-                HttpStatusCode.Conflict,
-                """{"detail":"No API key available for embedding provider 'voyage' — the customer has not stored one."}"""
-            ).search()
-        }
-        assertEquals(SearchSetupReason.EMBEDDING_KEY, embeddingKey.reason)
     }
 
     @Test
@@ -116,6 +95,8 @@ class RetrievalServerClientSearchErrorTest {
         for ((status, body) in listOf(
             HttpStatusCode.InternalServerError to """{"detail":"Search failed"}""",
             HttpStatusCode.BadRequest to """{"detail":"customer_id and query are required"}""",
+            HttpStatusCode.Conflict to """{"detail":"Conflict"}""",
+            HttpStatusCode.ServiceUnavailable to """{"detail":{"code":"SEARCH_UNAVAILABLE"}}""",
             HttpStatusCode.BadGateway to "not json"
         )) {
             val error = assertThrows<SearchUnavailableException>(body) { client(status, body).search() }

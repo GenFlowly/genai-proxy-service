@@ -13,9 +13,7 @@ import com.genflowly.models.api.SearchResultItem
 import com.auth0.jwt.JWT
 import com.auth0.jwt.algorithms.Algorithm
 import io.ktor.server.auth.jwt.JWTPrincipal
-import com.genflowly.providers.SearchNotConfiguredException
 import com.genflowly.providers.SearchRefusedException
-import com.genflowly.providers.SearchSetupReason
 import com.genflowly.providers.SearchUnavailableException
 import com.genflowly.service.InstructionService
 import com.genflowly.service.UnifiedSearchService
@@ -73,32 +71,6 @@ class SearchRoutesTest {
     }
 
     private val paths = listOf("${Routes.SEARCH}?q=tests", "${Routes.SEARCH_INSTRUCTIONS}?q=tests")
-
-    @Test
-    fun `no vector DB is a 409 naming the setting`() = testApplication {
-        setUpRoutes()
-        failWith(SearchNotConfiguredException(SearchSetupReason.VECTOR_DB, "No vector DB configured for customer 'CU-1'."))
-
-        for (path in paths) {
-            val response = get(path)
-            assertEquals(HttpStatusCode.Conflict, response.status, path)
-            val error = response.error()
-            assertEquals(SearchErrorResponse.NOT_CONFIGURED, error.code, path)
-            assertEquals("VECTOR_DB_NOT_CONFIGURED", error.reason, path)
-        }
-    }
-
-    @Test
-    fun `a missing embedding key is a 409 naming the setting`() = testApplication {
-        setUpRoutes()
-        failWith(SearchNotConfiguredException(SearchSetupReason.EMBEDDING_KEY, "No API key"))
-
-        for (path in paths) {
-            val error = get(path).error()
-            assertEquals(SearchErrorResponse.NOT_CONFIGURED, error.code, path)
-            assertEquals("EMBEDDING_KEY_MISSING", error.reason, path)
-        }
-    }
 
     @Test
     fun `a retrieval failure is a 502`() = testApplication {

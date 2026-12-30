@@ -11,7 +11,6 @@ import {
 } from "../models/instruction.models";
 
 import { fetchWithRetry } from "../utils/apiUtils";
-import { searchErrorFrom } from "./searchError";
 import { SearchUserResponse } from "../models/user.models";
 import { removeInstruction, upsertInstruction } from "../stores/instructionsStore";
 import { serverMessageErrorFrom } from "../utils/serverMessage";
@@ -44,7 +43,7 @@ export async function searchInstructions(token: string, query: string): Promise<
     })
 
     if (!response.ok) {
-        throw await searchErrorFrom(response, 'Search Instructions failed')
+        throw await serverMessageErrorFrom(response, 'Search Instructions failed')
     }
 
     return (await response.json()) as GetCustomerInstructionListResponse
