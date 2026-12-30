@@ -234,7 +234,7 @@ class SpecTest(_Counted):
 
 @unittest.skipUnless(fx.dynamo_endpoint(), fx.SKIP_REASON)
 class ParityTest(_Counted):
-    """Against the table as encoding-server-cdk/lib/lambda-stack.ts defines it, in DynamoDB Local."""
+    """Against a table with the keys of the stages' own, in DynamoDB Local."""
 
     @classmethod
     def setUpClass(cls):

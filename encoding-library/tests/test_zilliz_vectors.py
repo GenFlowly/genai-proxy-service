@@ -22,6 +22,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import engine_rows  # noqa: E402
 from conformance.fake_milvus import FakeMilvus  # noqa: E402
 from encoding_library.adapters import zilliz  # noqa: E402
 from encoding_library.adapters.zilliz import DEFAULT_KINDS, ZillizKind, ZillizVectors  # noqa: E402
@@ -32,7 +33,6 @@ from encoding_library.core.types import ChunkRef, VectorRow  # noqa: E402
 
 HAS_PYMILVUS = importlib.util.find_spec("pymilvus") is not None
 MILVUS_URI = os.environ.get("RAG_TEST_MILVUS_URI")
-ENGINE_VECTORS = Path(__file__).resolve().parents[2] / "genai-engine" / "ports" / "cloud" / "vectors.py"
 
 P1, P2 = "CU-ZILLIZ-A", "CU-ZILLIZ-B"
 DIMS = 4
@@ -204,21 +204,12 @@ class GoldenTest(unittest.TestCase):
         self.assertEqual(written.pop("chunk_params"), spec.chunk_params.as_dict())
         self.assertEqual(written, json.loads(build_collection_description("voyage", spec.name, 1024)))
 
-    @unittest.skipUnless(ENGINE_VECTORS.is_file(), "the engine is not beside the library")
-    def test_the_item_fields_are_the_engines(self):
-        engine = _engine_vectors()
-        for shape in DEFAULT_KINDS.values():
-            self.assertEqual(shape.key_field, engine.item_field(shape.token))
+    def test_the_item_fields_are_the_stored_rows(self):
+        for kind, shape in DEFAULT_KINDS.items():
+            row = engine_rows.record(kind, "item-1", 0, [1.0], P1)
+            self.assertEqual("item-1", row[shape.key_field], kind)
             if shape.parent_field:
-                self.assertEqual(shape.parent_field, engine.GROUP_FIELDS[shape.token])
-        self.assertEqual({shape.token for shape in DEFAULT_KINDS.values()}, set(engine.GROUP_FIELDS) - set(zilliz.RETIRED_TOKENS))
-
-
-def _engine_vectors():
-    located = importlib.util.spec_from_file_location("engine_cloud_vectors", ENGINE_VECTORS)
-    module = importlib.util.module_from_spec(located)
-    located.loader.exec_module(module)
-    return module
+                self.assertEqual("conv-1", row[shape.parent_field], kind)
 
 
 class ChunkIdTest(unittest.TestCase):
@@ -367,20 +358,16 @@ class _ExistingCollections:
                 hits = self.index.search(P1, self.spec, [1.0, 0.0, 0.0, 0.0], kinds=[kind])
                 self.assertEqual([h.ref.key for h in hits], ["mine", "theirs"])
 
-    @unittest.skipUnless(ENGINE_VECTORS.is_file(), "the engine is not beside the library")
     def test_rows_the_macs_push_and_the_re_embed_wrote_keep_their_chunk_numbers(self):
-        engine = _engine_vectors()
         for kind, shape in DEFAULT_KINDS.items():
             with self.subTest(kind=kind):
                 name = zilliz.collection_name(shape, self.model)
-                schema, index_params = engine.schema_for(self.client, engine.collection_type_of(shape.token), DIMS, engine.collection_description(
-                    "voyage", self.model, DIMS, None, {"chunker": "paragraph-pack/v1"}))
+                token = "instructions" if kind == "part" else shape.token
+                schema, index_params = engine_rows.collection(self.client, token, self.model, DIMS)
                 self.client.create_collection(collection_name=name, schema=schema, index_params=index_params)
                 key = "MEM#1b9d_4"
-                rows = [{"id": f"{key}#{n}", "item_id": key, "chunk": n, "text": f"chunk {n}",
-                         "vector": [0.0, 0.0, 1.0, float(n)], "metadata": {"title": "T", "parent": "conv-1", "version": 2}}
-                        for n in range(3)]
-                self.client.insert(collection_name=name, data=[engine.record_for(shape.token, r, P1) for r in rows])
+                self.client.insert(collection_name=name, data=[engine_rows.record(kind, key, n, [0.0, 0.0, 1.0, float(n)], P1)
+                                                               for n in range(3)])
                 hits = self.index.search(P1, self.spec, [0.0, 0.0, 1.0, 0.0], kinds=[kind])
                 self.assertEqual([(h.ref.key, h.ref.n) for h in hits], [(key, 0), (key, 1), (key, 2)])
                 self.assertEqual(self.index.texts(P1, [h.ref for h in hits[1:]], self.spec),

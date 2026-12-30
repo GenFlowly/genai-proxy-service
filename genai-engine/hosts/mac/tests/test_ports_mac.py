@@ -276,18 +276,17 @@ class GatewayModelsTest(unittest.TestCase):
 
 
 class NotWiredTest(unittest.TestCase):
-    def test_cloud_only_search_paths_say_so(self):
+    def test_what_needs_a_cloud_library_says_so(self):
         import importlib.util
 
-        from graph.nodes import memory, retrieval
         from ports import NotWired
+        from ports.cloud.lazy import cloud_module
 
         if importlib.util.find_spec("boto3") is not None:
             self.skipTest("this tree has the cloud libraries")
-        for call in (lambda: retrieval.get_milvus_client("local"), lambda: memory._milvus_client("local")):
-            with self.assertRaises(NotWired) as raised:
-                call()
-            self.assertEqual(raised.exception.code, "ENGINE_NOT_WIRED")
+        with self.assertRaises(NotWired) as raised:
+            cloud_module("boto3", "the unified search")
+        self.assertEqual(raised.exception.code, "ENGINE_NOT_WIRED")
 
 
 if __name__ == "__main__":
