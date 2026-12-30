@@ -5,10 +5,9 @@ The MEMORY node PUSHES: CORE memories every turn plus EPISODIC recall keyed on
 the user's literal message. This tool lets the model PULL with its own query,
 mid-reasoning ("did the user ever mention visa status?"), and reformulate
 after reading results — which the feed-forward node structurally cannot do.
-Same recall core as the node (graph.nodes.memory): the customer's memory
-vector collections are searched and hits are joined back to DynamoDB by
-memory_key, so DynamoDB stays the source of truth — a deleted memory's
-leftover vector can never resurface — and results carry kind/category/updated
+Same recall core as the node (graph.nodes.memory): hits of the host's index
+are joined back to DynamoDB by memory_key, so DynamoDB stays the source of
+truth — a deleted memory can never resurface — and results carry kind/category/updated
 context instead of reading as anonymous "knowledge base" documents. All kinds
 are searched (a deliberate lookup may target a CORE fact too).
 
@@ -48,13 +47,13 @@ _DEFAULT_MIN_SCORE = 0.4
 _SEARCH_SECONDS = 20.0
 
 
-def _render_results(query: str, rows: list[tuple[dict, Optional[float]]], order: str) -> str:
+def _render_results(query: str, rows: list[tuple[dict, Optional[float]]]) -> str:
     """Numbered memories with kind/category/recency and similarity (None for
     one only its words found) — enough context for the model to weigh
     staleness instead of trusting blindly."""
     lines = [
         f"Stored memories about this user matching '{query}' "
-        f"({len(rows)} match(es), {order} first):",
+        f"({len(rows)} match(es), best match first):",
         "",
     ]
     for i, (memory, score) in enumerate(rows, 1):
@@ -78,88 +77,21 @@ def _render_results(query: str, rows: list[tuple[dict, Optional[float]]], order:
     return "\n".join(lines)
 
 
-def _answered_by_the_unified_index() -> bool:
-    import ports
-
-    if ports.installed("search") is not None:
-        return False
-    from ports.cloud import rag
-
-    return rag.answers(rag.TOOL)
-
-
 def _ranked(
     customer_id: str, query: str, top_k: int, min_score: float, by_key: dict[str, dict], min_score_given: bool = True
 ) -> list[tuple[str, Optional[float]]] | None:
     """The memories of `by_key` that match, best first, as (memoryId, score), the score None for one only its words
     found; None when none is indexed yet."""
     # Imported here, like in run().
-    from graph.nodes.memory import (
-        _RECALL_SEARCH_PARAMS,
-        _embed_query,
-        _memory_collections,
-        _milvus_client,
-        compare_with_the_unified_index,
-        unified_matches,
-    )
+    from graph.nodes.memory import unified_matches
     import ports
 
     if (local := ports.installed("search")) is not None:
         return local.memories(customer_id, query, top_k=top_k, min_score=min_score, among=set(by_key))
-    from ports.cloud import rag as unified_index
-    from ports.cloud.lazy import cloud_module
+    from ports.cloud import rag
 
-    if _answered_by_the_unified_index():
-        matches = unified_matches(customer_id, query, by_key, top_k, min_score, use=unified_index.TOOL,
-                                  min_score_given=min_score_given)
-        return list(matches.items())[:top_k]
-
-    customer_filter = cloud_module("encoding_library.utils.vector_db", "memory search").customer_filter
-    client = off_loop.limited(_milvus_client(customer_id))
-    grouped = _memory_collections(client, customer_id, (None, None))
-    if not grouped:
-        return None
-    best_score: dict[str, float] = {}
-    found_in: dict[str, str] = {}
-    embedded: dict[str, list] = {}
-    for (model_type, model_name), collection_names in grouped.items():
-        vector = _embed_query(customer_id, query, model_type, model_name)
-        if vector is None:
-            count("embedding_failure_total", source="memory_tool", model=model_name or "")
-            logger.error(
-                "search_memories: query embedding failed for model %s/%s",
-                model_type, model_name,
-            )
-            continue
-        embedded[f"{model_type}/{model_name}"] = vector
-        for collection_name in collection_names:
-            search_res = client.search(
-                collection_name=collection_name,
-                data=[vector],
-                # Shared collection: scope to this customer's rows.
-                filter=customer_filter(customer_id),
-                # Over-fetch: stale vectors (deleted memories) and other
-                # projects' memories drop out in the DynamoDB join
-                # below, so the cap must survive it.
-                limit=max(top_k * 4, 16),
-                search_params=_RECALL_SEARCH_PARAMS,
-                output_fields=["memory_key"],
-            )
-            for hits in search_res:
-                for hit in hits:
-                    score = hit.get("distance", 0.0)
-                    if score < min_score:
-                        continue
-                    key = (hit.get("entity") or {}).get("memory_key")
-                    if not key or key not in by_key:
-                        continue
-                    if score > best_score.get(key, -1.0):
-                        best_score[key] = score
-                        found_in[key] = model_name
-    compare_with_the_unified_index(customer_id, query, by_key, top_k, min_score, use=unified_index.TOOL,
-                                   min_score_given=min_score_given, best_score=best_score, models=found_in,
-                                   embedded=embedded)
-    return sorted(best_score.items(), key=lambda kv: kv[1], reverse=True)[:top_k]
+    matches = unified_matches(customer_id, query, by_key, top_k, min_score, use=rag.TOOL, min_score_given=min_score_given)
+    return list(matches.items())[:top_k]
 
 
 class SearchMemoriesTool(GraphTool):
@@ -280,6 +212,15 @@ class SearchMemoriesTool(GraphTool):
                 min_score_given)
         except Exception as e:
             count("memory_recall_failure_total", source="tool")
+            if getattr(e, "code", None) == "not_ready":
+                logger.warning("search_memories: the index is not reachable")
+                return ToolResult(
+                    content=(
+                        "Memory search isn't available right now, and trying again won't "
+                        "help. Answer from the conversation alone and tell the user you "
+                        "could not check their stored memories."
+                    )
+                )
             logger.error("search_memories: FAILED — %s", e, exc_info=True)
             return failure
         if found is None:
@@ -290,12 +231,10 @@ class SearchMemoriesTool(GraphTool):
                     "not be checked against them."
                 )
             )
-        return self._answer(query, found, by_key, memory_context, context.customer_id, min_score, record_usage,
-                            order="best match" if _answered_by_the_unified_index() else "highest similarity")
+        return self._answer(query, found, by_key, memory_context, context.customer_id, min_score, record_usage)
 
     @staticmethod
-    def _answer(query, ranked, by_key, memory_context, customer_id, min_score, record_usage,
-                order="highest similarity") -> ToolResult:
+    def _answer(query, ranked, by_key, memory_context, customer_id, min_score, record_usage) -> ToolResult:
         if not ranked:
             return ToolResult(
                 content=(
@@ -307,5 +246,5 @@ class SearchMemoriesTool(GraphTool):
             )
         record_usage(memory_context, customer_id, [(key, "search") for key, _ in ranked], "tool")
         return ToolResult(
-            content=_render_results(query, [(by_key[key], score) for key, score in ranked], order)
+            content=_render_results(query, [(by_key[key], score) for key, score in ranked])
         )

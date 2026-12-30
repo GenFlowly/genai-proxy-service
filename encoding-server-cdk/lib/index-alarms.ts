@@ -5,8 +5,9 @@ import * as cwactions from 'aws-cdk-lib/aws-cloudwatch-actions';
 import * as sns from 'aws-cdk-lib/aws-sns';
 import { RESOURCE_NAMES } from './constants';
 
-/** The topic of the pipeline's alarms (StepFunctionsV2Stack), whose subscribers are confirmed. */
-export const alertsTopicName = (stage: STAGES) => `${RESOURCE_NAMES.ENCODING_SERVICE}-${stage}-pipeline-alerts`;
+/** The topic of the index's alarms, which IndexDataStack makes. */
+export const alertsTopicName = (stage: STAGES) => `${RESOURCE_NAMES.ENCODING_SERVICE}-${stage}-index-alerts`;
+export const ALERTS_TOPIC_ID = 'AlertsTopic';
 
 /** encoding_library/observability/metrics.py writes every metric of ours under this name. */
 export const METRICS_NAMESPACE = 'GenFlowly';
@@ -27,10 +28,10 @@ export interface IndexAlarmProps {
     missingIsBreaching?: boolean;
 }
 
-/** An alarm that mails the pipeline's subscribers. One breach raises it, and no data is good news, unless said otherwise. */
+/** An alarm that mails the topic's subscribers. One breach raises it, and no data is good news, unless said otherwise. */
 export const indexAlarm = (stack: cdk.Stack, stage: STAGES, id: string, props: IndexAlarmProps): cloudwatch.Alarm => {
-    const topic = (stack.node.tryFindChild('AlertsTopic') as sns.ITopic | undefined)
-        ?? sns.Topic.fromTopicArn(stack, 'AlertsTopic', stack.formatArn({ service: 'sns', resource: alertsTopicName(stage) }));
+    const topic = (stack.node.tryFindChild(ALERTS_TOPIC_ID) as sns.ITopic | undefined)
+        ?? sns.Topic.fromTopicArn(stack, ALERTS_TOPIC_ID, stack.formatArn({ service: 'sns', resource: alertsTopicName(stage) }));
     const alarm = new cloudwatch.Alarm(stack, id, {
         alarmName: props.alarmName,
         alarmDescription: props.alarmDescription,

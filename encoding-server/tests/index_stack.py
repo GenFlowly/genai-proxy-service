@@ -23,7 +23,7 @@ from tests.index_env import DYNAMODB_ENDPOINT, LIBRARY_TESTS, HostedPostgres, ne
 
 EMBEDDINGS = "/v1/embeddings"
 OWNER_SECRET, WRITER_SECRET = "owner-secret", "writer-secret"
-QUEUE_URL = "https://sqs.test/index-events"
+QUEUE_URL, DEAD_URL = "https://sqs.test/index-events", "https://sqs.test/index-events-dlq"
 _KEYS = {"CustomerPreferences": ("customerId",), "CustomerVendorApiKeys": ("customerId", "aiVendor"),
          "CustomerVectorDBConfig": ("customerId",), "EmbeddingModelRegistry": ("modelType", "modelName"),
          "CustomerAIUsage": ("customerId", "usageDate"), "AIModelCatalog": ("aiVendor", "model"),
@@ -177,7 +177,7 @@ class IndexCase(unittest.TestCase):
             "RAG_TEXT_INDEX": "postgres", "RAG_VECTORS": "zilliz", "RAG_RECORDS": "dynamo", "RAG_METRICS_HOST": "lambda",
             "RAG_POSTGRES_MAX_CONNECTIONS": "1", "RAG_TYPE_MODES": "instruction:sync,part:sync",
             "RAG_TIKTOKEN_CACHE_DIR": str(LIBRARY_TESTS.parent / "tiktoken_cache"),
-            "INDEX_POSTGRES_SECRET_ID": WRITER_SECRET, "INDEX_EVENTS_QUEUE_URL": QUEUE_URL,
+            "INDEX_POSTGRES_SECRET_ID": WRITER_SECRET, "INDEX_EVENTS_QUEUE_URL": QUEUE_URL, "INDEX_EVENTS_DLQ_URL": DEAD_URL,
             "EMBEDDING_QUEUE_TABLE": "embedding-queue", "CUSTOMER_PREFERENCES_TABLE": "CustomerPreferences",
             "CUSTOMER_API_KEY_TABLE": "CustomerVendorApiKeys", "CUSTOMER_VECTOR_DB_CONFIG_TABLE": "CustomerVectorDBConfig",
             "EMBEDDING_MODEL_REGISTRY_TABLE": "EmbeddingModelRegistry", "CUSTOMER_API_USAGE_TABLE": "CustomerAIUsage",
@@ -229,14 +229,14 @@ class IndexCase(unittest.TestCase):
 
         cls.postgres.run(cls.postgres.ADMIN, index_schema_lambda.GRANTS.with_name("setup.sql").read_text())
         index_schema_lambda.ensure_schema(cls.postgres.dsn("rag_owner"))
-        # The indexer has said that it takes events, so no worker asks it to.
-        cls.postgres.run("rag_writer", "INSERT INTO rag.rag_sign_ins VALUES ('development', 'indexer', now())")
 
     # --- one test ------------------------------------------------------------
     def setUp(self):
         self.secrets = {WRITER_SECRET: json.dumps({"dsn": self.postgres.dsn("rag_writer")})}
         # What the indexer sent itself: (message, delay), and the message group of each.
         self.sent, self.groups, self.waits = [], [], []
+        # The dead letter queue, by receipt.
+        self.dead = {}
         # Which Lambda runs, and what each asked of AWS.
         self.running, self.asked = None, []
         self.addCleanup(self.check_the_calls)
@@ -369,6 +369,26 @@ class IndexCase(unittest.TestCase):
         self.sent.append((json.loads(given["MessageBody"]), given.get("DelaySeconds", 0)))
         self.groups.append(given["MessageGroupId"])
         return {"MessageId": str(uuid.uuid4())}
+
+    def _sqs_ReceiveMessage(self, client, given):
+        assert given["QueueUrl"] == DEAD_URL and given["MessageSystemAttributeNames"] == ["SentTimestamp"]
+        now, given_out = time.time(), []
+        for receipt, letter in self.dead.items():
+            if letter["hidden_until"] <= now and len(given_out) < given["MaxNumberOfMessages"]:
+                letter["hidden_until"] = now + given["VisibilityTimeout"]
+                given_out.append({"MessageId": receipt, "ReceiptHandle": receipt, "Body": letter["body"],
+                                  "Attributes": {"SentTimestamp": str(int(letter["sent"] * 1000))}})
+        return {"Messages": given_out} if given_out else {}
+
+    def _sqs_DeleteMessage(self, client, given):
+        assert given["QueueUrl"] == DEAD_URL
+        del self.dead[given["ReceiptHandle"]]
+        return {}
+
+    def dies(self, body, *, sent):
+        """A message in the dead letter queue that was sent at this time."""
+        self.dead[f"dead-{uuid.uuid4().hex[:8]}"] = {
+            "body": body if isinstance(body, str) else json.dumps(body), "sent": sent, "hidden_until": 0.0}
 
     def _sqs_ChangeMessageVisibility(self, client, given):
         self.waits.append((given["ReceiptHandle"], given["VisibilityTimeout"]))

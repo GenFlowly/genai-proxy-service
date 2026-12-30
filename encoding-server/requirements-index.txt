@@ -1,4 +1,4 @@
-# The index Lambdas' requirements (handlers/index_*.py): encoding_library.core
+# The index Lambdas' requirements (handlers/): encoding_library.core
 # with the cloud's stores and vendors, and the parts of encoding_library.utils
 # that read a customer's key and vector database. No LangChain, no local models.
 ../encoding-library[aws,dynamo,postgres,zilliz,voyage,openai]

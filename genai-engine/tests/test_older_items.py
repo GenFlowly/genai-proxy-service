@@ -6,23 +6,19 @@ from unittest.mock import patch
 from graph.knowledge_tool import SearchKnowledgeBaseTool
 from graph.memory_tool import SearchMemoriesTool
 from graph.nodes import memory as memory_mod
-from graph.nodes import retrieval
 from graph_tools.base import ToolContext
-from ports.cloud import rag as unified_index
 from routes.search import SearchRequest, search
 from tests.service_auth_support import signed_call
 from tests.unified_index import Index
 
 ME, THEM = "CU1", "CU2"
 QUESTION = "how do I get around town"
-FALLS_BACK = AssertionError("today's search was asked")
 KEYS = {"conversation": "C-old", "memory": "MEM#old", "instruction": "INS-old", "part": "PRT-old"}
 
 
 class OlderItemsTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         memory_mod._memory_cache.clear()
-        memory_mod._collection_cache.clear()
         self.index = Index()
         for customer, mine in ((ME, ""), (THEM, "-theirs")):
             for kind, key in KEYS.items():
@@ -31,13 +27,11 @@ class OlderItemsTest(unittest.IsolatedAsyncioTestCase):
                                parent=key + mine if chat else None, title=f"Older {kind}{mine}")
         self.index.text = self.index.rag.text = type(self.index.text)()
         self.index.key_for(ME)
-        self.index.installed(self, answers=",".join(unified_index.USES))
+        self.index.installed(self)
         memories = [{"memoryId": key, "kind": "EPISODIC", "text": text, "updatedAt": "2026-01-01T00:00:00Z"}
                     for key, text in (("MEM#old", "takes the tram"), ("MEM#new", "bought a bicycle"))]
         for patched in (patch.object(memory_mod, "_get_cached_memories", lambda customer: memories if customer == ME else []),
-                        patch.object(memory_mod, "record_usage", lambda *_, **__: None),
-                        patch.object(memory_mod, "_milvus_client", side_effect=FALLS_BACK),
-                        patch.object(retrieval, "get_milvus_client", side_effect=FALLS_BACK)):
+                        patch.object(memory_mod, "record_usage", lambda *_, **__: None)):
             patched.start()
             self.addCleanup(patched.stop)
 

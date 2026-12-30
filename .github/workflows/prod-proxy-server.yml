@@ -358,12 +358,12 @@ jobs:
             flyctl secrets set --app "$APP_NAME" --stage DATABASE_SSL_ROOT_CERT="$SUPABASE_CA_CERT"
           fi
 
-          # Where the unified index has its text (encoding-server/postgres/README.md, step 8). Without
-          # both, the deploy goes on and the engine answers searches as before the index.
+          # Where the index has its text (encoding-server/postgres/README.md). Without both, the deploy
+          # goes on, and the engine answers every search with "not available".
           if [ -n "$RAG_POSTGRES_DSN" ] && [ -n "$RAG_POSTGRES_SSL_ROOT_CERT" ]; then
             flyctl secrets set --app "$APP_NAME" --stage RAG_POSTGRES_DSN="$RAG_POSTGRES_DSN" RAG_POSTGRES_SSL_ROOT_CERT="$RAG_POSTGRES_SSL_ROOT_CERT"
           else
-            echo "::notice::The production environment lacks RAG_POSTGRES_DSN or RAG_POSTGRES_SSL_ROOT_CERT: the unified index's address was not set."
+            echo "::warning title=No search on production::The environment lacks RAG_POSTGRES_DSN or RAG_POSTGRES_SSL_ROOT_CERT. Nothing is searched or recalled until encoding-server/postgres/README.md is done for this stage."
           fi
 
           # Pin the prod config: the default fly.toml is dev-only (Flycast + auto_stop)
@@ -396,21 +396,6 @@ jobs:
           echo "Retrieval server did not reach passing health checks" >&2
           exit 1
 
-      # The unified index comes on by itself, once every step of encoding-server/postgres/README.md is done:
-      # this step finds out, and otherwise changes nothing and says which one is missing. The engine answers
-      # from the index only while the live proxy feeds it, so it follows after the proxy's deploy, and goes
-      # back before one that stops (INDEX_SAVES = "off").
-      - name: Switch the unified index on, if it is set up
-        id: index
-        timeout-minutes: 15
-        env:
-          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
-          RAG_POSTGRES_DSN: ${{ secrets.RAG_POSTGRES_DSN }}
-          RAG_POSTGRES_SSL_ROOT_CERT: ${{ secrets.RAG_POSTGRES_SSL_ROOT_CERT }}
-          PROXY_CONFIG: genai-proxy-server/fly.production.toml
-          ENGINE_CONFIG: genai-engine/fly.production.toml
-        run: python3 genai-engine/deploy/index_switch.py before
-
       - name: Deploy Proxy Server to Fly.io
         timeout-minutes: 30
         id: deploy_proxy
@@ -429,14 +414,6 @@ jobs:
           KMS_KEY_ID=$(aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-KmsStack --query "Stacks[0].Outputs[?OutputKey=='KmsKeyArnOutput'].OutputValue" --output text)
           # The public half seals connector keys on the device; the proxy only reads it (GetPublicKey).
           SEALING_KMS_KEY_ID=$(aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-KmsStack --query "Stacks[0].Outputs[?OutputKey=='SealingKmsKeyArnOutput'].OutputValue" --output text)
-          # The API URL is a plain stack output (no CloudFormation export), so it
-          # must come from describe-stacks — list-exports returned empty, which
-          # silently disabled all proxy->encoding-server ingestion.
-          ENCODING_SERVER_URL=$(aws cloudformation describe-stacks --stack-name encoding-service-ApiGatewayStack --query "Stacks[0].Outputs[?OutputKey=='encodingservice${{ env.STAGE }}apigwApiEndpoint'].OutputValue" --output text)
-          if [ -z "$ENCODING_SERVER_URL" ] || [ "$ENCODING_SERVER_URL" = "None" ]; then
-            echo "Failed to resolve ENCODING_SERVER_URL from encoding-service-ApiGatewayStack outputs" >&2
-            exit 1
-          fi
           ATTACHMENTS_BUCKET=$(aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-S3Stack --query "Stacks[0].Outputs[?OutputKey=='AttachmentsBucketName'].OutputValue" --output text)
           RELEASES_BUCKET=$(aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-S3Stack --query "Stacks[0].Outputs[?OutputKey=='DesktopReleasesBucketName'].OutputValue" --output text)
 
@@ -448,7 +425,7 @@ jobs:
           AWS_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
           SUPPORT_TOPIC_ARN="arn:aws:sns:${{ env.AWS_REGION }}:$AWS_ACCOUNT_ID:gen-ai-proxy-service-${{ env.STAGE }}-support-requests"
 
-          flyctl secrets set --app $APP_NAME --stage AWS_REGION=${{ env.AWS_REGION }} AWS_ACCOUNT_ID=$AWS_ACCOUNT_ID KMS_KEY_ID=$KMS_KEY_ID SEALING_KMS_KEY_ID=$SEALING_KMS_KEY_ID SUPPORT_TOPIC_ARN="$SUPPORT_TOPIC_ARN" AUTH0_SPA_DOMAIN="$AUTH0_SPA_DOMAIN" AUTH0_API_AUDIENCE="$AUTH0_API_AUDIENCE" RETRIEVAL_SERVER_URL="http://${RETRIEVAL_APP}.flycast" ENCODING_SERVER_URL=$ENCODING_SERVER_URL ATTACHMENTS_BUCKET=$ATTACHMENTS_BUCKET RELEASES_BUCKET=$RELEASES_BUCKET ADMIN_EMAILS="$ADMIN_EMAILS" AUTH0_REACT_APP_CLIENT_IDS="$AUTH0_REACT_APP_CLIENT_IDS" AUTH0_ADMIN_PANEL_CLIENT_IDS="$AUTH0_ADMIN_PANEL_CLIENT_IDS"
+          flyctl secrets set --app $APP_NAME --stage AWS_REGION=${{ env.AWS_REGION }} AWS_ACCOUNT_ID=$AWS_ACCOUNT_ID KMS_KEY_ID=$KMS_KEY_ID SEALING_KMS_KEY_ID=$SEALING_KMS_KEY_ID SUPPORT_TOPIC_ARN="$SUPPORT_TOPIC_ARN" AUTH0_SPA_DOMAIN="$AUTH0_SPA_DOMAIN" AUTH0_API_AUDIENCE="$AUTH0_API_AUDIENCE" RETRIEVAL_SERVER_URL="http://${RETRIEVAL_APP}.flycast" ATTACHMENTS_BUCKET=$ATTACHMENTS_BUCKET RELEASES_BUCKET=$RELEASES_BUCKET ADMIN_EMAILS="$ADMIN_EMAILS" AUTH0_REACT_APP_CLIENT_IDS="$AUTH0_REACT_APP_CLIENT_IDS" AUTH0_ADMIN_PANEL_CLIENT_IDS="$AUTH0_ADMIN_PANEL_CLIENT_IDS"
 
           # Auth0 Management API credentials (a machine-to-machine app granted
           # delete:users), so account deletion also removes the Auth0 login.
@@ -475,17 +452,6 @@ jobs:
           ENGINE_APP: genai-retrieval-server-${{ env.STAGE }}
           PROXY_HEALTH_URL: https://genai-proxy-server-${{ env.STAGE }}.fly.dev/health
         run: bash .github/scripts/engine_auth_mode.sh restore
-
-      - name: Let the engine follow the proxy to the unified index, or back
-        if: ${{ always() && steps.index.outcome == 'success' }}
-        timeout-minutes: 15
-        env:
-          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
-          FEEDS: ${{ steps.index.outputs.feeds }}
-          PROXY_DEPLOYED: ${{ steps.deploy_proxy.outcome }}
-          PROXY_CONFIG: genai-proxy-server/fly.production.toml
-          ENGINE_CONFIG: genai-engine/fly.production.toml
-        run: python3 genai-engine/deploy/index_switch.py after
 
       # The account's CloudTrail trail, in production only. Last, so a failure here can't hold back
       # a release; after the S3 stack, whose access-logs bucket it logs to.

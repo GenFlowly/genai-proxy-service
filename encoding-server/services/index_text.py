@@ -14,14 +14,13 @@ import json
 import os
 import stat
 import tempfile
-from typing import Optional
 
 from encoding_library.adapters.postgres_text import PostgresText
 from encoding_library.adapters.text_common import TextIndexError
 from encoding_library.core.config import RagConfig
 
 SECRET_ENV = "INDEX_POSTGRES_SECRET_ID"
-WORKER, INDEXER = "worker", "indexer"
+WORKER = "worker"
 
 
 class NotConfigured(RuntimeError):
@@ -94,19 +93,15 @@ def stage() -> str:
     return os.environ["APP_ENV"]
 
 
-def sign_in(dsn: str, who: str) -> Optional[float]:
-    """Notes in the database that this stage's WORKER or INDEXER has signed in,
-    by the database's own clock (postgres/grants.sql). Answers how many
-    seconds ago its INDEXER did last, or None for never."""
+def sign_in(dsn: str) -> None:
+    """Notes in the database that this stage's workers write to it, by the
+    database's own clock (postgres/grants.sql)."""
     import psycopg
 
     try:
         with psycopg.connect(dsn, prepare_threshold=None, connect_timeout=10) as conn:
             conn.execute("SELECT set_config('statement_timeout', '10s', true)")
             conn.execute("INSERT INTO rag.rag_sign_ins (stage, who, at) VALUES (%s, %s, now())"
-                         " ON CONFLICT (stage, who) DO UPDATE SET at = excluded.at", (stage(), who))
-            row = conn.execute("SELECT extract(epoch FROM now() - at) FROM rag.rag_sign_ins WHERE stage = %s AND who = %s",
-                               (stage(), INDEXER)).fetchone()
+                         " ON CONFLICT (stage, who) DO UPDATE SET at = excluded.at", (stage(), WORKER))
     except psycopg.Error as e:
         raise TextIndexError(f"postgres_sign_in_failed_{e.sqlstate or 'connection'}") from None
-    return float(row[0]) if row else None

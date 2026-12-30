@@ -83,17 +83,16 @@ class LibraryConnectPathTests(unittest.TestCase):
 
 
 class HandlersInstallItTests(unittest.TestCase):
-    def test_every_lambda_that_connects_installs_the_check_at_import(self):
+    def test_the_heartbeat_installs_the_check_at_import(self):
         def plain(customer_id, endpoint, token, *args, **kwargs):
             return None
 
         original = vector_db._own_client
         self.addCleanup(setattr, vector_db, "_own_client", original)
-        for module in ("handlers.store_embeddings_lambda", "handlers.create_and_store_lambda",
-                       "handlers.create_collections_lambda", "handlers.zilliz_heartbeat_lambda"):
-            vector_db._own_client = plain
-            importlib.reload(importlib.import_module(module))
-            self.assertTrue(getattr(vector_db._own_client, "_endpoint_checked", False), module)
+        # Those of the index: tests/test_index_events_lambda.py, a cluster at a private address is never reached.
+        vector_db._own_client = plain
+        importlib.reload(importlib.import_module("handlers.zilliz_heartbeat_lambda"))
+        self.assertTrue(getattr(vector_db._own_client, "_endpoint_checked", False))
 
 
 if __name__ == "__main__":

@@ -1,17 +1,11 @@
-"""The vector row of a stored item is the row the Lambdas write for it.
+"""The vector row of a stored item is the row the earlier pipeline wrote for it: customers' clusters hold both.
 
 An item is seeded as the proxy stores it, loaded by a record store, and taken
 through the text index and the pipeline's store step to ZillizVectors.record.
-Beside it, the request the proxy sends for the same item
-(models/encoding/EncodingModels.kt) becomes a row through the item's
-processor, both as sent and as the pipeline reloads it from the source table
-(encoding-server services/content_source.py). The three are equal, field for
-field."""
-import importlib.util
+Beside it, the request the proxy once sent for the same item becomes a row through the
+item's processor. The two are equal, field for field."""
 import unittest
 import uuid
-from pathlib import Path
-from unittest import mock
 
 import records_fixtures as fx
 from encoding_library.adapters.memory import MemoryPending, MemoryText
@@ -21,7 +15,6 @@ from encoding_library.core.pipeline import batch
 from encoding_library.core.pipeline.stores import PendingItem
 from encoding_library.core.types import Chunk
 
-CONTENT_SOURCE = Path(__file__).resolve().parents[2] / "encoding-server" / "services" / "content_source.py"
 SPEC = ModelSpec(id="voyage/voyage-4-large", vendor="voyage", name="voyage-4-large", dims=4, max_tokens=32_000)
 TABLE_KEYS = {"conversation": ("Conversation", ("customerId", "conversationId")),
               "message": ("Message", ("conversationId", "messageId")),
@@ -138,18 +131,6 @@ class _VectorRows:
         text = processor.get_text_to_encode(state)
         return text, processor.prepare_for_vector_db(state, [{"text": piece, "vector": v} for piece, v in _cut(text)])
 
-    def reloaded(self, state):
-        """The state as the pipeline passes it on: its text left out, then read back from the source table."""
-        located = importlib.util.spec_from_file_location("lambda_content_source", CONTENT_SOURCE)
-        source = importlib.util.module_from_spec(located)
-        located.loader.exec_module(source)
-        pointer = source.to_pointer_state(state.to_dict())
-        self.assertNotIn("title", pointer["raw_data"])
-        found = self.sent(state.data_type, pointer["client"], pointer["raw_data"])
-        with mock.patch.object(source, "_get_item", lambda table, key: self.rows.get((table, *key.values()))):
-            found.raw_data = source.load_raw_data(found)
-        return found
-
     def agree(self, kind, request) -> dict:
         key, parent, data_type, client, data = request
         text, records = self.stored(kind, key, parent)
@@ -160,11 +141,9 @@ class _VectorRows:
         # The one field a Lambda does not write.
         self.assertEqual(len({row.pop("made_from") for row in records}), 1)
         self.assertEqual((text, records), expected)
-        if CONTENT_SOURCE.is_file():
-            self.assertEqual(self.processed(self.reloaded(state)), expected)
         return records[0]
 
-    def test_every_kinds_row_is_the_lambdas(self):
+    def test_every_kinds_row_is_the_earlier_pipelines(self):
         requests = {"conversation": self.conversation(), "memory": self.memory(category="travel", kind="CORE"),
                     "instruction": self.instruction(category="Writing", tags=["poetry", "short"]),
                     "part": self.part()}

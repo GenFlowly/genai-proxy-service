@@ -5,9 +5,9 @@ customer's vector DB and an embedding vendor: it runs here, in a thread of its o
 the threads the saves and the reads of our own tables use either. One customer holds at most PER_CUSTOMER of them.
 
 A thread can't be stopped from outside. When its time is over, or its reply is cancelled, a search ends before its
-next step: `check()` before a vendor's call, and `limited(client)`, whose every call checks and has the time that is
-left as its own limit. The library repeats a failed call: vector_db_endpoints gives each try `in_time`, so none begins
-after the search's time. An embedding vendor is asked within the library's own time limit, which `search` sets.
+next step: `check()` before a vendor's call. The library repeats a failed call to a vector DB: vector_db_endpoints
+gives each try `in_time`, the time that is left as its own limit, so none begins after the search's time. An
+embedding vendor is asked within the library's own time limit, which `search` sets.
 """
 import asyncio
 import contextvars
@@ -81,18 +81,6 @@ def in_time(fn: Callable) -> Callable:
     return one_try
 
 
-def _in_time_or_out(fn: Callable) -> Callable:
-    one_try = in_time(fn)
-
-    def call(*args, **kwargs):
-        try:
-            return one_try(*args, **kwargs)
-        except _TimeIsOver as over:
-            raise SearchOutOfTime("the search has no time left") from over
-
-    return call
-
-
 # Methods of a Milvus client that reach no server and take no `timeout`.
 _LOCAL_METHODS = {"close", "create_schema", "create_field_schema", "prepare_index_params"}
 
@@ -106,11 +94,6 @@ class _Limited:
         if name.startswith("_") or name in _LOCAL_METHODS or not callable(attribute):
             return attribute
         return self._limit(attribute)
-
-
-def limited(client: Any) -> Any:
-    """`client` (a Milvus client, which waits without end by itself) within the time of this thread's search."""
-    return _Limited(client, _in_time_or_out)
 
 
 def limited_tries(client: Any) -> Any:

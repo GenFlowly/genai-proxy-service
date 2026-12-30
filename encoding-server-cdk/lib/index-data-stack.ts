@@ -5,9 +5,10 @@ import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
+import * as sns from 'aws-cdk-lib/aws-sns';
 import * as sqs from 'aws-cdk-lib/aws-sqs';
 import { RESOURCE_NAMES } from './constants';
-import { indexAlarm } from './index-alarms';
+import { ALERTS_TOPIC_ID, alertsTopicName, indexAlarm } from './index-alarms';
 
 /** The names other stacks, the proxy's CDK app and the runbook know these resources by. */
 export const indexNames = (stage: STAGES) => ({
@@ -19,7 +20,7 @@ export const indexNames = (stage: STAGES) => ({
     postgresOwnerSecret: `${RESOURCE_NAMES.ENCODING_SERVICE}-${stage}-index-postgres-owner`,
     postgresWriterSecret: `${RESOURCE_NAMES.ENCODING_SERVICE}-${stage}-index-postgres-writer`,
     indexerRole: `${RESOURCE_NAMES.ENCODING_SERVICE}-${stage}-index-events-role`,
-    embedRole: `${RESOURCE_NAMES.ENCODING_SERVICE}-${stage}-index-embed-role`,
+    sweepRole: `${RESOURCE_NAMES.ENCODING_SERVICE}-${stage}-index-sweep-role`,
     // The proxy's Fly.io identity (genai-proxy-server-cdk FlyioIamStack, FlyioServiceUser).
     proxyUser: `gen-ai-proxy-service-${stage}-flyio-user`,
 });
@@ -31,11 +32,8 @@ export const EVENTS_MAX_RECEIVES = 5;
 
 export interface IndexDataStackProps extends cdk.StackProps {
     stage: STAGES;
-    /**
-     * IAM user or role of the person who moves messages back from the dead letter queue: SQS sends
-     * them to the events queue as that person. Unset, nobody can.
-     */
-    operatorPrincipalArn?: string;
+    /** Comma-separated addresses the alarms are mailed to. Each has to be confirmed from the mail AWS sends. */
+    alertEmails: string;
 }
 
 /** What the index's write path keeps: the events waiting to be handled, the items waiting for their vectors, and where its Postgres is. */
@@ -49,6 +47,13 @@ export class IndexDataStack extends cdk.Stack {
     constructor(scope: Construct, id: string, props: IndexDataStackProps) {
         super(scope, id, props);
         const names = indexNames(props.stage);
+
+        const alerts = new sns.Topic(this, ALERTS_TOPIC_ID, { topicName: alertsTopicName(props.stage) });
+        // A deploy logs the names of the resources: none may be made of an address.
+        const addresses = props.alertEmails.split(',').map((address) => address.trim()).filter(Boolean);
+        addresses.forEach((endpoint, n) => new sns.Subscription(this, `AlertsEmail${n}`, {
+            topic: alerts, protocol: sns.SubscriptionProtocol.EMAIL, endpoint,
+        }));
 
         // The schema of encoding-library's adapters/dynamo_pending.py. The local index cannot be added
         // later. A waiting item is deleted when it is embedded and never expires: only the row of a
@@ -98,19 +103,13 @@ export class IndexDataStack extends cdk.Stack {
         this.denySendUnless(this.eventsQueue, [
             iamArn('user', names.proxyUser),
             iamArn('role', names.indexerRole),
-            // Its one event is of no customer: `sign-in` (encoding-server/services/index_events.py).
-            iamArn('role', names.embedRole),
-            ...(props.operatorPrincipalArn ? [props.operatorPrincipalArn] : []),
+            // It returns the dead letters (encoding-server/services/index_returns.py).
+            iamArn('role', names.sweepRole),
         ]);
         this.denySendUnless(this.eventsDeadLetterQueue, []);
-        if (!props.operatorPrincipalArn) {
-            cdk.Annotations.of(this).addWarningV2('genflowly:index-events-operator',
-                'INDEX_EVENTS_OPERATOR_ARN is not set: nobody can move index events back from the dead letter queue (encoding-server/postgres/README.md, step 1)');
-        }
-
         indexAlarm(this, props.stage, 'IndexEventsDlqNotEmptyAlarm', {
             alarmName: `${names.eventsDeadLetterQueue}-not-empty`,
-            alarmDescription: 'Index events failed five times. Fix the cause, then redrive them to the index-events queue.',
+            alarmDescription: 'Index events failed five times. Fix the cause: they return by themselves, after a wait that grows from six hours, until they are two weeks old. One that is not readable stays.',
             metric: this.eventsDeadLetterQueue.metricApproximateNumberOfMessagesVisible({
                 period: cdk.Duration.minutes(5), statistic: 'Maximum',
             }),

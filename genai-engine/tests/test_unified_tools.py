@@ -1,14 +1,15 @@
-"""search_knowledge_base from the unified index, and beside it."""
+"""search_knowledge_base from the unified index."""
 import logging
 import threading
+import time
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from encoding_library.core import RagConfig
 from graph.knowledge_tool import SearchKnowledgeBaseTool
 from graph.nodes import retrieval
 from graph_tools.base import ToolContext
-from tests.unified_index import Counted, FailingText, Index, at
+from tests.unified_index import FailingText, Index, not_ready
 
 ME, THEM = "CU1", "CU2"
 
@@ -23,9 +24,8 @@ def _titles(result) -> list[str]:
     return [source.title for source in result.sources]
 
 
-class KnowledgeToolTest(Counted):
+class KnowledgeToolTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        super().setUp()
         self.index = Index()
         self.index.add(ME, "conversation", "a1", "the tram to Belem", cosine=0.9, parent="C1", title="Lisbon")
         self.index.add(ME, "conversation", "a2", "tram tickets and passes", cosine=0.65, parent="C2", title="Tickets")
@@ -35,10 +35,9 @@ class KnowledgeToolTest(Counted):
         self.index.add(ME, "instruction", "INS-1", "the tram to Belem persona", cosine=1.0)
         self.index.key_for(ME)
 
-    async def run_tool(self, query="tram Belem", runtime=None, customer=ME, answers="tool", **args):
-        self.index.installed(self, answers=answers)
-        with patch.object(retrieval, "get_milvus_client", side_effect=AssertionError("today's search was asked")):
-            return await SearchKnowledgeBaseTool().run({"query": query, **args}, _context(customer, **(runtime or {})))
+    async def run_tool(self, query="tram Belem", runtime=None, customer=ME, **args):
+        self.index.installed(self)
+        return await SearchKnowledgeBaseTool().run({"query": query, **args}, _context(customer, **(runtime or {})))
 
     async def test_it_finds_the_customers_past_exchanges_only(self):
         result = await self.run_tool()
@@ -98,23 +97,13 @@ class KnowledgeToolTest(Counted):
             await self.run_tool()
         self.assertIn("vector_retrieval_total", seen)
 
-    async def test_beside_todays_answer(self):
-        self.index.installed(self, compares="tool")
-        client = MagicMock()
-        client.search.return_value = [[
-            {"id": f"{key}_0", "distance": score, "entity": {"note_value": key, "conversation_key": parent, "message_key": key}}
-            for key, parent, score in (("a1", "C1", 0.9), ("a3", "C2", 0.5), ("a7", "C7", 0.8))]]
-        with patch.object(retrieval, "get_milvus_client", return_value=client), \
-                patch.object(retrieval, "_discover_collections",
-                             return_value={("voyage", "voyage-4-large"): ["conversation_voyage_4_large"]}), \
-                patch.object(retrieval, "customer_embedding_model"), \
-                patch.object(retrieval, "create_embeddings", return_value=[{"vector": at(1.0)}]), \
-                patch.object(retrieval, "visible_results", side_effect=lambda customer_id, results: results):
-            result = await SearchKnowledgeBaseTool().run({"query": "tram Belem"}, _context())
-        self.assertEqual([source.ref["messageId"] for source in result.sources], ["a1", "a7"])
-        self.assertIn("highest similarity first", result.content)
-        self.assertEqual(self.compared(), {"kept": 1, "lost": 1, "added": 1})
-        self.assertEqual(self.index.vendor.asked, [])
+    async def test_without_its_database_the_tool_says_so_at_once(self):
+        not_ready(self)
+        started = time.monotonic()
+        result = await SearchKnowledgeBaseTool().run({"query": "tram Belem"}, _context())
+        self.assertIn("isn't available right now", result.content)
+        self.assertEqual(result.sources, [])
+        self.assertLess(time.monotonic() - started, 1)
 
 
 if __name__ == "__main__":

@@ -11,7 +11,7 @@ React Front end that lets you interact with the application. Hosted on **Cloudfl
 ### 4. retrieval-server (Sidecar)
 Python AI/ML service running Uvicorn that handles vector embeddings and retrieval. Hosted as a private internal service on **Fly.io** (`genai-retrieval-server-<stage>`).
 ### 5. encoding-server
-Python AWS lambdas that do chunking, encoding, and storing in vector DB.
+Python AWS Lambdas that keep the cloud's search index: the words in Postgres, the vectors in each customer's vector database.
 ### 6. encoding-server-cdk
 CDK code that creates infrastructure for `encoding-server` in AWS for `development` and `production` stages.
 ### 7. encoding-library
@@ -22,7 +22,7 @@ Vite/React admin panel. Hosted on **Cloudflare Pages** (`genflowly-admin-panel` 
 The Cloudflare Worker attached to each public domain. Routes `/api/*` to the backend and everything else to the Cloudflare Pages site. One shared source serves all four routers (react app + admin panel, dev + prod) via per-environment vars.
 
 ### Python version
-The repository's Python is the series in the root `.python-version` (3.12). The ingestion Lambdas, the support Lambda and the engine's image and the workflows run it (`python-version-file: .python-version`); the Mac's engine still runs 3.11. `python3 tools/ci/check-python-version.py .` fails on a pin that names another version, and its `PENDING` lists the ones that have yet to move.
+The repository's Python is the series in the root `.python-version` (3.12). The index Lambdas, the support Lambda and the engine's image and the workflows run it (`python-version-file: .python-version`); the Mac's engine still runs 3.11. `python3 tools/ci/check-python-version.py .` fails on a pin that names another version, and its `PENDING` lists the ones that have yet to move.
 
 ## Section 2: How to setup and deploy
 
@@ -181,7 +181,7 @@ To connect your AWS API Gateway URLs to your custom domain DNS in Cloudflare, fo
 All backends emit metrics and structured JSON logs (conventions: `genai-proxy-server/development.md` → "Observability"; per-service guides in `genai-engine/development.md` and `encoding-server/development.md`). Two datasources in Grafana Cloud cover everything:
 
 - **Fly Prometheus** — proxy + retrieval-server. Fly's org Prometheus scrapes each app's private `/metrics` endpoint (the `[metrics]` block in their `fly.toml`s); nothing is exposed publicly.
-- **CloudWatch** — encoding lambdas. Handlers print EMF JSON lines; CloudWatch turns them into metrics under the custom namespace **`GenFlowly`**.
+- **CloudWatch** — the index Lambdas. Handlers print EMF JSON lines; CloudWatch turns them into metrics under the custom namespace **`GenFlowly`**.
 
 **1. Create the Grafana Cloud stack** (free tier) at grafana.com — you get `https://<name>.grafana.net`. Dashboards, datasources and alert rules all live there.
 
@@ -227,7 +227,7 @@ Back in the datasource config:
 - **Namespaces of Custom Metrics**: `GenFlowly` — the namespace the shared library's EMF emitter publishes under (`encoding_library/observability/metrics.py`). AWS's own namespaces autocomplete automatically; custom ones must be listed here (comma-separated if more are added later). Only affects autocomplete — namespaces can always be typed manually in a query.
 - **Query Result Timeout**: `5m` — applies to CloudWatch Logs Insights queries only (Grafana polls until the async query completes). Our log groups are small, so queries finish in seconds; a short cap makes stuck queries fail fast. Raise it if a legitimate query ever hits the limit.
 - **Application Signals trace link**: leave blank/disabled — we don't run X-Ray/Application Signals; cross-service correlation is done via the `request_id` log field instead.
-- Test in Explore: namespace `GenFlowly` → e.g. `vector_store_total`. AWS built-ins (`AWS/Lambda` Errors/Duration, `AWS/SQS` queue depth/DLQ) work immediately; custom metrics only exist once a lambda has run since the instrumented deploy.
+- Test in Explore: namespace `GenFlowly` → e.g. `index_events_total`. AWS built-ins (`AWS/Lambda` Errors/Duration, `AWS/SQS` queue depth/DLQ) work immediately; custom metrics only exist once a lambda has run since the instrumented deploy.
 
 Add one CloudWatch datasource per AWS account (dev `571600870493`, prod `189979486945`), each pointing at that account's role ARN. Revoke access at any time by deleting the role.
 
@@ -307,14 +307,16 @@ The proxy has no EventBridge scheduling (it runs on Fly, not Lambda), so its rec
 
 Both loops swallow per-cycle errors (log and retry next interval) and cancel together on shutdown via the `ApplicationStopping` hook. Because they live in-process, multi-instance jobs need a guard (e.g. the sweep's DDB lease); a job that must run exactly once is a reason to add a lease, not to assume a single machine.
 
-### AWS EventBridge rules — `encoding-server-cdk/lib/lambda-stack.ts`
+### AWS EventBridge rules — `encoding-server-cdk/lib/index-lambda-stack.ts`
 
-Both feed the Voyage **batch** embedding pipeline.
+They run the search index's Lambdas (`encoding-server/README.md`).
 
-| Rule | Cadence | Target lambda | Purpose |
-| --- | --- | --- | --- |
-| `…-voyage-notes-accumulate` | every 30 min | `accumulate-voyage-notes` | Sweep `CustomerNotes` into Voyage batch jobs. |
-| `…-voyage-batch-poll` | every 10 min | `poll-voyage-batches` | Reconcile completed batch jobs and store their embeddings. |
+| Lambda | Cadence | Purpose |
+| --- | --- | --- |
+| `index-sweep` | every 30 min | Send batch jobs to the vendors; send failed events again. |
+| `index-poll` | every 10 min | Store the results of the batch jobs. |
+| `index-embed` | every 5 min | Make the vectors that a save could not make at once. |
+| `index-heartbeat` | daily | Read one row of each customer's vector database, so that Zilliz does not suspend it. |
 
 > Not schedules: `MemoryExtractionService`'s `delay(...)` is a per-conversation debounce (event-driven flush), not a recurring job.
 

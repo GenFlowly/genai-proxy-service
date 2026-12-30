@@ -14,7 +14,7 @@ import apply_color_scheme
 
 HERE = Path(__file__).parent
 DATASOURCES = {"development": "afxh14dyp3ldsd", "production": "bfxh1tvnrnu9sf"}
-LAMBDAS = ("index-events", "index-sweep", "index-poll", "index-embed", "index-status", "index-schema")
+LAMBDAS = ("index-events", "index-sweep", "index-poll", "index-embed", "index-status", "index-schema", "index-heartbeat")
 QUEUES = ("index-events", "index-events-dlq")
 PERIOD = 300
 PANEL_W, PANEL_H = 12, 8
@@ -57,6 +57,9 @@ def rows(env):
              [counted("index_events_total", "operation", "code", where=("result", "failed"))]),
             ("Events that failed for good", "They are in the dead letter queue. The source says whether the cause is ours or the customer's.", None,
              [counted("index_events_dead_total", "operation", "code", "source")]),
+            ("Events that returned", "Dead letters the sweep sent to the queue again. After two weeks one stays where it is.", None,
+             [counted("index_events_returned_total", label="returned"),
+              counted("index_events_return_failed_total", label="could not look")]),
             ("Messages waiting", "In the queue, and in the dead letter queue.", None,
              [aws("AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", queues, "Maximum")]),
             ("Age of the oldest message", "Second passes of a deletion wait 15 minutes, and the pages of a reindex up to an hour.", "s",

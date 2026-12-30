@@ -370,13 +370,9 @@ class TreeTest(unittest.TestCase):
 # An install from an index, or one no hash covers, put back into each place that had it, in memory:
 # (file, the text that is there, the text put in its place).
 REINTRODUCED = [
-    ("encoding-server/requirements.txt", "../encoding-library[legacy]", "genflowly-encoding-library>=0.1.49"),
-    ("encoding-server/requirements-parse-and-chunk.txt", "../encoding-library[ml]", "genflowly-encoding-library[ml]>=0.1.49"),
-    ("encoding-server/requirements.lock.txt", "httpx==0.28.1 \\", "genflowly-encoding-library==0.1.53 \\"),
-    ("encoding-server/Dockerfile.ingestion", "--no-index --no-build-isolation --no-deps --no-cache-dir /tmp/encoding-library", "/tmp/encoding-library"),
-    ("encoding-server/Dockerfile.milvus_base", "--no-index ", ""),
-    ("encoding-server/Dockerfile.parse_and_chunk", "--no-build-isolation ", ""),
-    ("encoding-server/Dockerfile.create_and_store", " /tmp/encoding-library --target", " genflowly-encoding-library --target"),
+    ("encoding-server/requirements-index.txt", "../encoding-library[aws,dynamo,postgres,zilliz,voyage,openai]", "genflowly-encoding-library[aws]>=0.1.49"),
+    ("encoding-server/requirements-index.lock.txt", "httpx==0.29.0 \\", "genflowly-encoding-library==0.1.53 \\"),
+    ("encoding-server/Dockerfile.index", "--no-index --no-build-isolation --no-deps --no-cache-dir /tmp/encoding-library", "/tmp/encoding-library"),
     (".github/workflows/dev-encoding-server.yml", "--no-index ", ""),
     (".github/workflows/prod-encoding-server.yml", " ../encoding-library\n", " genflowly-encoding-library\n"),
     ("genai-engine/requirements.txt", "../encoding-library[legacy,zilliz,prometheus]", "genflowly-encoding-library[prometheus]>=0.1.49"),

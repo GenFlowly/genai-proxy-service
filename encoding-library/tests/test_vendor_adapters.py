@@ -4,8 +4,6 @@ each failure becomes. No HTTP client is involved."""
 import json
 import logging
 import math
-import pathlib
-import re
 import subprocess
 import sys
 import textwrap
@@ -552,12 +550,8 @@ class VoyageContextualTest(unittest.TestCase):
                                  [chunks[i:i + 25] for i in range(0, count, 25)])
                 self.assert_vectors(result, chunks, [len(chunks[i:i + 25]) for i in range(0, count, 25)])
 
-    def test_the_window_is_the_lambdas_batch_size(self):
-        source = pathlib.Path(__file__).resolve().parents[2] / "encoding-server/handlers/parse_and_chunk_lambda.py"
-        if not source.exists():
-            self.skipTest("the Lambda is not beside the library")
-        size = re.search(r"^BATCH_SIZE = int\(os\.environ\.get\('BATCH_SIZE', (\d+)\)\)$", source.read_text(), re.MULTILINE)
-        self.assertEqual(int(size[1]), CONTEXT_WINDOW_CHUNKS)
+    def test_the_window_is_the_one_the_stored_vectors_were_made_with(self):
+        self.assertEqual(25, CONTEXT_WINDOW_CHUNKS)
 
     def test_a_run_over_the_budget_is_cut_within_itself_and_the_next_one_starts_where_it_did(self):
         chunks = ["x" * 2_000 if n < 25 else f"chunk {n}" for n in range(60)]

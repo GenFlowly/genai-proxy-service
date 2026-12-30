@@ -4,6 +4,7 @@ import os
 import signal
 import time
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from tests.index_env import needs_index_packages
@@ -346,6 +347,44 @@ class QueueTest(IndexCase):
         self.secrets["writer-secret"] = value
         self.assertEqual([], self.deliver(self.upsert(entry)))
         self.assertEqual(["MEM#1"], self.words(customer))
+
+
+class LateTest(IndexCase):
+    """An event may come weeks after what it tells of, and twice."""
+
+    LONG_AGO = "2026-11-01T08:00:00Z"
+
+    def every_event(self, customer) -> list[dict]:
+        examples = json.loads((Path(__file__).parent / "fixtures" / "index_events.json").read_text())["valid"]
+        return [{**example["message"], "customerId": customer, "occurredAt": self.LONG_AGO}
+                for example in examples if example["sender"] == "proxy"]
+
+    def ends_and_leaves_nothing(self, customer):
+        for message in self.every_event(customer):
+            with self.subTest(message["event"], kind=message.get("kind")):
+                self.sent.clear()
+                self.assertEqual([], self.deliver(message, message))
+                # What it sent itself for later.
+                again, self.sent = [sent for sent, _ in self.sent], []
+                self.assertEqual([], self.deliver(*again))
+        self.assertEqual(([], [], []), (self.words(customer), self.vectors(customer), self.queue(customer)))
+        self.assertEqual({}, {name: value for name, value, _ in self.metrics.written
+                              if name in ("index_events_dead_total", "index_long_holds_total", "rag_items_parked_total",
+                                          "index_vendor_jobs_left_total")})
+
+    def test_of_a_customer_of_whom_no_row_is_left_every_event_ends(self):
+        self.ends_and_leaves_nothing(self.customer(key=False, cluster=False))
+        self.ends_and_leaves_nothing("CU-0000deadbeef")
+
+    def test_a_save_whose_item_is_gone_ends_and_the_other_customers_stay(self):
+        ann, ben = self.customer(), self.customer()
+        self.save(*one_of_each(ann), *one_of_each(ben))
+        mine = self.words(ben)
+        self.forget(*one_of_each(ann))
+        self.assertEqual([], self.deliver(*(self.upsert(entry, occurredAt=self.LONG_AGO) for entry in one_of_each(ann) * 2)))
+        self.assertEqual(([], []), (self.words(ann), self.queue(ann)))
+        self.assertEqual(KEYS, sorted(mine))
+        self.assertEqual(mine, self.words(ben))
 
 
 class QueueMissingTest(IndexCase):

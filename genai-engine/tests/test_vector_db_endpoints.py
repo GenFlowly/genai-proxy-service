@@ -149,11 +149,11 @@ class LibraryConnectPathTests(unittest.TestCase):
         vector_db_endpoints.install()
         self.assertIs(vector_db._own_client, wrapped)
 
-    def test_the_engines_accessors_install_it(self):
-        from graph.nodes import retrieval
+    def test_the_search_installs_it(self):
+        from ports.cloud import rag
 
         vector_db._own_client = self.previous
-        retrieval._vector_db()
+        rag._vector_db()
         self.assertTrue(getattr(vector_db._own_client, "_endpoint_checked", False))
 
 

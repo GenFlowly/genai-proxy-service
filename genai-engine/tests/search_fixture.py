@@ -1,20 +1,14 @@
-"""An invented account's items and forty questions about them, as today's
-search and the unified index hold them, and what today's search answers
-(fixtures/search_today.json).
-
-`python -m tests.search_fixture` from genai-engine/ asks today's search again
-and writes the answers; do that only with a change to it that is meant."""
-import asyncio
-import json
+"""An invented account's items and forty questions about them, and what has to
+be found for each (fixtures/search_expected.json: [type, key, how it was found,
+cosine]; "with_key" with an embedding key, "by_words" without)."""
 import pathlib
-from unittest.mock import patch
 
 from encoding_library.adapters.memory import hash_vector
 from encoding_library.core.search import terms
 
 ME, THEM = "CU1", "CU2"
 DIMS = 4096
-TODAY = pathlib.Path(__file__).parent / "fixtures" / "search_today.json"
+EXPECTED = pathlib.Path(__file__).parent / "fixtures" / "search_expected.json"
 
 # (kind, key, parent, title, text)
 MINE = [
@@ -51,62 +45,10 @@ THEIRS = [
     ("instruction", "INS-92", None, "Private reviewer", "Private reviewer\n\nReview the diff in secret."),
     ("part", "PRT-91", None, "Sources", "Sources\n\nCite every source twice."),
 ]
-SHARED = {"instructions": ["INS-1", "INS-2", "INS-3", "INS-4", "INS-91"], "parts": ["PRT-1", "PRT-2", "PRT-3", "PRT-91"]}
-
-QUERIES = [
-    "blood pressure", "Blood Pressure", "BLOOD PRESSURE", "lower my blood pressure", "salt", "coffee", "trip to Lisbon", "lisbon",
-    "Sintra", "Kotlin coroutine leak", "kotlin", "coroutines", "E-4042", "4042", "gateway token", "birthday poem", "Ana", "candle",
-    "index funds", "bonds", "tomatoes", "tomato", "compost soil", "Portuguese", "good morning", "sourdough starter", "peanuts",
-    "allergic", "night shifts", "dog", "Biscuit", "runs sunday", "review the diff", "reviewer", "cite every source", "sources",
-    "calm and direct", "short lines", "submarine", "Pepper",
-]
 
 
 def wire_type(kind: str) -> str:
     return {"instruction": "instructions", "part": "parts"}.get(kind, kind)
-
-
-def _cluster():
-    """The rows as today's writers make them, over a Milvus in memory."""
-    from ports.cloud import vectors as cloud_vectors
-    from tests.fake_zilliz import FakeMilvus
-
-    client = FakeMilvus()
-    for customer, items in ((ME, MINE), (THEM, THEIRS)):
-        for kind, key, parent, title, text in items:
-            row = cloud_vectors.record_for(wire_type(kind), {
-                "id": f"{key}_0", "item_id": key, "chunk": 0, "text": text, "vector": hash_vector(text, DIMS),
-                "metadata": {"title": title, "parent": parent, "createdAt": "2026-12-01T00:00:00Z"}}, customer)
-            name = f"{'instructions' if kind == 'part' else wire_type(kind)}_voyage_4_large"
-            rows = client.collections.setdefault(name, {
-                "description": json.dumps({"v": 1, "model_type": "voyage", "model_name": "voyage-4-large", "dim": DIMS}),
-                "rows": {}, "fields": []})["rows"]
-            rows[f"{customer}/{row['id']}"] = row
-    return client
-
-
-def ask_today(query: str, client=None, keyless: bool = False, **asked) -> list[dict]:
-    from encoding_library.utils.embedding_utils import EmbeddingKeyMissing
-    from routes.search import SearchRequest, search
-    from tests.service_auth_support import signed_call
-
-    encoder = {"side_effect": EmbeddingKeyMissing("voyage")} if keyless else {}
-    with patch("routes.search.get_milvus_client", return_value=client or _cluster()), \
-            patch("routes.search.customer_embedding_model", **encoder), \
-            patch("routes.search.create_embeddings", lambda texts, *_, **__: [{"vector": hash_vector(texts[0], DIMS)}]):
-        return asyncio.run(signed_call(search, SearchRequest(customer_id=ME, query=query, **asked)))["results"]
-
-
-def answers_today() -> dict[str, dict[str, list]]:
-    """{"with_key" | "by_words": {question: [type, key, how it was found, cosine]}}, over the account's own items and
-    the ones shared with it; by_words is what an account without an embedding key gets."""
-    client = _cluster()
-
-    def answers(keyless: bool) -> dict[str, list]:
-        return {query: [[r["type"], r["key"], r["match"], None if r["score"] is None else round(r["score"], 4)]
-                        for r in ask_today(query, client, keyless, top_n=10, allowed_keys=SHARED)] for query in QUERIES}
-
-    return {"with_key": answers(False), "by_words": answers(True)}
 
 
 def in_unified_index(index) -> None:
@@ -125,13 +67,3 @@ def in_unified_index(index) -> None:
 
 def words_of(text: str) -> set[str]:
     return set(terms.tokens(text))
-
-
-def _written(answers: dict[str, dict[str, list]]) -> str:
-    return "{\n" + ",\n".join(
-        f" {json.dumps(how)}: {{\n" + ",\n".join(f"  {json.dumps(q)}: {json.dumps(a)}" for q, a in by_query.items()) + "\n }"
-        for how, by_query in answers.items()) + "\n}\n"
-
-
-if __name__ == "__main__":
-    TODAY.write_text(_written(answers_today()))

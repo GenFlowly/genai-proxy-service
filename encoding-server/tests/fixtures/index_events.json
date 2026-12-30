@@ -87,6 +87,11 @@
       "message": {"v": 1, "event": "delete-vectors", "customerId": "CU-1a2b3c", "kind": "conversation", "pass": 2, "occurredAt": "2026-12-27T17:00:00+00:00"}
     },
     {
+      "name": "the next page of the chats that are newer than delete my indexed chats",
+      "sender": "indexer",
+      "message": {"v": 1, "event": "delete-vectors", "customerId": "CU-1a2b3c", "kind": "conversation", "after": "[\"conversation\", \"conv-0001\", \"msg-0002\"]", "occurredAt": "2026-12-27T17:00:00+00:00"}
+    },
+    {
       "name": "a second look for items without vectors",
       "sender": "indexer",
       "message": {"v": 1, "event": "queue-missing", "customerId": "CU-1a2b3c", "pass": 2, "occurredAt": "2026-12-27T17:00:00+00:00"}
@@ -120,13 +125,9 @@
       "name": "a conversation was restored while it was being deleted: a reindex of its exchanges",
       "sender": "indexer",
       "message": {"v": 1, "event": "reindex", "customerId": "CU-1a2b3c", "kind": "conversation", "parentKey": "conv-0001", "occurredAt": "2026-12-27T17:00:00+00:00"}
-    },
-    {"name": "the indexer is asked to say that it takes events", "sender": "embed", "message": {"v": 1, "event": "sign-in", "occurredAt": "2026-12-27T17:00:00Z"}}
+    }
   ],
   "refused": [
-    {"code": "unknown_field", "message": {"v": 1, "event": "sign-in", "customerId": "CU-1a2b3c", "occurredAt": "2026-12-27T17:00:00Z"}},
-    {"code": "unknown_field", "message": {"v": 1, "event": "sign-in", "kind": "memory", "occurredAt": "2026-12-27T17:00:00Z"}},
-    {"code": "bad_occurredAt", "message": {"v": 1, "event": "sign-in"}},
     {"code": "unknown_version", "message": {"v": 2, "event": "upsert", "customerId": "CU-1a2b3c", "kind": "memory", "itemKey": "MEM#0001", "occurredAt": "2026-12-27T17:00:00Z"}},
     {"code": "unknown_version", "message": {"event": "upsert", "customerId": "CU-1a2b3c", "kind": "memory", "itemKey": "MEM#0001", "occurredAt": "2026-12-27T17:00:00Z"}},
     {"code": "unknown_event", "message": {"v": 1, "event": "archive", "customerId": "CU-1a2b3c", "kind": "memory", "itemKey": "MEM#0001", "occurredAt": "2026-12-27T17:00:00Z"}},
@@ -144,6 +145,7 @@
     {"code": "bad_pass", "message": {"v": 1, "event": "delete-customer", "customerId": "CU-1a2b3c", "pass": 3, "occurredAt": "2026-12-27T17:00:00Z"}},
     {"code": "unknown_kind", "message": {"v": 1, "event": "delete-customer", "customerId": "CU-1a2b3c", "kind": "memory", "occurredAt": "2026-12-27T17:00:00Z"}},
     {"code": "bad_after", "message": {"v": 1, "event": "delete", "customerId": "CU-1a2b3c", "kind": "conversation", "parentKey": "conv-0001", "after": "text:msg-0200", "occurredAt": "2026-12-27T17:00:00Z"}},
+    {"code": "bad_after", "message": {"v": 1, "event": "delete-vectors", "customerId": "CU-1a2b3c", "kind": "conversation", "pass": 2, "after": "[\"conversation\", \"conv-0001\", \"msg-0002\"]", "occurredAt": "2026-12-27T17:00:00Z"}},
     {"code": "bad_after", "message": {"v": 1, "event": "queue-missing", "customerId": "CU-1a2b3c", "after": "MEM#0500", "occurredAt": "2026-12-27T17:00:00Z"}},
     {"code": "bad_itemKey", "message": {"v": 1, "event": "upsert", "customerId": "CU-1a2b3c", "kind": "memory", "itemKey": "MEM#\u0000", "occurredAt": "2026-12-27T17:00:00Z"}},
     {"code": "bad_itemKey", "message": {"v": 1, "event": "delete", "customerId": "CU-1a2b3c", "kind": "memory", "itemKey": "MEM#\ud83d", "occurredAt": "2026-12-27T17:00:00Z"}},

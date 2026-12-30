@@ -1,5 +1,5 @@
-"""The scheduled halves of the write path: sweep() sends what waits to the
-vendors' batch endpoints, poll() stores what they answered and embeds what has
+"""The scheduled halves of the write path: sweep() returns the events that failed
+and sends what waits to the vendors' batch endpoints, poll() stores what they answered and embeds what has
 waited too long, embed() makes the vectors a save could not make at once.
 
 Each is a Lambda of its own that runs one at a time (reserved concurrency 1).
@@ -9,9 +9,7 @@ nothing and say so.
 """
 import dataclasses
 import logging
-import os
 import time
-from datetime import datetime, timezone
 from typing import Optional
 
 # Before the library: some of its AWS clients are made when it is imported.
@@ -19,10 +17,9 @@ from services import index_aws  # noqa: F401
 from encoding_library.observability import configure_observability, count, setup_logging, track
 from encoding_library.utils.usage_tracking import flush_vector_db_ops
 
-from services import index_customers, index_progress, index_rag, index_status, index_text
+from services import index_customers, index_progress, index_rag, index_returns, index_status
 from services.content_logging import default_log_level
 from services.index_codes import code_of
-from services.index_events import SIGN_IN, IndexEvent
 from services.index_text import NotConfigured
 
 setup_logging("encoding-server", level=default_log_level())
@@ -32,8 +29,6 @@ logger = logging.getLogger(__name__)
 # Nothing is asked of a vendor after the deadline. What it has brought by then is stored: up to 600 items, some 30
 # seconds, after a write that may have to make its collection, which is given up after 90.
 SPARE_SECONDS = 120.0
-# The deploy believes a sign-in for two hours (genai-engine/deploy/index_switch.py).
-INDEXER_SIGNS_IN_SECONDS = 30 * 60.0
 
 
 class WorkerFailed(RuntimeError):
@@ -49,23 +44,12 @@ def _ended(operation: str, result: str, code: Optional[str] = None) -> None:
         logger.warning("index_worker_run_not_kept operation=%s code=%s", operation, code_of(e))
 
 
-def _send_sign_in() -> None:
-    import boto3
-
-    boto3.client("sqs").send_message(
-        QueueUrl=os.environ["INDEX_EVENTS_QUEUE_URL"], MessageGroupId=SIGN_IN,
-        MessageBody=IndexEvent(SIGN_IN, "", datetime.now(timezone.utc)).body())
-
-
-def _sign_in(operation: str) -> None:
-    """Notes that this stage's workers reach the text index. The one that runs
-    most often also has the indexer do so, over the queue."""
+def _sign_in() -> None:
+    """Notes that this stage writes to this database, by which the engine of another stage refuses it."""
     try:
-        indexer = index_rag.sign_in(index_text.WORKER)
-        if operation == "embed_pending" and (indexer is None or indexer > INDEXER_SIGNS_IN_SECONDS):
-            _send_sign_in()
+        index_rag.sign_in()
     except Exception as e:
-        # The run needs nothing of it. A stage whose index is not in use yet stays so.
+        # The run needs nothing of it.
         logger.warning("index_sign_in_not_kept code=%s", code_of(e))
 
 
@@ -73,7 +57,9 @@ def _run(operation: str, context, **more) -> dict:
     deadline = time.time() + context.get_remaining_time_in_millis() / 1000 - SPARE_SECONDS
     try:
         rag = index_rag.answering_index()
-        _sign_in(operation)
+        _sign_in()
+        if operation == "sweep":
+            index_returns.run()
         report = getattr(rag, operation)(targets=index_customers.target, deadline=deadline, **more)
     except NotConfigured as e:
         logger.warning("index_worker_skipped operation=%s code=%s", operation, code_of(e))

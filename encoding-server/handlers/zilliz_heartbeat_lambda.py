@@ -94,7 +94,7 @@ def _ping(customer_id: str) -> str:
     except VectorDBNotConfigured:
         return "not_configured"
     except Exception as e:
-        logger.warning("Zilliz heartbeat failed for customer %s: %s", customer_id, type(e).__name__)
+        logger.warning("Zilliz heartbeat failed for a customer's cluster: %s", type(e).__name__)
         return "error"
 
 

@@ -17,8 +17,7 @@ Pinned here:
     (MEM-008: typed values given to the resource's client were sent as maps,
     so every usage write failed)
   * usage logging runs off the event loop, and a failure never breaks the turn
-  * search_memories embeds the query for the CALLER (MEM-002: it used to call
-    _embed_query with the wrong arguments and fail every time)
+  * search_memories asks the index for the CALLER
 """
 import asyncio
 import json
@@ -31,6 +30,7 @@ from graph.nodes import memory as memory_mod
 from graph.nodes.memory import kind_here, memory
 from graph.memory_tool import SearchMemoriesTool
 from graph_tools.base import ToolContext
+from tests.index_hits import hits as found
 
 _CONTEXT = {
     "project_id": "PRJa",
@@ -38,7 +38,6 @@ _CONTEXT = {
     "response_message_id": "MSG9",
     "turn_started_at": "2026-11-05T10:42:00Z",
 }
-_COLLECTIONS = {("model-type", "model-name"): ["memory_m"]}
 
 
 def _mem(key: str, text: str, kind: str = "CORE", placements: dict | None = None) -> dict:
@@ -46,18 +45,6 @@ def _mem(key: str, text: str, kind: str = "CORE", placements: dict | None = None
     if placements is not None:
         item["placements"] = placements
     return item
-
-
-def _hit(key: str, score: float) -> dict:
-    return {"id": key, "distance": score, "entity": {"memory_key": key}}
-
-
-class _FakeMilvus:
-    def __init__(self, hits: list[dict]):
-        self._hits = hits
-
-    def search(self, **kwargs):
-        return [self._hits]
 
 
 _MEMORIES = [
@@ -84,9 +71,8 @@ class KindHereTests(unittest.TestCase):
 class MemoryNodeScopeTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         memory_mod._memory_cache.clear()
-        memory_mod._collection_cache.clear()
 
-    async def _run(self, context, hits=()):
+    async def _run(self, context, hits=None):
         state = {
             "customer_id": "cust-1", "memory_enabled": True, "original_query": "when is the report due?",
             "node_configs": {}, "model_type": None, "model_name": None, "memory_context": context,
@@ -94,16 +80,14 @@ class MemoryNodeScopeTests(unittest.IsolatedAsyncioTestCase):
         recorded = MagicMock()
         with (
             patch.object(memory_mod, "_get_cached_memories", return_value=_MEMORIES),
-            patch.object(memory_mod, "_milvus_client", return_value=_FakeMilvus(list(hits))),
-            patch.object(memory_mod, "_memory_collections", return_value=_COLLECTIONS),
-            patch.object(memory_mod, "_embed_query", return_value=[0.1, 0.2]),
+            patch("ports.cloud.rag.search", found(hits or {})),
             patch.object(memory_mod, "record_usage", recorded),
         ):
             result = await memory("NODE1")(state)
         return result, recorded
 
     async def test_a_project_conversation_gets_profile_and_that_project_only(self):
-        hits = [_hit("MEM#hereEpisodic", 0.9), _hit("MEM#elsewhereEpisodic", 0.95)]
+        hits = {"MEM#hereEpisodic": 0.9, "MEM#elsewhereEpisodic": 0.95}
         result, recorded = await self._run(_CONTEXT, hits)
 
         block = result["memories_block"]
@@ -120,28 +104,6 @@ class MemoryNodeScopeTests(unittest.IsolatedAsyncioTestCase):
             sorted([("MEM#legacy", "core"), ("MEM#profile", "core"), ("MEM#here", "core"),
                     ("MEM#hereEpisodic", "recalled")]),
         )
-
-    async def test_without_vector_search_only_core_memories_apply_and_nothing_is_embedded(self):
-        state = {
-            "customer_id": "cust-1", "memory_enabled": True, "original_query": "when is the report due?",
-            "node_configs": {}, "model_type": None, "model_name": None, "memory_context": _CONTEXT,
-            "entitlements": {"is_vector_db_storing_enabled": True, "is_embedding_creation_enabled": False},
-        }
-        embed = MagicMock(return_value=[0.1, 0.2])
-        milvus = MagicMock()
-        with (
-            patch.object(memory_mod, "_get_cached_memories", return_value=_MEMORIES),
-            patch.object(memory_mod, "_milvus_client", milvus),
-            patch.object(memory_mod, "_memory_collections", return_value=_COLLECTIONS),
-            patch.object(memory_mod, "_embed_query", embed),
-            patch.object(memory_mod, "record_usage", MagicMock()),
-        ):
-            result = await memory("NODE1")(state)
-
-        self.assertIn("Lives in Lisbon.", result["memories_block"])
-        self.assertEqual(result["scratch"]["memory_stats"]["recalled"], 0)
-        embed.assert_not_called()
-        milvus.assert_not_called()
 
     async def test_a_conversation_outside_projects_gets_profile_only(self):
         result, recorded = await self._run({**_CONTEXT, "project_id": None})
@@ -261,24 +223,20 @@ class RecordUsageTests(unittest.IsolatedAsyncioTestCase):
 class SearchMemoriesScopeTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         memory_mod._memory_cache.clear()
-        memory_mod._collection_cache.clear()
 
     async def test_searches_for_the_caller_within_scope_and_logs_the_hits(self):
         context = ToolContext(customer_id="cust-1", store=None)
         context.runtime.update({"memory_enabled": True, "memory_context": _CONTEXT})
-        hits = [_hit("MEM#hereEpisodic", 0.9), _hit("MEM#elsewhere", 0.95), _hit("MEM#profile", 0.6)]
+        search = found({"MEM#hereEpisodic": 0.9, "MEM#elsewhere": 0.95, "MEM#profile": 0.6})
         recorded = MagicMock()
         with (
             patch.object(memory_mod, "_get_cached_memories", return_value=_MEMORIES),
-            patch.object(memory_mod, "_milvus_client", return_value=_FakeMilvus(hits)),
-            patch.object(memory_mod, "_memory_collections", return_value=_COLLECTIONS),
-            # autospec enforces the real signature: the MEM-002 call failed it.
-            patch.object(memory_mod, "_embed_query", autospec=True, return_value=[0.1, 0.2]) as embed,
+            patch("ports.cloud.rag.search", search),
             patch.object(memory_mod, "record_usage", recorded),
         ):
             result = await SearchMemoriesTool().run({"query": "survey size"}, context)
 
-        embed.assert_called_once_with("cust-1", "survey size", "model-type", "model-name")
+        self.assertEqual([call.args for call in search.call_args_list], [("cust-1", "survey size")])
         self.assertIn("Survey has 420 responses.", result.content)
         self.assertIn("Lives in Lisbon.", result.content)
         self.assertNotIn("Launch plan is secret.", result.content)

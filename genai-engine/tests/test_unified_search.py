@@ -1,6 +1,6 @@
 """ports/cloud/rag.py: when the unified index answers, what it is built from,
-whose key embeds a question, and the comparison beside today's answer. No
-vendor, cluster, table or database is reached."""
+and whose key embeds a question. No vendor, cluster, table or database is
+reached."""
 import logging
 import os
 import pathlib
@@ -16,8 +16,8 @@ from encoding_library.adapters.zilliz import ZillizVectors
 from encoding_library.core import EmbedTarget, RagConfig
 from encoding_library.utils.vector_db import VectorDBNotConfigured
 from ports.cloud import rag as unified_search
-from ports.cloud.rag import COMPARES, FED, RECALL, SEARCH, TOOL, ANSWERS, Before
-from tests.unified_index import LARGE, SMALL, FailingText, Index, at
+from ports.cloud.rag import RECALL, SEARCH, TOOL
+from tests.unified_index import LARGE, SMALL, FailingText, Index
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ME, THEM = "CU1", "CU2"
@@ -82,7 +82,7 @@ class _Environment(unittest.TestCase):
         self.addCleanup(unified_search.reset)
         self.counts = _Counts(self)
         kept = {name: value for name, value in os.environ.items() if not name.startswith("RAG_")}
-        patched = patch.dict("os.environ", {**kept, FED: "on"}, clear=True)
+        patched = patch.dict("os.environ", kept, clear=True)
         patched.start()
         self.addCleanup(patched.stop)
         own = patch.object(unified_search, "_require_own_stage")
@@ -90,50 +90,54 @@ class _Environment(unittest.TestCase):
         self.addCleanup(own.stop)
 
 
-class SwitchTest(_Environment):
+class ReadyTest(_Environment):
+    def ask(self):
+        return unified_search.search(ME, "plan", use=SEARCH, kinds=["memory"], top_n=5)
+
+    def refused(self) -> str:
+        with self.assertRaises(unified_search.SearchFailed) as failed:
+            self.ask()
+        return failed.exception.code
+
+    def built(self, version=None):
+        rag = MagicMock()
+        rag.text.version.side_effect = version
+        rag.search.return_value = MagicMock(hits=[], mode="keyword_only", part_failed=False)
+        build = patch.object(unified_search, "_build", return_value=rag)
+        target = patch.object(unified_search, "_target", return_value=None)
+        self.build = build.start()
+        target.start()
+        self.addCleanup(target.stop)
+        self.addCleanup(build.stop)
+        return rag
+
+    def until_ready(self) -> None:
+        until = time.monotonic() + 10
+        while unified_search._index.ready() is None and time.monotonic() < until:
+            time.sleep(0.01)
+        self.assertIsNotNone(unified_search._index.ready())
+
     def test_an_index_that_this_stages_lambdas_never_signed_in_to_answers_nothing(self):
-        os.environ[ANSWERS] = "search"
         self.own_stage.side_effect = unified_search.NotOurIndex("index_of_another_stage")
-        with patch.object(unified_search, "_build", return_value=MagicMock()), self.assertLogs(unified_search.logger, logging.ERROR) as logs:
+        rag = self.built()
+        with self.assertLogs(unified_search.logger, logging.ERROR) as logs:
             unified_search.check()
-            self.assertFalse(unified_search.answers(SEARCH))
+            self.assertEqual(self.refused(), unified_search.NOT_READY)
         self.assertIn("code=index_of_another_stage", logs.output[0])
+        rag.search.assert_not_called()
 
-    def test_while_the_proxy_does_not_feed_the_index_every_use_is_answered_as_before(self):
-        os.environ[ANSWERS] = "search,tool,recall"
-        for fed in ("", "off", "done"):
-            with self.subTest(fed), patch.object(unified_search, "_build", return_value=MagicMock()) as build, \
-                    self.assertLogs(unified_search.logger, logging.INFO) as logs:
-                os.environ[FED] = fed
-                unified_search.check()
-                self.assertFalse(any(unified_search.answers(use) for use in unified_search.USES))
-                build.assert_not_called()
-                self.assertIn("rag_not_fed", logs.output[0])
-        self.assertEqual(self.counts.seen, [])
-        os.environ[FED] = "on"
-        with patch.object(unified_search, "_build", return_value=MagicMock()):
-            unified_search.check()
-        self.assertTrue(all(unified_search.answers(use) for use in unified_search.USES))
-
-    def test_without_the_environment_nothing_of_it_is_built_or_imported(self):
-        code = ("import sys; from ports.cloud import rag; rag.check();"
-                "assert not any(rag.answers(use) or rag.compares(use) for use in rag.USES);"
-                "rag.compare('CU1', 'q', [], use='search', embedded={}, kinds=[], top_n=1);"
-                "print([m for m in sys.modules if m.split('.')[0] in ('pymilvus', 'psycopg', 'boto3')"
-                " or m.startswith(('encoding_library.core', 'encoding_library.adapters'))])")
+    def test_without_the_environment_no_driver_is_imported_and_every_search_fails(self):
+        code = ("import sys; from ports.cloud import rag; rag.check()\n"
+                "for use in (rag.SEARCH, rag.TOOL, rag.RECALL):\n"
+                "    try: rag.search('CU1', 'q', use=use, kinds=rag.KINDS, top_n=1)\n"
+                "    except rag.SearchFailed as e: print(e.code)\n"
+                "print([m for m in sys.modules if m.split('.')[0] in ('pymilvus', 'psycopg', 'boto3')])")
         env = {name: value for name, value in os.environ.items() if not name.startswith("RAG_")}
         env["PYTHONPATH"] = os.pathsep.join([str(ROOT), str(ROOT / "engine"), env.get("PYTHONPATH", "")])
         done = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, cwd=ROOT)
-        self.assertEqual((done.returncode, done.stdout.strip()), (0, "[]"), done.stderr)
+        self.assertEqual((done.returncode, done.stdout.split()), (0, ["not_ready"] * 3 + ["[]"]), done.stderr)
 
-    def test_each_use_is_switched_on_by_itself(self):
-        os.environ.update({ANSWERS: "search, Recall", COMPARES: "tool,search"})
-        with patch.object(unified_search, "_build", return_value=MagicMock()):
-            unified_search.check()
-        self.assertEqual([unified_search.answers(use) for use in (SEARCH, TOOL, RECALL)], [True, False, True])
-        self.assertEqual([unified_search.compares(use) for use in (SEARCH, TOOL, RECALL)], [False, True, False])
-
-    def test_a_use_named_without_a_usable_environment_is_answered_as_before_and_said_at_the_start(self):
+    def test_an_environment_it_cannot_be_built_from_is_said_at_the_start(self):
         for environment, code in (
                 ({}, "ConfigError"),
                 ({**READY, "RAG_VECTORS": "sqlite", "RAG_SQLITE_PATH": "x"}, "ConfigError"),
@@ -144,84 +148,84 @@ class SwitchTest(_Environment):
             with self.subTest(environment=sorted(environment)):
                 unified_search.reset()
                 self.counts.seen.clear()
-                with patch.dict("os.environ", {**environment, ANSWERS: "search"}), \
-                        self.assertLogs(unified_search.logger, logging.ERROR) as logs:
+                with patch.dict("os.environ", environment), self.assertLogs(unified_search.logger, logging.ERROR) as logs:
                     unified_search.check()
-                    self.assertFalse(unified_search.answers(SEARCH))
-                self.assertEqual(self.counts.of("rag_not_ready_total"), [(1, {"source": ANSWERS, "code": code})])
+                    self.assertEqual(self.refused(), unified_search.NOT_READY)
+                self.assertEqual(self.counts.of("rag_not_ready_total"), [(1, {"code": code})])
                 self.assertNotIn(PASSWORD, "".join(logs.output))
 
-    def test_a_use_nobody_knows_is_said_at_the_start(self):
-        os.environ[ANSWERS] = "serach"
-        with self.assertLogs(unified_search.logger, logging.ERROR), patch.object(unified_search, "_build", return_value=MagicMock()):
-            unified_search.check()
-        self.assertEqual(self.counts.of("rag_not_ready_total"), [(1, {"source": ANSWERS, "code": "unknown_use"})])
-
-    def test_a_text_index_that_is_not_there_yet_is_said_once_and_the_answers_stay_as_before_until_it_is(self):
+    def test_a_text_index_that_is_not_there_yet_is_said_once_and_searches_fail_until_it_is(self):
         for failure, code in ((ConnectionError(REMOTE), "ConnectionError"),
+                              (TextIndexError("postgres_unavailable"), "postgres_unavailable"),
                               (TextIndexError("postgres_failed_42P01"), unified_search.TABLE_MISSING),
                               (TextIndexError("postgres_failed_3F000"), unified_search.TABLE_MISSING),
                               (TextIndexError("postgres_failed_42501"), "postgres_failed_42501")):
             with self.subTest(code=code):
                 unified_search.reset()
                 self.counts.seen.clear()
-                rag, os.environ[ANSWERS] = MagicMock(), "search"
-                rag.text.version.side_effect = failure
-                with patch.object(unified_search, "_build", return_value=rag) as build, \
-                        patch.object(unified_search, "CHECK_AGAIN_SECONDS", 0.0), \
-                        self.assertLogs(unified_search.logger, logging.INFO) as logs:
+                rag = self.built(failure)
+                with self.assertLogs(unified_search.logger, logging.WARNING) as logs:
                     for _ in range(3):
                         unified_search.check()
-                        self.assertFalse(unified_search.answers(SEARCH))
+                        self.assertEqual(self.refused(), unified_search.NOT_READY)
                     rag.text.version.side_effect = None
                     unified_search.check()
-                    self.assertTrue(unified_search.answers(SEARCH))
-                self.assertEqual(build.call_count, 1)
-                self.assertEqual(self.counts.of("rag_not_ready_total"), [(1, {"source": ANSWERS, "code": code})])
+                    self.assertEqual(self.ask().found, [])
+                self.assertEqual(self.build.call_count, 1)
+                self.assertEqual(self.counts.of("rag_not_ready_total"), [(1, {"code": code})])
                 self.assertEqual([line.split()[0].split(":")[-1] for line in logs.output], ["rag_not_ready", "rag_ready"])
                 self.assertNotIn(PASSWORD, "".join(logs.output))
 
     def test_whoever_asks_first_waits_for_nothing(self):
-        """answers() is called on the event loop."""
         started, go_on = threading.Event(), threading.Event()
         self.addCleanup(go_on.set)
+        rag = self.built()
 
-        def build(compare):
+        def build():
             started.set()
             go_on.wait(10)
-            return MagicMock()
+            return rag
 
-        os.environ.update({ANSWERS: "search", COMPARES: "tool"})
-        with patch.object(unified_search, "_build", side_effect=build) as built:
-            before = time.monotonic()
-            self.assertEqual([unified_search.answers(SEARCH) for _ in range(50)], [False] * 50)
-            self.assertFalse(unified_search.compares(TOOL))
-            self.assertLess(time.monotonic() - before, 1.0)
-            self.assertTrue(started.wait(10))
-            self.assertFalse(unified_search.answers(SEARCH))
-            go_on.set()
-            until = time.monotonic() + 10
-            while not (unified_search.answers(SEARCH) and unified_search.compares(TOOL)) and time.monotonic() < until:
-                time.sleep(0.01)
-            self.assertEqual((unified_search.answers(SEARCH), unified_search.compares(TOOL), built.call_count), (True, True, 2))
+        self.build.side_effect = build
+        before = time.monotonic()
+        self.assertEqual({self.refused() for _ in range(50)}, {unified_search.NOT_READY})
+        self.assertLess(time.monotonic() - before, 1.0)
+        self.assertTrue(started.wait(10))
+        go_on.set()
+        self.until_ready()
+        self.assertEqual(self.build.call_count, 1)
 
     def test_a_database_that_is_away_is_asked_again_only_after_a_while(self):
-        rag, os.environ[ANSWERS] = MagicMock(), "search"
-        rag.text.version.side_effect = ConnectionError()
-        with patch.object(unified_search, "_build", return_value=rag), self.assertLogs(unified_search.logger, logging.ERROR):
+        rag = self.built(ConnectionError())
+        with self.assertLogs(unified_search.logger, logging.ERROR):
             unified_search.check()
             for _ in range(20):
-                self.assertFalse(unified_search.answers(SEARCH))
+                self.refused()
         self.assertEqual(rag.text.version.call_count, 1)
 
-    def test_a_database_that_goes_away_later_is_a_failure_of_the_search(self):
-        rag, os.environ[ANSWERS] = MagicMock(), "search"
-        with patch.object(unified_search, "_build", return_value=rag), patch.object(unified_search, "_target", return_value=None):
-            unified_search.check()
-            rag.search.side_effect = ConnectionError()
-            self.assertTrue(unified_search.answers(SEARCH))
-            with self.assertRaises(unified_search.SearchFailed):
-                unified_search.search(ME, "plan", use=SEARCH, kinds=["memory"], top_n=5)
+    def test_a_database_that_goes_away_fails_the_searches_after_it_at_once_until_it_is_back(self):
+        for code in ("postgres_unavailable", "postgres_failed", "postgres_failed_57P01", "postgres_failed_08006"):
+            with self.subTest(code), patch.object(unified_search, "CHECK_AGAIN_SECONDS", 0.2):
+                unified_search.reset()
+                rag = self.built()
+                unified_search.check()
+                rag.search.side_effect = TextIndexError(code)
+                with self.assertLogs(unified_search.logger, logging.WARNING):
+                    self.assertEqual(self.refused(), code)
+                    self.assertEqual(self.refused(), unified_search.NOT_READY)
+                    self.assertEqual(rag.search.call_count, 1)
+                    rag.search.side_effect = None
+                    self.until_ready()
+                self.assertEqual(self.ask().found, [])
+
+    def test_another_failure_is_that_searchs_alone(self):
+        rag = self.built()
+        unified_search.check()
+        for failure in (ConnectionError(), TextIndexError("postgres_failed_57014"), TextIndexError("postgres_connections_in_use")):
+            rag.search.side_effect = failure
+            self.assertEqual(self.refused(), unified_search.code_of(failure))
+        rag.search.side_effect = None
+        self.assertEqual(self.ask().found, [])
 
     def test_on_supabase_only_the_transaction_pooler_is_taken(self):
         """The session pooler's few connections are the durable runs' (development.md)."""
@@ -245,21 +249,12 @@ class SwitchTest(_Environment):
             self.assertEqual(written.read(), "a CA's PEM")
         self.assertEqual(os.stat(path).st_mode & 0o077, 0)
 
-    def test_the_index_that_compares_has_its_own_connections_and_no_vendor(self):
-        os.environ.update({**READY, "RAG_COMPARE_PARALLEL": "3", "RAG_COMPARE_SECONDS": "2"})
-        with patch.object(unified_search, "_open_text") as opened:
-            answers, compares = unified_search._build(compare=False), unified_search._build(compare=True)
-        self.assertEqual(opened.call_count, 2)
-        self.assertEqual((sorted(answers.vendors), compares.vendors), (["openai", "voyage"], {}))
-        self.assertEqual((compares.config.postgres_max_connections, compares.config.postgres_wait_seconds,
-                          compares.config.vector_timeout_seconds), (3, 2.0, 2.0))
-
     def test_the_cluster_s_driver_logs_nothing_once_the_index_is_built(self):
         """Its log lines quote the filter of a refused call: whose items, and their keys. In a process of its own, since
         the driver sets its log levels when it is imported."""
         code = ("import logging, sys; from unittest.mock import patch; from ports.cloud import rag;"
                 "assert 'pymilvus' not in sys.modules;"
-                "patch.object(rag, '_open_text').start(); rag._build(compare=False);"
+                "patch.object(rag, '_open_text').start(); rag._build();"
                 "from pymilvus.exceptions import MilvusException; from pymilvus.decorators import error_handler;"
                 "refused = lambda **kw: (_ for _ in ()).throw(MilvusException(message='customer_id == \"CU1\"'));"
                 "names = [n for n in logging.root.manager.loggerDict if n.startswith('pymilvus.') and 'bulk_writer' not in n];"
@@ -276,7 +271,7 @@ class SwitchTest(_Environment):
     def test_nothing_is_ever_embedded_for_storing(self):
         os.environ.update(READY)
         with patch.object(unified_search, "_open_text"):
-            rag = unified_search._build(compare=False)
+            rag = unified_search._build()
         self.assertEqual(rag.kinds(), ["conversation", "memory", "instruction", "part"])
         self.assertEqual({rag.may_embed(ME, kind) for kind in rag.kinds()}, {False})
 
@@ -366,7 +361,7 @@ class UsageTest(unittest.TestCase):
 
 class SearchTest(unittest.TestCase):
     def setUp(self):
-        self.index = Index().installed(self, answers="search,tool,recall")
+        self.index = Index().installed(self)
         self.index.key_for(ME)
 
     def find(self, query="blood pressure plan", kinds=unified_search.KINDS, **asked):
@@ -438,7 +433,7 @@ class SearchTest(unittest.TestCase):
                 self.assertEqual(self.find(query=query), unified_search.Answer([]))
 
     def test_a_text_index_that_fails_is_an_error(self):
-        Index(text=FailingText()).installed(self, answers="search")
+        Index(text=FailingText()).installed(self)
         with self.assertRaises(unified_search.SearchFailed) as failed:
             self.find()
         self.assertEqual(str(failed.exception), "ConnectionError")
@@ -449,7 +444,7 @@ class UnreadableTargetTest(unittest.TestCase):
 
     def setUp(self):
         target = unified_search._target
-        self.index = Index().installed(self, answers="search,tool,recall")
+        self.index = Index().installed(self)
         self.index.add(ME, "memory", "MEM#1", "blood pressure plan", cosine=0.9)
         self.counts = _Counts(self)
         for patched in (patch.object(unified_search, "_target", target), self.reading("_has_cluster", return_value=True),
@@ -500,7 +495,7 @@ class OwnKeysOnlyTest(unittest.TestCase):
     def setUp(self):
         real = {name: getattr(unified_search, name) for name in ("_target", "_earlier")}
         self.has_cluster = unified_search._has_cluster
-        self.index = Index().installed(self, answers="search,tool,recall")
+        self.index = Index().installed(self)
         self.index.add(ME, "memory", "MEM#1", "blood pressure plan", cosine=0.9)
         self.index.add(ME, "memory", "MEM#2", "marble lantern", cosine=0.9, spec=SMALL)
         self.counts, self.stored, self.pool = _Counts(self), {}, MagicMock()
@@ -585,8 +580,8 @@ class SharersClustersTest(unittest.TestCase):
         return _Cluster(customer, self.asked)
 
     def test_search_tool_and_recall_open_the_searchers_only(self):
-        self.index.installed(self, answers="search,tool,recall")
-        for use in unified_search.USES:
+        self.index.installed(self)
+        for use in (SEARCH, TOOL, RECALL):
             for asked in ({"shared": self.shared}, {"only": {**self.shared, ME: [("part", f"PRT-{ME}")]}}):
                 with self.subTest(use=use, asked=sorted(asked)):
                     self.opened.clear()
@@ -598,95 +593,6 @@ class SharersClustersTest(unittest.TestCase):
                     self.assertEqual(set(self.opened), {ME})
         self.assertEqual({customer for customer, _ in self.asked}, {ME})
         self.assertEqual({key for _, key in self.index.vendor.asked}, {f"{ME}-key"})
-
-    def test_the_comparison_opens_the_searchers_only(self):
-        self.index.installed(self, compares="search,tool,recall")
-        counts = _Counts(self)
-        for use in unified_search.USES:
-            unified_search.compare(ME, "blood pressure plan", [], use=use, embedded={LARGE.id: at(1.0)}, kinds=["part"], top_n=20,
-                                   shared=self.shared)
-            unified_search._comparing.pool.shutdown(wait=True)
-            unified_search._comparing = None
-        self.assertEqual([labels["result"] for _, labels in counts.of("rag_compare_total")], ["ok"] * 3)
-        self.assertEqual((set(self.opened), self.index.vendor.asked), ({ME}, []))
-
-
-class CompareTest(unittest.TestCase):
-    EMBEDDED = {LARGE.id: [1.0, 0.0]}
-
-    def setUp(self):
-        self.counts = _Counts(self)
-        self.index = Index().installed(self, compares="search")
-
-    def compare(self, before=(), embedded=None, **asked):
-        asked = {"use": SEARCH, "kinds": unified_search.KINDS, "top_n": 10, **asked}
-        unified_search.compare(ME, "blood pressure plan", list(before),
-                               embedded=self.EMBEDDED if embedded is None else embedded, **asked)
-
-    def finish(self):
-        """Every comparison begun so far is over."""
-        unified_search._comparing.pool.shutdown(wait=True)
-
-    def test_what_differs_is_counted_and_nothing_is_embedded(self):
-        self.index.add(ME, "memory", "MEM#kept", "marble lantern", cosine=0.8)
-        self.index.add(ME, "memory", "MEM#low", "marble lantern", cosine=0.4)
-        self.index.add(ME, "conversation", "MSG-1", "blood pressure plan", cosine=0.9, parent="CON-1")
-        self.index.add(ME, "memory", "MEM#added", "blood pressure plan")
-        name = LARGE.name
-        self.compare([Before("memory", "MEM#low", 0.4, name), Before("conversation", "CON-1", 0.9, name),
-                      Before("memory", "MEM#kept", 0.8, name), Before("memory", "MEM#gone", None, name)], per_conversation=True)
-        self.finish()
-        self.assertEqual({labels["result"]: times for times, labels in self.counts.of("rag_compare_hits_total")},
-                         {"kept": 2, "below_floor": 1, "lost": 1, "added": 1})
-        self.assertEqual(self.counts.of("rag_compare_first_total"), [(1, {"policy": SEARCH, "result": "below_floor"})])
-        self.assertEqual(self.counts.of("rag_compare_total"), [(1, {"policy": SEARCH, "result": "ok", "code": ""})])
-        self.assertEqual(self.index.vendor.asked, [])
-
-    def test_a_model_the_answer_was_not_embedded_in_is_not_paid_for(self):
-        self.index.add(ME, "memory", "MEM#old", "marble lantern", cosine=0.8, spec=SMALL)
-        self.compare([Before("memory", "MEM#old", 0.8, SMALL.name)])
-        self.compare([Before("memory", "MEM#old", 0.8, SMALL.name)], embedded={**self.EMBEDDED, SMALL.id: [1.0, 0.0]})
-        self.finish()
-        self.assertEqual(sorted(labels["result"] for _, labels in self.counts.of("rag_compare_hits_total")), ["kept", "lost"])
-        self.assertEqual(self.index.vendor.asked, [])
-
-    def test_the_answer_waits_for_no_comparison_and_only_so_many_run(self):
-        going, may_end = threading.Event(), threading.Event()
-        self.addCleanup(may_end.set)
-
-        def slow(*args, **kwargs):
-            going.set()
-            may_end.wait(10)
-            raise ConnectionError("the text index is away")
-
-        self.index.rag.search = slow
-        with patch.dict("os.environ", {"RAG_COMPARE_PARALLEL": "1"}):
-            started = time.monotonic()
-            self.compare()
-            self.assertTrue(going.wait(5))
-            self.compare()
-            self.assertLess(time.monotonic() - started, 5)
-            self.assertEqual([labels["result"] for _, labels in self.counts.of("rag_compare_total")], ["skipped"])
-            may_end.set()
-            self.finish()
-        self.assertEqual(self.counts.of("rag_compare_total")[1:],
-                         [(1, {"policy": SEARCH, "result": "failed", "code": "ConnectionError"})])
-
-    def test_it_never_fails_the_answer(self):
-        with patch.object(unified_search, "_compare_slots", side_effect=RuntimeError("no more threads")):
-            self.compare()
-
-    def test_its_log_has_numbers_only(self):
-        self.index.add(ME, "memory", "MEM#secret", "blood pressure plan", cosine=0.8)
-        with self.assertLogs(unified_search.logger, logging.INFO) as logs:
-            self.compare([Before("memory", "MEM#secret", 0.8, LARGE.name)])
-            self.finish()
-        for private in ("blood", "MEM#", ME):
-            self.assertNotIn(private, "".join(logs.output))
-
-    def test_a_use_that_is_not_named_is_not_compared(self):
-        self.compare(use=TOOL)
-        self.assertIsNone(unified_search._comparing)
 
 
 if __name__ == "__main__":

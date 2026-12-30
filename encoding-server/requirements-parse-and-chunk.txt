@@ -1,3 +1,0 @@
-# Parse and Chunk Lambda requirements
--r requirements.txt
-../encoding-library[ml]

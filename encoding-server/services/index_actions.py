@@ -15,10 +15,9 @@ from typing import Callable
 from encoding_library.core.pipeline.ingest import DocumentTooLarge
 from encoding_library.core.rag import Rag
 
-from services import index_customers, index_deletes, index_rag, index_reindex, index_text
+from services import index_customers, index_deletes, index_rag, index_reindex
 from services.index_events import (
-    DELETE, DELETE_CUSTOMER, DELETE_VECTORS, FIRST_PASS, KINDS, QUEUE_MISSING, REINDEX, SECOND_PASS, SIGN_IN, UPSERT,
-    IndexEvent,
+    DELETE, DELETE_CUSTOMER, DELETE_VECTORS, FIRST_PASS, KINDS, QUEUE_MISSING, REINDEX, SECOND_PASS, UPSERT, IndexEvent,
 )
 
 logger = logging.getLogger(__name__)
@@ -86,8 +85,5 @@ def act(event: IndexEvent, send: Send, deadline: float) -> None:
     seconds. A long list ends before that, and an event of its own goes on
     with the rest."""
     rag = index_rag.index()
-    if event.event == SIGN_IN:
-        index_rag.sign_in(index_text.INDEXER)
-        return
     with rag.until(deadline):
         ACTIONS[event.event](rag, event, send, deadline)

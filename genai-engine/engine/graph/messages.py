@@ -54,8 +54,6 @@ _HOST: dict[str, str] = {
     "ENGINE_REQUEST_FAILED": "The request couldn't be completed. Try again.",
     "ENGINE_GRAPH_FAILED": "The agent couldn't finish this request. Try again.",
     # Search can't run until the account has these set up.
-    "SEARCH_EMBEDDING_KEY_MISSING": "Search needs an embedding provider key. Add one in Settings.",
-    "SEARCH_VECTOR_DB_NOT_CONFIGURED": "Search needs a vector database. Set one up in Settings.",
     # The account's own vector DB address isn't a public https address on port 443 or 19530.
     "VECTOR_DB_ENDPOINT_REFUSED": "Your vector database's address ({host}) can't be used: it must be a public https address on port 443 or 19530.",
     # A turn's model call failed; the provider's own words follow as the detail.

@@ -1,20 +1,19 @@
 // What the index's write path keeps: its queue table as the library's adapter
-// expects it, and an events queue only two identities can send to.
+// expects it, and an events queue only the proxy, the indexer and the sweeper can send to.
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as cdk from 'aws-cdk-lib';
-import { Annotations, Match, Template } from 'aws-cdk-lib/assertions';
+import { Template } from 'aws-cdk-lib/assertions';
 import { STAGES } from '@genflowly/cdk-commons';
 import { IndexDataStack, indexNames } from '../lib/index-data-stack';
 
 const ACCOUNT = '111111111111';
 const env = { account: ACCOUNT, region: 'us-east-1' };
-const OPERATOR = `arn:aws:iam::${ACCOUNT}:role/operator`;
 
-const synth = (stage: STAGES, operatorPrincipalArn?: string) => {
-  const stack = new IndexDataStack(new cdk.App(), 'IndexData', { stage, env, operatorPrincipalArn });
+const synth = (stage: STAGES) => {
+  const stack = new IndexDataStack(new cdk.App(), 'IndexData', { stage, env, alertEmails: 'one@example.com, two@example.com,' });
   const resources = Template.fromStack(stack).toJSON().Resources as Record<string, any>;
   const ofType = (type: string) => Object.values(resources).filter((r) => r.Type === type);
   return { stack, resources, ofType };
@@ -89,7 +88,7 @@ for (const stage of [STAGES.BETA, STAGES.PROD]) {
       .filter((p) => p.Properties.Queues.some((q: any) => q.Ref === queueId))
       .flatMap((p) => p.Properties.PolicyDocument.Statement);
 
-  test(`${stage}: only the proxy and the indexer may send an event, and nobody writes to the dead letter queue`, () => {
+  test(`${stage}: only the proxy, the indexer and the sweeper may send an event, and nobody writes to the dead letter queue`, () => {
     const partition = { Ref: 'AWS::Partition' };
     const arn = (rest: string) => ({ 'Fn::Join': ['', ['arn:', partition, `:iam::${ACCOUNT}:${rest}`]] });
     const send = (queueId: string) => denials(queueId).filter((s: any) => s.Sid === 'OnlyTheseMaySend');
@@ -98,7 +97,7 @@ for (const stage of [STAGES.BETA, STAGES.PROD]) {
     assert.deepEqual(onEvents.Principal, { AWS: '*' });
     assert.equal(onEvents.Action, 'sqs:SendMessage');
     assert.deepEqual(onEvents.Condition, { ArnNotEquals: { 'aws:PrincipalArn': [
-      arn(`user/gen-ai-proxy-service-${stage}-flyio-user`), arn(`role/${names.indexerRole}`), arn(`role/${names.embedRole}`),
+      arn(`user/gen-ai-proxy-service-${stage}-flyio-user`), arn(`role/${names.indexerRole}`), arn(`role/${names.sweepRole}`),
     ] } });
     const [onDlq] = send(dlq.id);
     assert.equal(onDlq.Effect, 'Deny');
@@ -110,7 +109,8 @@ for (const stage of [STAGES.BETA, STAGES.PROD]) {
     }
   });
 
-  test(`${stage}: a failed event and an old one page the pipeline's topic`, () => {
+  test(`${stage}: a failed event and an old one mail the addresses of the stack's own topic`, () => {
+    const [topicId] = Object.entries(resources).find(([, r]) => r.Type === 'AWS::SNS::Topic')!;
     const alarms = ofType('AWS::CloudWatch::Alarm').map((a) => a.Properties);
     assert.equal(alarms.length, 2);
     const dead = alarms.find((a) => a.MetricName);
@@ -127,26 +127,14 @@ for (const stage of [STAGES.BETA, STAGES.PROD]) {
       age: ['ApproximateAgeOfOldestMessage', 'Maximum', 300],
     });
     for (const alarm of alarms) {
-      assert.match(JSON.stringify(alarm.AlarmActions), new RegExp(`:sns:us-east-1:${ACCOUNT}:encoding-service-${stage}-pipeline-alerts"`));
+      assert.deepEqual(alarm.AlarmActions, [{ Ref: topicId }]);
     }
-    const pipeline = readFileSync(join(__dirname, '../lib/stepfunctions-v2-stack.ts'), 'utf8');
-    assert.match(pipeline, /topicName: `\$\{RESOURCE_NAMES\.ENCODING_SERVICE\}-\$\{props\.stage\}-pipeline-alerts`/);
+    assert.equal(resources[topicId].Properties.TopicName, `encoding-service-${stage}-index-alerts`);
+    assert.deepEqual(ofType('AWS::SNS::Subscription').map((s) => [s.Properties.Protocol, s.Properties.Endpoint, s.Properties.TopicArn]),
+      ['one@example.com', 'two@example.com'].map((address) => ['email', address, { Ref: topicId }]));
+    for (const id of [...Object.keys(resources), ...stack.node.findAll().map((construct) => construct.node.path)]) {
+      assert.doesNotMatch(id, /example|@/, 'a resource is named after an address, and the deploy logs its name');
+    }
     assert.equal(stack.dependencies.length, 0);
   });
 }
-
-test('a deploy that names no operator says so', () => {
-  const warnings = (operator?: string) =>
-    Annotations.fromStack(synth(STAGES.PROD, operator).stack).findWarning('*', Match.stringLikeRegexp('INDEX_EVENTS_OPERATOR_ARN'));
-  assert.equal(warnings().length, 1);
-  assert.equal(warnings(OPERATOR).length, 0);
-});
-
-test('the operator who redrives the dead letter queue is one more sender, when named', () => {
-  const { ofType } = synth(STAGES.PROD, OPERATOR);
-  const senders = ofType('AWS::SQS::QueuePolicy')
-    .flatMap((p) => p.Properties.PolicyDocument.Statement)
-    .flatMap((s: any) => s.Condition?.ArnNotEquals?.['aws:PrincipalArn'] ?? []);
-  assert.equal(senders.length, 4);
-  assert.equal(senders[3], OPERATOR);
-});

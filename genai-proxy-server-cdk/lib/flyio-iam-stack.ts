@@ -106,9 +106,8 @@ export class FlyioIamStack extends cdk.Stack {
             });
         }
 
-        // The retrieval server re-embeds conversation exchanges itself and reads
-        // per-model chunking from EmbeddingModelRegistry, a table the encoding
-        // service's stacks own, so it is referenced by name. The proxy reads it too.
+        // The retrieval server and the proxy read EmbeddingModelRegistry, a table
+        // no stack here owns, so it is referenced by name.
         new iam.ManagedPolicy(this, 'FlyioEmbeddingModelRegistryRead', {
             users: [flyioUser, retrievalServerUser],
             statements: [

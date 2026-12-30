@@ -1,19 +1,18 @@
-"""The MEMORY node's recall and search_memories from the unified index, and
-beside it."""
+"""The MEMORY node's recall and search_memories from the unified index."""
 import logging
 import threading
+import time
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from encoding_library.core import RagConfig
 from graph.entitlements import entitled_tools
 from graph.memory_tool import SearchMemoriesTool
 from graph.nodes import memory as memory_mod
 from graph_tools.base import ToolContext
-from tests.unified_index import Counted, FailingText, Index, at
+from tests.unified_index import FailingText, Index, not_ready
 
 ME, THEM = "CU1", "CU2"
-FALLS_BACK = AssertionError("today's search was asked")
 
 
 def _context() -> ToolContext:
@@ -26,16 +25,14 @@ def _memory(key, text, kind="EPISODIC", **more) -> dict:
     return {"memoryId": key, "kind": kind, "text": text, "updatedAt": "2026-01-01T00:00:00Z", **more}
 
 
-class MemoriesTest(Counted):
+class MemoriesTest(unittest.IsolatedAsyncioTestCase):
     MEMORIES = [_memory("MEM#1", "is allergic to peanuts"), _memory("MEM#2", "has a dog called Biscuit"),
                 _memory("MEM#3", "lives in Porto"), _memory("MEM#core", "is a nurse", "CORE"),
                 _memory("MEM#other", "keeps bees", placements={"PRJ-2": "EPISODIC"})]
     COSINES = {"MEM#1": 0.9, "MEM#2": 0.45, "MEM#3": 0.55, "MEM#core": 0.95, "MEM#other": 0.99}
 
     def setUp(self):
-        super().setUp()
         memory_mod._memory_cache.clear()
-        memory_mod._collection_cache.clear()
         self.index = Index()
         for item in self.MEMORIES:
             self.index.add(ME, "memory", item["memoryId"], item["text"], cosine=self.COSINES[item["memoryId"]])
@@ -48,16 +45,14 @@ class MemoriesTest(Counted):
             patched.start()
             self.addCleanup(patched.stop)
 
-    async def recall(self, query="what may I eat", answers="recall", **config):
-        self.index.installed(self, answers=answers)
+    async def recall(self, query="what may I eat", **config):
+        self.index.installed(self)
         state = {"customer_id": ME, "memory_enabled": True, "original_query": query, "node_configs": {"MEMORY": config}}
-        with patch.object(memory_mod, "_milvus_client", side_effect=FALLS_BACK):
-            return (await memory_mod.memory()(state)).get("recalled_memories_block", "")
+        return (await memory_mod.memory()(state)).get("recalled_memories_block", "")
 
     async def tool(self, query="allergic", **args):
-        self.index.installed(self, answers="tool")
-        with patch.object(memory_mod, "_milvus_client", side_effect=FALLS_BACK):
-            return (await SearchMemoriesTool().run({"query": query, **args}, _context())).content
+        self.index.installed(self)
+        return (await SearchMemoriesTool().run({"query": query, **args}, _context())).content
 
     async def test_recall_brings_what_applies_here_above_its_floor(self):
         block = await self.recall()
@@ -78,12 +73,12 @@ class MemoriesTest(Counted):
     async def test_recall_and_the_tools_serve_an_account_without_a_key_or_a_vector_db(self):
         self.index.targets.clear()
         nothing = {"is_vector_db_storing_enabled": False, "is_embedding_creation_enabled": False}
-        for answers, recalled, tools in (("recall", True, []), ("tool", False, ["search_knowledge_base", "search_memories"])):
-            self.index.installed(self, answers=answers)
-            result = await memory_mod.memory()({"customer_id": ME, "memory_enabled": True, "original_query": "a dog called what",
-                                                "node_configs": {}, "entitlements": nothing})
-            self.assertEqual("Biscuit" in result["memories_block"], recalled)
-            self.assertEqual(entitled_tools(["search_knowledge_base", "search_memories", "web_search"], nothing), tools)
+        self.index.installed(self)
+        result = await memory_mod.memory()({"customer_id": ME, "memory_enabled": True, "original_query": "a dog called what",
+                                            "node_configs": {}, "entitlements": nothing})
+        self.assertIn("Biscuit", result["memories_block"])
+        self.assertEqual(entitled_tools(["search_knowledge_base", "search_memories", "web_search"], nothing),
+                         ["search_knowledge_base", "search_memories"])
 
     async def test_the_scores_are_observed_as_before(self):
         seen = []
@@ -93,8 +88,8 @@ class MemoriesTest(Counted):
 
     async def test_a_recall_that_fails_leaves_the_core_memories(self):
         self.index = Index(text=FailingText())
-        self.index.installed(self, answers="recall")
-        with self.assertLogs(memory_mod.logger, logging.ERROR) as logs:
+        self.index.installed(self)
+        with self.assertLogs(memory_mod.logger, logging.WARNING) as logs:
             result = await memory_mod.memory()({"customer_id": ME, "memory_enabled": True, "original_query": "a quiet wish",
                                                 "node_configs": {}})
         self.assertIn("nurse", result["core_memories_block"])
@@ -123,34 +118,25 @@ class MemoriesTest(Counted):
         with patch.object(self.index.text, "search", lambda *_, **__: release.wait(5)), \
                 patch("graph.memory_tool._SEARCH_SECONDS", 0.1), patch.object(memory_mod, "_RECALL_SECONDS", 0.1):
             self.assertIn("Memory search failed", await self.tool())
-            self.index.installed(self, answers="recall")
+            self.index.installed(self)
             result = await memory_mod.memory()({"customer_id": ME, "memory_enabled": True, "original_query": "peanuts",
                                                 "node_configs": {}})
         self.assertIn("nurse", result["core_memories_block"])
         self.assertEqual(result["recalled_memories_block"], "")
 
-    def today(self):
-        client = MagicMock()
-        client.search.return_value = [[{"distance": score, "entity": {"memory_key": key}} for key, score in self.COSINES.items()]]
-        return (patch.object(memory_mod, "_milvus_client", return_value=client),
-                patch.object(memory_mod, "_memory_collections", return_value={("voyage", "voyage-4-large"): ["memory_voyage_4_large"]}),
-                patch.object(memory_mod, "_embed_query", return_value=at(1.0)))
-
-    async def test_recall_beside_todays(self):
-        self.index.installed(self, compares="recall")
-        with self.today()[0], self.today()[1], self.today()[2]:
-            result = await memory_mod.memory()({"customer_id": ME, "memory_enabled": True, "original_query": "what may I eat",
+    async def test_without_its_database_a_turn_goes_on_at_once_and_the_tool_says_so(self):
+        started = time.monotonic()
+        not_ready(self)
+        with self.assertLogs(memory_mod.logger, logging.WARNING) as logs:
+            result = await memory_mod.memory()({"customer_id": ME, "memory_enabled": True, "original_query": "a quiet wish",
                                                 "node_configs": {}})
-        self.assertIn("peanuts", result["recalled_memories_block"])
-        self.assertEqual(self.compared(), {"kept": 2})
-        self.assertEqual(self.index.vendor.asked, [])
-
-    async def test_the_tool_beside_todays(self):
-        self.index.installed(self, compares="tool")
-        with self.today()[0], self.today()[1], self.today()[2]:
-            result = await SearchMemoriesTool().run({"query": "allergic"}, _context())
-        self.assertIn("highest similarity first", result.content)
-        self.assertEqual(self.compared(), {"kept": 4})
+        self.assertIn("nurse", result["core_memories_block"])
+        self.assertEqual(result["recalled_memories_block"], "")
+        self.assertIn("(not_ready)", logs.output[0])
+        self.assertNotIn("Traceback", logs.output[0])
+        answer = await SearchMemoriesTool().run({"query": "allergic"}, _context())
+        self.assertIn("isn't available right now", answer.content)
+        self.assertLess(time.monotonic() - started, 1)
 
 
 if __name__ == "__main__":
