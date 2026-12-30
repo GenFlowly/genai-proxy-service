@@ -31,8 +31,9 @@ export default function InstructionPickerModal({
     const [query, setQuery] = useState('')
     const [recent, setRecent] = useState<InstructionResponse[]>([])
     const [results, setResults] = useState<InstructionResponse[]>([])
-    const [isLoading, setIsLoading] = useState(false)
+    const [recentLoading, setRecentLoading] = useState(false)
     const [recentFailed, setRecentFailed] = useState(false)
+    const [searchLoading, setSearchLoading] = useState(false)
     const [searchFailed, setSearchFailed] = useState(false)
     const [notice, setNotice] = useState<string | null>(null)
 
@@ -52,7 +53,7 @@ export default function InstructionPickerModal({
         if (cached) setRecent(cached)
         let cancelled = false
         void (async () => {
-            setIsLoading(true)
+            setRecentLoading(true)
             try {
                 const token = await getAccessTokenSilently()
                 const response = await getRecentInstructions(token, RECENT_LIMIT)
@@ -66,7 +67,7 @@ export default function InstructionPickerModal({
                 // there is nothing to show instead
                 if (!cancelled && !cached) setRecentFailed(true)
             } finally {
-                if (!cancelled) setIsLoading(false)
+                if (!cancelled) setRecentLoading(false)
             }
         })()
         return () => { cancelled = true }
@@ -78,13 +79,14 @@ export default function InstructionPickerModal({
     // Debounced server-side search, for signed-in users only
     useEffect(() => {
         if (!isOpen || !isSearching || !isAuthenticated) {
+            setSearchLoading(false)
             setSearchFailed(false)
             return
         }
         let cancelled = false
         const timer = setTimeout(() => {
             void (async () => {
-                setIsLoading(true)
+                setSearchLoading(true)
                 setSearchFailed(false)
                 setNotice(null)
                 try {
@@ -98,7 +100,7 @@ export default function InstructionPickerModal({
                     if (cancelled) return
                     setSearchFailed(true)
                 } finally {
-                    if (!cancelled) setIsLoading(false)
+                    if (!cancelled) setSearchLoading(false)
                 }
             })()
         }, SEARCH_DEBOUNCE_MS)
@@ -148,7 +150,7 @@ export default function InstructionPickerModal({
                     <p className={styles.stateText}>
                         {t(isSearching ? 'layout.mobileMenu.searchFailed' : 'conversation.instructionPicker.error')}
                     </p>
-                ) : isLoading && shown.length === 0 ? (
+                ) : (isSearching ? searchLoading : recentLoading) && shown.length === 0 ? (
                     <p className={styles.stateText}>{t('conversation.instructionPicker.loading')}</p>
                 ) : shown.length === 0 ? (
                     <p className={styles.stateText}>

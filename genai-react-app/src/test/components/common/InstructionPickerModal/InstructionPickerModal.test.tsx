@@ -174,4 +174,17 @@ describe('InstructionPickerModal', () => {
         expect(screen.getByText('Physics Wave Expert')).toBeInTheDocument();
         expect(screen.queryByText('Search failed. Try again.')).not.toBeInTheDocument();
     });
+
+    test('a query that is cleared while its search runs leaves no loading state', async () => {
+        mockGetRecent.mockResolvedValue({ instructions: [] });
+        mockSearch.mockReturnValue(new Promise(() => {}));
+        render(<InstructionPickerModal isOpen onClose={jest.fn()} onSelect={jest.fn()} />);
+        await waitFor(() => expect(screen.queryByText('Loading…')).not.toBeInTheDocument());
+
+        await userEvent.type(screen.getByTestId('instruction-picker-search'), 'tax');
+        expect(await screen.findByText('Loading…')).toBeInTheDocument();
+        await userEvent.clear(screen.getByTestId('instruction-picker-search'));
+
+        expect(screen.queryByText('Loading…')).not.toBeInTheDocument();
+    });
 });
