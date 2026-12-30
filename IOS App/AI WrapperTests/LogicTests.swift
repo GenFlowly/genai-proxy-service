@@ -1946,11 +1946,10 @@ struct KeySettingsTests {
         #expect(AISettingsView.modelOptions(vendor: "GEMINI", live: [.gemini: []], catalog: catalog) == ["gemini-chat"])
     }
 
-    @Test func aKeyRefusalShowsItsCodeElseTheStatus() {
-        #expect(VendorKeySaveResult(success: false, code: "KEY_REJECTED", params: nil, status: "invalid").message
+    @Test func aKeyRefusalShowsItsCodeElseThePagesWords() {
+        #expect(VendorKeySaveResult(success: false, code: "KEY_REJECTED", params: nil).message
             == L("serverMessages.KEY_REJECTED"))
-        #expect(VendorKeySaveResult(success: false, code: nil, params: nil, status: "invalid").message == "invalid")
-        #expect(VendorKeySaveResult(success: false, code: nil, params: nil, status: nil).message == nil)
+        #expect(VendorKeySaveResult(success: false, code: nil, params: nil).message == nil)
     }
 
     @Test func statusTextReadsLikeTheBrowsers() {

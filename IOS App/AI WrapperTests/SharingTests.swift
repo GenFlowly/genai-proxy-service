@@ -506,7 +506,7 @@ extension RepeatedChangesTests {
         @Test func aPublishThatWasRefusedChangesNothingOnThePage() async {
             let blocked = StubServer.Answer.status(403, #"{"code":"PART_SHARE_FORBIDDEN","error":"No"}"#)
             let gone = StubServer.Answer.status(404, #"{"code":"PART_NOT_FOUND","params":{"name":"p"},"error":"No"}"#)
-            for (answer, says) in [(blocked, "Couldn't change who can use the part."), (gone, "This part doesn't exist any more, or you can't see it.")] {
+            for (answer, says) in [(blocked, "Only the part's creator and people it's shared with to edit can share it."), (gone, "This part doesn't exist any more, or you can't see it.")] {
                 let (reads, inList) = await press(isIn: true, on: AccessServer(failures: ["share PUBLIC VIEW": [.notDone(answer)]]))
                 #expect(told == [says])
                 #expect(reads == 0 && inList == .private)
