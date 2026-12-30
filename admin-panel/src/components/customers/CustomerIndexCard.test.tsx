@@ -42,9 +42,9 @@ describe('the search index card', () => {
         expect(card.getByText('Needs a look')).toBeInTheDocument()
         expect(card.getByTestId('customer-index-memory')).toHaveTextContent('Nothing waiting')
         expect(card.getByTestId('customer-index-instruction')).toHaveTextContent('2 waiting · 2 overdue')
-        expect(card.getByTestId('customer-index-holds')).toHaveTextContent('Provider: key rejected')
-        expect(card.getByTestId('customer-index-workers')).toHaveTextContent(/Batch jobs failed .*: postgres unavailable/)
-        expect(card.getByTestId('customer-index-workers')).toHaveTextContent('Waiting items hasn’t run yet')
+        expect(card.getByTestId('customer-index-holds')).toHaveTextContent(/Provider: key rejected.*next try/)
+        expect(card.getByTestId('customer-index-workers')).toHaveTextContent(/Batch jobs: failed .*, postgres unavailable/)
+        expect(card.getByTestId('customer-index-workers')).toHaveTextContent('Embedding: not yet')
     })
 
     it('is up to date when nothing waits, and needs a look when a run is long ago', async () => {

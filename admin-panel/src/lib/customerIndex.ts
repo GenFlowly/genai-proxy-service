@@ -1,6 +1,6 @@
 import { IndexKind, IndexKindStatus, IndexStatus, IndexWorker, IndexWorkerRun } from '../models/customers.models'
 import { ConfirmOptions } from '../shell/ConfirmContext'
-import { dateTime, plural, timeAgo } from './format'
+import { plural, timeAgo } from './format'
 
 export const INDEX_KINDS: { kind: IndexKind, label: string }[] = [
     { kind: 'conversation', label: 'Conversations' },
@@ -17,7 +17,7 @@ const words = (code: string) => code.replace(/_/g, ' ')
 export const INDEX_WORKERS: { worker: IndexWorker, label: string, everyMinutes: number }[] = [
     { worker: 'sweep', label: 'Clean-up', everyMinutes: 30 },
     { worker: 'poll', label: 'Batch jobs', everyMinutes: 10 },
-    { worker: 'embed_pending', label: 'Waiting items', everyMinutes: 5 },
+    { worker: 'embed_pending', label: 'Embedding', everyMinutes: 5 },
 ]
 
 /** "12 waiting · 340 at the provider · 2 overdue · 1 given up", or that nothing waits. */
@@ -32,11 +32,10 @@ export function kindText(status: IndexKindStatus | undefined): string {
     return parts.filter(([count]) => count > 0).map(([count, what]) => `${count.toLocaleString('en-US')} ${what}`).join(' · ') || 'Nothing waiting'
 }
 
-/** A code as words: "key_rejected" is a reason of the provider's, a class name one of the vector database's. */
+/** What holds a customer up, by its code as words: "key_rejected" is a reason of the provider's, a class name one of the vector database's. */
 export function holdText(hold: IndexStatus['holds'][number]): string {
     const isProvider = /^[a-z0-9_]+$/.test(hold.code)
-    const reason = isProvider ? `Provider: ${words(hold.code)}` : `Vector database: ${hold.code}`
-    return `${reason} · next try ${dateTime(hold.until)}`
+    return isProvider ? `Provider: ${words(hold.code)}` : `Vector database: ${hold.code}`
 }
 
 function isLate(run: IndexWorkerRun, everyMinutes: number, askedAt: string): boolean {
@@ -46,12 +45,12 @@ function isLate(run: IndexWorkerRun, everyMinutes: number, askedAt: string): boo
 const isBad = (run: IndexWorkerRun | null | undefined, everyMinutes: number, askedAt: string): boolean =>
     !!run && (run.result === 'failed' || run.result === 'not_configured' || isLate(run, everyMinutes, askedAt))
 
-/** "ran 12 min ago", "failed 5 min ago: postgres unavailable", "hasn't run yet". */
+/** "12 min ago", "failed 5 min ago, postgres unavailable", "not yet". */
 export function workerText(run: IndexWorkerRun | null | undefined): string {
-    if (!run) return 'hasn’t run yet'
-    const code = run.code ? `: ${words(run.code)}` : ''
-    const what = run.result === 'failed' ? 'failed' : run.result === 'not_configured' ? 'wasn’t set up' : 'ran'
-    return `${what} ${timeAgo(run.at)}${code}`
+    if (!run) return 'not yet'
+    const code = run.code ? `, ${words(run.code)}` : ''
+    const what = run.result === 'failed' ? 'failed ' : run.result === 'not_configured' ? 'not set up ' : ''
+    return `${what}${timeAgo(run.at)}${code}`
 }
 
 /** Whether something here won't get done by itself, or not in time. */

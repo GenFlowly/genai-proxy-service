@@ -5,7 +5,7 @@ import { queries } from '../../api/queries'
 import { ICONS } from '../../constants/icons'
 import { customerName } from '../../lib/customers'
 import { holdText, INDEX_KINDS, INDEX_WORKERS, kindText, needsALook, reindexConfirmation, waitingText, workerText } from '../../lib/customerIndex'
-import { timeAgo } from '../../lib/format'
+import { dateTime, timeAgo } from '../../lib/format'
 import { AdminCustomer, IndexStatus } from '../../models/customers.models'
 import { reindexCustomer } from '../../services/customersService'
 import { useConfirm } from '../../shell/ConfirmContext'
@@ -31,14 +31,19 @@ function IndexStatusList({ status }: { status: IndexStatus }) {
                 <>
                     <dt>On hold</dt>
                     <dd data-testid="customer-index-holds">
-                        {status.holds.map((hold) => <span key={hold.code} className={styles.line}>{holdText(hold)}</span>)}
+                        {status.holds.map((hold) => (
+                            <span key={hold.code} className={styles.line}>
+                                {holdText(hold)}
+                                <span className={styles.lineMuted}>next try {dateTime(hold.until)}</span>
+                            </span>
+                        ))}
                     </dd>
                 </>
             )}
             <dt>Last runs</dt>
             <dd data-testid="customer-index-workers">
                 {INDEX_WORKERS.map(({ worker, label }) => (
-                    <span key={worker} className={styles.line}>{label} {workerText(status.workers[worker])}</span>
+                    <span key={worker} className={styles.line}>{label}: {workerText(status.workers[worker])}</span>
                 ))}
             </dd>
         </dl>

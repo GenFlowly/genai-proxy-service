@@ -38,8 +38,8 @@ export default defineConfig({
     test: {
         environment: 'jsdom',
         setupFiles: ['./src/test/setup.ts'],
-        // The table stylesheet is applied, so tests can check what keeps a wide table scrolling in its own box
-        css: { include: [/AdminTable\.module\.css$/] },
+        // Applied, so tests can check what scrolls: a wide table in its own box, and a dock with more cards than fit
+        css: { include: [/Admin(Table|Shell)\.module\.css$/] },
         restoreMocks: true,
         unstubGlobals: true,
         alias: {

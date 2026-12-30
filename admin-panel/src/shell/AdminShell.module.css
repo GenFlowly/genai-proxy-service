@@ -41,6 +41,12 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
+    overflow-y: auto;
+}
+
+/* The library's cards hide what overflows them, so one that shrinks loses its last lines and buttons: the dock scrolls. */
+.dock > * {
+    flex-shrink: 0;
 }
 
 .dock[hidden] {
