@@ -3,7 +3,7 @@ uvicorn[standard]
 pydantic
 # The repository's library: its extras name what the engine needs of it. The lock
 # leaves the library itself out; the image installs it from the checkout.
-../encoding-library[aws,zilliz,prometheus]
+../encoding-library[legacy,zilliz,prometheus]
 
 # Milvus client (../encoding-library[zilliz] takes older ones too)
 pymilvus>=3.0.5

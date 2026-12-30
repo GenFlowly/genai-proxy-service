@@ -17,7 +17,7 @@ The cloud image runs the series in the repository's `.python-version` (3.12): it
 
 ## The encoding library
 
-The cloud image installs `encoding_library` from this repository's `encoding-library/`, never from an index: `requirements.txt` names the folder with the extras the engine needs (`../encoding-library[aws,zilliz,prometheus]`), the lock holds their third-party packages, and the image builds and installs the folder with `--no-index`. So a push that changes `encoding-library/**` deploys the engine. The Mac app's package build copies the same folder in (`desktop-app/scripts/engine/build.js`).
+The cloud image installs `encoding_library` from this repository's `encoding-library/`, never from an index: `requirements.txt` names the folder with the extras the engine needs (`../encoding-library[legacy,zilliz,prometheus]`), the lock holds their third-party packages, and the image builds and installs the folder with `--no-index`. So a push that changes `encoding-library/**` deploys the engine. The Mac app's package build copies the same folder in (`desktop-app/scripts/engine/build.js`).
 
 The library's chunker counts tokens with tiktoken's `gpt2`, which tiktoken would download on first use. The image holds the files of `encoding-library/tiktoken_cache/` in `/opt/tiktoken_cache`, and its build loads them once without a network. `RAG_TIKTOKEN_CACHE_DIR` names that folder once the engine runs the library's core.
 

@@ -46,6 +46,12 @@ aws = [
     "boto3",
     "cryptography"
 ]
+# What the cloud's engine needs of encoding_library.utils: the drivers of `aws`. Its requirements.txt and
+# tools/ci/tests/test_check_installs.py name the extra.
+legacy = [
+    "boto3",
+    "cryptography"
+]
 # Prometheus metric backend for long-running services (the Lambda EMF backend
 # needs no extra dependency).
 prometheus = [
