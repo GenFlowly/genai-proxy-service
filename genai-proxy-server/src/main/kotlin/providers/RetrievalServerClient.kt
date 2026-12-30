@@ -7,6 +7,7 @@ import com.genflowly.messages.params
 import com.genflowly.messages.TurnMessage
 import com.genflowly.models.AIVendor
 import io.ktor.client.*
+import io.ktor.client.plugins.HttpRequestTimeoutException
 import io.ktor.client.plugins.HttpTimeoutConfig
 import io.ktor.client.plugins.retry
 import io.ktor.client.plugins.timeout
@@ -51,8 +52,14 @@ import com.genflowly.utils.SecretRedaction
 import mu.KLogger
 import com.genflowly.service.FreeCap
 import com.genflowly.service.KeyFailure
+import java.io.IOException
+import java.net.SocketTimeoutException
+import java.nio.channels.UnresolvedAddressException
 import java.time.Duration
 import java.time.Instant
+
+/** The engine answers a search after 20 s at the latest, so what is still out after this gets no answer. */
+private const val SEARCH_TIMEOUT_MS = 25_000L
 
 /**
  * Where, and for which reply, memories are used. The MEMORY node applies
@@ -1200,8 +1207,8 @@ class RetrievalServerClient(
      * the access control, so both the ids and their creators must come from
      * the stored rows an authoritative ACL check read.
      * Never reports a failed search as an empty one: throws
-     * [SearchUnavailableException] on an error response, and propagates
-     * transport errors. Asked once: someone waits for the answer, the engine
+     * [SearchUnavailableException] on an error response, and when the engine
+     * can't be reached or doesn't answer in time. Asked once: someone waits for the answer, the engine
      * tries its vendors again by itself, and one without an index says so at
      * once.
      */
@@ -1213,21 +1220,31 @@ class RetrievalServerClient(
         types: List<String>,
         allowedFrom: Map<String, Map<String, List<String>>>? = null
     ): SearchAnswer {
-        val response = httpClient.post("$retrievalServerUrl/search") {
-            retry { noRetry() }
-            engineCustomer(customerId)
-            contentType(ContentType.Application.Json)
-            setBody(
-                json.encodeToString(
-                    SearchPayload(
-                        customer_id = customerId,
-                        query = query,
-                        top_n = topN,
-                        types = types,
-                        allowed_from = allowedFrom
+        val response = try {
+            httpClient.post("$retrievalServerUrl/search") {
+                retry { noRetry() }
+                timeout {
+                    requestTimeoutMillis = SEARCH_TIMEOUT_MS
+                    socketTimeoutMillis = SEARCH_TIMEOUT_MS
+                }
+                engineCustomer(customerId)
+                contentType(ContentType.Application.Json)
+                setBody(
+                    json.encodeToString(
+                        SearchPayload(
+                            customer_id = customerId,
+                            query = query,
+                            top_n = topN,
+                            types = types,
+                            allowed_from = allowedFrom
+                        )
                     )
                 )
-            )
+            }
+        } catch (e: IOException) {
+            throw searchUnanswered(customerId, e)
+        } catch (e: UnresolvedAddressException) {
+            throw searchUnanswered(customerId, e)
         }
         if (!response.status.isSuccess()) {
             val errorBody = response.bodyAsText()
@@ -1252,6 +1269,13 @@ class RetrievalServerClient(
             )
         }
         return SearchAnswer(hits, wire.mode, wire.part_failed)
+    }
+
+    /** The search the engine never answered, by the status a gateway would give it. */
+    private fun searchUnanswered(customerId: String, cause: Exception): SearchUnavailableException {
+        val status = if (cause is HttpRequestTimeoutException || cause is SocketTimeoutException) HttpStatusCode.GatewayTimeout else HttpStatusCode.BadGateway
+        logger.error(cause) { "Unified search for customer $customerId got no answer" }
+        return SearchUnavailableException(status.value, "Search failed: no answer")
     }
 
     /**
@@ -1404,7 +1428,7 @@ private data class SearchWireResponse(
     val results: List<SearchWireHit> = emptyList(), val mode: String? = null, val part_failed: Boolean = false
 )
 
-/** The retrieval-server failed the search with HTTP [status]. */
+/** The engine failed the search with HTTP [status], or gave no answer (502, or 504 out of time). */
 class SearchUnavailableException(val status: Int, message: String) : RuntimeException(message)
 
 /**

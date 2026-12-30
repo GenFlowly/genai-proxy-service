@@ -153,8 +153,9 @@ struct PartsListView: View {
         guard !value.isEmpty else { return }
         searchTask = Task {
             try? await Task.sleep(for: .milliseconds(200))
-            guard !Task.isCancelled, let token = try? await auth.getAccessTokenSilently() else { return }
+            guard !Task.isCancelled else { return }
             do {
+                let token = try await auth.getAccessTokenSilently()
                 let results = try await PartService.search(token: token, query: value, scope: .library, limit: PartService.pageSize)
                 guard !Task.isCancelled else { return }
                 found = results.parts

@@ -5,13 +5,25 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.plugins.HttpRequestRetry
+import io.ktor.client.plugins.HttpRequestTimeoutException
 import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.HttpTimeoutCapability
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import java.io.IOException
+import java.net.ConnectException
+import java.nio.channels.UnresolvedAddressException
 import java.time.Instant
 import java.time.temporal.ChronoUnit
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import mu.KotlinLogging
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -57,6 +69,49 @@ class RetrievalServerClientSearchErrorTest {
             assertEquals(status.value, assertThrows<SearchUnavailableException> { client.search() }.status)
             assertEquals(1, asked)
         }
+    }
+
+    private fun failing(timeoutMillis: Long? = null, fail: suspend () -> Unit): Pair<RetrievalServerClient, () -> Int> {
+        var asked = 0
+        val http = HttpClient(MockEngine {
+            asked++
+            timeoutMillis?.let { limit -> assertEquals(limit, it.getCapabilityOrNull(HttpTimeoutCapability)?.requestTimeoutMillis) }
+            fail()
+            respond("{}")
+        }) {
+            install(HttpRequestRetry) {
+                retryServerErrorsButEngineRefusals(maxRetries = 3)
+                constantDelay(millis = 1)
+            }
+            install(HttpTimeout) { requestTimeoutMillis = 60_000 }
+        }
+        return RetrievalServerClient(KotlinLogging.logger("RetrievalServerClientSearchErrorTest"), json, http, "http://retrieval-server:5001") to { asked }
+    }
+
+    @Test
+    fun `an engine that can't be reached is a search that isn't available, asked for once`() = runTest {
+        for (failure in listOf(ConnectException("refused"), IOException("reset"), UnresolvedAddressException())) {
+            val (client, asked) = failing { throw failure }
+            assertEquals(502, assertThrows<SearchUnavailableException>(failure.toString()) { client.search() }.status)
+            assertEquals(1, asked())
+        }
+    }
+
+    @Test
+    fun `a search without an answer ends soon after the engine's own limit of 20 s`() = runTest {
+        val (client, asked) = failing(timeoutMillis = 25_000) { throw HttpRequestTimeoutException("http://retrieval-server:5001/search", 25_000) }
+        assertEquals(504, assertThrows<SearchUnavailableException> { client.search() }.status)
+        assertEquals(1, asked())
+    }
+
+    @Test
+    fun `a search whose caller is gone is cancelled, not failed`() = runTest {
+        val (client, _) = failing { awaitCancellation() }
+        var outcome: Throwable? = null
+        val search = launch(Dispatchers.Default) { outcome = runCatching { client.search() }.exceptionOrNull() }
+        withContext(Dispatchers.Default) { delay(100) }
+        search.cancelAndJoin()
+        assertTrue(outcome is CancellationException, outcome.toString())
     }
 
     @Test

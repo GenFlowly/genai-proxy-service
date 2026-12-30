@@ -303,7 +303,7 @@ export default function InstructionSheet({
                 items,
                 loading: pickerLoading(key),
                 empty: !pickerLoading(key) && !failed && items.length === 0,
-                hint: failed ? t('instructionsPage.sheet.partsFailed') : undefined,
+                hint: failed ? t(searching ? 'layout.mobileMenu.searchFailed' : 'instructionsPage.sheet.partsFailed') : undefined,
             }
         }
         return { mine: group('mine'), shared: group('shared'), library: group('library') }

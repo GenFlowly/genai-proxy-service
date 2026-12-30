@@ -32,7 +32,8 @@ export default function InstructionPickerModal({
     const [recent, setRecent] = useState<InstructionResponse[]>([])
     const [results, setResults] = useState<InstructionResponse[]>([])
     const [isLoading, setIsLoading] = useState(false)
-    const [hasError, setHasError] = useState(false)
+    const [recentFailed, setRecentFailed] = useState(false)
+    const [searchFailed, setSearchFailed] = useState(false)
     const [notice, setNotice] = useState<string | null>(null)
 
     const isSearching = query.trim().length > 0
@@ -44,7 +45,7 @@ export default function InstructionPickerModal({
         if (!isOpen) return
         setQuery('')
         setResults([])
-        setHasError(false)
+        setRecentFailed(false)
         setNotice(null)
         if (isSignedOut) return
         const cached = loadRecentInstructionsCache(customerId)
@@ -63,7 +64,7 @@ export default function InstructionPickerModal({
                 console.error('Failed to load recent instructions', error)
                 // Keep showing the stale list; only surface the error when
                 // there is nothing to show instead
-                if (!cancelled && !cached) setHasError(true)
+                if (!cancelled && !cached) setRecentFailed(true)
             } finally {
                 if (!cancelled) setIsLoading(false)
             }
@@ -76,12 +77,15 @@ export default function InstructionPickerModal({
 
     // Debounced server-side search, for signed-in users only
     useEffect(() => {
-        if (!isOpen || !isSearching || !isAuthenticated) return
+        if (!isOpen || !isSearching || !isAuthenticated) {
+            setSearchFailed(false)
+            return
+        }
         let cancelled = false
         const timer = setTimeout(() => {
             void (async () => {
                 setIsLoading(true)
-                setHasError(false)
+                setSearchFailed(false)
                 setNotice(null)
                 try {
                     const token = await getAccessTokenSilently()
@@ -92,7 +96,7 @@ export default function InstructionPickerModal({
                 } catch (error) {
                     console.error('Failed to search instructions', error)
                     if (cancelled) return
-                    setHasError(true)
+                    setSearchFailed(true)
                 } finally {
                     if (!cancelled) setIsLoading(false)
                 }
@@ -140,7 +144,7 @@ export default function InstructionPickerModal({
                     <p className={styles.stateText} data-testid="instruction-picker-log-in">
                         {t('conversation.instructionPicker.pleaseLogInFirst')}
                     </p>
-                ) : hasError ? (
+                ) : (isSearching ? searchFailed : recentFailed) ? (
                     <p className={styles.stateText}>
                         {t(isSearching ? 'layout.mobileMenu.searchFailed' : 'conversation.instructionPicker.error')}
                     </p>

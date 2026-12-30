@@ -159,4 +159,19 @@ describe('InstructionPickerModal', () => {
         expect(await screen.findByText('Search failed. Try again.')).toBeInTheDocument();
         expect(screen.queryByText('No instructions match your search.')).not.toBeInTheDocument();
     });
+
+    test('the recent instructions come back once a query whose search failed is cleared', async () => {
+        jest.spyOn(console, 'error').mockImplementation(() => {});
+        mockGetRecent.mockResolvedValue({ instructions: [recentInstruction] });
+        mockSearch.mockRejectedValue(new ServerMessageError('502', 502, 'SEARCH_UNAVAILABLE'));
+        render(<InstructionPickerModal isOpen onClose={jest.fn()} onSelect={jest.fn()} />);
+        expect(await screen.findByText('Physics Wave Expert')).toBeInTheDocument();
+
+        await userEvent.type(screen.getByTestId('instruction-picker-search'), 'tax');
+        expect(await screen.findByText('Search failed. Try again.')).toBeInTheDocument();
+        await userEvent.clear(screen.getByTestId('instruction-picker-search'));
+
+        expect(screen.getByText('Physics Wave Expert')).toBeInTheDocument();
+        expect(screen.queryByText('Search failed. Try again.')).not.toBeInTheDocument();
+    });
 });

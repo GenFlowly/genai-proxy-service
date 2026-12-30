@@ -523,7 +523,8 @@ describe('parts on the sheet', () => {
         const picker = await screen.findByTestId('part-picker')
         await waitFor(() => expect(within(picker).getByTestId('part-picker-option-mine-PRT-OUT')).toBeInTheDocument())
         await userEvent.type(within(picker).getByRole('combobox'), 'markdown')
-        await waitFor(() => expect(picker).toHaveTextContent("Couldn't load the parts."))
+        await waitFor(() => expect(picker).toHaveTextContent('Search failed. Try again.'))
+        expect(picker).not.toHaveTextContent("Couldn't load the parts.")
         expect(within(picker).queryByTestId('part-picker-option-mine-PRT-OUT')).not.toBeInTheDocument()
     })
 

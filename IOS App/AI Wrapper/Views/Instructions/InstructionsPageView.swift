@@ -238,11 +238,12 @@ struct InstructionPickerModal: View {
         guard auth.isAuthenticated else { return }
         searchTask = Task {
             try? await Task.sleep(nanoseconds: 300_000_000)
-            guard !Task.isCancelled, let token = try? await auth.getAccessTokenSilently() else { return }
+            guard !Task.isCancelled else { return }
             isLoading = true
             hasError = false
             defer { isLoading = false }
             do {
+                let token = try await auth.getAccessTokenSilently()
                 let found = try await InstructionService.searchInstructions(token: token, query: term)
                 guard !Task.isCancelled else { return }
                 results = found.instructions
