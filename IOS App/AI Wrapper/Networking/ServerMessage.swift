@@ -57,10 +57,10 @@ nonisolated struct ServerMessage: Codable, Equatable {
     private static let paramsBesideKeys: Set<String> = ["vendor", "model", "name"]
     private static let longestName = 30
 
-    /// The app's own wording of a code about keys. Nil for any other code, or when a name in it is missing.
-    var textAboutKeys: String? {
-        guard let code, code.hasPrefix("KEY_") else { return nil }
-        let text = serverMessageText(ServerMessage(code: code, params: withoutKeys.params))
+    /// The app's own wording of the code, on a page about keys. Nil when the app doesn't know the code, or misses a value in
+    /// its text. `typed` has values from the page itself, which count more than the answer's.
+    func textAboutKeys(typed: [String: String] = [:]) -> String? {
+        let text = serverMessageText(ServerMessage(code: code, params: (withoutKeys.params ?? [:]).merging(typed) { _, typed in typed }))
         return text.isEmpty || text.contains("{{") ? nil : text
     }
 

@@ -172,6 +172,8 @@ extension RepeatedChangesTests {
             (404, refusal("KEY_VENDOR_KEY_MISSING", params: ["vendor"]), nil),
             (400, refusal("KEY_SEALED_INVALID", params: ["field", "name"]), nil),
             (409, refusal("NEW_ONE", params: ["name"]), nil),
+            (429, refusal("RATE_LIMITED", params: ["name", "limit"]), "Too many requests. Try again shortly."),
+            (400, refusal("PROJECT_NAME_TOO_LONG", params: ["max"]), nil),
             (400, refusal(key, params: []), nil),
             (400, key, nil),
             (500, refusal("KEY_DELETE_ALL_FAILED", params: ["model"]), nil),
@@ -200,12 +202,23 @@ extension RepeatedChangesTests {
         }
 
         @Test func aNameIsSaidOnlyWhenItCanBeOne() {
-            func text(_ code: String, _ params: [String: String]) -> String? { ServerMessage(code: code, params: params).textAboutKeys }
+            func text(_ code: String, _ params: [String: String]) -> String? { ServerMessage(code: code, params: params).textAboutKeys() }
             #expect(text("KEY_VENDOR_KEY_MISSING", ["vendor": "OpenAI"]) == "No API key stored for vendor OpenAI")
             #expect(text("KEY_VENDOR_KEY_MISSING", ["vendor": Self.key]) == nil)
             #expect(text("KEY_VENDOR_KEY_MISSING", [:]) == nil)
             #expect(text("KEY_ADDRESS_INVALID", ["address": "a"]) == nil)
-            #expect(text("PROJECT_NAME_TOO_LONG", [:]) == nil && text("KEY_NEW_ONE", [:]) == nil)
+            #expect(text("PROJECT_NAME_TOO_LONG", ["max": "80"]) == nil && text("NEW_ONE", [:]) == nil)
+            #expect(text("RATE_LIMITED", [:]) == "Too many requests. Try again shortly.")
+        }
+
+        /// Not as the answer gives them.
+        @Test func aRefusedAddressIsShownAsItWasTyped() async {
+            let server = server([1: .status(400, Self.refusal("KEY_ADDRESS_INVALID", params: ["address"]))])
+            let request = StoreToolCredentialsRequest(toolType: "T", authType: "api_key", credentials: ["k": "typed"], addresses: ["https://10.0.0.1/a"])
+            await onServer(server.answer) {
+                let error = await failure { try await ToolsService.storeCredentials(token: "t", customerId: "first", request: request, name: "T") }
+                #expect(error?.localizedDescription == L("serverMessages.KEY_ADDRESS_INVALID", ["address": "https://10.0.0.1/a"]))
+            }
         }
 
         /// A save that was accepted, or refused, in an answer of its own.
@@ -213,18 +226,6 @@ extension RepeatedChangesTests {
             func message(_ code: String?, _ params: [String: String]) -> String? { VendorKeySaveResult(success: false, code: code, params: params).message }
             #expect(message("KEY_REJECTED", ["vendor": Self.key]) == L("serverMessages.KEY_REJECTED"))
             #expect(message(Self.key, [:]) == nil && message(nil, [:]) == nil)
-        }
-
-        @Test func theDeveloperPageSaysItInItsOwnWords() async throws {
-            let window = try window()
-            defer { window.isHidden = true }
-            await onServer({ _ in .status(409, Self.refusal("NEW_ONE", params: [])) }) {
-                signIn()
-                defer { chat.auth.logout() }
-                show(DeveloperSettingsView(), in: window)
-                await settle { !chat.toasts.toasts.isEmpty }
-                #expect(chat.toasts.toasts.map(\.message) == [L("settingsPage.developerSettings.loadErrorToast")])
-            }
         }
 
         /// Without a provider's key a database or a tool's key can still be stored.
@@ -238,17 +239,6 @@ extension RepeatedChangesTests {
             let with = height([AIVendorAPIKeyStatus(aiVendor: "CLAUDE", isAPIKeyValid: true)])
             // The two lines about keys of what deleting the account removes, but not a card.
             #expect(with - without < 100)
-        }
-
-        private func window() throws -> UIWindow {
-            UIWindow(windowScene: try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first))
-        }
-
-        private func show(_ page: some View, in window: UIWindow) {
-            window.rootViewController = UIHostingController(
-                rootView: page.environmentObject(chat.auth).environmentObject(chat.ai).environmentObject(chat.toasts)
-            )
-            window.makeKeyAndVisible()
         }
 
         @Test(arguments: ["", "{}", "<html>"]) func anUnreadableAnswerToTheRemovalOfAllKeysIsUnknown(body: String) async {

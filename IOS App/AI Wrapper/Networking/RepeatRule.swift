@@ -96,12 +96,13 @@ extension Error {
     func changeFailure(_ refused: String) -> String { isAnswerLost || self is MayBeUndone ? localizedDescription : refusalText(refused) }
 
     /// The same on every page that saves, removes or lists keys: only the app's own wording, never text of an answer.
-    func keyFailure(_ own: String) -> String {
+    /// `typed` has what the page knows of the values in it.
+    func keyFailure(_ own: String, typed: [String: String] = [:]) -> String {
         switch self as Error {
         case is UserFacingError, is MayBeUndone, is ChangeReplaced, is URLError, Auth0Service.AuthError.loginRequired:
             return localizedDescription.isEmpty ? own : localizedDescription
         default:
-            return isAnswerLost ? L("errors.answerLost") : refusal?.textAboutKeys ?? own
+            return isAnswerLost ? L("errors.answerLost") : refusal?.textAboutKeys(typed: typed) ?? own
         }
     }
 

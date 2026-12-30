@@ -46,12 +46,12 @@ enum UsageService {
 }
 
 /// A save or removal of a key. What it throws tells in the app's own words why it failed: `own` when the server doesn't.
-func changingKey<Answer>(_ own: (APIError) -> String, _ change: () async throws -> Answer) async throws -> Answer {
+func changingKey<Answer>(_ own: (APIError) -> String, typed: [String: String] = [:], _ change: () async throws -> Answer) async throws -> Answer {
     do {
         return try await change()
     } catch let error as APIError {
         ToolsService.forgetSealingKey()
-        throw UserFacingError(message: error.keyFailure(own(error)))
+        throw UserFacingError(message: error.keyFailure(own(error), typed: typed))
     } catch is DecodingError {
         ToolsService.forgetSealingKey()
         throw UserFacingError(message: APIClient.answerLost().message)
@@ -169,7 +169,8 @@ enum ToolsService {
     @discardableResult
     static func storeCredentials(token: String, customerId: String?, request: StoreToolCredentialsRequest, name: String, change: Change? = nil) async throws -> ToolCredentialStatus {
         let change = change ?? .ofKeys(request.sets)
-        return try await changingKey { _ in L("settingsPage.toolsSettings.credentialErrorToast") } _: {
+        let typed = request.addresses.map { ["address": $0.joined(separator: ", ")] } ?? [:]
+        return try await changingKey({ _ in L("settingsPage.toolsSettings.credentialErrorToast") }, typed: typed) {
             var sealed: SealedCredential?
             var takesAddresses = false
             if let credentials = request.credentials {

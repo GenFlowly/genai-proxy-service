@@ -34,7 +34,7 @@ struct VendorKeySaveResult {
 
     /// The app's wording of the code the server gave. Nil leaves it to the page's own words.
     init(success: Bool, code: String?, params: [String: String]?) {
-        self.init(success: success, message: ServerMessage(code: code, params: params).textAboutKeys)
+        self.init(success: success, message: ServerMessage(code: code, params: params).textAboutKeys())
     }
 }
 
@@ -490,7 +490,7 @@ struct EmbeddingKeysSettingsView: View {
             ForEach(statuses) { status in
                 if let problem = ServerMessage(
                     code: status.code, params: (status.params ?? [:]).merging(["vendor": vendorLabel(status.vendor)]) { _, label in label }
-                ).textAboutKeys {
+                ).textAboutKeys() {
                     Text(problem)
                         .webText(13)
                         .foregroundStyle(AppTheme.textMuted)

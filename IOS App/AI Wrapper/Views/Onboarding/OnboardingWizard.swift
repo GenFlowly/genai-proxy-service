@@ -281,7 +281,7 @@ private struct StepLlmApiKey: View {
                 auth.updateVendorApiKeyStatus(response.apiKeyStatus)
                 onNext()
             } else {
-                message = ServerMessage(code: response.apiKeyStatus.code, params: response.apiKeyStatus.params).textAboutKeys ?? L("library.vendorApiKeys.keyRejected")
+                message = ServerMessage(code: response.apiKeyStatus.code, params: response.apiKeyStatus.params).textAboutKeys() ?? L("library.vendorApiKeys.keyRejected")
                 messageKind = .error
             }
         } catch {
@@ -440,7 +440,7 @@ private struct StepVoyageApiKey: View {
     }
 
     private func fail(_ status: EmbeddingKeyStatus) {
-        message = ServerMessage(code: status.code, params: status.params).textAboutKeys ?? L("library.vendorApiKeys.keyRejected")
+        message = ServerMessage(code: status.code, params: status.params).textAboutKeys() ?? L("library.vendorApiKeys.keyRejected")
         messageKind = .error
     }
 

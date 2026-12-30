@@ -171,7 +171,7 @@ enum APIClient {
     static func failure(status: Int, body: Data, isAboutKeys: Bool = false) -> APIError {
         if isAboutKeys {
             let message = ServerMessage(body: body)?.withoutKeys
-            return APIError(status: status, message: message?.textAboutKeys ?? "Request failed: \(status)", body: message.flatMap { try? JSONEncoder().encode($0) })
+            return APIError(status: status, message: message?.textAboutKeys() ?? "Request failed: \(status)", body: message.flatMap { try? JSONEncoder().encode($0) })
         }
         let shown = serverMessageText(ServerMessage(body: body))
         return APIError(status: status, message: shown.isEmpty ? "Request failed: \(status)" : shown, body: body)
