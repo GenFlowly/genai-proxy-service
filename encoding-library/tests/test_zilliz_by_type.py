@@ -173,7 +173,7 @@ class _ByType(unittest.TestCase):
         self.assertEqual((self.vectors.versions(P1, spec, "memory", ["k"]), self.client.list_collections()), ({}, ["memory_one"]))
 
 
-@unittest.skipUnless(HAS_PYMILVUS, "pymilvus is not installed (pip install -e .[dev])")
+@unittest.skipUnless(HAS_PYMILVUS, "pymilvus is not installed")
 class FakeByTypeTest(_ByType):
     def connect(self):
         return FakeMilvus()

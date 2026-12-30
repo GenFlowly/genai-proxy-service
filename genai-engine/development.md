@@ -82,7 +82,7 @@ from encoding_library.observability import track, count, observe
 @track("vector_retrieval", source="retrieve")   # -> vector_retrieval_total + vector_retrieval_duration_seconds
 async def _retrieval_impl(...): ...
 
-count("vector_store_chunks_total", len(chunks), data_type="NOTE")
+count("vector_store_chunks_total", len(chunks), data_type="MESSAGE")
 observe("llm_request_duration_seconds", elapsed, vendor=provider)
 ```
 
