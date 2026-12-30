@@ -47,15 +47,15 @@ It stamps the scheme's rules into every timeseries panel as `byRegexp` field ove
 
 **Do not hand-edit colors in the dashboard JSONs** — change `color-scheme.json` and re-apply.
 
-## Unified RAG write path (generated)
+## Unified RAG (generated)
 
-`index-write-path-*.json` charts the Lambdas that keep the search index (`encoding-server/development.md`): their events, runs, waiting items, embeddings and what they write. Written, not hand-edited, by:
+`index-write-path-*.json` charts the Lambdas that keep the search index (`encoding-server/development.md`): their events, runs, waiting items, embeddings and what they write. `index-search-*.json` charts the engine's searches: how many, by which way, how long, and what is in their way. Written, not hand-edited, by:
 
 ```
 python3 generate_index_dashboards.py
 ```
 
-Its charts are CloudWatch Metrics Insights queries, which add up the labels a chart does not name. `encoding-server/tests/test_index_dashboards.py` fails when a chart asks for a metric or label that no code counts, and when the files are not what the script writes.
+The charts of the write path are CloudWatch Metrics Insights queries, which add up the labels a chart does not name; those of the searches are PromQL. `encoding-server/tests/test_index_dashboards.py` fails when a chart asks for a metric or label that no code counts, and when the files are not what the script writes.
 
 ## Per-API dashboards (generated)
 
@@ -65,7 +65,7 @@ The dedicated `proxy-apis-*.json` and `retrieval-apis-*.json` dashboards hold a 
 python3 generate_api_dashboards.py
 ```
 
-which discovers proxy routes from `Routing.kt`/`activity/` and retrieval routes from `routes/*.py` decorators, and re-applies the color scheme. Run it whenever an API is added or renamed. API route naming rules (ids in query params, not path segments) are in `genai-proxy-server/development.md` under "API metrics & dashboards".
+which discovers proxy routes from `Routing.kt`/`activity/` and the engine's from the decorators in `genai-engine/hosts/cloud/routes/`, and re-applies the color scheme. Run it whenever an API is added or renamed. When it finds no route of a server it stops and writes nothing. API route naming rules (ids in query params, not path segments) are in `genai-proxy-server/development.md` under "API metrics & dashboards".
 
 The script also generates the `llm-metrics-*.json` dashboards (vendor/model usage pies, cost, and a row per vendor with per-model calls/latency/tokens). Vendors and models are never hardcoded — the vendor rows repeat over a `$vendor` Grafana variable and models are PromQL series, so new vendors/models appear automatically.
 

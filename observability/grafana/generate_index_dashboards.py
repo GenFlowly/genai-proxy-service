@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Write the "Unified RAG write path" dashboards, one per environment.
+"""Write the "Unified RAG write path" and "Unified RAG search" dashboards, one of each per environment.
 
-They chart what the index Lambdas count themselves (encoding-server/development.md
-has the metrics), their queue and the Lambdas. encoding-server's tests hold every
-charted metric and label against the code that counts it.
+The first charts what the index Lambdas count themselves (encoding-server/development.md
+has the metrics), their queue and the Lambdas. The second charts the engine's searches.
+encoding-server's tests hold every charted metric and label against the code that counts it.
 
 Usage: python3 generate_index_dashboards.py
 """
@@ -133,50 +133,113 @@ def rows(env):
     }
 
 
+def engine(env, expression, legend=""):
+    """A PromQL query; `{$` stands for the selector of the stage's engine."""
+    return {"expr": expression.replace("{$", "{" + f'app="genai-retrieval-server-{env}"'), "legendFormat": legend}
+
+
+def share(env, metric, *by, more=""):
+    """What the engine counted between two points, a series for each combination of the labels in `by`."""
+    return engine(env, f"sum by ({', '.join(by)}) (increase({metric}{{$" + more + "}[$__rate_interval]))",
+                  " ".join(f"{{{{{name}}}}}" for name in by))
+
+
+def percentiles(env, metric, by=None, more=""):
+    groups = f"le, {by}" if by else "le"
+    return [engine(env, f"histogram_quantile({q}, sum by ({groups}) (rate({metric}_bucket{{$" + more + "}[$__rate_interval])))",
+                   f"{{{{{by}}}}} p{round(q * 100)}" if by else f"p{round(q * 100)}") for q in (0.5, 0.95)]
+
+
+def search_rows(env):
+    return {
+        "Searches": [
+            ("Searches by use and way", "keyword_only: by words alone, since the person has no key or vector database, or theirs gave no answer.", None,
+             [share(env, "rag_search_requests_total", "policy", "mode")]),
+            ("Searches and lookups by result", "A search that fails is an error to the person, never an empty list.", None,
+             [share(env, "vector_retrieval_total", "source", "status")]),
+            ("Time of a search", "From the question to the list, with the question's own embedding.", "s",
+             percentiles(env, "rag_search_latency_seconds", more=', leg="total"')),
+            ("Time of each half", "By words: Postgres. By meaning: the person's vendor and vector database.", "s",
+             percentiles(env, "rag_search_latency_seconds", "leg", ', leg!="total"')),
+        ],
+        "Results": [
+            ("Hits of each half (average)", "Before they are put together.", None,
+             [engine(env, "sum by (leg) (increase(rag_leg_hits_sum{$}[$__rate_interval])) / sum by (leg) (increase(rag_leg_hits_count{$}[$__rate_interval]))", "{{leg}}")]),
+            ("Results of a search (average)", "Put together, before what the reader may not open is left out.", None,
+             [engine(env, "sum(increase(rag_fused_results_sum{$}[$__rate_interval])) / sum(increase(rag_fused_results_count{$}[$__rate_interval]))", "results")]),
+            ("Models left out", "Vectors of an earlier model that a search could not use.", None,
+             [share(env, "rag_search_models_skipped_total", "model", "code")]),
+            ("Hits dropped", "Too far from the question, or with too few of its words.", None,
+             [engine(env, "sum(increase(rag_vector_floor_dropped_total{$}[$__rate_interval]))", "too far"),
+              engine(env, "sum(increase(rag_min_terms_dropped_total{$}[$__rate_interval]))", "too few words")]),
+        ],
+        "Trouble": [
+            ("The index cannot be searched", "Counted while the engine has no index to search, by code (encoding-server/postgres/README.md, \"Is it on?\").", None,
+             [share(env, "rag_not_ready_total", "code")]),
+            ("Settings or keys that cannot be read", "The search of that person is by words alone, or fails.", None,
+             [share(env, "rag_target_unreadable_total", "policy", "code")]),
+            ("Errors by adapter and operation", "What Postgres, a vector database or a vendor refused.", None,
+             [share(env, "rag_adapter_errors_total", "adapter", "operation")]),
+            ("Errors by code", "The same errors.", None,
+             [share(env, "rag_adapter_errors_total", "adapter", "code")]),
+        ],
+    }
+
+
 def panel(env, title, description, unit, targets, x, y):
-    datasource = {"type": "cloudwatch", "uid": DATASOURCES[env]}
+    prometheus = "expr" in targets[0]
+    datasource = {"type": "prometheus", "uid": "${DS_PROM}"} if prometheus else {"type": "cloudwatch", "uid": DATASOURCES[env]}
     defaults = {"custom": {"drawStyle": "line", "lineWidth": 1, "pointSize": 5, "showPoints": "always"}}
     if unit:
         defaults = {"custom": {"lineWidth": 2, "fillOpacity": 8, "showPoints": "auto"}, "unit": unit}
     return {
-        "type": "timeseries", "title": title, "description": f"{description} {PERIOD // 60}-minute buckets.",
+        "type": "timeseries", "title": title, "description": description if prometheus else f"{description} {PERIOD // 60}-minute buckets.",
         "datasource": datasource,
         "gridPos": {"x": x, "y": y, "w": PANEL_W, "h": PANEL_H},
         "fieldConfig": {"defaults": defaults, "overrides": []},
         "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi"}},
-        "targets": [{"refId": chr(ord("A") + i), "id": f"q{i}", "datasource": datasource, **target}
+        "targets": [{"refId": chr(ord("A") + i), **({} if prometheus else {"id": f"q{i}"}), "datasource": datasource, **target}
                     for i, target in enumerate(targets)],
     }
 
 
-def dashboard(env):
+def dashboard(name, env):
+    name_of, charted, variables = DASHBOARDS[name]
     panels, y = [], 0
-    for title, charts in rows(env).items():
-        row = {"type": "row", "title": title, "collapsed": True, "gridPos": {"x": 0, "y": y, "w": 24, "h": 1}, "panels": []}
+    for title, charts in charted(env).items():
+        row = {"type": "row", "title": title, "collapsed": name == "index-write-path", "gridPos": {"x": 0, "y": y, "w": 24, "h": 1}, "panels": []}
         for i, chart in enumerate(charts):
             row["panels"].append(panel(env, *chart, x=i % 2 * PANEL_W, y=y + 1 + i // 2 * PANEL_H))
-        panels.append(row)
+        panels += [row] if row["collapsed"] else [row, *row.pop("panels")]
         y += 1 + (len(charts) + 1) // 2 * PANEL_H
     dash = {
-        "uid": f"index-write-path-{env}",
-        "title": f"Unified RAG write path ({env.capitalize()})",
+        "uid": f"{name}-{env}",
+        "title": f"{name_of} ({env.capitalize()})",
         "tags": ["genflowly", "observability", env],
         "timezone": "browser",
         "schemaVersion": 39,
         "refresh": "1m",
         "time": {"from": "now-24h", "to": "now"},
         "panels": panels,
-        "templating": {"list": []},
+        "templating": {"list": variables},
     }
     apply_color_scheme.apply_to_dashboard(dash, json.loads((HERE / "color-scheme.json").read_text()))
     return dash
 
 
+PROMETHEUS = {"name": "DS_PROM", "label": "Prometheus datasource", "type": "datasource", "query": "prometheus", "current": {}, "hide": 0}
+DASHBOARDS = {
+    "index-write-path": ("Unified RAG write path", rows, []),
+    "index-search": ("Unified RAG search", search_rows, [PROMETHEUS]),
+}
+
+
 def main():
-    for env in DATASOURCES:
-        path = HERE / f"index-write-path-{env}.json"
-        path.write_text(json.dumps(dashboard(env), indent=2) + "\n")
-        print(f"{path.name}: written")
+    for name in DASHBOARDS:
+        for env in DATASOURCES:
+            path = HERE / f"{name}-{env}.json"
+            path.write_text(json.dumps(dashboard(name, env), indent=2) + "\n")
+            print(f"{path.name}: written")
 
 
 if __name__ == "__main__":

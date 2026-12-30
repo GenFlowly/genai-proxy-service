@@ -154,8 +154,8 @@ Their tests run over a real Postgres and DynamoDB Local; the command is in `AGEN
 
 **Where to look**
 
-- **Numbers:** the Grafana dashboard "Unified RAG write path" of the stage (`observability/grafana/`). It charts the
-  metrics above.
+- **Numbers:** two Grafana dashboards of the stage (`observability/grafana/`): "Unified RAG write path" charts the
+  metrics above, "Unified RAG search" the engine's searches.
 - **Logs of the Lambdas:** CloudWatch, `/aws/lambda/encoding-service-<stage>-index-<lambda>-lambda`, where `<lambda>` is
   `events`, `sweep`, `poll`, `embed`, `status`, `schema` or `heartbeat`. Kept three months (`LOG_RETENTION_DAYS`).
 - **Logs of the proxy and the engine:** Fly (`fly logs -a <app>`). No server log is in Loki, so do not look there.
