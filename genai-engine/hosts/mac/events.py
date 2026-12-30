@@ -26,9 +26,11 @@ async def setup(conn) -> None:
 
 
 async def _fetchall(sql: str, params: tuple) -> list:
+    """The statement and its rows in one call to the connection's thread: until its last row is read, an INSERT that
+    returns rows keeps the file locked, and between two calls that is for as long as the event loop is held up."""
     async def call():
-        async with _lock, _conn.execute(sql, params) as cur:
-            return list(await cur.fetchall())
+        async with _lock:
+            return list(await _conn.execute_fetchall(sql, params))
 
     return await to_end(call())
 

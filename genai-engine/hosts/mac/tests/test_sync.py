@@ -58,9 +58,10 @@ class FakeTimers:
         self.settle = settle
         self.timers: list[list] = []
         self.seq = 0
-        self.loop: asyncio.AbstractEventLoop | None = None
+        self.loop = None
 
     def later(self, delay_s, fn):
+        self.loop = asyncio.get_running_loop()
         self.seq += 1
         handle = [self.clock.now + delay_s, self.seq, fn, True]
         self.timers.append(handle)
@@ -72,13 +73,8 @@ class FakeTimers:
             self.timers.remove(handle)
 
     def soon(self, fn) -> None:
-        """From any thread once the loop's own has called, as the engine's."""
-        try:
-            self.loop = asyncio.get_running_loop()
-        except RuntimeError:
-            if self.loop is None:
-                raise
-        self.loop.call_soon_threadsafe(fn)
+        """From any thread, as the client's own; a thread's goes to the loop that set the timers."""
+        (asyncio._get_running_loop() or self.loop).call_soon_threadsafe(fn)
 
     def pending(self) -> list[int]:
         """The live timers' delays from now, in ms, soonest first."""

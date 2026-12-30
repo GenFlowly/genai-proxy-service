@@ -11,9 +11,14 @@ and before a turn on a conversation the cloud wrote. Server errors and no connec
 Electron drives it through routes.py (identity changes, Sync now, status) and
 hears every status change on `POST /host/sync-status`. The clock and the
 timers are injected so the tests run in seconds.
+
+Every write to the file is made in a thread, never on the event loop, which would answer nothing while it waits
+for the file. A cancelled run ends once the write it is in has (threads.in_thread), so an account's rows can go
+when its tasks have ended.
 """
 import asyncio
 import contextlib
+import inspect
 import json
 import logging
 import os
@@ -144,8 +149,8 @@ class SyncClient:
         self._mac_keys_said: dict[str, str] = {}
         # What the run in flight leaves for Electron's vault; posted once the run succeeds.
         self._keys_due: Optional[dict] = None
-        # Hooks for a pull page's other tables: fn(account, page).
-        self.appliers: list[Callable[[str, dict], None]] = []
+        # Hooks for a pull page's other tables: fn(account, page), on the event loop. One that writes is awaited.
+        self.appliers: list[Callable[[str, dict], Optional[Awaitable[None]]]] = []
         # Told which account isn't the app's any more.
         self.leavers: list[Callable[[str], None]] = []
         # Who the app last said it is, and the accounts whose rows go from this Mac.
@@ -474,7 +479,7 @@ class SyncClient:
             self._attempt = 0
             self._last_error = None
             self._minimum_version = None
-            self._state.set(partition, last_error=None, halted=0)
+            await in_thread(self._state.set, partition, last_error=None, halted=0)
             self._set_phase("idle")
             logger.info("sync finished pending=%s", self._state.pending_count(partition))
             if self._keys_due is not None:
@@ -482,17 +487,18 @@ class SyncClient:
         except asyncio.CancelledError:
             raise
         except Exception as error:
-            self._failed(partition, error)
+            await self._failed(partition, error)
 
-    def _failed(self, partition: str, error: Exception) -> None:
+    async def _failed(self, partition: str, error: Exception) -> None:
+        """The next try is set before the error is kept: the file may be what failed."""
         if self.partition() != partition:
             return
         if isinstance(error, UpdateRequired):
             self._last_error = CODES["UPDATE_REQUIRED"]
             self._minimum_version = error.minimum_version
-            self._state.set(partition, last_error=self._last_error, halted=1)
             logger.warning("sync halted: update required (minimum %s)", error.minimum_version)
             self._set_phase("halted")
+            await in_thread(self._state.set, partition, last_error=CODES["UPDATE_REQUIRED"], halted=1)
             return
         unreachable = isinstance(error, wire.Unreachable)
         if unreachable:
@@ -503,7 +509,6 @@ class SyncClient:
             code = CODES["SERVER_ERROR"]
             logger.warning("sync error: %s", type(error).__name__, exc_info=True)
         self._last_error = code
-        self._state.set(partition, last_error=code)
         wait_ms = BACKOFF_MS[min(self._attempt, len(BACKOFF_MS) - 1)]
         self._attempt += 1
         self._next_retry_at = iso(self._clock() + wait_ms / 1000)
@@ -513,6 +518,7 @@ class SyncClient:
         self._retry = self._timers.later(wait_ms / 1000, lambda: self.run("retry"))
         if unreachable:
             self._schedule_probe()
+        await in_thread(self._state.set, partition, last_error=code)
 
     def _check(self, reply: wire.Reply) -> None:
         """The answers that end the run: 401 (Electron, which added the token, drops it), 426 and a server error."""
@@ -540,8 +546,8 @@ class SyncClient:
                 reply = await line.push(batch.body)
             finally:
                 if reply is None or reply.status >= 500:
-                    # The server may have taken it all the same. At once, for a run that is cancelled too.
-                    rows.unanswered(self._state, partition, batch)
+                    # The server may have taken it all the same. For a run that is cancelled too, before it ends.
+                    await in_thread(rows.unanswered, self._state, partition, batch)
             if reply.status == 200:
                 # Only our API's own answer settles a push: anything else that says 200 took nothing.
                 if not isinstance(reply.body, dict) or not isinstance(reply.body.get("rejected"), list):
@@ -614,7 +620,8 @@ class SyncClient:
                 written += await in_thread(memory_ops.apply_page, self._storage, partition, page)
                 for applier in self.appliers:
                     try:
-                        applier(partition, page)
+                        if inspect.isawaitable(writing := applier(partition, page)):
+                            await writing
                     except Exception:
                         logger.warning("A sync page applier failed", exc_info=True)
                 snapshot = page["settings"] if isinstance(page.get("settings"), dict) and isinstance(page["settings"].get("hash"), str) else None
@@ -622,13 +629,14 @@ class SyncClient:
                     written += await self._apply_settings(partition, snapshot, began)
                 brought += await in_thread(self._storage.db.write, lambda _conn: rows.page_brought(self._storage, self._state, partition, page))
                 since = page["cursor"] if isinstance(page.get("cursor"), str) else since
-                # What says that the page needn't come again is kept last: a run may end anywhere before.
-                self._state.set(partition, cursor=since, last_pull_at=iso(self._clock()), **({"settings_hash": snapshot["hash"]} if snapshot is not None else {}))
+                more = bool(page.get("hasMore"))
+                # What says that the page needn't come again is kept last, and all of it at once: a run may end anywhere before.
+                await in_thread(self._state.set, partition, cursor=since, last_pull_at=iso(self._clock()),
+                                **({"settings_hash": snapshot["hash"]} if snapshot is not None else {}),
+                                **({} if more or had_history else {"memory_history_pulled": 1}))
                 if written:
                     self._emit()
-                if not page.get("hasMore"):
-                    if not had_history:
-                        self._state.set(partition, memory_history_pulled=1)
+                if not more:
                     return not had_history or brought > 0
                 await asyncio.sleep(0)
                 continue
@@ -636,7 +644,7 @@ class SyncClient:
                 logger.info("sync cursor refused: pulling from the start")
                 restarted = True
                 since = None
-                self._state.set(partition, cursor=None)
+                await in_thread(self._state.set, partition, cursor=None)
                 continue
             self._check(reply)
             raise SyncError(reply.code or CODES["REFUSED"])

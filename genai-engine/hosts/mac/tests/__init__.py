@@ -9,4 +9,8 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[4] / "tools" / "testing"))
 import offline  # noqa: E402,F401  first: what is imported after it may make a client
+from hosts.mac.tests import loop_writes  # noqa: E402  before anything opens a database
+
+loop_writes.watch_tests()
+
 import engine  # noqa: F401,E402

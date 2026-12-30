@@ -90,8 +90,8 @@ def _row(job_id: str):
 
 
 def _mark(account_id: str, table: str, pk: str) -> None:
-    """Inside the write of a job's row (the record, an event or a diff chunk), so that it waits for the sync
-    (hosts/mac/sync) once it is in the file, whatever stops the engine."""
+    """The sync client hears a job row written (hosts/mac/sync): the record, an event or a diff chunk. Called inside
+    that write, so no row is kept without its mark, which is all that sends it up."""
     from hosts.mac import sync
 
     sync.changed(account_id, table, pk)
@@ -137,8 +137,10 @@ async def create_job(customer_id: str, run_id: str, node_id: str, runner_id: str
             "INSERT INTO coding_jobs (job_id, account_id, run_id, node_id, status, record, turn_key)"
             " VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
             (job_id, customer_id, run_id, node_id, QUEUED, json.dumps(record), turn_key))
-        _mark(customer_id, "coding_jobs", job_id)
-        return conn.execute("SELECT * FROM coding_jobs WHERE job_id = ?", (job_id,)).fetchone()
+        row = conn.execute("SELECT * FROM coding_jobs WHERE job_id = ?", (job_id,)).fetchone()
+        if row is not None:
+            _mark(customer_id, "coding_jobs", job_id)
+        return row
 
     row = await asyncio.to_thread(_db().write, insert)
     if row is None:
@@ -384,12 +386,12 @@ async def _dispatch(job_id: str, kind: str, seq: Optional[int], data: str) -> bo
     job = _view(row)
     if kind in ("event", "message"):
         if seq is not None:
-            def add(conn):
+            def keep(conn):
                 conn.execute("INSERT OR IGNORE INTO coding_job_events (job_id, seq, account_id, event) VALUES (?, ?, ?, ?)",
                              (job_id, seq, row["account_id"], json.dumps(payload)))
                 _mark(row["account_id"], "coding_job_events", f"{job_id}#{seq}")
 
-            await asyncio.to_thread(_db().write, add)
+            await asyncio.to_thread(_db().write, keep)
         await _advance(job_id, seq, RUNNING)
         await publish_events({**job, "status": RUNNING}, [payload])
         return False

@@ -366,4 +366,6 @@ ENGINE_TEST_MODELS_DIR=<folder with granite-embedding-small-english-r2/> .venv-m
 
 The suite runs real sidecar processes against a fake Electron host socket (`tests/harness.py`): DBOS scenarios a–g (crash mid-step, crash while parked, cancel with a child workflow, retention, ten concurrent runs), a graph with an LLM step, a Mac-run MCP tool and a Coding agent step, and Chat turns through the gateway.
 
+A write to the database on an event loop's thread, in a test or in a sidecar it starts, ends the run with an error that names the test and the code (`tests/loop_writes.py`): make it with `threads.in_thread`.
+
 Every sidecar process, and every `test_sync*.py` module as a whole, runs under the Seatbelt profile the app gives the sidecar (`tests/sandbox.py`). Such a module counts as one test of the suite; the log has the count of its own run, and one of which nothing ran fails. The profile is `tests/fixtures/sidecar.sb`, which `desktop-app/test/engine/sidecarFixtures.test.ts` holds to `desktop-app/src/engine/sandbox.ts`; after a change there, `UPDATE_SIDECAR_FIXTURES=1 npx jest test/engine/sidecarFixtures.test.ts` writes it again.
