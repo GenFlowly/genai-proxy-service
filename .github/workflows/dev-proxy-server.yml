@@ -376,7 +376,7 @@ jobs:
           if [ -n "$RAG_POSTGRES_DSN" ] && [ -n "$RAG_POSTGRES_SSL_ROOT_CERT" ]; then
             flyctl secrets set --app "$APP_NAME" --stage RAG_POSTGRES_DSN="$RAG_POSTGRES_DSN" RAG_POSTGRES_SSL_ROOT_CERT="$RAG_POSTGRES_SSL_ROOT_CERT"
           else
-            echo "::warning::The development environment lacks RAG_POSTGRES_DSN or RAG_POSTGRES_SSL_ROOT_CERT: the unified index's address was not set."
+            echo "The development environment lacks RAG_POSTGRES_DSN or RAG_POSTGRES_SSL_ROOT_CERT: the unified index's address was not set."
           fi
 
           # ENGINE_RELEASE pins DBOS's application_version to this commit, so
