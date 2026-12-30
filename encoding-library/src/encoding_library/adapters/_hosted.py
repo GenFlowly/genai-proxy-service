@@ -23,7 +23,9 @@ from encoding_library.core.registry import ModelSpec
 DEFAULT_RETRIES = 2
 DEFAULT_BACKOFF_SECONDS = 0.5
 DEFAULT_TIMEOUT_SECONDS = 60.0
-# With less time left no request is begun that is paid for or moves a file: it would be cut for nothing.
+# With less time left no request is begun that embeds documents or moves a file: it would be cut for nothing. A
+# query is one short text that somebody waits for: LEAST_SECONDS holds for it, or a search given less than this
+# would never ask by meaning.
 LEAST_SECONDS_LONG = 15.0
 EMPTY_INPUT = " "
 QUERY_RECUT = "query_recut"
@@ -292,17 +294,18 @@ class HostedVendor:
         sent = [wire_text(prefix + text) for text in texts]
         if input_type == INPUT_QUERY:
             sent = [cut_to(text, self._window(spec), tokens=self._tokens) for text in sent]
+        least = LEAST_SECONDS if input_type == INPUT_QUERY else LEAST_SECONDS_LONG
         answers: list[EmbedResult] = []
         try:
             for call in self._requests(sent, spec, input_type, groups):
                 try:
-                    answers.append(self._send(call, spec, key))
+                    answers.append(self._send(call, spec, key, least))
                 except EmbeddingError as e:
                     smaller = self._smaller(call, spec, input_type) if e.code == "bad_request" else []
                     if not smaller:
                         raise
                     for one in smaller:
-                        answers.append(self._send(one, spec, key))
+                        answers.append(self._send(one, spec, key, least))
         except Exception as e:
             unread = getattr(e, "answered", None)
             if answers or unread is not None:
@@ -310,10 +313,10 @@ class HostedVendor:
             raise
         return _together(answers)
 
-    def _send(self, call: EmbedCall, spec: ModelSpec, key: Optional[str]) -> EmbedResult:
+    def _send(self, call: EmbedCall, spec: ModelSpec, key: Optional[str], least: float) -> EmbedResult:
         labels = {"vendor": self.name, "model": spec.name}
         response = self._calls.call("POST", call.path, key=key, what="embeddings", timeout=self._timeout, json=call.body,
-                                    least=LEAST_SECONDS_LONG, labels=labels)
+                                    least=least, labels=labels)
         try:
             body = response.json()
         except ValueError:

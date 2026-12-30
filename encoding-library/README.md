@@ -1015,8 +1015,8 @@ assert rag.end_jobs("customer-1", target=old_target).undiscarded == 0
 ### In a Lambda
 
 **The deadline.** No request to a vendor goes on past the `deadline` of `sweep`, `poll` and `embed_pending`, whatever
-the vendor's own time limits are. The library gives each request only the time that is left, and begins none that is
-paid for or moves a file with less than 15 seconds left. What the deadline cuts is not counted as a failure of the
+the vendor's own time limits are. The library gives each request only the time that is left, and begins none that
+embeds documents or moves a file with less than 15 seconds left. A search's query, one short text, needs one second. What the deadline cuts is not counted as a failure of the
 item, the key or the vendor. It is there for the next call. `rag.until` does the same for a call that takes no
 `deadline`: a save whose vectors do not come in time is queued.
 

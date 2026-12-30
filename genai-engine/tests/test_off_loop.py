@@ -9,6 +9,7 @@ Nothing a reply waits for stops the event loop, which writes everybody's replies
   * one customer's slow calls, and the slow names they chose, leave threads to the others
 """
 import asyncio
+import json
 import math
 import pathlib
 import threading
@@ -20,7 +21,7 @@ from unittest.mock import MagicMock, patch
 
 from fastapi import HTTPException
 
-from graph import off_loop, vector_db_endpoints
+from graph import memory_tool, off_loop, vector_db_endpoints
 from graph.fs_tools import FsListTool, FsReadTool, FsWriteTool
 from graph.knowledge_tool import SearchKnowledgeBaseTool
 from graph.memory_tool import SearchMemoriesTool
@@ -318,6 +319,24 @@ class InTimeTests(_Case):
         self.assertEqual(len(given), 2)
         self.assertTrue(118 < given[0] < 120, given)
         self.assertEqual(given[1], math.inf)
+
+    async def test_each_search_has_the_time_to_ask_by_meaning(self):
+        # What asks an embedding vendor begins no request for which too little time is left.
+        from encoding_library.adapters.voyage import VoyageVendor
+        from encoding_library.core.embed.protocol import INPUT_QUERY
+        from encoding_library.core.net.transport import HttpResponse
+        from encoding_library.core.registry import ModelSpec
+
+        spec = ModelSpec("voyage/voyage-4-large", "voyage", "voyage-4-large", 2, 8000)
+        answer = HttpResponse(200, json.dumps({"data": [{"index": 0, "embedding": [1.0, 0.0]}],
+                                               "usage": {"total_tokens": 1}}).encode())
+        for seconds in (memory_mod._RECALL_SECONDS, memory_tool._SEARCH_SECONDS, retrieval._SEARCH_SECONDS,
+                        search_route._SEARCH_SECONDS):
+            with self.subTest(seconds=seconds):
+                line = MagicMock(**{"request.return_value": answer})
+                await off_loop.search("CU1", seconds, VoyageVendor(line).embed, ["q"], spec=spec, key="k",
+                                      input_type=INPUT_QUERY)
+                line.request.assert_called_once()
 
     async def test_a_host_whose_name_is_not_found_in_time_is_refused(self):
         with patch.object(safe_client.socket, "getaddrinfo", self.never), \
