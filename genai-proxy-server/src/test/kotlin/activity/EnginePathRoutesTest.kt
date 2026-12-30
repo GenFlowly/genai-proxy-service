@@ -41,6 +41,7 @@ import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.routing.routing
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
+import io.mockk.clearMocks
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -72,7 +73,8 @@ class EnginePathRoutesTest {
     private val relay = EngineTurnRelay(engine, runs)
     private val memoryExtraction = mockk<com.genflowly.service.MemoryExtractionService>(relaxed = true)
     private val indexing = mockk<com.genflowly.service.ConversationIndexingService>(relaxed = true)
-    private val sideEffects = ExchangeSideEffects(memoryExtraction, indexing, AppScope())
+    private val index = mockk<com.genflowly.service.IndexEvents>(relaxed = true)
+    private val sideEffects = ExchangeSideEffects(memoryExtraction, indexing, AppScope(), index)
     private var engineRunStarts = true
 
     private val requestJson = """
@@ -250,6 +252,35 @@ class EnginePathRoutesTest {
         }
         kotlinPathNeverAnswered()
         kotlinPathRan(0)
+    }
+
+    @Test
+    fun `the index is told that a reply is stored only when the engine says so, on either route`() = testApplication {
+        app(onEngine)
+        fun toldOf(expected: Int, stored: Int) {
+            coVerify(exactly = expected) { index.expectReply(any(), "CONV-E", "RESP-E") }
+            coVerify(exactly = stored) { index.saved(any()) }
+            clearMocks(index, answers = false)
+        }
+        fun stream(end: String) = coEvery { engine.streamTurn(any(), any()) } returns EngineStream(
+            mapOf("X-Conversation-Id" to "CONV-E", "X-Response-Message-Id" to "RESP-E", "X-Engine-Run-Id" to "eng_CU-1_x"), flowOf(end),
+        )
+        turn().bodyAsText()
+        toldOf(expected = 1, stored = 1)
+        stream("{\"t\":\"done\",\"status\":\"error\",\"c\":\"TURN_REPLY_NOT_SAVED\"}\n")
+        turn().bodyAsText()
+        toldOf(expected = 1, stored = 0)
+        stream("{\"t\":\"c\",\"v\":\"broken off\"}\n")
+        turn().bodyAsText()
+        toldOf(expected = 1, stored = 0)
+
+        val reply = "\"text\":\"hi\",\"conversationId\":\"CONV-E\",\"messageId\":\"RESP-E\""
+        coEvery { engine.completeTurn(any(), any()) } returns "{\"results\":[{$reply}]}"
+        turnWithoutAStream()
+        toldOf(expected = 1, stored = 1)
+        coEvery { engine.completeTurn(any(), any()) } returns "{\"results\":[{$reply,\"code\":\"TURN_REPLY_NOT_SAVED\"}]}"
+        turnWithoutAStream()
+        toldOf(expected = 1, stored = 0)
     }
 
     @Test

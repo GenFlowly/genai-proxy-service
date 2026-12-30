@@ -149,7 +149,7 @@ fun Route.registerGenerateTextStreamRoutes(
                     }
                     val expected = if (request.testRun) null else exchangeSideEffects.expectReply(customerId, engineTurn.conversationId, engineTurn.responseMessageId)
                     // A client that left early leaves the reply in the making: the index looks for it by itself.
-                    if (call.relayFrames(engineTurn.frames)) expected?.let(exchangeSideEffects::replySaved)
+                    if (call.relayFrames(engineTurn.frames) && engineTurn.replyStored) expected?.let(exchangeSideEffects::replySaved)
                     // The engine wrote both messages; learning and indexing read them as the Kotlin path's.
                     if (!request.testRun && engineTurn.conversationId.isNotBlank()) exchangeSideEffects.launchAsync(
                         customerId = customerId,

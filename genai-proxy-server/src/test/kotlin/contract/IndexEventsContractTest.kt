@@ -1,6 +1,7 @@
 package com.genflowly.contract
 
 import com.genflowly.DynamoDBConstants.AI_VENDOR_KEY
+import com.genflowly.DynamoDBConstants.CONVERSATION_TABLE
 import com.genflowly.DynamoDBConstants.CUSTOMER_API_KEY_TABLE
 import com.genflowly.DynamoDBConstants.HELD_FOR_DELETION_KEY
 import com.genflowly.DynamoDBConstants.PURGE_JOBS_TABLE
@@ -9,8 +10,10 @@ import com.genflowly.models.IndexEvent
 import com.genflowly.models.IndexEventType
 import com.genflowly.models.IndexKind
 import com.genflowly.providers.IndexEventQueue
+import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.CustomerCredentialsRepository
 import com.genflowly.repository.IndexProgressRepository
+import com.genflowly.repository.PendingRun
 import com.genflowly.repository.PurgeJobRepository
 import com.genflowly.repository.PurgeJobType
 import com.genflowly.repository.PurgeRepository
@@ -63,13 +66,14 @@ class IndexEventsContractTest {
     private val jobs = PurgeJobRepository(ddb)
     private val scope = AppScope()
     private val saves = IndexSaves(on = true)
-    private val events = IndexEvents(saves, queue(), jobs, scope) { now }
+    private val conversations = ConversationRepository(ddb, logger, mockk(relaxed = true))
+    private val events = IndexEvents(saves, queue(), jobs, scope, beingWritten = conversations::isBeingWritten) { now }
     private val worker = PurgeJobWorker(jobs, PurgeJobRunner(jobs) { now }, mapOf(PurgeJobType.INDEX_EVENT to events), scope) { now }
 
     private fun queue() = IndexEventQueue(sqs, "https://queue") { Duration.between(Instant.EPOCH, now).toNanos() }
 
     @BeforeTest
-    fun setUp() = DynamoDbLocal.recreate(PURGE_JOBS_TABLE, CUSTOMER_API_KEY_TABLE)
+    fun setUp() = DynamoDbLocal.recreate(PURGE_JOBS_TABLE, CUSTOMER_API_KEY_TABLE, CONVERSATION_TABLE)
 
     private fun heard(): List<String> = sent.map { body ->
         val message = Json.parseToJsonElement(body).jsonObject
@@ -162,6 +166,36 @@ class IndexEventsContractTest {
         assertEquals(emptyList(), heard())
         later(Duration.ofMinutes(1))
         assertEquals(listOf("upsert m2"), heard())
+    }
+
+    @Test
+    fun `a reply is looked for until its run has ended, however long that takes`() = runBlocking {
+        ddb.putItem { it.tableName(CONVERSATION_TABLE).item(mapOf("customerId" to AttributeValue.fromS(ada), "conversationId" to AttributeValue.fromS("C1"))) }
+        val run = PendingRun("m1", "RUN-1", "OPENAI", "model")
+        val another = PendingRun("m2", "RUN-2", "OPENAI", "model")
+        assertTrue(conversations.addPendingRun(ada, "C1", run) && conversations.addPendingRun(ada, "C1", another))
+        events.expectReply({ ada }, "C1", "m1")
+        backgroundWorkDone()
+
+        repeat(6) { later(Duration.ofHours(6)); assertEquals(1, rows().size) }
+        assertEquals(setOf("upsert m1"), heard().toSet())
+
+        // The engine stores the reply, then takes its run out of the conversation.
+        assertTrue(conversations.removePendingRun(ada, "C1", run))
+        later(Duration.ofHours(6))
+        assertEquals(listOf("upsert m1"), heard())
+        assertEquals(emptyList(), rows())
+
+        // A deleted conversation takes no reply, though it still names the run.
+        events.expectReply({ ada }, "C1", "m2")
+        backgroundWorkDone()
+        ddb.updateItem {
+            it.tableName(CONVERSATION_TABLE).key(mapOf("customerId" to AttributeValue.fromS(ada), "conversationId" to AttributeValue.fromS("C1")))
+                .updateExpression("SET archivedAt = :now").expressionAttributeValues(mapOf(":now" to AttributeValue.fromS(now.toString())))
+        }
+        later(Duration.ofMinutes(30))
+        assertEquals(listOf("upsert m2"), heard())
+        assertEquals(emptyList(), rows())
     }
 
     @Test

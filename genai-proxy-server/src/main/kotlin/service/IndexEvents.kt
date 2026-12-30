@@ -60,6 +60,11 @@ class IndexEvents(
     private val appScope: AppScope,
     /** Whether the customer has still to say if items of another model are embedded again ([OlderItems.undecided]). */
     private val undecided: suspend (String) -> Boolean = { false },
+    /**
+     * Whether a run that writes this reply (owner, conversation, reply) hasn't ended. Its entry in the conversation goes only
+     * once the reply is stored, or never will be.
+     */
+    private val beingWritten: suspend (String, String, String) -> Boolean = { _, _, _ -> false },
     private val clock: () -> Instant = Instant::now,
 ) : PurgeJobHandler {
     private val logger = LoggerFactory.getLogger(IndexEvents::class.java)
@@ -137,7 +142,10 @@ class IndexEvents(
         return deleted
     }
 
-    /** Says that a reply is being written elsewhere: when nobody calls [saved] with it, the sweep has the index look for it. */
+    /**
+     * Says that a reply is being written elsewhere: when nobody calls [saved] with it, the sweep has the index look for it,
+     * for as long as its run goes on and once after that.
+     */
     fun expectReply(owner: suspend () -> String?, conversationId: String, replyId: String): ExpectedReply? {
         if (!saves.on || conversationId.isBlank() || replyId.isBlank()) return null
         val reply = ExpectedReply()
@@ -173,8 +181,10 @@ class IndexEvents(
     override suspend fun run(job: PurgeJob): PurgeOutcome {
         val event = job.itemId?.let { IndexEvent.of(job.customerId, it, job.requestedAt) } ?: return PurgeOutcome.Done
         if (withheld(event)) return PurgeOutcome.Done
+        // Asked before the event goes: a reply that is stored in between is looked for again.
+        val more = replyToCome(event)
         val left = queue?.send(listOf(event)) ?: listOf(event)
-        return if (left.isEmpty()) PurgeOutcome.Done
+        return if (left.isEmpty() && !more) PurgeOutcome.Done
         else PurgeOutcome.WaitUntil(clock().plusSeconds(PurgeJobRunner.retryDelaySeconds(job.attempts)))
     }
 
@@ -200,6 +210,11 @@ class IndexEvents(
 
     /** `queue-missing` also queues what has vectors of another family, at the customer's cost: theirs to decide. */
     private suspend fun withheld(event: IndexEvent): Boolean = event.type == IndexEventType.QUEUE_MISSING && undecided(event.customerId)
+
+    private suspend fun replyToCome(event: IndexEvent): Boolean {
+        if (event.type != IndexEventType.UPSERT || event.kind != IndexKind.CONVERSATION) return false
+        return beingWritten(event.customerId, event.parentKey ?: return false, event.itemKey ?: return false)
+    }
 
     private suspend fun dropped(job: PurgeJob) {
         try {

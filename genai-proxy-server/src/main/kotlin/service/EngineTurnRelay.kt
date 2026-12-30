@@ -15,6 +15,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import mu.KotlinLogging
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 
 private val logger = KotlinLogging.logger {}
 
@@ -42,7 +43,11 @@ class EngineTurnRelay(
         val instructionId: String?,
         val instructionVersion: String?,
         val frames: Flow<String>,
-    )
+        private val closing: AtomicReference<String?>,
+    ) {
+        /** Whether the [frames] ended with word that the reply is stored. One that ended in an error, or broke off, may be stored later. */
+        val replyStored: Boolean get() = closing.get().let { it == "ok" || it == "cancelled" }
+    }
 
     /** response message id or client generation id -> (customer, run) */
     private val active = ConcurrentHashMap<String, Pair<String, String>>()
@@ -55,6 +60,7 @@ class EngineTurnRelay(
         val runId = header(RUN_ID)
         val ids = listOfNotNull(responseMessageId.takeIf { it.isNotBlank() }, generationId?.takeIf { it.isNotBlank() })
         if (runId != null) ids.forEach { active[it] = identity.customerId to runId }
+        val closing = AtomicReference<String?>()
         return Started(
             conversationId = header(CONVERSATION_ID).orEmpty(),
             messageId = header(MESSAGE_ID).orEmpty(),
@@ -62,7 +68,8 @@ class EngineTurnRelay(
             runId = runId.orEmpty(),
             instructionId = header(INSTRUCTION_ID),
             instructionVersion = header(INSTRUCTION_VERSION),
-            frames = counted(opened.body, config) { ids.forEach(active::remove) },
+            frames = counted(opened.body, config, closing) { ids.forEach(active::remove) },
+            closing = closing,
         )
     }
 
@@ -88,7 +95,7 @@ class EngineTurnRelay(
     }
 
     /** [body] relayed as it comes; its closing `done` status counts in generation_total under path engine. */
-    private fun counted(body: Flow<String>, config: AIConfig, finished: () -> Unit): Flow<String> = flow {
+    private fun counted(body: Flow<String>, config: AIConfig, closing: AtomicReference<String?>, finished: () -> Unit): Flow<String> = flow {
         var tail = ""
         var status = RELAY_CLOSED
         try {
@@ -96,7 +103,8 @@ class EngineTurnRelay(
                 tail = (tail + chunk).takeLast(TAIL_CHARS)
                 emit(chunk)
             }
-            status = doneStatus(tail) ?: "error"
+            closing.set(doneStatus(tail))
+            status = closing.get() ?: "error"
         } finally {
             finished()
             Metrics.count(
