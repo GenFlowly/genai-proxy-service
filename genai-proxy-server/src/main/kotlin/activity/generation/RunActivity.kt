@@ -60,6 +60,7 @@ fun Route.registerRunRoutes(
     conversationService: ConversationService,
     engineRelay: com.genflowly.service.EngineTurnRelay? = null,
     replySaves: ReplySaves = ReplySaves(),
+    exchangeSideEffects: com.genflowly.service.ExchangeSideEffects? = null,
 ) {
     authenticate("auth0", "apiKey") {
         get(Routes.REATTACH_RUN, {
@@ -90,12 +91,16 @@ fun Route.registerRunRoutes(
                 call.response.header(HttpHeaders.CacheControl, "no-cache, no-transform")
                 call.response.header(HttpHeaders.Connection, "keep-alive")
                 call.response.header(ResponseHeaders.ACCEL_BUFFERING, "no")
-                val frames = engineRelay.reattach(com.genflowly.providers.EngineIdentity(customerId), runId, fromSeq)
-                if (frames == null) {
+                val relayed = engineRelay.reattach(com.genflowly.providers.EngineIdentity(customerId), runId, fromSeq)
+                if (relayed == null) {
                     call.respondMessage(HttpStatusCode.NotFound, GenerationMessage.GENERATION_RUN_NOT_FOUND)
                     return@get
                 }
-                call.relayFrames(frames)
+                // The caller's own conversation names the reply until it is stored. Who asked for it may be gone, so this stream says so too.
+                val reply = conversationId?.takeIf { it.isNotBlank() }?.let { conversationService.replyOfRun(customerId, it, runId) }
+                if (call.relayFrames(relayed.frames) && relayed.replyStored && reply != null) {
+                    exchangeSideEffects?.replySaved(customerId, conversationId, reply)
+                }
                 return@get
             }
             val isTestRun = TestRuns.isTestRun(runId)

@@ -521,19 +521,31 @@ class ConversationRepository(
     suspend fun getPendingRuns(
         customerId: String,
         conversationId: String
-    ): List<PendingRun> = withContext(Dispatchers.IO) {
-        val response = dynamoDbClient.getItem(
+    ): List<PendingRun> = pendingRunsRow(customerId, conversationId).pendingRuns()
+
+    /**
+     * Whether a run that writes the reply [responseMessageId] hasn't ended. The entry of one goes only after its reply is
+     * stored, or never will be; a deleted conversation takes no reply, and may keep the entry.
+     */
+    suspend fun isBeingWritten(customerId: String, conversationId: String, responseMessageId: String): Boolean {
+        val row = pendingRunsRow(customerId, conversationId)
+        return ARCHIVED_AT_KEY !in row && row.pendingRuns().any { it.responseMessageId == responseMessageId }
+    }
+
+    private fun Map<String, AttributeValue>.pendingRuns() = this[PENDING_RUNS_KEY]?.ss().orEmpty().mapNotNull(PendingRun::decode)
+
+    private suspend fun pendingRunsRow(customerId: String, conversationId: String): Map<String, AttributeValue> = withContext(Dispatchers.IO) {
+        dynamoDbClient.getItem(
             GetItemRequest.builder()
                 .tableName(CONVERSATION_TABLE)
                 .key(mapOf(
                     CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
                     CONVERSATION_ID_KEY to AttributeValue.builder().s(conversationId).build()
                 ))
-                .projectionExpression("#pr")
-                .expressionAttributeNames(mapOf("#pr" to PENDING_RUNS_KEY))
+                .projectionExpression("#pr, #aa")
+                .expressionAttributeNames(mapOf("#pr" to PENDING_RUNS_KEY, "#aa" to ARCHIVED_AT_KEY))
                 .build()
-        )
-        response.item()?.get(PENDING_RUNS_KEY)?.ss()?.mapNotNull { PendingRun.decode(it) } ?: emptyList()
+        ).item().orEmpty()
     }
 
     /**

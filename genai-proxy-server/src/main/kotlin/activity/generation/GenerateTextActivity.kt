@@ -2,6 +2,7 @@ package com.genflowly.activity.generation
 
 import com.genflowly.Routes
 import com.genflowly.messages.GenerationMessage
+import com.genflowly.messages.TurnMessage
 import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.utils.authenticatedAzp
@@ -19,6 +20,7 @@ import com.genflowly.models.BatchGenerateTextResponse
 import com.genflowly.models.GenerateTextRequest
 import com.genflowly.models.GenerateTextResponse
 import com.genflowly.models.Message
+import kotlinx.serialization.Serializable
 import org.slf4j.LoggerFactory
 import com.genflowly.service.EnginePathSwitch
 import com.genflowly.providers.EngineIdentity
@@ -138,7 +140,7 @@ fun Route.registerGenerateTextRoutes(
                         EngineIdentity(customerId, client), engineJson.encodeToString(GenerateTextRequest.serializer(), request),
                     )
                     if (answered != null) {
-                        storedReplies(answered).forEach { (conversationId, messageId) -> exchangeSideEffects.replySaved(customerId, conversationId, messageId) }
+                        replies(answered).forEach { it.tellIndex(customerId, exchangeSideEffects) }
                         call.respondText(answered, ContentType.Application.Json)
                         return@post
                     }
@@ -199,12 +201,22 @@ fun Route.registerGenerateTextRoutes(
 
 private val toolCallsJsonParser = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
 
-/** The conversation and message ids in the engine's [answer], whose rows it stored itself; none when it can't be read. */
-private fun storedReplies(answer: String): List<Pair<String, String>> =
-    runCatching { toolCallsJsonParser.decodeFromString(BatchGenerateTextResponse.serializer(), answer) }.getOrNull()?.results.orEmpty().mapNotNull {
-        val conversationId = it.conversationId ?: return@mapNotNull null
-        conversationId to (it.messageId ?: return@mapNotNull null)
+/** One reply of the engine's answer; [code] says when it isn't stored yet. */
+@Serializable
+private data class EngineReply(val conversationId: String? = null, val messageId: String? = null, val code: String? = null) {
+    fun tellIndex(customerId: String, sideEffects: ExchangeSideEffects) {
+        val (conversation, reply) = (conversationId ?: return) to (messageId ?: return)
+        if (code == TurnMessage.TURN_REPLY_NOT_SAVED.name) sideEffects.expectReply(customerId, conversation, reply)
+        else sideEffects.replySaved(customerId, conversation, reply)
     }
+}
+
+@Serializable
+private data class EngineAnswer(val results: List<EngineReply> = emptyList())
+
+/** The replies in the engine's [answer], whose rows it stores itself; none when it can't be read. */
+private fun replies(answer: String): List<EngineReply> =
+    runCatching { toolCallsJsonParser.decodeFromString(EngineAnswer.serializer(), answer) }.getOrNull()?.results.orEmpty()
 
 private fun createResponse(message: Message): GenerateTextResponse {
     return GenerateTextResponse(
