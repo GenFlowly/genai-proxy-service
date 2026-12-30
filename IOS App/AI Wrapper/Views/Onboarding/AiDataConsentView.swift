@@ -195,7 +195,7 @@ struct AiDataConsentView: View {
         do {
             try await auth.acceptAiDataConsent()
         } catch {
-            self.error = L("aiDataConsent.saveError")
+            self.error = error.changeFailure(L("aiDataConsent.saveError"))
             saving = false
         }
     }

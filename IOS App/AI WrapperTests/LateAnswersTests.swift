@@ -155,7 +155,7 @@ extension RepeatedChangesTests {
             case .models: await ai.fetchModels(vendors: [.openai])
             case .chosenAgent:
                 await withCheckedContinuation { done in
-                    ai.selectAgent(id: "theirs") { chat.toasts.showToast("Not saved") }
+                    ai.selectAgent(id: "theirs") { _ in chat.toasts.showToast("Not saved") }
                     Task { await settle { !StubServer.asked.isEmpty && !StubServer.isHolding }; done.resume() }
                 }
             case .instructions: await auth.refreshInstructions(force: true)

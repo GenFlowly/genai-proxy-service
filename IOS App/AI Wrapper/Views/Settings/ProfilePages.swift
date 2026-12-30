@@ -219,7 +219,7 @@ struct PrivacySettingsView: View {
             loader.profile?.isDiscoverable = checked
             loader.persist(auth: auth)
         } catch {
-            toasts.showToast(L("settingsPage.profileSettings.discoverabilityUpdateFailedMessage"))
+            toasts.showToast(error.changeFailure(L("settingsPage.profileSettings.discoverabilityUpdateFailedMessage")))
             discoverable = !checked
         }
     }

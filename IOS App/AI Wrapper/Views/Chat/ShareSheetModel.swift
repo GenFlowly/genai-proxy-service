@@ -163,7 +163,7 @@ final class ShareSheetModel: ObservableObject {
             toasts.showToast(L("common.shareModal.blocked", ["name": "@\(user.username)"]))
         } catch where error.isReplaced {
         } catch {
-            toasts.showToast(L("common.shareModal.blockFailed", ["name": "@\(user.username)"]))
+            toasts.showToast(error.changeFailure(L("common.shareModal.blockFailed", ["name": "@\(user.username)"])))
         }
     }
 

@@ -820,7 +820,7 @@ enum StoreConfigService {
     /// The key is sealed on this device for the account and vendor (UA-635): only the sealed value is sent.
     static func storeVendorApiKey(token: String, customerId: String?, aiVendor: String, apiKey: String) async throws -> StoreCustomerVendorApiKeyResponse {
         let change = Change.ofKeys([.provider(aiVendor)])
-        do {
+        return try await changingKey { L("settingsPage.aiSettings.saveKeyFailed", ["vendor": aiVendor, "reason": $0.statusText]) } _: {
             let sealed = try await ToolsService.sealForAccount(text: apiKey, customerId: customerId, token: token) { CredentialSealing.vendorKeyAad(customerId: $0, vendor: aiVendor) }
             let response = try await ToolsService.storeSealed(
                 StoreCustomerVendorApiKeyBody(aiVendor: aiVendor, sealed: sealed), to: Endpoints.storeCustomerVendorApiKey, token: token, safeToRepeat: .providerKey, change: change,
@@ -828,9 +828,6 @@ enum StoreConfigService {
             )
             if response.apiKeyStatus.updateSuccessful == true { change.isStored(response.apiKeyStatus) }
             return response
-        } catch let error as APIError {
-            ToolsService.forgetSealingKey()
-            throw APIError(status: error.status, message: L("settingsPage.aiSettings.saveKeyFailed", ["vendor": aiVendor, "reason": error.statusText]))
         }
     }
 
@@ -838,26 +835,21 @@ enum StoreConfigService {
     static func storeVectorDBConfig(token: String, customerId: String?, request: StoreCustomerVectorDBConfigRequest) async throws -> StoreCustomerVectorDBConfigResponse {
         let change = Change.ofKeys([.vectorDb])
         let document = try JSONEncoder().encode(["endpoint": request.endpoint, "token": request.token])
-        let sealed = try await ToolsService.sealForAccount(text: String(decoding: document, as: UTF8.self), customerId: customerId, token: token) { CredentialSealing.vectorDbAad(customerId: $0, vendor: request.vendor) }
-        do {
+        return try await changingKey { _ in L("dbSettings.databaseConnectionsSettingsWidget.errorSavingZilliz") } _: {
+            let sealed = try await ToolsService.sealForAccount(text: String(decoding: document, as: UTF8.self), customerId: customerId, token: token) { CredentialSealing.vectorDbAad(customerId: $0, vendor: request.vendor) }
             let response = try await ToolsService.storeSealed(
                 StoreCustomerVectorDBConfigBody(vendor: request.vendor, sealed: sealed), to: Endpoints.storeCustomerVectorDBConfig, token: token, safeToRepeat: .providerKey, change: change,
                 name: L("dbSettings.databaseConnectionsSettingsWidget.milvusCloud"), as: StoreCustomerVectorDBConfigResponse.self
             )
             if response.configStatus.updateSuccessful == true { change.isStored(response.configStatus) }
             return response
-        } catch {
-            ToolsService.forgetSealingKey()
-            throw error
         }
     }
 
     /// Model + failover priority (1 = primary) internal generations use for a vendor.
     static func storeVendorConfig(token: String, request: StoreCustomerVendorConfigRequest) async throws {
-        do {
+        try await changingKey { L("settingsPage.aiSettings.saveConfigFailed", ["vendor": request.aiVendor, "reason": $0.statusText]) } _: {
             _ = try await APIClient.request(Endpoints.storeCustomerVendorConfig, method: .post, token: token, body: request, safeToRepeat: .providerKey, change: .ofKeys([.model(request.aiVendor)]))
-        } catch let error as APIError {
-            throw APIError(status: error.status, message: L("settingsPage.aiSettings.saveConfigFailed", ["vendor": request.aiVendor, "reason": error.statusText]))
         }
     }
 }
@@ -917,7 +909,8 @@ enum AccountService {
                 CacheStore.shared.remove(StorageSuffix.customerKey(customerId, StorageSuffix.embeddingModels))
                 CacheStore.shared.remove(StorageSuffix.customerKey(customerId, StorageSuffix.aiVendorModels))
             }
-            return (try? JSONDecoder().decode(DeleteCredentialsResponse.self, from: data))?.deleted ?? 0
+            guard let deleted = (try? JSONDecoder().decode(DeleteCredentialsResponse.self, from: data))?.deleted else { throw APIClient.answerLost() }
+            return deleted
         }
     }
 }
