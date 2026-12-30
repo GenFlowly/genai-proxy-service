@@ -16,7 +16,11 @@ SOURCES = [*SERVER.glob("handlers/index_*.py"), *SERVER.glob("services/index_*.p
            *(LIBRARY / "core").rglob("*.py"), *(LIBRARY / "adapters").rglob("*.py"),
            ENGINE / "ports" / "cloud" / "rag.py", ENGINE / "engine" / "graph" / "nodes" / "retrieval.py",
            ENGINE / "hosts" / "cloud" / "routes" / "search.py"]
-QUERY = re.compile(r"""SELECT (?:SUM|MAX|AVG)\("(\w+)"\) FROM "GenFlowly"(?: WHERE "(\w+)" = '\w+')?(?: GROUP BY (.+))?""")
+QUERY = re.compile(r'''filter metric = "(\w+)"(?: and `(\w+)` = "\w+")? \| stats (?:sum|avg|max)\(value\) as \w+(?:, max\(value\) as max)? '''
+                   r'''by bin\(5m\) as time((?:, `\w+`)*) \| sort time asc''')
+# Who runs what of ours counts, besides the library's core and adapters: the events, sweep, poll and embed Lambdas.
+WORKERS = {"index-events", "index-sweep", "index-poll", "index-embed"}
+PROMETHEUS = "efxh0fxauccg0b"
 
 
 def counted() -> dict[str, set]:
@@ -55,16 +59,61 @@ class IndexDashboardsTest(unittest.TestCase):
 
     def test_every_chart_asks_for_what_is_counted(self):
         known, asked = counted(), set()
-        for _, dashboard in self.dashboards():
+        for stage, dashboard in self.dashboards():
             for target in (target for row in dashboard["panels"] for panel in row["panels"] for target in panel["targets"]):
-                if target["namespace"] != "GenFlowly":
+                if target["queryMode"] == "Metrics":
+                    # AWS's own, which cost nothing to write.
+                    self.assertIn(target["namespace"], ("AWS/SQS", "AWS/Lambda"))
                     continue
-                with self.subTest(target["sqlExpression"]):
-                    metric, where, by = QUERY.fullmatch(target["sqlExpression"]).groups()
+                with self.subTest(target["expression"]):
+                    metric, where, by = QUERY.fullmatch(target["expression"]).groups()
                     self.assertIn(metric, known)
-                    self.assertLessEqual({*re.findall(r"\w+", by or ""), *([where] if where else [])}, known[metric])
+                    self.assertEqual(target["statsGroups"], re.findall(r"\w+", by))
+                    self.assertLessEqual({*target["statsGroups"], *([where] if where else [])}, known[metric])
                     asked.add(metric)
         self.assertGreater(len(asked), 15)
+
+    def test_a_chart_reads_the_logs_of_the_lambdas_that_count_its_metric_and_no_others(self):
+        script = self.script("generate_index_dashboards")
+        for stage, dashboard in self.dashboards():
+            for target in (target for row in dashboard["panels"] for panel in row["panels"] for target in panel["targets"]):
+                if target["queryMode"] == "Metrics":
+                    continue
+                read = {re.fullmatch(f"/aws/lambda/encoding-service-{stage}-(.+)-lambda", group["name"])[1] for group in target["logGroups"]}
+                with self.subTest(target["expression"], stage=stage):
+                    self.assertLessEqual(read, WORKERS)
+                    self.assertEqual({group["accountId"] for group in target["logGroups"]},
+                                     {{"development": "571600870493", "production": "189979486945"}[stage]})
+        handlers = {"index_events_total": "index_events_lambda", "index_events_dead_total": "index_events_lambda",
+                    "index_worker_runs_total": "index_workers_lambda", "index_deletions_unattended_total": "index_workers_lambda",
+                    "index_events_returned_total": "index_returns", "index_events_return_failed_total": "index_returns"}
+        for metric, module in handlers.items():
+            with self.subTest(metric):
+                self.assertEqual({source.stem for source in SOURCES if f'"{metric}"' in source.read_text()}, {module})
+                names = next(names for start, names in script.WRITERS.items() if metric.startswith(start))
+                self.assertEqual("index-events" in names, module == "index_events_lambda")
+
+    def test_nothing_reads_the_logs_by_itself(self):
+        for _, dashboard in self.dashboards():
+            self.assertEqual(dashboard["refresh"], "")
+            self.assertTrue(all(row["collapsed"] for row in dashboard["panels"]))
+
+    def test_no_dashboard_or_datasource_asks_for_a_paid_metric_of_ours(self):
+        for path in GRAFANA.rglob("*.json"):
+            with self.subTest(path.name):
+                text = path.read_text()
+                self.assertNotIn('\\"GenFlowly\\"', text)
+                self.assertNotIn('"namespace": "GenFlowly', text)
+                self.assertNotIn("customMetricsNamespaces", text)
+
+    def test_every_dashboard_opens_on_the_prometheus_that_has_our_metrics(self):
+        found = 0
+        for path in GRAFANA.glob("*-*.json"):
+            for variable in (json.loads(path.read_text()).get("templating") or {}).get("list", ()):
+                if variable["name"] == "DS_PROM":
+                    found += 1
+                    self.assertEqual(variable["current"].get("value"), PROMETHEUS, path.name)
+        self.assertEqual(found, 10)
 
     def test_every_chart_of_the_searches_asks_for_what_is_counted(self):
         known, asked = counted(), set()
@@ -80,6 +129,52 @@ class IndexDashboardsTest(unittest.TestCase):
                         self.assertLessEqual(labels - {"app", "le"}, known[metric])
                         asked.add(metric)
         self.assertGreater(len(asked), 9)
+
+    def rules(self):
+        return json.loads((GRAFANA / "alerts" / "alerts-production.json").read_text())
+
+    def test_every_alert_rule_names_the_datasource_that_has_its_metrics(self):
+        """Grafana's default Prometheus is empty: a rule on it never fires, and nothing says so."""
+        cloudwatch = json.loads((GRAFANA / "datasources" / "lambdas-production.json").read_text())["uid"]
+        for rule in self.rules():
+            for query in rule["data"]:
+                with self.subTest(rule["uid"], query=query["refId"]):
+                    kind = "__expr__" if "type" in query["model"] else PROMETHEUS if "expr" in query["model"] else cloudwatch
+                    self.assertEqual(query["datasourceUid"], kind)
+
+    def test_the_deploy_takes_a_rules_datasource_as_it_is_written_and_ends_without_it(self):
+        workflow = (SERVER.parent / ".github" / "workflows" / "prod-grafana-dashboards.yml").read_text()
+        self.assertNotIn("isDefault", workflow)
+        self.assertNotIn("DS_UID", workflow)
+        check = workflow.index('if [[ "$code" != "200" ]]; then\n              echo "Datasource $uid of the alert rules')
+        self.assertIn("exit 1", workflow[check:workflow.index("fi", check + 40)])
+        self.assertLess(check, workflow.index("/api/v1/provisioning/alert-rules/"))
+
+    def test_a_rule_that_reads_cloudwatch_is_evaluated_seldom(self):
+        groups = json.loads((GRAFANA / "alerts" / "groups-production.json").read_text())
+        rules = self.rules()
+        self.assertEqual({rule["ruleGroup"] for rule in rules}, set(groups))
+        for rule in rules:
+            if any("queryMode" in query["model"] for query in rule["data"]):
+                with self.subTest(rule["uid"]):
+                    self.assertGreaterEqual(groups[rule["ruleGroup"]]["intervalSeconds"], 900)
+
+    def test_the_rules_on_waiting_and_failed_items_are_quiet_while_there_is_no_database(self):
+        rules = {rule["uid"]: {query["refId"]: query["model"] for query in rule["data"]} for rule in self.rules()}
+        workers = (SERVER / "handlers" / "index_workers_lambda.py").read_text()
+        self.assertIn('_ended(operation, "not_configured")', workers)
+        for uid in ("index-events-stuck-prod", "index-events-failed-prod"):
+            with self.subTest(uid):
+                self.assertIn("&& $IDLE == 0", rules[uid]["C"]["expression"])
+                self.assertIn("""strcontains(@message, '"not_configured"')""", rules[uid]["IDLE"]["expression"])
+        engine = (ENGINE / "ports" / "cloud" / "rag.py").read_text()
+        name = re.search(r"max\((\w+)\{", rules["search-database-unreachable-prod"]["A"]["expr"])[1]
+        self.assertIn(f'DATABASE_UNREACHABLE = "{name}"', engine)
+
+    def test_no_rule_asks_the_proxy_for_buckets_it_does_not_write(self):
+        for rule in self.rules():
+            for query in rule["data"]:
+                self.assertNotIn("ktor_http_server_requests_seconds_bucket", query["model"].get("expr", ""), rule["uid"])
 
     def script(self, name):
         with mock.patch.object(sys, "path", [str(GRAFANA), *sys.path]), mock.patch.object(sys, "dont_write_bytecode", True):

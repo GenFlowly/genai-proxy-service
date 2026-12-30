@@ -10,7 +10,7 @@
       {
         "refId": "A",
         "relativeTimeRange": { "from": 600, "to": 0 },
-        "datasourceUid": "__PROM_DS_UID__",
+        "datasourceUid": "efxh0fxauccg0b",
         "model": {
           "refId": "A",
           "editorMode": "code",
@@ -51,7 +51,7 @@
   },
   {
     "uid": "ret-restart-churn-prod",
-    "title": "Retrieval-server restarted >2x in 24h",
+    "title": "Retrieval-server restarted >2x in an hour",
     "ruleGroup": "genflowly-production",
     "folderUID": "genflowly-production",
     "orgID": 1,
@@ -60,7 +60,7 @@
       {
         "refId": "A",
         "relativeTimeRange": { "from": 600, "to": 0 },
-        "datasourceUid": "__PROM_DS_UID__",
+        "datasourceUid": "efxh0fxauccg0b",
         "model": {
           "refId": "A",
           "editorMode": "code",
@@ -68,7 +68,7 @@
           "range": false,
           "intervalMs": 1000,
           "maxDataPoints": 43200,
-          "expr": "changes(process_start_time_seconds{app=\"genai-retrieval-server-production\"}[24h]) > 2"
+          "expr": "changes(round(process_start_time_seconds{app=\"genai-retrieval-server-production\"})[1h:1m]) > 2"
         }
       },
       {
@@ -95,7 +95,7 @@
     "execErrState": "Error",
     "for": "5m",
     "annotations": {
-      "summary": "More than 2 process restarts in 24h on retrieval-server prod — likely OOM-kill churn (deploys annotate dashboards; expected restarts are explainable). fly logs will only have the shallow buffer: pull Fly Prometheus history per the incident runbook."
+      "summary": "More than 2 process restarts within an hour on retrieval-server prod: likely it runs out of memory and is killed again and again. A deploy is one restart. fly logs only have the last lines: look at the memory in Fly's Prometheus (process_resident_memory_bytes)."
     },
     "labels": { "severity": "warning", "service": "retrieval-server" }
   },
@@ -110,7 +110,7 @@
       {
         "refId": "A",
         "relativeTimeRange": { "from": 600, "to": 0 },
-        "datasourceUid": "__PROM_DS_UID__",
+        "datasourceUid": "efxh0fxauccg0b",
         "model": {
           "refId": "A",
           "editorMode": "code",
@@ -160,7 +160,7 @@
       {
         "refId": "A",
         "relativeTimeRange": { "from": 600, "to": 0 },
-        "datasourceUid": "__PROM_DS_UID__",
+        "datasourceUid": "efxh0fxauccg0b",
         "model": {
           "refId": "A",
           "editorMode": "code",
@@ -210,7 +210,7 @@
       {
         "refId": "A",
         "relativeTimeRange": { "from": 600, "to": 0 },
-        "datasourceUid": "__PROM_DS_UID__",
+        "datasourceUid": "efxh0fxauccg0b",
         "model": {
           "refId": "A",
           "editorMode": "code",
@@ -218,7 +218,7 @@
           "range": false,
           "intervalMs": 1000,
           "maxDataPoints": 43200,
-          "expr": "sum(rate(generation_total{app=\"genai-proxy-server-production\",status!~\"ok|cancelled\"}[15m])) / sum(rate(generation_total{app=\"genai-proxy-server-production\"}[15m])) > 0.05"
+          "expr": "sum(rate(generation_total{app=\"genai-proxy-server-production\",status!~\"ok|cancelled|relay_closed\"}[15m])) / sum(rate(generation_total{app=\"genai-proxy-server-production\"}[15m])) > 0.05"
         }
       },
       {
@@ -260,7 +260,7 @@
       {
         "refId": "A",
         "relativeTimeRange": { "from": 600, "to": 0 },
-        "datasourceUid": "__PROM_DS_UID__",
+        "datasourceUid": "efxh0fxauccg0b",
         "model": {
           "refId": "A",
           "editorMode": "code",
@@ -310,7 +310,7 @@
       {
         "refId": "A",
         "relativeTimeRange": { "from": 600, "to": 0 },
-        "datasourceUid": "__PROM_DS_UID__",
+        "datasourceUid": "efxh0fxauccg0b",
         "model": {
           "refId": "A",
           "editorMode": "code",
@@ -360,7 +360,7 @@
       {
         "refId": "A",
         "relativeTimeRange": { "from": 600, "to": 0 },
-        "datasourceUid": "__PROM_DS_UID__",
+        "datasourceUid": "efxh0fxauccg0b",
         "model": {
           "refId": "A",
           "editorMode": "code",
@@ -410,7 +410,7 @@
       {
         "refId": "A",
         "relativeTimeRange": { "from": 600, "to": 0 },
-        "datasourceUid": "__PROM_DS_UID__",
+        "datasourceUid": "efxh0fxauccg0b",
         "model": {
           "refId": "A",
           "editorMode": "code",
@@ -460,7 +460,7 @@
       {
         "refId": "A",
         "relativeTimeRange": { "from": 600, "to": 0 },
-        "datasourceUid": "__PROM_DS_UID__",
+        "datasourceUid": "efxh0fxauccg0b",
         "model": {
           "refId": "A",
           "editorMode": "code",
@@ -510,7 +510,7 @@
       {
         "refId": "A",
         "relativeTimeRange": { "from": 300, "to": 0 },
-        "datasourceUid": "__PROM_DS_UID__",
+        "datasourceUid": "efxh0fxauccg0b",
         "model": {
           "refId": "A",
           "editorMode": "code",
@@ -560,7 +560,7 @@
       {
         "refId": "A",
         "relativeTimeRange": { "from": 300, "to": 0 },
-        "datasourceUid": "__PROM_DS_UID__",
+        "datasourceUid": "efxh0fxauccg0b",
         "model": {
           "refId": "A",
           "editorMode": "code",
@@ -610,7 +610,7 @@
       {
         "refId": "A",
         "relativeTimeRange": { "from": 600, "to": 0 },
-        "datasourceUid": "__PROM_DS_UID__",
+        "datasourceUid": "efxh0fxauccg0b",
         "model": {
           "refId": "A",
           "editorMode": "code",
@@ -618,7 +618,7 @@
           "range": false,
           "intervalMs": 1000,
           "maxDataPoints": 43200,
-          "expr": "label_replace(histogram_quantile(0.95, sum by (le) (rate(ktor_http_server_requests_seconds_bucket{app=\"genai-proxy-server-production\", route=~\".*/api/v1/admin/.*\", route!~\".*/api/v1/admin/customers/usage.*\", method=\"GET\"}[5m]))) > 0.25, \"budget\", \"admin list 250ms\", \"\", \"\") or label_replace(histogram_quantile(0.95, sum by (le) (rate(ktor_http_server_requests_seconds_bucket{app=\"genai-proxy-server-production\", route=~\".*/api/v1/admin/.*\", route!~\".*/api/v1/admin/(system-api-keys|system-api-keys/\\\\{keyId\\\\}/(validate|rotate)|model-catalog/refresh)$\", method=~\"POST|PUT|PATCH|DELETE\"}[5m]))) > 0.3, \"budget\", \"admin mutation 300ms\", \"\", \"\") or label_replace(histogram_quantile(0.95, sum by (le) (rate(ktor_http_server_requests_seconds_bucket{app=\"genai-proxy-server-production\", route=~\".*/api/v1/admin/customers/usage.*\"}[5m]))) > 0.4, \"budget\", \"customer usage 400ms\", \"\", \"\")"
+          "expr": "label_replace(max(ktor_http_server_requests_seconds{app=\"genai-proxy-server-production\", quantile=\"0.95\", route=~\".*/api/v1/admin/.*\", route!~\".*/api/v1/admin/customers/usage.*\", method=\"GET\"}) > 0.25, \"budget\", \"admin list 250ms\", \"\", \"\") or label_replace(max(ktor_http_server_requests_seconds{app=\"genai-proxy-server-production\", quantile=\"0.95\", route=~\".*/api/v1/admin/.*\", route!~\".*/api/v1/admin/(system-api-keys|system-api-keys/\\\\{keyId\\\\}/(validate|rotate)|model-catalog/refresh)$\", method=~\"POST|PUT|PATCH|DELETE\"}) > 0.3, \"budget\", \"admin mutation 300ms\", \"\", \"\") or label_replace(max(ktor_http_server_requests_seconds{app=\"genai-proxy-server-production\", quantile=\"0.95\", route=~\".*/api/v1/admin/customers/usage.*\"}) > 0.4, \"budget\", \"customer usage 400ms\", \"\", \"\")"
         }
       },
       {
@@ -645,7 +645,7 @@
     "execErrState": "Error",
     "for": "10m",
     "annotations": {
-      "summary": "An admin API class has been over its p95 budget for 10 minutes (the budget label names it): lists 250 ms, writes 300 ms (vendor-bound key checks and the catalog refresh excluded), customer usage 400 ms. Backend Services > Admin and platform keys."
+      "summary": "The slowest route of an admin API class has been over the class's p95 budget for 10 minutes (the budget label names it): lists 250 ms, writes 300 ms (vendor-bound key checks and the catalog refresh excluded), customer usage 400 ms. Backend Services > Admin and platform keys."
     },
     "labels": { "severity": "warning", "service": "genai-proxy-server" }
   },
@@ -660,7 +660,7 @@
       {
         "refId": "A",
         "relativeTimeRange": { "from": 300, "to": 0 },
-        "datasourceUid": "__PROM_DS_UID__",
+        "datasourceUid": "efxh0fxauccg0b",
         "model": {
           "refId": "A",
           "editorMode": "code",
@@ -710,7 +710,7 @@
       {
         "refId": "A",
         "relativeTimeRange": { "from": 600, "to": 0 },
-        "datasourceUid": "__PROM_DS_UID__",
+        "datasourceUid": "efxh0fxauccg0b",
         "model": {
           "refId": "A",
           "editorMode": "code",
@@ -760,7 +760,7 @@
       {
         "refId": "A",
         "relativeTimeRange": { "from": 300, "to": 0 },
-        "datasourceUid": "__PROM_DS_UID__",
+        "datasourceUid": "efxh0fxauccg0b",
         "model": {
           "refId": "A",
           "editorMode": "code",
@@ -810,7 +810,7 @@
       {
         "refId": "A",
         "relativeTimeRange": { "from": 600, "to": 0 },
-        "datasourceUid": "__PROM_DS_UID__",
+        "datasourceUid": "efxh0fxauccg0b",
         "model": {
           "refId": "A",
           "editorMode": "code",
@@ -860,7 +860,7 @@
       {
         "refId": "A",
         "relativeTimeRange": { "from": 600, "to": 0 },
-        "datasourceUid": "__PROM_DS_UID__",
+        "datasourceUid": "efxh0fxauccg0b",
         "model": {
           "refId": "A",
           "editorMode": "code",
@@ -910,7 +910,7 @@
       {
         "refId": "A",
         "relativeTimeRange": { "from": 3600, "to": 0 },
-        "datasourceUid": "__PROM_DS_UID__",
+        "datasourceUid": "efxh0fxauccg0b",
         "model": {
           "refId": "A",
           "editorMode": "code",
@@ -960,7 +960,7 @@
       {
         "refId": "A",
         "relativeTimeRange": { "from": 3600, "to": 0 },
-        "datasourceUid": "__PROM_DS_UID__",
+        "datasourceUid": "efxh0fxauccg0b",
         "model": {
           "refId": "A",
           "editorMode": "code",
@@ -998,5 +998,407 @@
       "summary": "The production proxy could neither send nor store events for the index: more than 50,000 were waiting, or both the queue and DynamoDB failed. The items are saved; search has their old text until their next save. No deletion is among them: those are stored first, or fail. Check index_event_total{status=\"not_sent\"} and the proxy's log. genai-proxy-server/development.md, \"Telling the index\" (UA-766)."
     },
     "labels": { "severity": "warning", "service": "genai-proxy-server" }
+  },
+  {
+    "uid": "index-events-stuck-prod",
+    "title": "Saved items are stuck",
+    "ruleGroup": "genflowly-production-index",
+    "folderUID": "genflowly-production",
+    "orgID": 1,
+    "condition": "C",
+    "data": [
+      {
+        "refId": "A",
+        "relativeTimeRange": {
+          "from": 900,
+          "to": 0
+        },
+        "datasourceUid": "bfxh1tvnrnu9sf",
+        "model": {
+          "refId": "A",
+          "queryMode": "Metrics",
+          "metricQueryType": 0,
+          "metricEditorMode": 0,
+          "namespace": "AWS/SQS",
+          "metricName": "ApproximateAgeOfOldestMessage",
+          "statistic": "Maximum",
+          "dimensions": {
+            "QueueName": "encoding-service-production-index-events"
+          },
+          "matchExact": true,
+          "region": "default",
+          "period": "300",
+          "expression": "",
+          "label": "events",
+          "id": "a"
+        }
+      },
+      {
+        "refId": "B",
+        "relativeTimeRange": {
+          "from": 900,
+          "to": 0
+        },
+        "datasourceUid": "bfxh1tvnrnu9sf",
+        "model": {
+          "refId": "B",
+          "queryMode": "Metrics",
+          "metricQueryType": 0,
+          "metricEditorMode": 0,
+          "namespace": "AWS/SQS",
+          "metricName": "ApproximateNumberOfMessagesVisible",
+          "statistic": "Minimum",
+          "dimensions": {
+            "QueueName": "encoding-service-production-index-events"
+          },
+          "matchExact": true,
+          "region": "default",
+          "period": "300",
+          "expression": "",
+          "label": "events",
+          "id": "b"
+        }
+      },
+      {
+        "refId": "IDLE",
+        "relativeTimeRange": {
+          "from": 900,
+          "to": 0
+        },
+        "datasourceUid": "bfxh1tvnrnu9sf",
+        "model": {
+          "refId": "IDLE",
+          "queryMode": "Logs",
+          "queryLanguage": "CWLI",
+          "region": "default",
+          "id": "idle",
+          "logGroups": [
+            {
+              "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-embed-lambda:*",
+              "name": "/aws/lambda/encoding-service-production-index-embed-lambda",
+              "accountId": "189979486945"
+            }
+          ],
+          "expression": "stats sum(strcontains(@message, '\"not_configured\"')) as idle",
+          "statsGroups": []
+        }
+      },
+      {
+        "refId": "AGE",
+        "relativeTimeRange": {
+          "from": 0,
+          "to": 0
+        },
+        "datasourceUid": "__expr__",
+        "model": {
+          "refId": "AGE",
+          "type": "reduce",
+          "expression": "A",
+          "reducer": "max"
+        }
+      },
+      {
+        "refId": "READY",
+        "relativeTimeRange": {
+          "from": 0,
+          "to": 0
+        },
+        "datasourceUid": "__expr__",
+        "model": {
+          "refId": "READY",
+          "type": "reduce",
+          "expression": "B",
+          "reducer": "min"
+        }
+      },
+      {
+        "refId": "C",
+        "relativeTimeRange": {
+          "from": 0,
+          "to": 0
+        },
+        "datasourceUid": "__expr__",
+        "model": {
+          "refId": "C",
+          "type": "math",
+          "expression": "$AGE > 600 && $READY > 0 && $IDLE == 0"
+        }
+      }
+    ],
+    "noDataState": "OK",
+    "execErrState": "KeepLast",
+    "for": "15m",
+    "annotations": {
+      "summary": "What people save can't be found by search: saved items have been waiting for more than 10 minutes. Look at \"Unified RAG write path\" > Events, then at the log of the index-events Lambda. While many old items are indexed again, this can be on for a while. encoding-server/development.md, \"The alerts\"."
+    },
+    "labels": {
+      "severity": "critical",
+      "service": "encoding-server"
+    }
+  },
+  {
+    "uid": "index-events-failed-prod",
+    "title": "Saved items failed",
+    "ruleGroup": "genflowly-production-index",
+    "folderUID": "genflowly-production",
+    "orgID": 1,
+    "condition": "C",
+    "data": [
+      {
+        "refId": "A",
+        "relativeTimeRange": {
+          "from": 900,
+          "to": 0
+        },
+        "datasourceUid": "bfxh1tvnrnu9sf",
+        "model": {
+          "refId": "A",
+          "queryMode": "Metrics",
+          "metricQueryType": 0,
+          "metricEditorMode": 0,
+          "namespace": "AWS/SQS",
+          "metricName": "ApproximateNumberOfMessagesVisible",
+          "statistic": "Maximum",
+          "dimensions": {
+            "QueueName": "encoding-service-production-index-events-dlq"
+          },
+          "matchExact": true,
+          "region": "default",
+          "period": "300",
+          "expression": "",
+          "label": "events",
+          "id": "a"
+        }
+      },
+      {
+        "refId": "IDLE",
+        "relativeTimeRange": {
+          "from": 900,
+          "to": 0
+        },
+        "datasourceUid": "bfxh1tvnrnu9sf",
+        "model": {
+          "refId": "IDLE",
+          "queryMode": "Logs",
+          "queryLanguage": "CWLI",
+          "region": "default",
+          "id": "idle",
+          "logGroups": [
+            {
+              "arn": "arn:aws:logs:us-east-1:189979486945:log-group:/aws/lambda/encoding-service-production-index-embed-lambda:*",
+              "name": "/aws/lambda/encoding-service-production-index-embed-lambda",
+              "accountId": "189979486945"
+            }
+          ],
+          "expression": "stats sum(strcontains(@message, '\"not_configured\"')) as idle",
+          "statsGroups": []
+        }
+      },
+      {
+        "refId": "LEFT",
+        "relativeTimeRange": {
+          "from": 0,
+          "to": 0
+        },
+        "datasourceUid": "__expr__",
+        "model": {
+          "refId": "LEFT",
+          "type": "reduce",
+          "expression": "A",
+          "reducer": "last"
+        }
+      },
+      {
+        "refId": "C",
+        "relativeTimeRange": {
+          "from": 0,
+          "to": 0
+        },
+        "datasourceUid": "__expr__",
+        "model": {
+          "refId": "C",
+          "type": "math",
+          "expression": "$LEFT > 0 && $IDLE == 0"
+        }
+      }
+    ],
+    "noDataState": "OK",
+    "execErrState": "KeepLast",
+    "for": "0s",
+    "annotations": {
+      "summary": "Some saved items failed five times and were put aside, so search doesn't have them as they are now. They are tried again by themselves, first after 6 hours. Look at \"Unified RAG write path\" > Events > \"Failed events by code\" and repair the cause. encoding-server/development.md, \"The alerts\"."
+    },
+    "labels": {
+      "severity": "warning",
+      "service": "encoding-server"
+    }
+  },
+  {
+    "uid": "index-lambda-failing-prod",
+    "title": "A Lambda of the search index is failing",
+    "ruleGroup": "genflowly-production-index",
+    "folderUID": "genflowly-production",
+    "orgID": 1,
+    "condition": "C",
+    "data": [
+      {
+        "refId": "A",
+        "relativeTimeRange": {
+          "from": 3600,
+          "to": 0
+        },
+        "datasourceUid": "bfxh1tvnrnu9sf",
+        "model": {
+          "refId": "A",
+          "queryMode": "Metrics",
+          "metricQueryType": 0,
+          "metricEditorMode": 0,
+          "namespace": "AWS/Lambda",
+          "metricName": "Errors",
+          "statistic": "Sum",
+          "dimensions": {
+            "FunctionName": [
+              "encoding-service-production-index-events-lambda",
+              "encoding-service-production-index-sweep-lambda",
+              "encoding-service-production-index-poll-lambda",
+              "encoding-service-production-index-embed-lambda",
+              "encoding-service-production-index-status-lambda",
+              "encoding-service-production-index-schema-lambda",
+              "encoding-service-production-index-heartbeat-lambda"
+            ]
+          },
+          "matchExact": true,
+          "region": "default",
+          "period": "300",
+          "expression": "",
+          "label": "${PROP('Dim.FunctionName')}",
+          "id": "a"
+        }
+      },
+      {
+        "refId": "ERRORS",
+        "relativeTimeRange": {
+          "from": 0,
+          "to": 0
+        },
+        "datasourceUid": "__expr__",
+        "model": {
+          "refId": "ERRORS",
+          "type": "reduce",
+          "expression": "A",
+          "reducer": "sum"
+        }
+      },
+      {
+        "refId": "C",
+        "relativeTimeRange": {
+          "from": 0,
+          "to": 0
+        },
+        "datasourceUid": "__expr__",
+        "model": {
+          "refId": "C",
+          "type": "math",
+          "expression": "$ERRORS > 0"
+        }
+      }
+    ],
+    "noDataState": "OK",
+    "execErrState": "KeepLast",
+    "for": "0s",
+    "annotations": {
+      "summary": "{{ $labels.FunctionName }} ended with an error or ran out of time in the last hour. Its log in CloudWatch has a code. After running out of time there is none: look at the last line before the cut. encoding-server/development.md, \"The alerts\"."
+    },
+    "labels": {
+      "severity": "warning",
+      "service": "encoding-server"
+    }
+  },
+  {
+    "uid": "search-database-unreachable-prod",
+    "title": "The search database is unreachable",
+    "ruleGroup": "genflowly-production",
+    "folderUID": "genflowly-production",
+    "orgID": 1,
+    "condition": "C",
+    "data": [
+      {
+        "refId": "A",
+        "relativeTimeRange": {
+          "from": 600,
+          "to": 0
+        },
+        "datasourceUid": "efxh0fxauccg0b",
+        "model": {
+          "refId": "A",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "intervalMs": 1000,
+          "maxDataPoints": 43200,
+          "expr": "max(rag_database_unreachable{app=\"genai-retrieval-server-production\"}) > 0"
+        }
+      },
+      {
+        "refId": "B",
+        "relativeTimeRange": {
+          "from": 0,
+          "to": 0
+        },
+        "datasourceUid": "__expr__",
+        "model": {
+          "refId": "B",
+          "type": "reduce",
+          "expression": "A",
+          "reducer": "last"
+        }
+      },
+      {
+        "refId": "C",
+        "relativeTimeRange": {
+          "from": 0,
+          "to": 0
+        },
+        "datasourceUid": "__expr__",
+        "model": {
+          "refId": "C",
+          "type": "threshold",
+          "expression": "B",
+          "conditions": [
+            {
+              "evaluator": {
+                "params": [
+                  -1e+308
+                ],
+                "type": "gt"
+              },
+              "operator": {
+                "type": "and"
+              },
+              "query": {
+                "params": [
+                  "C"
+                ]
+              },
+              "reducer": {
+                "type": "last",
+                "params": []
+              },
+              "type": "query"
+            }
+          ]
+        }
+      }
+    ],
+    "noDataState": "OK",
+    "execErrState": "Error",
+    "for": "10m",
+    "annotations": {
+      "summary": "The engine has had no answer from the search database for 10 minutes: every search fails, and chats go on without remembered things. Look in Supabase whether the project is paused or down. The engine's log has rag_not_ready with a code, and rag_ready when it is back."
+    },
+    "labels": {
+      "severity": "critical",
+      "service": "retrieval-server"
+    }
   }
 ]

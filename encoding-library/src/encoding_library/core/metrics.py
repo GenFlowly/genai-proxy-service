@@ -88,7 +88,7 @@ class MemorySink:
 
 
 class ObservabilitySink:
-    """encoding_library.observability (EMF in a Lambda, Prometheus in a service)."""
+    """encoding_library.observability (JSON log lines in a Lambda, Prometheus in a service)."""
 
     def count(self, name, value, labels):
         from encoding_library.observability import count as emit

@@ -2,7 +2,10 @@
 """Write the "Unified RAG write path" and "Unified RAG search" dashboards, one of each per environment.
 
 The first charts what the index Lambdas count themselves (encoding-server/development.md
-has the metrics), their queue and the Lambdas. The second charts the engine's searches.
+has the metrics), their queue and the Lambdas. What they count are log lines, which CloudWatch
+Logs Insights adds up: it costs by what it reads, so a query names only the logs of the
+Lambdas that write its metric, and nothing refreshes by itself. The second charts the
+engine's searches.
 encoding-server's tests hold every charted metric and label against the code that counts it.
 
 Usage: python3 generate_index_dashboards.py
@@ -19,19 +22,36 @@ QUEUES = ("index-events", "index-events-dlq")
 PERIOD = 300
 PANEL_W, PANEL_H = 12, 8
 
-STAT_NAMES = {"SUM": "Sum", "MAX": "Maximum", "AVG": "Average"}
+# Who writes a metric, by how its name begins; the first that fits. The rest is the library's, which these four run.
+WRITERS = {
+    "index_events_return": ("index-sweep",),
+    "index_events_": ("index-events",),
+    "index_worker_": ("index-sweep", "index-poll", "index-embed"),
+    "index_deletions_": ("index-sweep",),
+    "": ("index-events", "index-sweep", "index-poll", "index-embed"),
+}
 
 
-def counted(metric, *by, stat="SUM", where=None, label=""):
-    """One of the Lambdas' own metrics, a series for each combination of the labels in `by`."""
-    condition = f" WHERE \"{where[0]}\" = '{where[1]}'" if where else ""
-    group = " GROUP BY " + ", ".join(f'"{name}"' for name in by) if by else ""
+def log_groups(env, names):
+    source = json.loads((HERE / "datasources" / f"lambdas-{env}.json").read_text())["jsonData"]
+    account = source["assumeRoleArn"].split(":")[4]
+    groups = [f"/aws/lambda/encoding-service-{env}-{name}-lambda" for name in names]
+    return [{"arn": f"arn:aws:logs:{source['defaultRegion']}:{account}:log-group:{group}:*", "name": group, "accountId": account}
+            for group in groups]
+
+
+def logged(env, metric, *by, stats=("sum",), where=None, label="total"):
+    """One of the Lambdas' own metrics, a series for each combination of the labels in `by` and each of `stats`.
+
+    `label` names the one series of a sum without `by`."""
+    condition = f' and `{where[0]}` = "{where[1]}"' if where else ""
+    shown = ", ".join(f"{stat}(value) as {label if stats == ('sum',) else stat}" for stat in stats)
+    groups = "".join(f", `{name}`" for name in by)
     return {
-        "queryMode": "Metrics", "metricQueryType": 1, "metricEditorMode": 1, "namespace": "GenFlowly",
-        "metricName": metric, "statistic": STAT_NAMES[stat], "dimensions": {}, "matchExact": False,
-        "region": "default", "period": str(PERIOD), "expression": "",
-        "sqlExpression": f'SELECT {stat}("{metric}") FROM "GenFlowly"{condition}{group}',
-        "label": f"{label} ${{LABEL}}" if label and by else label, "alias": "",
+        "queryMode": "Logs", "queryLanguage": "CWLI", "region": "default",
+        "logGroups": log_groups(env, next(names for start, names in WRITERS.items() if metric.startswith(start))),
+        "expression": f'filter metric = "{metric}"{condition} | stats {shown} by bin({PERIOD // 60}m) as time{groups} | sort time asc',
+        "statsGroups": list(by),
     }
 
 
@@ -52,27 +72,27 @@ def rows(env):
     return {
         "Events": [
             ("Events by result", "Events the indexer took from its queue. A failed one is tried again.", None,
-             [counted("index_events_total", "operation", "result")]),
+             [logged(env, "index_events_total", "operation", "result")]),
             ("Failed events by code", "Every try that failed.", None,
-             [counted("index_events_total", "operation", "code", where=("result", "failed"))]),
+             [logged(env, "index_events_total", "operation", "code", where=("result", "failed"))]),
             ("Events that failed for good", "They are in the dead letter queue. The source says whether the cause is ours or the customer's.", None,
-             [counted("index_events_dead_total", "operation", "code", "source")]),
+             [logged(env, "index_events_dead_total", "operation", "code", "source")]),
             ("Events that returned", "Dead letters the sweep sent to the queue again. After two weeks one stays where it is.", None,
-             [counted("index_events_returned_total", label="returned"),
-              counted("index_events_return_failed_total", label="could not look")]),
+             [logged(env, "index_events_returned_total", label="returned"),
+              logged(env, "index_events_return_failed_total", label="could_not_look")]),
             ("Messages waiting", "In the queue, and in the dead letter queue.", None,
              [aws("AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", queues, "Maximum")]),
             ("Age of the oldest message", "Second passes of a deletion wait 15 minutes, and the pages of a reindex up to an hour.", "s",
              [aws("AWS/SQS", "ApproximateAgeOfOldestMessage", "QueueName", queues[:1], "Maximum")]),
-            ("Duration of a delivery (avg / max)", "One run of the indexer.", "s",
-             [counted("index_events_duration_seconds", stat="AVG", label="avg"),
-              counted("index_events_duration_seconds", stat="MAX", label="max")]),
+            ("Duration of a delivery (avg / max)", "One run of the indexer.", "ms",
+             [aws("AWS/Lambda", "Duration", "FunctionName", lambdas[:1], "Average", "avg"),
+              aws("AWS/Lambda", "Duration", "FunctionName", lambdas[:1], "Maximum", "max")]),
         ],
         "Lambdas": [
             ("Runs of the workers by result", "Done: got through all there was. Stopped: at its deadline, the next run goes on. not_configured: there is no Postgres yet.", None,
-             [counted("index_worker_runs_total", "operation", "result")]),
+             [logged(env, "index_worker_runs_total", "operation", "result")]),
             ("Failed runs by code", "Runs that ended before their work.", None,
-             [counted("index_worker_runs_total", "operation", "code", where=("result", "failed"))]),
+             [logged(env, "index_worker_runs_total", "operation", "code", where=("result", "failed"))]),
             ("Errors and throttles", "As Lambda counts them, a run that is killed at its time limit too.", None,
              [aws("AWS/Lambda", "Errors", "FunctionName", lambdas, "Sum", "errors"),
               aws("AWS/Lambda", "Throttles", "FunctionName", lambdas, "Sum", "throttles")]),
@@ -81,54 +101,51 @@ def rows(env):
         ],
         "Items that wait": [
             ("Items waiting", "Items without their vectors, by how they get them and how far they are, as the last worker saw them.", None,
-             [counted("rag_pending_items", "mode", "state", stat="MAX")]),
+             [logged(env, "rag_pending_items", "mode", "state", stats=("max",))]),
             ("Items given up", "Tried too often. A new save or a reindex tries them again.", None,
-             [counted("rag_items_parked_total", "kind", "code")]),
+             [logged(env, "rag_items_parked_total", "kind", "code")]),
             ("Items sent back to wait", "A vendor's answer did not have them.", None,
-             [counted("rag_items_released_total", "vendor", "code")]),
+             [logged(env, "rag_items_released_total", "vendor", "code")]),
             ("Customers on hold for long", "What the customer has to repair, such as a key that is refused. Counted when a wait has become long, and now and then while it goes on.", None,
-             [counted("index_long_holds_total", "code")]),
+             [logged(env, "index_long_holds_total", "code")]),
             ("Settings or keys that cannot be read", "By each run, for each customer it was about to serve. Their items wait. Source `customer`: what is stored for one customer can never be read.", None,
-             [counted("index_settings_unreadable_total", "source", "code")]),
+             [logged(env, "index_settings_unreadable_total", "source", "code")]),
             ("Items that may not be embedded", "The customer's settings or our own say no. Their words are written all the same.", None,
-             [counted("rag_embed_not_allowed_total", "kind")]),
+             [logged(env, "rag_embed_not_allowed_total", "kind")]),
         ],
         "Embeddings": [
             ("Requests to vendors", "Without batch jobs.", None,
-             [counted("rag_embed_requests_total", "vendor", "model")]),
+             [logged(env, "rag_embed_requests_total", "vendor", "model")]),
             ("Time of a request (avg / max)", "Without batch jobs.", "s",
-             [counted("rag_embed_latency_seconds", "vendor", stat="AVG", label="avg"),
-              counted("rag_embed_latency_seconds", "vendor", stat="MAX", label="max")]),
+             [logged(env, "rag_embed_latency_seconds", "vendor", stats=("avg", "max"))]),
             ("Tokens", "With those of batch jobs.", None,
-             [counted("rag_embed_tokens_total", "vendor", "model")]),
+             [logged(env, "rag_embed_tokens_total", "vendor", "model")]),
             ("Embeddings without a price", "Their usage is recorded without a cost: the model has no price in the table.", None,
-             [counted("index_usage_unpriced_total", "vendor", "model")]),
+             [logged(env, "index_usage_unpriced_total", "vendor", "model")]),
             ("Batch jobs", "How they began and ended.", None,
-             [counted("rag_batch_jobs_total", "vendor", "state")]),
+             [logged(env, "rag_batch_jobs_total", "vendor", "state")]),
             ("Age of a batch job when its results came (avg / max)", "From sending it.", "s",
-             [counted("rag_batch_job_age_seconds", "vendor", stat="AVG", label="avg"),
-              counted("rag_batch_job_age_seconds", "vendor", stat="MAX", label="max")]),
+             [logged(env, "rag_batch_job_age_seconds", "vendor", stats=("avg", "max"))]),
         ],
         "Index": [
             ("Chunks written", "Words go to Postgres, vectors to the customer's vector database or ours.", None,
-             [counted("rag_chunks_written_total", "store", "kind")]),
+             [logged(env, "rag_chunks_written_total", "store", "kind")]),
             ("Chunks deleted", "With those of a customer's deletion.", None,
-             [counted("rag_chunks_deleted_total", "store")]),
+             [logged(env, "rag_chunks_deleted_total", "store")]),
             ("From the save to the words (avg / max)", "How long an item cannot be found by its words.", "s",
-             [counted("rag_text_index_lag_seconds", "kind", stat="AVG", label="avg"),
-              counted("rag_text_index_lag_seconds", "kind", stat="MAX", label="max")]),
+             [logged(env, "rag_text_index_lag_seconds", "kind", stats=("avg", "max"))]),
             ("From the words to the vectors (max)", "How long an item cannot be found by its meaning. By batch job that is hours.", "s",
-             [counted("rag_vector_index_lag_seconds", "mode", "kind", stat="MAX")]),
+             [logged(env, "rag_vector_index_lag_seconds", "mode", "kind", stats=("max",))]),
             ("Errors by adapter and operation", "What a store, a vendor or the pipeline refused. Most are tried again.", None,
-             [counted("rag_adapter_errors_total", "adapter", "operation")]),
+             [logged(env, "rag_adapter_errors_total", "adapter", "operation")]),
             ("Errors by code", "The same errors.", None,
-             [counted("rag_adapter_errors_total", "adapter", "code")]),
+             [logged(env, "rag_adapter_errors_total", "adapter", "code")]),
             ("Collections that do not fit", "A collection in the vector database was made with other settings than the index needs.", None,
-             [counted("rag_collection_param_mismatch_total", "kind", "code")]),
+             [logged(env, "rag_collection_param_mismatch_total", "kind", "code")]),
             ("Batch jobs left after a deletion", "No stored key can delete them at the vendor.", None,
-             [counted("index_vendor_jobs_left_total", "code")]),
+             [logged(env, "index_vendor_jobs_left_total", "code")]),
             ("Deletions that nobody sends again", "Open deletions of customers that the proxy has not sent for two days, as each sweep counts them.", None,
-             [counted("index_deletions_unattended_total", stat="MAX", label="open")]),
+             [logged(env, "index_deletions_unattended_total", stats=("max",))]),
         ],
     }
 
@@ -218,7 +235,7 @@ def dashboard(name, env):
         "tags": ["genflowly", "observability", env],
         "timezone": "browser",
         "schemaVersion": 39,
-        "refresh": "1m",
+        "refresh": "" if name == "index-write-path" else "1m",
         "time": {"from": "now-24h", "to": "now"},
         "panels": panels,
         "templating": {"list": variables},
@@ -227,7 +244,7 @@ def dashboard(name, env):
     return dash
 
 
-PROMETHEUS = {"name": "DS_PROM", "label": "Prometheus datasource", "type": "datasource", "query": "prometheus", "current": {}, "hide": 0}
+PROMETHEUS = {"name": "DS_PROM", "label": "Prometheus datasource", "type": "datasource", "query": "prometheus", "current": {"text": "BackendServices", "value": "efxh0fxauccg0b"}, "hide": 0}
 DASHBOARDS = {
     "index-write-path": ("Unified RAG write path", rows, []),
     "index-search": ("Unified RAG search", search_rows, [PROMETHEUS]),

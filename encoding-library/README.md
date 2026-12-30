@@ -78,7 +78,7 @@ encoding_library/
 │   ├── search/           words of a query, the hybrid search, the policies
 │   └── net/              the only outbound HTTP client; how long its requests may take
 ├── adapters/             one module per vendor or store
-├── observability/        sends metrics to CloudWatch or Prometheus
+├── observability/        metrics (log lines in a Lambda, else Prometheus) and JSON logs
 └── utils/ chunkers/ processors/ models/      the earlier API
 ```
 

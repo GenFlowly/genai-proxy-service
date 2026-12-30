@@ -92,38 +92,53 @@ jobs:
             jq -r '"  -> \(.status) uid=\(.uid) \(.url)"' /tmp/resp.json
           done
 
-          # Alert rules as code: observability/grafana/alerts/alerts-$STAGE.json
-          # holds an array of Grafana provisioning alert rules with
-          # __PROM_DS_UID__ as a datasource placeholder, resolved here against
-          # the stack's Prometheus datasource. X-Disable-Provenance keeps the
-          # rules editable in the UI between deploys; this upsert-by-uid wins
-          # on the next run. Contact points / notification policies are NOT
-          # managed here — rules fire into the default notification policy.
+          # Alert rules as code: alerts/alerts-$STAGE.json is an array of Grafana
+          # provisioning alert rules, each with the uid of its datasource. A rule on
+          # a datasource without our metrics never fires, so one that Grafana doesn't
+          # have ends the deploy before any rule is written. X-Disable-Provenance
+          # keeps the rules editable in the UI between deploys; this upsert-by-uid
+          # wins on the next run. Contact points and notification policies are NOT
+          # managed here (observability/grafana/README.md).
           alerts_file="observability/grafana/alerts/alerts-$STAGE.json"
-          if [[ -f "$alerts_file" ]]; then
-            prom_uid=$(curl -s "$GRAFANA_URL/api/datasources" "${auth[@]}" \
-              | jq -r '[.[] | select(.type=="prometheus")] | (map(select(.isDefault)) + .) | first.uid // empty')
-            if [[ -z "$prom_uid" ]]; then
-              echo "WARNING: no Prometheus datasource visible to the SA token — skipping alert rules (token needs datasource read)"
-            else
-              echo "Deploying alert rules against Prometheus datasource $prom_uid"
-              jq -c --arg ds "$prom_uid" '.[] | walk(if . == "__PROM_DS_UID__" then $ds else . end)' "$alerts_file" \
-                | while IFS= read -r rule; do
-                uid=$(jq -r '.uid' <<<"$rule")
-                title=$(jq -r '.title' <<<"$rule")
-                code=$(curl -s -o /tmp/ar_get.json -w '%{http_code}' \
-                  "$GRAFANA_URL/api/v1/provisioning/alert-rules/$uid" "${auth[@]}")
-                case "$code" in
-                  200) method=PUT;  target="$GRAFANA_URL/api/v1/provisioning/alert-rules/$uid" ;;
-                  404) method=POST; target="$GRAFANA_URL/api/v1/provisioning/alert-rules" ;;
-                  *)   echo "Alert rule lookup for '$title' failed ($code):"; cat /tmp/ar_get.json; exit 1 ;;
-                esac
-                code=$(curl -s -o /tmp/ar_resp.json -w '%{http_code}' -X "$method" "$target" \
-                  "${auth[@]}" -H "X-Disable-Provenance: true" -d "$rule")
-                if [[ "$code" != "200" && "$code" != "201" ]]; then
-                  echo "Alert rule upsert for '$title' failed ($code):"; cat /tmp/ar_resp.json; exit 1
-                fi
-                echo "  -> alert rule '$title' ($uid) upserted via $method"
-              done
+          groups_file="observability/grafana/alerts/groups-$STAGE.json"
+          for uid in $(jq -r '[.[].data[].datasourceUid] | unique[] | select(. != "__expr__")' "$alerts_file"); do
+            code=$(curl -s -o /tmp/ds_get.json -w '%{http_code}' "$GRAFANA_URL/api/datasources/uid/$uid" "${auth[@]}")
+            if [[ "$code" != "200" ]]; then
+              echo "Datasource $uid of the alert rules can't be read ($code):"; cat /tmp/ds_get.json; exit 1
             fi
-          fi
+          done
+          jq -c '.[]' "$alerts_file" | while IFS= read -r rule; do
+            uid=$(jq -r '.uid' <<<"$rule")
+            title=$(jq -r '.title' <<<"$rule")
+            code=$(curl -s -o /tmp/ar_get.json -w '%{http_code}' \
+              "$GRAFANA_URL/api/v1/provisioning/alert-rules/$uid" "${auth[@]}")
+            case "$code" in
+              200) method=PUT;  target="$GRAFANA_URL/api/v1/provisioning/alert-rules/$uid" ;;
+              404) method=POST; target="$GRAFANA_URL/api/v1/provisioning/alert-rules" ;;
+              *)   echo "Alert rule lookup for '$title' failed ($code):"; cat /tmp/ar_get.json; exit 1 ;;
+            esac
+            code=$(curl -s -o /tmp/ar_resp.json -w '%{http_code}' -X "$method" "$target" \
+              "${auth[@]}" -H "X-Disable-Provenance: true" -d "$rule")
+            if [[ "$code" != "200" && "$code" != "201" ]]; then
+              echo "Alert rule upsert for '$title' failed ($code):"; cat /tmp/ar_resp.json; exit 1
+            fi
+            echo "  -> alert rule '$title' ($uid) upserted via $method"
+          done
+
+          # How often rules are evaluated is set for their group. Each evaluation of a
+          # CloudWatch query costs, and Grafana starts a new group at once a minute.
+          jq -r 'to_entries[] | "\(.key) \(.value.intervalSeconds)"' "$groups_file" | while read -r group seconds; do
+            target="$GRAFANA_URL/api/v1/provisioning/folder/$folder_uid/rule-groups/$group"
+            code=$(curl -s -o /tmp/rg_get.json -w '%{http_code}' "$target" "${auth[@]}")
+            if [[ "$code" != "200" ]]; then
+              echo "Rule group lookup for $group failed ($code):"; cat /tmp/rg_get.json; exit 1
+            fi
+            if [[ "$(jq -r '.interval' /tmp/rg_get.json)" == "$seconds" ]]; then continue; fi
+            jq --argjson seconds "$seconds" '.interval = $seconds' /tmp/rg_get.json > /tmp/rg_put.json
+            code=$(curl -s -o /tmp/rg_resp.json -w '%{http_code}' -X PUT "$target" \
+              "${auth[@]}" -H "X-Disable-Provenance: true" -d @/tmp/rg_put.json)
+            if [[ "$code" != "200" ]]; then
+              echo "Interval of rule group $group failed ($code):"; cat /tmp/rg_resp.json; exit 1
+            fi
+            echo "  -> rule group $group evaluated every ${seconds}s"
+          done

@@ -19,6 +19,9 @@ on:
       - 'encoding-library/src/**'
       - 'encoding-library/tests/conformance/**'
       - 'encoding-library/tests/services.sh'
+      # Their dashboards and alert rules: tests/test_index_dashboards.py.
+      - 'observability/grafana/**'
+      - '.github/workflows/prod-grafana-dashboards.yml'
       - '.github/workflows/index-lambdas-tests.yml'
   workflow_dispatch:
 

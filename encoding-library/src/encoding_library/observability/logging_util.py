@@ -87,9 +87,10 @@ class JsonFormatter(logging.Formatter):
     remember any of that. What it can't see is a text a call site has made
     itself, with str() or in an f-string."""
 
-    def __init__(self, service: str, error_text: bool = False):
+    def __init__(self, service: str, error_text: bool = False, end: str = ""):
         super().__init__()
         self._service = service
+        self._end = end
         self.error_text = error_text
 
     def formatException(self, ei) -> str:
@@ -110,6 +111,9 @@ class JsonFormatter(logging.Formatter):
         return redact(str(record.msg) % args if args else str(record.msg)) or ""
 
     def format(self, record: logging.LogRecord) -> str:
+        return self._line(record) + self._end
+
+    def _line(self, record: logging.LogRecord) -> str:
         entry = {
             "timestamp": time.strftime(
                 "%Y-%m-%dT%H:%M:%S", time.gmtime(record.created)
@@ -146,11 +150,13 @@ def setup_logging(service: str, level: int = logging.INFO) -> None:
     """
     root = logging.getLogger()
     root.setLevel(level)
-    formatter = JsonFormatter(service)
     if root.handlers:
         for handler in root.handlers:
-            handler.setFormatter(formatter)
+            # The Lambda runtime's handler writes what the formatter gives and no line break. Without one, CloudWatch
+            # keeps the line and whatever is printed after it as one event, and finds the fields of neither.
+            ends_lines = isinstance(handler, logging.StreamHandler)
+            handler.setFormatter(JsonFormatter(service, end="" if ends_lines else "\n"))
     else:
         handler = logging.StreamHandler()
-        handler.setFormatter(formatter)
+        handler.setFormatter(JsonFormatter(service))
         root.addHandler(handler)

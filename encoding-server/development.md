@@ -20,7 +20,7 @@ The Lambdas run the repository's one Python version, the series in the root `.py
 
 Metric naming, allowed dimensions and the canonical metric list are pinned in the repo-wide conventions doc — see the "Observability" section of `genai-proxy-server/development.md`. This page covers how to emit them from the lambdas.
 
-Use the shared util from `encoding_library.observability`. In Lambda the metric backend auto-detects to **EMF** (CloudWatch Embedded Metric Format JSON lines on stdout — no API calls, no extra IAM), so there is no `configure_observability` call to make.
+Use the shared util from `encoding_library.observability`. In a Lambda every count is **one plain JSON log line**, `{"metric": "index_events_total", "value": 1, "operation": "upsert", ...}` (the `json_log` backend, chosen by itself). The Grafana dashboards add these lines up with CloudWatch Logs Insights. Nothing here makes a CloudWatch custom metric, because AWS bills each of them every month, one for every set of labels. So never print a line with an `_aws` key and never call `PutMetricData` (`encoding-library/tests/test_metric_log_lines.py` holds the library to the first).
 
 Checklist for every lambda handler in this service:
 
@@ -37,9 +37,9 @@ def handler(event, context):
     count("index_events_total", operation=event_name, result="done")
 ```
 
-**Swallowed failures must still count.** If you catch and go on, emit a counter in the except block. A failure that only produces a log line is invisible to alarms.
+**Swallowed failures must still count.** If you catch and go on, emit a counter in the except block. A failure that is only told in words is on no dashboard.
 
-**Logging**: emit structured context via `extra={...}` (rendered as JSON fields) for anything a CloudWatch Logs Insights query might filter on. Never rely on log-message wording for alarms — that's what the counters are for.
+**Logging**: emit structured context via `extra={...}` (rendered as JSON fields) for anything a CloudWatch Logs Insights query might filter on. Never rely on the wording of a message for an alert: that's what the counts and AWS's own metrics are for.
 
 **Production logs problems only — and never user content.** Repo-wide policy: `genai-proxy-server/development.md` → "Logging policy". `services/content_logging.py` has the level: `default_log_level()` gives WARNING in production and INFO elsewhere, by `APP_ENV`, which the CDK sets from the deploy's `STAGE` (`LOG_LEVEL` overrides it). A line names a code: never a customer, an item, a word or an exception's message.
 
@@ -62,7 +62,7 @@ write to. The design is in `encoding-library/README.md`; the Lambdas here (`hand
 proxy ── event (ids only) ──> index-events queue ──> indexer ──> Postgres (the words, at once)
                                    │  ▲                  │
                        5 failed    │  └─ second pass ────┤  instructions, parts: vectors at once
-                       tries ──> DLQ + alarm             └─ conversations, memories: the queue table
+                       tries ──> DLQ + alert             └─ conversations, memories: the queue table
                                  (the sweep returns them)            │
                       sweep (30 min) ── batch jobs ──> vendor <──────┤
                       poll (10 min) ── results, and what waited 12 hours ──> the customer's vector database
@@ -105,7 +105,7 @@ proxy ── event (ids only) ──> index-events queue ──> indexer ──>
   `services/index_customers.py`).
 - **Batch jobs of a deleted customer** hold their texts at the vendor. Each is deleted with the stored key of its own
   vendor, also of one the customer does not use any more. A vendor may still be stopping a job, or refuse the key, or
-  fail. The deletion then asks again every 15 minutes for a day, which is no failure and raises no alarm. After that the
+  fail. The deletion then asks again every 15 minutes for a day, which is no failure and raises no alert. After that the
   `poll` Lambda asks, less and less often, and so does the deletion each time the proxy sends it again, which it does
   while `jobs` is open. No event waits that long: it is the proxy that keeps the deletion going. A stored key that
   cannot be decrypted, now or ever, is no proof that there is none: the deletion asks again in the same way, and ends
@@ -140,7 +140,7 @@ proxy ── event (ids only) ──> index-events queue ──> indexer ──>
   the same table (`pk = worker#<operation>`, `sk = run`).
 - **Postgres**: the roles, their passwords and what happens without them are in `postgres/README.md`.
 
-What to look at, in CloudWatch metrics (`GenFlowly`), besides the library's own `rag_*`:
+What the Lambdas count (a log line each, with the name in `metric`), besides the library's own `rag_*`:
 
 | Metric | Means |
 | -- | -- |
@@ -167,7 +167,8 @@ Their tests run over a real Postgres and DynamoDB Local; the command is in `AGEN
 **Where to look**
 
 - **Numbers:** two Grafana dashboards of the stage (`observability/grafana/`): "Unified RAG write path" charts the
-  metrics above, "Unified RAG search" the engine's searches.
+  counts above, "Unified RAG search" the engine's searches. The first reads logs each time a row is opened and doesn't
+  refresh by itself: use the refresh button.
 - **Logs of the Lambdas:** CloudWatch, `/aws/lambda/encoding-service-<stage>-index-<lambda>-lambda`, where `<lambda>` is
   `events`, `sweep`, `poll`, `embed`, `status`, `schema` or `heartbeat`. Kept three months (`LOG_RETENTION_DAYS`).
 - **Logs of the proxy and the engine:** Fly (`fly logs -a <app>`). No server log is in Loki, so do not look there.
@@ -194,28 +195,46 @@ filter @message like "index_event_failed"
 | stats count() by operation, code
 ```
 
-**The alarms** mail the addresses in the stage's GitHub secret `ADMIN_EMAILS`, over the topic
-`encoding-service-<stage>-index-alerts` (`encoding-server-cdk/lib/index-alarms.ts`). AWS writes to a new address first, and it
-gets no alarm until the link in that mail is followed. Each name starts
-with `encoding-service-<stage>-`:
+Any count, here the runs by result:
 
-| Alarm | Means | Do |
+```
+filter metric = "index_worker_runs_total"
+| stats sum(value) by operation, result
+```
+
+#### The alerts
+
+There are no CloudWatch alarms. Grafana has four rules on the index, for production only
+(`observability/grafana/alerts/alerts-production.json`). They reach a person only once a contact point is set in Grafana
+(`observability/grafana/README.md`, "Alerts").
+
+| Alert | Means | Do |
 | -- | -- | -- |
-| `index-events-dlq-not-empty` | events failed five times, whoever caused it. On until the queue is empty | repair the cause; [they come back](#failed-events-come-back) by themselves |
-| `index-event-dead` | another event failed for good, by a cause of ours | its `code` in the log, then the same |
-| `index-event-dead-customer` | another one, at the customer's own vector database or vendor | wait until theirs works again, then the same |
-| `index-events-too-old` | events have stood ready for more than ten minutes: what is saved cannot be found | whether the indexer runs, is throttled, or hangs on Postgres |
-| `index-<lambda>-failed` | a run ended with an error | the code in the Lambda's log. For `schema`: `postgres/README.md` |
-| `index-<lambda>-timeout` | a run was cut off at its time limit | the last line before the cut. A killed run writes no code |
-| `index-<worker>-not-through` | for three hours no run of `sweep`, `poll` or `embed` got through its work | `index_worker_runs_total`. None at all: its schedule. Only `failed`: the code. Only `stopped`: more comes in than it can take, or what it waits for is slow. A new alarm is on until the first run after the deploy |
-| `index-settings-unreadable` | sweep after sweep, settings, keys or cluster addresses cannot be read, and the customers' items wait | `index_target_unreadable` and `index_consent_unreadable` in the log: KMS or a table refuses the Lambdas (`CustomerPreferences`, `CustomerVendorApiKeys`, `CustomerVectorDBConfig`) |
-| `index-settings-broken` | what is stored for a customer can never be read, and their items wait. On until it is repaired, and other customers' trouble still raises the alarm above | look first whether it is one customer or all: many at once are a failure of ours, as a wrong KMS key or a proxy that seals wrongly. Then the `code` of `index_settings_unreadable_total`. `index_chats_unreadable`: `CustomerPreferences.indexChats` is neither yes nor no. Any other: a key or cluster address that does not decrypt. The customer has to set it again. Who it is: the `pk` of the rows with an old `queuedAt` in the queue table's `queue-index` (`queue` is `batch#pending` or `sync#pending`) |
-| `index-deletion-unattended` | a customer's deletion is open and the proxy has not sent it again for two days: nothing goes on with it | why the proxy does not (UA-766). Who it is: the `pk` of the rows with an old `turn` in the queue table's `queue-index` (`queue = deletion`), when they have `open` |
-| `index-customer-on-hold` | nothing has worked for a customer for six hours or more | the `code` of `index_long_holds_total`: a class name is their vector database, a word like `key_rejected` the vendor. Mostly theirs to repair. `VectorDbEndpointRefused`: its address is not one we connect to, or its name does not resolve, as after the cluster was deleted. With many customers at once, name lookup fails for the Lambdas. The queue table's rows with `sk = hold` and `waits` from 9 on are the customers |
-| `index-model-unknown` | a customer chose a model that `EmbeddingModelRegistry` lacks | add its row. The waiting items go on by themselves within the hour |
-| `index-items-parked` | items were given up after eight tries. Their words are found, their meaning is not | the `code` of `rag_items_parked_total`. Repair the cause, then [reindex](#reindex-a-customer) |
-| `index-batch-off` | nobody can read the results of a model's batch jobs, so for a day none are sent and its items cost the full price | the `code` of `rag_adapter_errors_total` with `operation` `batch_off` |
-| `index-vendor-jobs-left` | a deleted customer's batch jobs, with their texts, are left at a vendor, because no stored key can delete them | nothing: the vendor deletes them after 30 days. Whoever deleted the customer may have to know |
+| Saved items are stuck | events have stood ready for more than ten minutes, twice in a row: what is saved cannot be found | look whether the indexer runs, is throttled, or hangs on Postgres |
+| Saved items failed | events failed five times, whoever caused it. On until the dead letter queue is empty | the `code` under "Failed events by code"; repair the cause; [they come back](#failed-events-come-back) by themselves |
+| A Lambda of the search index is failing | a run ended with an error or was cut off at its time limit within the last hour. The alert names the Lambda | the code in its log. For `schema`: `postgres/README.md`. A killed run writes no code: the last line before the cut |
+| The search database is unreachable | the engine has had no answer from it for ten minutes | whether the Supabase project is paused or down; the code of `rag_not_ready` in the engine's log |
+
+While a stage has no database yet, the first two are quiet, though events do fail then: the rules ask the `embed` Lambda's
+log whether it ended with `not_configured`. The last one is quiet too: the engine calls a database unreachable only when it
+has the address of one. After the set-up "Saved items failed" can come on, until the events from before it have returned.
+
+The first three are looked at every 15 minutes, because each look at CloudWatch costs (`observability/grafana/README.md`).
+
+#### What no alert tells
+
+Look at the dashboard "Unified RAG write path" now and then, and after a deploy:
+
+| Chart | When it shows something | Do |
+| -- | -- | -- |
+| Runs of the workers by result | for hours no `done` of `sweep`, `poll` or `embed_pending` | none at all: its schedule. Only `failed`: the code. Only `stopped`: more comes in than it can take, or what it waits for is slow |
+| Settings or keys that cannot be read | customers' items wait. `service`: KMS or a table refuses the Lambdas (`CustomerPreferences`, `CustomerVendorApiKeys`, `CustomerVectorDBConfig`). `customer`: what is stored can never be read | look first whether it is one customer or all: many at once are a failure of ours, as a wrong KMS key or a proxy that seals wrongly. `index_chats_unreadable`: `CustomerPreferences.indexChats` is neither yes nor no. Any other: a key or cluster address that does not decrypt. The customer has to set it again. Who it is: the `pk` of the rows with an old `queuedAt` in the queue table's `queue-index` (`queue` is `batch#pending` or `sync#pending`) |
+| Deletions that nobody sends again | a customer's deletion is open and the proxy has not sent it again for two days: nothing goes on with it | why the proxy does not (UA-766). Who it is: the `pk` of the rows with an old `turn` in the queue table's `queue-index` (`queue = deletion`), when they have `open` |
+| Customers on hold for long | nothing has worked for a customer for six hours or more | the `code`: a class name is their vector database, a word like `key_rejected` the vendor. Mostly theirs to repair. `VectorDbEndpointRefused`: its address is not one we connect to, or its name does not resolve, as after the cluster was deleted. With many customers at once, name lookup fails for the Lambdas. The queue table's rows with `sk = hold` and `waits` from 9 on are the customers |
+| Errors by code: `unknown_model` | a customer chose a model that `EmbeddingModelRegistry` lacks | add its row. The waiting items go on by themselves within the hour |
+| Items given up | after eight tries. Their words are found, their meaning is not | the `code`. Repair the cause, then [reindex](#reindex-a-customer) |
+| Errors by adapter and operation: `batch_off` | nobody can read the results of a model's batch jobs, so for a day none are sent and its items cost the full price | its `code` |
+| Batch jobs left after a deletion | a deleted customer's batch jobs, with their texts, are left at a vendor, because no stored key can delete them | nothing: the vendor deletes them after 30 days. Whoever deleted the customer may have to know |
 
 #### Failed events come back
 
@@ -224,7 +243,7 @@ index's queue again. An event waits there for six hours, and after each further 
 about 6, 12, 24, 48, 96 and 192 hours. While the database is away or not set up, none is sent.
 
 - **The limit** is 14 days from the save or deletion the event tells of. An event that is older stays in the dead letter
-  queue, with the alarm on, until SQS drops it 14 days after it was last put there.
+  queue, with the alert on, until SQS drops it 14 days after it was last put there.
 - **What a person does:** find the code in the log by the message's id, and repair the cause. Nothing has to be moved by
   hand, and nobody has a right to: the queue takes messages from the proxy, the indexer and the sweep only. Of the messages
   that stay (SQS console, `encoding-service-<stage>-index-events-dlq`, "Poll for messages"; they hold ids and times, no
@@ -237,7 +256,7 @@ about 6, 12, 24, 48, 96 and 192 hours. While the database is away or not set up,
 
 After items were given up or events were lost: the admin panel's page of the customer, "Search index". It costs nothing for
 items that are as they were, and takes about an hour for 10,000. Several customers' reindexes share what the saves leave free,
-so they take longer and the saves do not. `index-events-too-old` may be on meanwhile. It is at work while the dashboard's "Events
+so they take longer and the saves do not. The alert "Saved items are stuck" may be on meanwhile. It is at work while the dashboard's "Events
 by result" shows `reindex done` and many `upsert done`.
 
 #### Switch a kind between batch and direct
@@ -301,8 +320,8 @@ such a key only to a caller that says `for_deletion=True`, so nothing is embedde
    later, that deletion has taken this one's place, and this one never gets a row again: follow the later one.
 4. **A missing row never means done.** The event has not been taken yet, or the row has expired.
 5. **While it is open, send the event again once a day.** This is a must: after the first day only a new sending closes
-   what is open. When an open deletion has not been sent for two days, the alarm `index-deletion-unattended` is raised,
-   until the row expires. An event is in the dead letter queue after some 80 minutes, and comes back from there a few times
+   what is open. When an open deletion has not been sent for two days, the dashboard's chart "Deletions that nobody sends again"
+   shows it until the row expires. An event is in the dead letter queue after some 80 minutes, and comes back from there a few times
    at most; the row expires 30 days after the deletion began. A deletion that is sent again goes on with the parts that are
    open, one whose row has expired begins anew, and for one that is done nothing happens. Sent again within 12 hours it
    does no harm, and only the first pass goes on.

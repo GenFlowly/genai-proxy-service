@@ -48,8 +48,10 @@ vector database it is found by its meaning, under every use; its words alone do 
 The index is ready once it is built from these settings and its text table has answered. What is in the way is logged as
 `rag_not_ready` with a code, and counted in `rag_not_ready_total`: `text_table_missing` until the table is made, `ConfigError`
 or a `DATABASE_...` code for a setting. A setting is read again at the next start only. A database that is away, or without
-the table, is asked again every 15 seconds while there are searches, on a thread, and so is one that this stage's Lambdas never
-signed in to (`index_of_another_stage`: the address of the wrong stage). `rag_ready` says that it answers. A search that loses
+the table, is asked again every 15 seconds while there are searches or its gauge is read, on a thread, and so is one that this stage's Lambdas never
+signed in to (`index_of_another_stage`: the address of the wrong stage). The gauge
+`rag_database_unreachable` is 1 while the database is away and 0 else, so also while the stage has none; Grafana has an alert on it.
+`rag_ready` says that it answers. A search that loses
 the database fails, and the ones after it at once, until it is back. A store that fails is an error of the search, never an
 empty answer.
 
