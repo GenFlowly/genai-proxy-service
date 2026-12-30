@@ -55,6 +55,16 @@ private final class HostedChat {
         (view as? V).map { [$0] } ?? view.subviews.flatMap { all(type, in: $0) }
     }
 
+    /// A text of a reply that is on the page.
+    func shows(_ text: String) -> Bool { all(UITextView.self, in: window).contains { $0.text.contains(text) } }
+
+    /// How far a row on the page reaches past the page's side.
+    func overhang(in view: UIView? = nil) -> CGFloat {
+        let view = view ?? window
+        let own = (view as? UIScrollView).map { $0.contentSize.width - $0.bounds.width } ?? 0
+        return view.subviews.map { overhang(in: $0) }.reduce(own, max)
+    }
+
     private func findScroll() -> UIScrollView? {
         all(UIScrollView.self, in: window).filter { !($0 is UITextView) }.max { $0.contentSize.height < $1.contentSize.height }
             .flatMap { $0.contentSize.height > window.bounds.height ? $0 : nil }
@@ -153,6 +163,39 @@ struct OlderTurnsViewTests {
         // evaluated for every step.
         let others = sent.filter { $0.key != draft }
         #expect(others.count < 6 && others.values.allSatisfy { $0 <= 12 }, "\(others)")
+
+        // Once the reply is over its card shows the chat's text, not the last streamed one.
+        #expect(page.shows("Piece 30"))
+        store.updateBlock(draft) { $0.responseMessages[$0.responseMessages.count - 1].text = "The saved reply" }
+        await page.wait { page.shows("The saved reply") }
+        #expect(page.shows("The saved reply") && !page.shows("Piece 30"))
+    }
+
+    /// Their fallback names fit on the page and the catalog's name doesn't.
+    @Test func theModelButtonsTakeTheirNamesFromACatalogThatArrivesLate() async throws {
+        let page = try await HostedChat(["late-catalog": 30], open: "late-catalog")
+        defer { page.close() }
+        let vendor = "late-catalog-vendor"
+        let last = try #require(page.chat.store.lastResponseBlockId)
+        page.chat.store.updateBlock(last) { $0.responseMessages.append(Message(aiVendor: AIVendor(rawValue: vendor), text: "Mine", messageId: "late-catalog-other")) }
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(page.overhang() < 1)
+
+        let provider = ProviderInfo(id: vendor, displayName: String(repeating: "A long name ", count: 8), models: [])
+        ProviderCatalog.shared.reset()
+        defer {
+            CacheStore.shared.remove(StorageSuffix.providerCatalogGlobal)
+            ProviderCatalog.shared.reset()
+        }
+        await page.wait {
+            // Another test's sign-out empties the catalog they share.
+            if ProviderCatalog.shared.providers.isEmpty {
+                CacheStore.shared.write(ProviderCatalogResponse(providers: [provider]), key: StorageSuffix.providerCatalogGlobal)
+                ProviderCatalog.shared.paintFromCache()
+            }
+            return page.overhang() > 100
+        }
+        #expect(page.overhang() > 100)
     }
 
     /// The page starts at the top and goes to the newest answer once it has laid out, however long

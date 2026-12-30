@@ -5,6 +5,7 @@ import SwiftUI
 /// when the conversation is ≥900pt wide, one on phones).
 struct ResponseGroupView: View {
     @EnvironmentObject var auth: AuthStore
+    @ObservedObject private var catalog = ProviderCatalog.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.conversationScroll) private var conversationScroll
@@ -261,7 +262,7 @@ struct ResponseGroupView: View {
     }
 
     private var vendorToggle: some View {
-        let options = availableVendors.map { CheckboxButtonGroup.Option(id: $0, label: AIVendor(rawValue: $0).displayName) }
+        let options = availableVendors.map { CheckboxButtonGroup.Option(id: $0, label: catalog.displayName(for: $0)) }
         return Group {
             if dynamicTypeSize.isAccessibilitySize {
                 // At the accessibility sizes the vendors go one under the other, each its own pill:
