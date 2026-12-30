@@ -420,13 +420,26 @@ def _stays(storage, state, account: str, kind: str, item_id: str, row: Optional[
     return True
 
 
+def _stands(state, account: str, kind: str, tombstone: dict) -> bool:
+    """Whether a deletion here holds against a copy the cloud sends: until the cloud has it. A copy sent after that is
+    later, whatever its time: the feed shows an item as it is when it is asked. An agent's deletion here never goes
+    up, so that one ends only when the cloud deletes the agent too."""
+    if kind == AGENT:
+        return tombstone.get("syncOrigin") != CLOUD
+    return state.is_marked(account, TOMBSTONES_TABLE, tombstone["tombstoneKey"])
+
+
 def _local(storage, state, account: str, kind: str, item_id: str, client_id: Optional[str], updated_at: str, began: int):
     """What the pull finds here of an item: (its row or None, whether the server's copy may be written).
     A lost push reply left it here under the Mac's id, which it changes for the server's before anything
-    of the server's is written; a deletion here stands under either id."""
+    of the server's is written; a deletion here stands under either id, and one that no longer does goes."""
     table = TABLE[kind]
-    if any(storage.get_item(account, TOMBSTONES_TABLE, {"tombstoneKey": f"{table}#{known}"}) is not None for known in (item_id, client_id) if known):
+    deletions = [found for known in dict.fromkeys((item_id, client_id)) if known
+                 and (found := storage.get_item(account, TOMBSTONES_TABLE, {"tombstoneKey": f"{table}#{known}"})) is not None]
+    if any(_stands(state, account, kind, tombstone) for tombstone in deletions):
         return None, False
+    for tombstone in deletions:
+        storage.delete_item(account, TOMBSTONES_TABLE, {"tombstoneKey": tombstone["tombstoneKey"]})
     if client_id and client_id != item_id and (row := _latest(storage, account, kind, client_id)) is not None:
         if _stays(storage, state, account, kind, client_id, row, updated_at, began):
             return row, False
@@ -517,6 +530,13 @@ def _apply_agent(storage, state, account: str, pulled: dict, began: int) -> int:
     return 1
 
 
+def _the_cloud_deleted_agent(storage, account: str, graph_id: str) -> None:
+    key = {"tombstoneKey": f"{TABLE[AGENT]}#{graph_id}"}
+    tombstone = storage.get_item(account, TOMBSTONES_TABLE, key)
+    if tombstone is not None:
+        storage.put_item(account, TOMBSTONES_TABLE, {**tombstone, "syncOrigin": CLOUD})
+
+
 def _apply_tombstone(storage, state, account: str, kind: str, item_id: str, deleted_at: Optional[str]) -> int:
     """Deleted on the server: the item goes here whatever its time, with no copy kept to restore."""
     from items import common, versions
@@ -527,11 +547,13 @@ def _apply_tombstone(storage, state, account: str, kind: str, item_id: str, dele
         from items.common import Refused
 
         if _latest(storage, account, AGENT, item_id) is None:
+            _the_cloud_deleted_agent(storage, account, item_id)
             return 0
         try:
             agents.delete_agent(storage, account, item_id)
         except Refused:
             return 0
+        _the_cloud_deleted_agent(storage, account, item_id)
     else:
         from items import parts
 
