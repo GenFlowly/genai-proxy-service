@@ -379,7 +379,7 @@ The keyword and vector index (`encoding-server/development.md`, "The unified ind
 - **Another model family is the customer's choice** (`service/OlderItems.kt`). Vectors of two families can't be compared, so after such a change older items are found by their words only until they are embedded again, which the customer's provider charges for. `embeddedFamily` of `CustomerPreferences` holds the family that all items have; it is noted before a key or a model changes. While it differs from the family of the model of now, no `queue-missing` is sent, whatever asks for one, and the Lambdas queue nothing by themselves. `GET /api/v1/embedding-models/older-items` says whether there is something to embed again, and `POST .../embed-again` moves the family on and stores one `reindex` in the same write, so a second press starts nothing. It is the only sender of a customer-wide `reindex`. A change within a family, a first key and a replaced one offer nothing.
 - **One of two ways embeds a text.** Where the queue is on, the index does; elsewhere the encoding server and the engine do. `service/EmbeddingPath.kt` is the one place that says which, for the whole stage. With the queue on, no save, edit, version, sync or key change calls `/encode-*`, `ensure-collections` or `/vectors/reembed`; a Mac's own vectors (`POST /sync/vectors`) are answered as sent and stored nowhere; and an embed still waiting in `VectorSyncPending` goes to the index. A new call that embeds asks `CustomerEntitlementService.embedsIntoCollections` (`contract/OneEmbeddingPathContractTest.kt` lists them all).
 - **Deletions go to both**, whichever way is on.
-- **On and off.** The stage has an index once the secret `INDEX_SET_UP` is `done`. A deploy sets it when it has proven the set-up, and nothing removes it. Until then the proxy behaves as if `INDEX_EVENTS_QUEUE` in `fly.toml` and `fly.production.toml`, which always names the stage's queue, weren't there. With both and without `INDEX_QUEUE_TABLE`, `AWS_REGION` or `AWS_ACCOUNT_ID` (the deploy sets the last two), or with another value of `INDEX_SET_UP` or `INDEX_SAVES`, the server doesn't start. `INDEX_SAVES` says who embeds what is saved: `on`, the index; `off`, the encoding server. `GET /health` says it as `X-Index-Saves`, and has no such header on a stage without an index.
+- **On and off.** The stage has an index once the secret `INDEX_SET_UP` is `done`. A deploy sets it when it has proven the set-up, and no deploy removes it. Until then the proxy behaves as if `INDEX_EVENTS_QUEUE` in `fly.toml` and `fly.production.toml`, which always names the stage's queue, weren't there. With both and without `INDEX_QUEUE_TABLE`, `AWS_REGION` or `AWS_ACCOUNT_ID` (the deploy sets the last two), or with another value of `INDEX_SET_UP` or `INDEX_SAVES`, the server doesn't start. `INDEX_SAVES` says who embeds what is saved: `on`, the index; `off`, the encoding server. `GET /health` says it as `X-Index-Saves`, and has no such header on a stage without an index.
 
 ### Switching a stage over, and back
 
@@ -390,7 +390,46 @@ A stage switches itself, at the first deploy after the steps of `encoding-server
 
 When something is wrong with the search, **the engine goes back first** (`RAG_SEARCH_USES = ""`) and the proxy keeps sending: search answers as before, and nothing is lost.
 
-**Turning the proxy's saves back is the last resort**: `INDEX_SAVES = "off"` in the stage's file, and a deploy, which takes the engine back first by itself. The queue still hears of deletions. The collections then get what is saved, and the index keeps the text it had. So, before `INDEX_SAVES` is `on` again, set `RAG_SEARCH_USES = ""`, and keep it until the customers who saved or edited something in between are reindexed (`encoding-server/development.md`, "Reindex a customer"). A `reindex` embeds what changed on the customer's own key, and takes in items the index never had, so it runs only with the owner's OK.
+**Turning the proxy's saves back is the last resort**: `INDEX_SAVES = "off"` in the stage's file, and a deploy, which takes the engine back first by itself. The queue still hears of deletions. The collections then get what is saved, and the index keeps the text it had. So the deploy leaves a note on the engine, `RAG_INDEX_BEHIND`.
+
+#### `RAG_INDEX_BEHIND`: the index missed something
+
+A Fly secret of the engine that only the deploy reads. It is set when the proxy stops feeding an index that was in use: before a deploy with `INDEX_SAVES = "off"`, and after one where the live proxy says on `/health` that it doesn't feed the index. While it is there, searches are answered as before the index, also when the proxy feeds it again. Otherwise an item that was edited in between would be found by its old text. No deploy removes it.
+
+To end it:
+
+1. Set `INDEX_SAVES = "on"` and deploy, so that the index misses nothing more. The run says that the engine still waits.
+2. Find out who saved something in between: from the start of the deploy that turned the saves off to the end of the one of step 1, in UTC. This reads four whole tables, so run it once. It prints customer ids, which belong in no issue or chat:
+
+   ```sh
+   FROM=2026-12-27T17:00 TO=2026-12-27T19:00
+   for t in Conversation:customerId CustomerMemory:customerId Instructions:creator Parts:creator; do
+     aws dynamodb scan --table-name "${t%%:*}" --projection-expression "#who" \
+       --filter-expression "#at BETWEEN :from AND :to" \
+       --expression-attribute-names '{"#who": "'"${t##*:}"'", "#at": "updatedAt"}' \
+       --expression-attribute-values '{":from": {"S": "'"$FROM"'"}, ":to": {"S": "'"$TO"'"}}' \
+       --query "Items[].${t##*:}.S" --output text
+   done | tr '\t' '\n' | sort -u
+   ```
+
+3. Reindex each of them (`encoding-server/development.md`, "Reindex a customer"), **only with the owner's OK**: it embeds what changed on the customer's own key, which their provider charges for, and takes in items the index never had. Wait until the dashboard shows that the events are done.
+4. Remove the note, then run the stage's proxy workflow, which switches the engine to the index:
+
+   ```sh
+   flyctl secrets unset RAG_INDEX_BEHIND --stage --app genai-retrieval-server-<stage>
+   ```
+
+Step 4 may come at once, without a reindex:
+
+- when nobody saved anything in between (step 2 prints nothing);
+- when the index's table was emptied, because it then holds no old text;
+- when the note was set and nothing was missed: a deploy with `INDEX_SAVES = "off"` took the engine back, the proxy's own deploy then failed, and `INDEX_SAVES` was set to `"on"` again before another one succeeded. The old release went on feeding the index all the time. Be sure of that: the run says "The proxy's deploy did not succeed", and `/health` says `X-Index-Saves: on`.
+
+#### By hand
+
+**After a manual rollback of the proxy** to a release from before the switch, also set `RAG_SEARCH_USES = ""` and deploy the engine: such a release doesn't feed the index, and its `/health` has no `X-Index-Saves`.
+
+**A stage whose `INDEX_SET_UP` is unset** has no index again. The sweep drops the saves that were still stored for it and keeps the deletions for the next one. What is deleted from then on isn't noted for the index, which still holds it: empty the index's tables before `INDEX_SET_UP` is set again.
 
 ## DynamoDB access rules
 

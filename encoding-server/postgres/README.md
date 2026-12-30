@@ -103,8 +103,8 @@ deploy's own switch, each with a deploy:
   is the one to use when a search is wrong.
 - `INDEX_SAVES = "off"` in the proxy's: what people save is embedded as before too. The deploy takes the engine back first,
   and notes on it that the index misses what is saved from then on (`RAG_INDEX_BEHIND`). With `INDEX_SAVES = "on"` again the
-  engine stays as it is until a person removes that note: "Switching a stage over, and back" in
-  genai-proxy-server/development.md.
+  engine stays as it is until a person removes that note: genai-proxy-server/development.md has the steps under
+  "`RAG_INDEX_BEHIND`: the index missed something".
 
 After a proxy release from before the index was put back by hand, also set `RAG_SEARCH_USES = ""` and deploy: such a release
 does not feed the index, and nothing takes the engine back until the next deploy.

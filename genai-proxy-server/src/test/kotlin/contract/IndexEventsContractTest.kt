@@ -222,6 +222,35 @@ class IndexEventsContractTest {
     }
 
     @Test
+    fun `when a stage's index is taken away, stored saves are dropped and deletions wait for the next one`() = runBlocking {
+        val stored = listOf(
+            IndexEvent.saved(ada, IndexKind.MEMORY, "MEM#1", now),
+            IndexEvent(IndexEventType.QUEUE_MISSING, ada, occurredAt = now),
+            IndexEvent(IndexEventType.REINDEX, ada, occurredAt = now),
+            events.deleted(ada, IndexKind.PART, "p1"),
+            IndexEvent(IndexEventType.DELETE_VECTORS, ada, IndexKind.CONVERSATION, occurredAt = now),
+            IndexEvent(IndexEventType.DELETE_CUSTOMER, ada, occurredAt = now),
+        )
+        away = true
+        for (event in stored) events.request(event)
+        assertEquals(stored.size, rows().size)
+        away = false
+
+        val off = IndexEvents(IndexSaves(on = false), queue = null, jobs, scope) { now }
+        val sweep = PurgeJobWorker(jobs, PurgeJobRunner(jobs) { now }, mapOf(PurgeJobType.INDEX_EVENT to off), scope) { now }
+        repeat(3) {
+            now = now.plus(Duration.ofHours(7))
+            sweep.processDueJobs()
+        }
+        assertEquals(emptyList(), heard())
+        assertEquals(setOf("delete", "delete-vectors", "delete-customer"), rows().map { it.getValue("itemId").s().substringBefore('|') }.toSet())
+
+        later(Duration.ofHours(7))
+        assertEquals(setOf("delete p1", "delete-vectors", "delete-customer"), heard().toSet())
+        assertEquals(emptyList(), rows())
+    }
+
+    @Test
     fun `saves wait in memory without holding anybody up, and a stopping server sends them`() = runBlocking {
         repeat(50_100) { saves.add(IndexEvent.saved(ada, IndexKind.PART, "p$it", now)) }
         events.flush()

@@ -223,7 +223,7 @@ with `encoding-service-<stage>-`:
    times, no texts.
 2. Find the code in the log by the message's id, and repair the cause. Without that they fail again within 80 minutes.
 3. "Start DLQ redrive", to the source queue. AWS sends as you, and the queue takes messages only from the proxy, the
-   indexer and the identity in `INDEX_EVENTS_OPERATOR_ARN` (`postgres/README.md`, step 1).
+   indexer, the embedding worker and the identity in `INDEX_EVENTS_OPERATOR_ARN` (`postgres/README.md`, step 1).
 
 The order does not matter, and neither does an event that has been overtaken: the indexer reads what is there now. Only an
 old `delete-vectors` still deletes, also vectors made since. The next `queue-missing` brings those back.

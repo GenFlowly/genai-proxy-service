@@ -177,9 +177,13 @@ class IndexEvents(
         @Volatile internal var job: PurgeJob? = null
     }
 
-    /** One attempt of the sweep at a stored event. The queue being away is no error of the job's. */
+    /**
+     * One attempt of the sweep at a stored event. The queue being away is no error of the job's. On a stage whose index was
+     * taken away, what would only add to it is dropped; what takes something out of it waits, because the index still has it.
+     */
     override suspend fun run(job: PurgeJob): PurgeOutcome {
         val event = job.itemId?.let { IndexEvent.of(job.customerId, it, job.requestedAt) } ?: return PurgeOutcome.Done
+        if (queue == null && !event.removes) return PurgeOutcome.Done
         if (withheld(event)) return PurgeOutcome.Done
         // Asked before the event goes: a reply that is stored in between is looked for again.
         val more = replyToCome(event)
