@@ -17,7 +17,6 @@ import warnings
 from pathlib import Path
 from unittest import mock
 
-import content_logging
 from content_logging import ErrorWithoutText, describe_error, guard_error_texts, without_error_texts
 from encoding_library.observability import JsonFormatter
 
