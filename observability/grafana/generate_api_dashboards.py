@@ -66,7 +66,6 @@ RETRIEVAL_GROUP_ALIASES = {
     "models": "models & providers",
     "providers": "models & providers",
     "validate-key": "models & providers",
-    "delete-note-vectors": "vector deletes",
     "delete-memory-vectors": "vector deletes",
     "delete-instruction-vectors": "vector deletes",
 }

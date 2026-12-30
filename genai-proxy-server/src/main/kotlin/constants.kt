@@ -375,9 +375,8 @@ object DynamoDBConstants {
     const val VECTOR_SYNC_PENDING_TABLE = "VectorSyncPending"
     const val VECTOR_SYNC_ITEM_KEY = "itemKey"
 
-    // Deletions in progress, one row per account, conversation or note (PK
-    // jobKey: "ACCOUNT#<customerId>", "CONVERSATION#<customerId>#<id>",
-    // "NOTE#<customerId>#<noteKey>"). Pending jobs carry the constant
+    // Deletions in progress, one row per account, conversation or other item
+    // (PK jobKey: "ACCOUNT#<customerId>", "CONVERSATION#<customerId>#<id>"). Pending jobs carry the constant
     // pendingShard, so the sparse pending-purge-index holds exactly the jobs
     // still to run.
     const val PURGE_JOBS_TABLE = "PurgeJobs"

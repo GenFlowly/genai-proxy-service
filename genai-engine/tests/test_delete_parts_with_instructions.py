@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from encoding_library.utils.vector_db import TenantGuardedClient
 from ports.cloud import vectors as cloud_vectors
-from routes import notes
+from routes import vector_deletions as deletions
 from tests.fake_zilliz import FakeMilvus
 from tests.service_auth_support import signed_call
 
@@ -30,19 +30,19 @@ class DeleteTest(unittest.TestCase):
         return sorted(key for held in self.client.collections.values() for key in held["rows"])
 
     def run_route(self, route, body, client=None):
-        with patch.object(notes, "get_milvus_clients_for_delete", return_value=[client or self.client]):
+        with patch.object(deletions, "get_milvus_clients_for_delete", return_value=[client or self.client]):
             return signed_call(route, body)
 
     THEIRS = [(THEM, "e"), (THEM, "i"), (THEM, "p")]
 
     def test_a_deleted_part_goes_wherever_it_is_and_nothing_else_does(self):
         guarded = TenantGuardedClient(self.client, ME, "SAKcluster000001")
-        result = self.run_route(notes.delete_part_vectors, notes.DeletePartVectorsRequest(customer_id=ME, part_key=ITEM), guarded)
+        result = self.run_route(deletions.delete_part_vectors, deletions.DeletePartVectorsRequest(customer_id=ME, part_key=ITEM), guarded)
         self.assertEqual(result["deleted"], {SHARED: 1, EARLIER: 1})
         self.assertEqual(self.left(), [(ME, "i"), *self.THEIRS])
 
     def test_a_deleted_instruction_leaves_every_part(self):
-        result = self.run_route(notes.delete_instruction_vectors, notes.DeleteInstructionVectorsRequest(customer_id=ME, instruction_key=ITEM))
+        result = self.run_route(deletions.delete_instruction_vectors, deletions.DeleteInstructionVectorsRequest(customer_id=ME, instruction_key=ITEM))
         self.assertEqual(result["deleted"], {SHARED: 1})
         self.assertEqual(self.left(), [(ME, "e"), (ME, "p"), *self.THEIRS])
 
@@ -50,7 +50,7 @@ class DeleteTest(unittest.TestCase):
         for data_type, left in (("instructions", [(ME, "e"), (ME, "p")]), ("parts", [(ME, "i")]), (None, [])):
             with self.subTest(data_type=data_type):
                 self.setUp()
-                self.run_route(notes.delete_customer_vectors, notes.DeleteCustomerVectorsRequest(customer_id=ME, data_type=data_type))
+                self.run_route(deletions.delete_customer_vectors, deletions.DeleteCustomerVectorsRequest(customer_id=ME, data_type=data_type))
                 self.assertEqual(self.left(), [*left, *self.THEIRS])
 
     def test_which_collections_can_hold_a_type(self):

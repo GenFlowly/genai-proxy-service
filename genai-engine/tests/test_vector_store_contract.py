@@ -1,4 +1,4 @@
-"""What the deletions of hosts/cloud/routes/notes.py rely on a vector store for, held by the stand-in their
+"""What the deletions of hosts/cloud/routes/vector_deletions.py rely on a vector store for, held by the stand-in their
 tests use (tests/fake_zilliz.py) and by a real Milvus alike: every test here runs on both. A difference between
 the two is a failure here, not a fault that the other tests can't see. For the real one see tests/real_milvus.py."""
 import contextlib
@@ -12,7 +12,7 @@ from unittest import mock
 
 from encoding_library.utils.vector_db import TenantGuardedClient, TenantIsolationError, customer_filter
 from ports.cloud import vectors as cloud_vectors
-from routes import notes
+from routes import vector_deletions as deletions
 from tests import real_milvus
 from tests.fake_zilliz import FakeMilvus, MilvusError, partition_of
 from tests.service_auth_support import signed_call
@@ -65,11 +65,11 @@ class _Contract:
         return sorted(row["id"] for row in found)
 
     def delete(self, route, body, client=None) -> dict:
-        with mock.patch.object(notes, "get_milvus_clients_for_delete", return_value=[client or self.client]):
+        with mock.patch.object(deletions, "get_milvus_clients_for_delete", return_value=[client or self.client]):
             return signed_call(route, body)["deleted"]
 
     def delete_memory(self, key: str, customer: str = ME, client=None) -> dict:
-        return self.delete(notes.delete_memory_vectors, notes.DeleteMemoryVectorsRequest(customer_id=customer, memory_key=key), client)
+        return self.delete(deletions.delete_memory_vectors, deletions.DeleteMemoryVectorsRequest(customer_id=customer, memory_key=key), client)
 
     def test_a_missing_collection_is_told_as_missing(self):
         self.assertEqual(self.client.list_collections(), [])
@@ -117,12 +117,12 @@ class _Contract:
                                  (cloud_vectors.rows_of("instructions", "instructions"), ["an instruction"])):
             with self.subTest(condition=condition):
                 self.assertEqual(self.ids(name=INSTRUCTIONS, condition=condition), found)
-        self.delete(notes.delete_part_vectors, notes.DeletePartVectorsRequest(customer_id=ME, part_key="X"))
+        self.delete(deletions.delete_part_vectors, deletions.DeletePartVectorsRequest(customer_id=ME, part_key="X"))
         self.assertEqual(self.ids(name=INSTRUCTIONS), ["an instruction"])
         for data_type, left in (("parts", ["an instruction"]), ("instructions", ["a part"]), (None, [])):
             with self.subTest(data_type=data_type):
                 fill()
-                self.delete(notes.delete_customer_vectors, notes.DeleteCustomerVectorsRequest(customer_id=ME, data_type=data_type))
+                self.delete(deletions.delete_customer_vectors, deletions.DeleteCustomerVectorsRequest(customer_id=ME, data_type=data_type))
                 self.assertEqual(self.ids(name=INSTRUCTIONS), left)
 
     def test_a_platform_cluster_takes_the_filters_with_their_scope_only(self):

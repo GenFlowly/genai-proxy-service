@@ -1,6 +1,6 @@
 """How the customers' items lie in the shared `{type}_{model}` collections of a
 Zilliz cluster (encoding_library.utils.vector_db), for the deletions of
-hosts/cloud/routes/notes.py.
+hosts/cloud/routes/vector_deletions.py.
 
 A part's rows live in the instructions collections, and the row says which of
 the two it is: a part's `instruction_key` is empty and its `part_key`, a

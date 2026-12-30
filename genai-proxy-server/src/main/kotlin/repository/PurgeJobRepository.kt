@@ -18,7 +18,7 @@ import software.amazon.awssdk.services.dynamodb.model.Update
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
 
 enum class PurgeJobType {
-    ACCOUNT, CONVERSATION, NOTE, TEST_RUN,
+    ACCOUNT, CONVERSATION, TEST_RUN,
     /** What still shows or finds one deleted memory ([com.genflowly.service.MemoryCleanup]). */
     MEMORY,
     /** The rest of "forget everything", asked for at the time its itemId is: the runs up to then. */
@@ -36,8 +36,8 @@ enum class PurgeJobType {
 
 /**
  * One deletion in progress, as a PurgeJobs row: a whole account, or one
- * conversation, note, test run or memory ([itemId] is its conversationId, noteKey,
- * run id or memory id). It holds ids only, never a text of the customer's. [stage]
+ * conversation, test run or memory ([itemId] is its conversationId, run id or
+ * memory id). It holds ids only, never a text of the customer's. [stage]
  * is the last stage that completed. Account jobs also carry the login and
  * username to remove ([sub], [client], [username]), and a conversation job
  * carries the conversation it was forked from ([parentId]): its row is gone
