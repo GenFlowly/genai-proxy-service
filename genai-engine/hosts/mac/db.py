@@ -12,7 +12,8 @@ import os
 import sqlite3
 import threading
 import time
-from typing import Optional
+import uuid
+from typing import Callable, Optional, Union
 
 from hosts.mac.config import env_int
 
@@ -25,7 +26,23 @@ class SchemaTooNew(RuntimeError):
     pass
 
 
-MIGRATIONS: tuple[tuple[int, str], ...] = (
+# In engine_meta while text that was deleted can still be read in the file (cleanup.erase).
+ERASE_DUE = "erase_due"
+
+
+def _drop_earlier_index(conn: sqlite3.Connection) -> None:
+    there = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if "vector_collections" in there:
+        for (name,) in conn.execute("SELECT table_name FROM vector_collections").fetchall():
+            conn.execute(f'DROP TABLE IF EXISTS "{name}"')
+    for name in ("vector_collections", "search_docs", "search_chunks", "search_fts", "search_trigram"):
+        conn.execute(f"DROP TABLE IF EXISTS {name}")
+    conn.execute("DELETE FROM engine_meta WHERE key IN ('search_schema', 'search_rebuilt')")
+    if "search_docs" in there:
+        conn.execute("INSERT OR REPLACE INTO engine_meta (key, value) VALUES (?, ?)", (ERASE_DUE, uuid.uuid4().hex))
+
+
+MIGRATIONS: tuple[tuple[int, Union[str, Callable[[sqlite3.Connection], None]]], ...] = (
     (1, """
     CREATE TABLE engine_meta (
         key   TEXT PRIMARY KEY,
@@ -203,12 +220,12 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     );
     CREATE INDEX sync_gaps_about ON sync_gaps (account_id, about);
     """),
+    # The index of the engines before encoding_library: hosts/mac/search.py makes the present one from the rows.
+    (12, _drop_earlier_index),
 )
 
 SCHEMA_VERSION = MIGRATIONS[-1][0]
-# In engine_meta while an account was removed whose rows can still be read in the file (cleanup.erase).
-ERASE_DUE = "erase_due"
-# While a partition's rows are gone, or are another's now, and the search index still has them (hosts/mac/search.py).
+# In engine_meta while a partition's rows are gone, or are another's now, and the search index still has them (hosts/mac/search.py).
 INDEX_DUE = "index_due:"
 # engine_meta, one per attach or removal under way: the files that follow its rows (storage.SqliteStorage.finish_files).
 FILES_DUE = "files_due:"
@@ -272,8 +289,11 @@ def migrate(path: str) -> int:
                 continue
             conn.execute("BEGIN IMMEDIATE")
             try:
-                for statement in _statements(script):
-                    conn.execute(statement)
+                if callable(script):
+                    script(conn)
+                else:
+                    for statement in _statements(script):
+                        conn.execute(statement)
                 conn.execute("INSERT INTO engine_meta (key, value) VALUES ('schema_version', ?)"
                              " ON CONFLICT (key) DO UPDATE SET value = excluded.value", (str(version),))
                 conn.execute("COMMIT")

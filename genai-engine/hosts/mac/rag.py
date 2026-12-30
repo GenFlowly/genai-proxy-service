@@ -54,8 +54,7 @@ def tiktoken_cache_dir() -> Optional[str]:
 
 def settings(models_dir: Optional[str]) -> RagConfig:
     config = RagConfig.from_env(default_mode=MODE_BATCH, metrics_host="mac", models_dir=models_dir)
-    return replace(config, embed_pass_chunks=env_int("ENGINE_EMBED_PASS_CHUNKS", config.embed_pass_chunks),
-                   candidates=env_int("RAG_CANDIDATES", CANDIDATES),
+    return replace(config, candidates=env_int("RAG_CANDIDATES", CANDIDATES),
                    local_batch=env_int("EMBED_BATCH", config.local_batch),
                    tiktoken_cache_dir=config.tiktoken_cache_dir or tiktoken_cache_dir())
 

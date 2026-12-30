@@ -76,7 +76,7 @@ class WiringTest(_File):
         self.assertGreater(len(chunks), 1)
 
     def test_the_engines_own_variables_set_the_librarys_numbers(self):
-        with mock.patch.dict(os.environ, {"ENGINE_EMBED_PASS_CHUNKS": "7", "EMBED_BATCH": "2", "RAG_RRF_K": "30"}):
+        with mock.patch.dict(os.environ, {"RAG_EMBED_PASS_CHUNKS": "7", "EMBED_BATCH": "2", "RAG_RRF_K": "30"}):
             config = rag.settings("/models")
         self.assertEqual((config.embed_pass_chunks, config.local_batch, config.rrf_k, config.default_mode, config.models_dir),
                          (7, 2, 30, MODE_BATCH, "/models"))

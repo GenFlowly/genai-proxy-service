@@ -112,13 +112,11 @@ async def erase() -> bool:
 def _erase(db) -> bool:
     from encoding_library.adapters.sqlite_text import SqliteText
 
-    from hosts.mac import legacy_index
     from hosts.mac.db import ERASE_DUE, index_due
 
     if index_due(db):
         return False
     due = db.meta(ERASE_DUE)
-    legacy_index.merge_words(db)
     if not SqliteText(db).erase_deleted(vacuum=True):
         return False
     db.forget_meta(ERASE_DUE, due)
