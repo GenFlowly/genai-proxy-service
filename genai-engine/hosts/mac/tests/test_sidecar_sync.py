@@ -6,6 +6,7 @@ import json
 import time
 import unittest
 import uuid
+from datetime import datetime
 
 from hosts.mac.tests.fake_sync_server import FakeSyncServer
 from hosts.mac.tests.harness import FakeCloud, FakeHost, Script, Sidecar, cleanup, short_dir
@@ -122,6 +123,21 @@ class SidecarSyncTest(unittest.TestCase):
         self.assertEqual(projects(), ["The account's"])
         now()
         self.assertEqual(projects(), ["The account's", "This Mac's"])
+
+    def test_a_chat_has_the_clouds_time_when_this_macs_clock_is_an_hour_off(self):
+        self.cloud.ahead_s = lambda: 3600.0
+        self.sign_in()
+        self.wait("the sign-in's run ends", lambda: (s := self.sidecar.get("/engine/sync/status").json())["lastSyncAt"] and s["phase"] == "idle")
+        self.chat_with(PHOTO, "image/png")
+        conn = self.sidecar.db()
+        try:
+            rows = [json.loads(body) for (body,) in conn.execute("SELECT body FROM items WHERE account_id = ? AND tbl = 'Message'", (P,))]
+        finally:
+            conn.close()
+        self.assertEqual(sorted(row["role"] for row in rows), ["assistant", "user"])
+        for row in rows:
+            ahead_s = datetime.fromisoformat(row["createdAt"]).timestamp() - time.time()
+            self.assertAlmostEqual(ahead_s, 3600, delta=60, msg=row["role"])
 
     def test_without_a_connection_it_waits_and_syncs_once_our_api_answers(self):
         self.api.drops = 3

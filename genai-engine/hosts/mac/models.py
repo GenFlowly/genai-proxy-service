@@ -15,7 +15,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Request
 
-from hosts.mac import keys
+from hosts.mac import at_work, keys
 from hosts.mac.identity import identity_of
 
 logger = logging.getLogger(__name__)
@@ -148,7 +148,8 @@ async def check_key(partition: str, namespace: str, vendor: str, *, staged: bool
     try:
         with engine_partition.use(partition):
             async with ports.installed("gateway").async_http_client(vendor, timeout=15.0) as client:
-                response = await client.request(method, path, json=body, headers=headers)
+                with at_work.current().waiting():
+                    response = await client.request(method, path, json=body, headers=headers)
     except httpx.HTTPError as e:
         logger.info("Key check for %s could not reach the vendor (%s)", vendor, type(e).__name__)
         return "unavailable"
