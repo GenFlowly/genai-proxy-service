@@ -192,6 +192,7 @@ struct ChatView: View {
 
     private var conversationScroll: some View {
         let _ = turnRows.update(conversation.blocks.map(\.conversationBlockId))
+        let turnStates = TurnStates(conversation)
         return ScrollViewReader { proxy in
             ScrollView {
                 // Not a LazyVStack: it estimates the height of rows it hasn't built from the tall
@@ -204,6 +205,8 @@ struct ChatView: View {
                         let blockId = block.conversationBlockId
                         TurnRow(
                             block: block,
+                            state: turnStates.state(of: block),
+                            conversation: conversation,
                             row: turnRows.row(blockId),
                             minHeight: blockId == heldTurnId && blockId == latestTurn?.conversationBlockId ? heldTurnReserve : nil,
                             onSelectionChange: { askSelection = $0 },
@@ -421,6 +424,8 @@ struct ChatView: View {
 /// than a frame. What its closures reach stays the same too.
 private struct TurnRow: View, Equatable {
     let block: ConversationBlock
+    let state: TurnState
+    let conversation: ConversationStore
     let row: TurnRows.Row
     let minHeight: CGFloat?
     let onSelectionChange: (AskSelection?) -> Void
@@ -430,14 +435,14 @@ private struct TurnRow: View, Equatable {
     @Environment(\.displayScale) private var displayScale
 
     static func == (lhs: TurnRow, rhs: TurnRow) -> Bool {
-        lhs.block == rhs.block && lhs.row === rhs.row && lhs.minHeight == rhs.minHeight
+        lhs.block == rhs.block && lhs.state == rhs.state && lhs.conversation === rhs.conversation && lhs.row === rhs.row && lhs.minHeight == rhs.minHeight
     }
 
     var body: some View {
         let blockId = block.conversationBlockId
         if row.isLaidOut {
             WholePixelHeight(displayScale: displayScale) {
-                ConversationBlockView(block: block, onSelectionChange: onSelectionChange, onTrailingEditorHeight: onTrailingEditorHeight)
+                ConversationBlockView(block: block, state: state, conversation: conversation, onSelectionChange: onSelectionChange, onTrailingEditorHeight: onTrailingEditorHeight)
                     .frame(minHeight: minHeight, alignment: .top)
                     .id(blockId)
                     // The web's 5rem scroll margin: an Outline jump lands the turn this far
@@ -688,11 +693,25 @@ struct TurnCrumb: View {
 
 // MARK: - Conversation block (Request → Response)
 
+/// How often SwiftUI evaluated the views of each turn, for the tests that keep it low. Counts nothing in a release.
+enum TurnEvaluations {
+    #if DEBUG
+    static var counts: [String: Int] = [:]
+    #endif
+
+    static func count(_ blockId: String) {
+        #if DEBUG
+        counts[blockId, default: 0] += 1
+        #endif
+    }
+}
+
 struct ConversationBlockView: View {
-    @EnvironmentObject var auth: AuthStore
-    @EnvironmentObject var conversation: ConversationStore
     @Environment(\.readingPlace) private var readingPlace
     let block: ConversationBlock
+    let state: TurnState
+    /// For what the person does; what shows comes from `state`.
+    let conversation: ConversationStore
     let onSelectionChange: (AskSelection?) -> Void
     var onTrailingEditorHeight: (CGFloat) -> Void = { _ in }
 
@@ -701,18 +720,19 @@ struct ConversationBlockView: View {
     static func blockId(ofAnchor id: String) -> String { id.hasPrefix(responsePrefix) ? String(id.dropFirst(responsePrefix.count)) : id }
 
     var body: some View {
+        let _ = TurnEvaluations.count(block.conversationBlockId)
         VStack(spacing: 0) {
             if block.status == .resolved || block.isLoading {
                 ResolvedRequestView(block: block)
             } else {
-                let isLastBlock = conversation.blocks.last?.conversationBlockId == block.conversationBlockId
+                let isLastBlock = state.isLast
                 // A paused run's request takes the composer's place until it's answered or the
                 // run is stopped; then the composer comes back.
                 Group {
-                    if isLastBlock, let pending = conversation.waitingRequests.first {
+                    if isLastBlock, let pending = state.frontRequest {
                         RunRequestDockView(
                             request: pending.request,
-                            source: conversation.turnHasSeveralReplies(pending.messageId) ? pending.vendor.displayName : nil,
+                            source: pending.source,
                             onAnswer: { await conversation.submitRunAnswer(messageId: pending.messageId, answer: $0) },
                             onStop: { conversation.stopRun(messageId: pending.messageId) }
                         )
@@ -730,7 +750,7 @@ struct ConversationBlockView: View {
             }
 
             if block.status == .resolved || !block.responseMessages.isEmpty {
-                ResponseGroupView(block: block, onSelectionChange: onSelectionChange)
+                ResponseGroupView(block: block, state: state, conversation: conversation, onSelectionChange: onSelectionChange)
                     // Scrolling to an id stops at the content margin, so this lands the
                     // response's top edge, vendor buttons and all, just below the overlay header.
                     .overlay(alignment: .top) {
@@ -744,9 +764,7 @@ struct ConversationBlockView: View {
 
             // A viewer has no composer for a request to take the place of: it reads who the run
             // waits for under the last turn.
-            if conversation.conversationRole == .view,
-               conversation.blocks.last?.conversationBlockId == block.conversationBlockId,
-               let pending = conversation.waitingRequests.first {
+            if state.role == .view, state.isLast, let pending = state.frontRequest {
                 RunRequestDockView(request: pending.request, canAnswer: false,
                                    answererName: block.sender?.name, onAnswer: { _ in false })
                     .padding(.top, 12)
