@@ -57,7 +57,7 @@ Production:
 aws ssm put-parameter --region us-east-1 --name /encoding-service/production/index-postgres --type SecureString --tier Standard --key-id alias/gen-ai-proxy-service-production-vendor-api-key-encryption-key --overwrite --value "file://$TMPDIR/rag-setup-production/aws.json"
 ```
 
-✅ It prints `"Version": 1` and `"Tier": "Standard"`. If it says `AccessDenied`, do it
+✅ It prints `"Tier": "Standard"` and a `"Version"`. If it says `AccessDenied`, do it
 [in the browser](#step-7-in-the-browser).
 
 **8. Add the first GitHub secret.** Copy its value:

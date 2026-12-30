@@ -60,7 +60,7 @@ class WatchedPending(DynamoPending):
 
     def hold(self, partition: str, hold: Optional[Hold]) -> None:
         super().hold(partition, hold)
-        # The hold of a model whose batches are off has no code, and an alarm of its own.
+        # The hold of a model whose batches are off has no code, and a count of its own.
         if hold is not None and hold.code and hold.waits >= LONG_HOLD and (hold.waits - LONG_HOLD) % LONG_HOLD_AGAIN == 0:
             count("index_long_holds_total", code=hold.code)
             logger.warning("index_long_hold code=%s waits=%d", hold.code, hold.waits)

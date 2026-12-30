@@ -89,7 +89,7 @@ def _is_broken(error: Exception) -> bool:
 
 
 def _count_unreadable(error: Exception) -> None:
-    """One customer's broken value, or a failure of ours: the alarm for the one must not hide the other's."""
+    """One customer's broken value, or a failure of ours: the count of the one must not hide the other's."""
     count("index_settings_unreadable_total", source="customer" if _is_broken(error) else "service", code=code_of(error))
 
 
