@@ -250,6 +250,34 @@ class GapsTest(unittest.IsolatedAsyncioTestCase):
                 before = h.state.get(P)["cursor"]
                 h.clock.now += 60
 
+    async def test_when_a_pages_files_cant_be_marked_at_all_the_page_comes_again(self):
+        h = self.h
+        before = h.state.get(P)["cursor"]
+        self.chat()
+        h.server.blobs[FILE] = b"\x89PNG\r\n\x1a\n"
+        self.message(attachments=[{"attachmentId": "photo", "s3Key": FILE, "mediaType": "image/png"}])
+        with self.failing(blob_sync.BlobSync, "_mark"), self.assertLogs("hosts.mac.sync", "INFO") as logs:
+            await self.run_on()
+            self.assertEqual((h.status()["phase"], h.state.get(P)["cursor"]), ("backoff", before))
+        self.assertIn("NotApplied", "\n".join(logs.output))
+        self.assertNotIn(SECRET, "\n".join(logs.output))
+        await self.run_on()
+        self.assertEqual((h.status()["phase"], h.state.get(P)["cursor"]), ("idle", f"{h.server.seq}m"))
+        self.assertIsNotNone(self.sync._blobs().size(FILE))
+
+    async def test_a_page_hook_that_writes_nothing_doesnt_hold_the_page_up(self):
+        h = self.h
+        self.chat()
+
+        def hook(*_):
+            raise NotApplied
+
+        h.client.appliers.insert(0, hook)
+        with self.assertLogs("hosts.mac.sync.engine", "WARNING") as logs:
+            await self.run_on()
+        self.assertEqual((h.status()["phase"], h.row(CHAT)["title"]), ("idle", "Theirs"))
+        self.assertNotIn(SECRET, "".join(logs.output))
+
     async def test_a_removed_account_leaves_none(self):
         h = self.h
         self.chat()

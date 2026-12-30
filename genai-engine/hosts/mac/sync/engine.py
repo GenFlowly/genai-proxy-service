@@ -23,6 +23,7 @@ import json
 import logging
 import os
 import time
+import traceback
 from dataclasses import dataclass
 from typing import AsyncIterator, Awaitable, Callable, Optional, Protocol
 
@@ -510,7 +511,8 @@ class SyncClient:
             code = error.code
         else:
             code = CODES["SERVER_ERROR"]
-            logger.warning("sync error: %s", type(error).__name__, exc_info=True)
+            # Not the error's words, which may be a row's.
+            logger.warning("sync error: %s\n%s", type(error).__name__, "".join(traceback.format_tb(error.__traceback__)))
         self._last_error = code
         wait_ms = BACKOFF_MS[min(self._attempt, len(BACKOFF_MS) - 1)]
         self._attempt += 1
@@ -626,12 +628,13 @@ class SyncClient:
                 written += await in_thread(memory_ops.apply_page, self._storage, self._state, partition, page)
                 for applier in self.appliers:
                     try:
-                        if inspect.isawaitable(writing := applier(partition, page)):
-                            await writing
+                        writing = applier(partition, page)
                     except Exception as e:
-                        if gaps.is_the_files(e):
-                            raise
                         logger.warning("A sync page applier failed error=%s", gaps.where(e))
+                        continue
+                    # What writes the page's rows keeps the one it can't apply; any other error of it means the page isn't written.
+                    if inspect.isawaitable(writing):
+                        await writing
                 snapshot = page["settings"] if isinstance(page.get("settings"), dict) and isinstance(page["settings"].get("hash"), str) else None
                 if snapshot is not None:
                     written += await self._apply_settings(partition, snapshot, began)
