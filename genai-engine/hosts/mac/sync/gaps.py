@@ -7,7 +7,8 @@ another version, which may know better, or the person asks for a sync. A row tha
 one kept.
 
 An account keeps MAX_KEPT rows. With more, all of it is pulled from the start again, when the engine has another version
-or the person asks for a sync. Deletions are kept beyond that: a pull from the start brings none.
+or the person asks for a sync. Deletions and memory operations (ONCE) are kept beyond that: a pull from the start
+brings neither. So the cursor stays where it is meanwhile, and the changes after it are pulled next.
 
 When the database fails or the disk is full, nothing can be kept there either: that ends the run, whose cursor stays,
 and the page comes again.
@@ -30,8 +31,10 @@ TOMBSTONES, PINS, FILES, OPERATIONS = "tombstones", "pins", "files", "memoryOps"
 # Applied again in this order: a row before what goes by it.
 KINDS = ("projects", "conversations", PINS, "messages", FILES, "parts", "instructions", "agents", "connectors", "localMcpServers",
          "codingPreferences", OPERATIONS, TOMBSTONES)
-# The row that says there were more than MAX_KEPT.
-MORE = "more"
+ONCE = (TOMBSTONES, OPERATIONS)
+# The row that says there were more than MAX_KEPT, and the one that says that a pull from the start for them is under
+# way, its body where it stands.
+MORE, START = "more", "start"
 SETTINGS = ("connectors", "localMcpServers", "codingPreferences")
 _FILE_CODES = frozenset((sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_NOMEM, sqlite3.SQLITE_READONLY, sqlite3.SQLITE_INTERRUPT,
                          sqlite3.SQLITE_IOERR, sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_FULL, sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_PROTOCOL,
@@ -124,21 +127,21 @@ class Gaps:
                 # In its place: what is kept after it came after it.
                 conn.execute("UPDATE sync_gaps SET attempts = ?, next_at = ?, engine = ? WHERE seq = ?", (attempts, next_at, self._engine(), seq))
                 return attempts
-            deletion = self._deletes(kind, row)
-            if deletion:
+            if self._deletes(kind, row):
                 conn.execute("DELETE FROM sync_gaps WHERE account_id = ? AND about = ?", (account, about))
             else:
                 # The thing is there again: with the deletion done later, the row would find it deleted.
                 conn.execute("DELETE FROM sync_gaps WHERE account_id = ? AND about = ? AND kind = ?", (account, item, TOMBSTONES))
-                others = conn.execute("SELECT COUNT(*) FROM sync_gaps WHERE account_id = ? AND NOT deletion AND kind != ? AND NOT (kind = ? AND id = ?)",
-                                      (account, MORE, kind, item)).fetchone()[0]
+            if kind not in ONCE:
+                others = conn.execute("SELECT COUNT(*) FROM sync_gaps WHERE account_id = ? AND kind NOT IN (?, ?, ?, ?) AND NOT (kind = ? AND id = ?)",
+                                      (account, *ONCE, MORE, START, kind, item)).fetchone()[0]
                 if others >= MAX_KEPT:
-                    conn.execute("INSERT OR REPLACE INTO sync_gaps (account_id, kind, id, about, deletion, body, attempts, engine)"
-                                 " VALUES (?, ?, '', '', 0, '', 0, ?)", (account, MORE, self._engine()))
+                    conn.execute("INSERT OR REPLACE INTO sync_gaps (account_id, kind, id, about, body, attempts, engine)"
+                                 " VALUES (?, ?, '', '', '', 0, ?)", (account, MORE, self._engine()))
                     return None
-            conn.execute("INSERT OR REPLACE INTO sync_gaps (account_id, kind, id, about, deletion, body, attempts, next_at, engine)"
-                         " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                         (account, kind, item, about, int(deletion), json.dumps(row), attempts, next_at, self._engine()))
+            conn.execute("INSERT OR REPLACE INTO sync_gaps (account_id, kind, id, about, body, attempts, next_at, engine)"
+                         " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                         (account, kind, item, about, json.dumps(row), attempts, next_at, self._engine()))
             return attempts
 
         attempts = self.db.write(write)
@@ -190,9 +193,27 @@ class Gaps:
         more = self.db.conn().execute("SELECT engine FROM sync_gaps WHERE account_id = ? AND kind = ?", (account, MORE)).fetchone()
         return more is not None and (everything or more["engine"] != self._engine())
 
+    def started(self, account: str) -> Optional[str]:
+        """Where the pull from the start stands, '' at its beginning; None when none is under way."""
+        start = self.db.conn().execute("SELECT body FROM sync_gaps WHERE account_id = ? AND kind = ?", (account, START)).fetchone()
+        return start["body"] if start else None
+
+    def start(self, account: str, cursor: str = "") -> None:
+        self.db.conn().execute("INSERT OR REPLACE INTO sync_gaps (account_id, kind, id, about, body, attempts, engine)"
+                               " VALUES (?, ?, '', '', ?, 0, ?)", (account, START, cursor, self._engine()))
+
     def from_the_start(self, account: str) -> None:
-        """All that the cloud has comes again: only the deletions, which don't, stay."""
-        self.db.conn().execute("DELETE FROM sync_gaps WHERE account_id = ? AND NOT deletion", (account,))
+        """All that the cloud has comes again. What doesn't stays: the deletions, and the operations on a memory that
+        is here. One that isn't comes again whole, or is deleted there by now."""
+        from hosts.mac import memory
+
+        conn = self.db.conn()
+        conn.execute("DELETE FROM sync_gaps WHERE account_id = ? AND kind NOT IN (?, ?)", (account, *ONCE))
+        for kept in conn.execute("SELECT seq, body FROM sync_gaps WHERE account_id = ? AND kind = ?", (account, OPERATIONS)).fetchall():
+            target = json.loads(kept["body"]).get("target")
+            if not isinstance(target, str) or conn.execute("SELECT 1 FROM items WHERE account_id = ? AND tbl = ? AND pk = ?",
+                                                           (account, memory.TABLE, target)).fetchone() is None:
+                conn.execute("DELETE FROM sync_gaps WHERE seq = ?", (kept["seq"],))
 
     def count(self, account: str) -> int:
         """How many things of the cloud's aren't here as they are there."""

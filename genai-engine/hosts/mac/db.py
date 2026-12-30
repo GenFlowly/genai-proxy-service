@@ -195,7 +195,6 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         kind       TEXT    NOT NULL,
         id         TEXT    NOT NULL,
         about      TEXT    NOT NULL,
-        deletion   INTEGER NOT NULL,
         body       TEXT    NOT NULL,
         attempts   INTEGER NOT NULL,
         next_at    REAL,

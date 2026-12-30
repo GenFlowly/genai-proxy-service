@@ -10,7 +10,7 @@ import ports
 from hosts.mac import memory
 from hosts.mac.blobs import FolderBlobs
 from hosts.mac.sync import blobs as blob_sync
-from hosts.mac.sync import gaps, items, rows, settings
+from hosts.mac.sync import gaps, items, rows, settings, wire
 from hosts.mac.tests import sandbox
 from hosts.mac.tests.test_sync import P, new_id
 from hosts.mac.tests.test_sync_items import ItemsHarness
@@ -459,10 +459,77 @@ class GapsTest(unittest.IsolatedAsyncioTestCase):
         with self.failing(rows, "_apply_tombstone"):
             h.state.gaps._version = "99.0.0"
             await self.run_on()
-        self.assertIsNone(h.server.pulls[-1]["since"])
+        self.assertIsNone(h.server.pulls[-2]["since"])
         self.assertEqual((h.part_ids(), [kind for kind, _ in self.kept()]), (parts, ["tombstones"]))
         await self.run_on(86400)
         self.assertEqual((h.row(mine), self.kept()), (None, []))
+
+    async def past_the_cap(self) -> tuple[str, list[str]]:
+        """More rows than are kept; then a part and a memory that are here are deleted elsewhere, and a memory edited."""
+        h = self.h
+        gone = h.server.put_part(name="Gone", text="x")["id"]
+        for memory_id in ("MEM#gone", "MEM#edited"):
+            h.server.put_memory("Before", memory_id=memory_id, at=h.stamp())
+        await self.run_on()
+        self.assertEqual((h.part_ids(), self.memory_texts()), ([gone], {"MEM#gone": "Before", "MEM#edited": "Before"}))
+        with mock.patch.object(gaps, "MAX_KEPT", 2), self.failing(items, "_apply_item"):
+            parts = [h.server.put_part(name="Tone", text=SECRET)["id"] for _ in range(4)]
+            await self.run_on(1)
+        self.assertEqual(self.kept(), [("more", 0), ("parts", 1), ("parts", 1)])
+        h.clock.now += 60
+        h.server.delete_item("parts", gone)
+        h.server.delete_memory("MEM#gone", at=h.stamp())
+        h.server.edit_memory("MEM#edited", "After", at=h.stamp())
+        return gone, parts
+
+    def memory_texts(self) -> dict:
+        return {m["memoryId"]: m["text"] for m in memory.MemoryStore(self.h.storage).memories(P)}
+
+    async def test_the_pull_from_the_start_loses_no_deletion_and_no_change_to_a_memory(self):
+        h = self.h
+        _, parts = await self.past_the_cap()
+        await h.client.sync_now()
+        self.assertEqual((sorted(h.part_ids()), self.memory_texts(), self.kept()), (sorted(parts), {"MEM#edited": "After"}, []))
+
+    async def test_a_pull_from_the_start_that_is_cut_off_goes_on_where_it_was(self):
+        h = self.h
+        _, parts = await self.past_the_cap()
+        before = h.state.get(P)["cursor"]
+        asked = len(h.server.pulls)
+        replies = iter((None, (503, {"code": "BUSY"})))
+        with mock.patch.object(wire, "MAX_PULL_LIMIT", 3):
+            with self.on_pull(lambda: next(replies)):
+                await h.client.sync_now()
+            self.assertEqual((h.state.get(P)["cursor"], self.kept()), (before, [("start", 0)]))
+            await h.client.sync_now()
+        since = [p["since"] for p in h.server.pulls[asked:]]
+        self.assertEqual((since.count(None), before in since), (1, True))
+        self.assertEqual((sorted(h.part_ids()), self.memory_texts(), self.kept()), (sorted(parts), {"MEM#edited": "After"}, []))
+
+    async def test_operations_on_memories_are_kept_past_so_many_rows(self):
+        h = self.h
+        with mock.patch.object(gaps, "MAX_KEPT", 1), self.failing(memory.MemoryStore, "apply_remote_op"):
+            for n in range(3):
+                h.server.put_memory(f"Fact {n}", memory_id=f"MEM#{n}", at=h.stamp(n))
+            await self.run_on()
+        self.assertEqual(self.kept(), [("memoryOps", 1)] * 3)
+        await h.client.sync_now()
+        self.assertEqual((len(self.memory_texts()), self.kept()), (3, []))
+
+    async def test_a_refused_cursor_leaves_the_kept_edit_of_a_memory_that_is_here_and_brings_none_back(self):
+        h = self.h
+        h.server.put_memory("Before", memory_id="MEM#here", at=h.stamp())
+        await self.run_on()
+        h.clock.now += 60
+        with self.failing(memory.MemoryStore, "apply_remote_op"):
+            h.server.edit_memory("MEM#here", "After", at=h.stamp())
+            h.server.put_memory("Never here", memory_id="MEM#other", at=h.stamp())
+            await self.run_on()
+        self.assertEqual(self.kept(), [("memoryOps", 1)] * 2)
+        h.server.delete_memory("MEM#other", at=h.stamp(1))
+        h.state.set(P, cursor="not-this-accounts")
+        await h.client.sync_now()
+        self.assertEqual((self.memory_texts(), self.kept()), ({"MEM#here": "After"}, []))
 
     async def test_a_refused_cursor_brings_all_again_so_nothing_older_is_kept(self):
         h = self.h

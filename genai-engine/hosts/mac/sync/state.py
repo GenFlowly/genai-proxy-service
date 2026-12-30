@@ -314,11 +314,14 @@ class SyncState:
             f" ON CONFLICT (account_id) DO UPDATE SET {', '.join(f'{c} = excluded.{c}' for c in columns)}",
             (account_id, *values))
 
-    def pull_from_the_start(self, account_id: str) -> None:
-        """The next pull brings all that the cloud has, its settings among it."""
+    def pull_from_the_start(self, account_id: str, keep_cursor: bool = False) -> None:
+        """The next pull brings all that the cloud has, its settings among it. `keep_cursor`: for the rows that are too
+        many to keep; what changed since the cursor, deletions among it, is pulled after that."""
         def reset(_conn):
-            self.set(account_id, cursor=None, settings_hash=None)
+            self.set(account_id, settings_hash=None, **({} if keep_cursor else {"cursor": None}))
             self.gaps.from_the_start(account_id)
+            if keep_cursor:
+                self.gaps.start(account_id)
 
         self.db.write(reset)
 

@@ -614,14 +614,20 @@ class SyncClient:
         cursor starts from the beginning once. True when it lets something go up: the account's memory
         history came for the first time, or a row that one here was refused for want of. What couldn't be
         applied goes again after the last page, all of it with `force`: the pages have what came later."""
-        if await in_thread(self._state.gaps.need_all, partition, force):
-            await in_thread(self._state.pull_from_the_start, partition)
         since = self._state.get(partition)["cursor"]
+        # A pull from the start brings no deletions and no changes to a memory: with a cursor, those are pulled after it.
+        # Where that pull stands ('' at its beginning), None when there is none.
+        again = None
+        if since is not None:
+            if await in_thread(self._state.gaps.need_all, partition, force):
+                await in_thread(self._state.pull_from_the_start, partition, True)
+            again = await in_thread(self._state.gaps.started, partition)
         restarted = False
         had_history = self._state.get(partition)["memory_history_pulled"]
         brought = 0
         while True:
-            reply = await line.pull(since, wire.MAX_PULL_LIMIT, settings.known_hash(self._storage, self._state, partition))
+            reply = await line.pull(since if again is None else again or None, wire.MAX_PULL_LIMIT,
+                                    settings.known_hash(self._storage, self._state, partition))
             if reply.status == 200 and isinstance(reply.body, dict):
                 page = reply.body
                 applied = await in_thread(rows.apply_page, self._storage, self._state, partition, page, began)
@@ -641,14 +647,25 @@ class SyncClient:
                 if snapshot is not None:
                     written += await self._apply_settings(partition, snapshot, began)
                 brought += await in_thread(self._storage.db.write, lambda _conn: rows.page_brought(self._storage, self._state, partition, page))
-                since = page["cursor"] if isinstance(page.get("cursor"), str) else since
+                cursor = page["cursor"] if isinstance(page.get("cursor"), str) else None
                 more = bool(page.get("hasMore"))
                 # What says that the page needn't come again is kept last, and all of it at once: a run may end anywhere before.
+                if again is None:
+                    since = cursor or since
                 await in_thread(self._state.set, partition, cursor=since, last_pull_at=iso(self._clock()),
                                 **({"settings_hash": snapshot["hash"]} if snapshot is not None else {}),
                                 **({} if more or had_history else {"memory_history_pulled": 1}))
                 if written:
                     self._emit()
+                if again is not None:
+                    if more:
+                        again = cursor or again
+                        await in_thread(self._state.gaps.start, partition, again)
+                    else:
+                        again = None
+                        await in_thread(self._state.gaps.drop, partition, (gaps.START,))
+                    await asyncio.sleep(0)
+                    continue
                 if not more:
                     if await in_thread(self._apply_kept, partition, began, force):
                         self._emit()
@@ -660,7 +677,10 @@ class SyncClient:
             if reply.status == 400 and reply.code == CODES["CURSOR_INVALID"] and not restarted:
                 logger.info("sync cursor refused: pulling from the start")
                 restarted = True
-                since = None
+                if again:
+                    again = ""
+                    continue
+                again = since = None
                 await in_thread(self._state.pull_from_the_start, partition)
                 continue
             self._check(reply)
