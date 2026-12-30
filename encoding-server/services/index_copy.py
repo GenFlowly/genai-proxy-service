@@ -9,7 +9,7 @@ queue table:
   pk      copy#<customerId>, which no customer id can be
   sk      copy
   cluster a digest of the stored address: another cluster is another copy
-  at      epoch seconds: when it was last gone on with
+  at      epoch seconds: when it was last gone on with, or tried to be
   state   what copy_older() goes on from
   done    whether nothing is left to copy
   code    why the last try got no further, as in a hold of the pipeline
@@ -134,6 +134,12 @@ def _copy(rag: Rag, customer_id: str, cluster: str, before: Optional[Stand], lim
         _begin(customer_id, cluster)
         if index_progress.is_deleted(customer_id):
             end(customer_id)
+            return None
+    else:
+        # Before anything that can end the process: the next run begins with another customer then.
+        try:
+            _keep(customer_id, "SET #at = :at", {":at": _number(time.time())})
+        except CopyEnded:
             return None
     waits = before.waits if before is not None else 0
     try:

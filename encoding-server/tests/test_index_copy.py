@@ -92,6 +92,36 @@ class CopyTest(CopyCase):
             self.assertEqual(sizes, sorted(map(len, map(self.copied, (ann, ben)))))
         self.assertEqual((True, True), (self.row(ann)["done"], self.row(ben)["done"]))
 
+    def test_a_copy_that_is_killed_every_time_leaves_the_others_their_turn(self):
+        from encoding_library.adapters import zilliz_copy
+        from services import index_copy
+
+        class Killed(BaseException):
+            """The Lambda ran out of its time, or of memory."""
+
+        self._patch(mock.patch.object(zilliz_copy, "GROUP_ROWS", 1))
+        self.limit(1)
+        first, second = sorted((self.customer(), self.customer()))
+        for customer in (first, second):
+            self.older(customer, 4)
+        self.work("sweep")
+        self.work("sweep")
+        self.assertEqual((1, 1), (len(self.copied(first)), len(self.copied(second))))
+
+        copy_older = index_copy.copy_older
+
+        def killed_by_the_first(rag, vectors, partition, **how):
+            if partition == first:
+                raise Killed()
+            return copy_older(rag, vectors, partition, **how)
+
+        self._patch(mock.patch.object(index_copy, "copy_older", killed_by_the_first))
+        for copied in (2, 3):
+            with self.assertRaises(Killed):
+                self.work("sweep")
+            self.work("sweep")
+            self.assertEqual((1, copied), (len(self.copied(first)), len(self.copied(second))))
+
     def test_a_full_cluster_waits_and_the_status_says_why(self):
         from pymilvus.exceptions import MilvusException
 
