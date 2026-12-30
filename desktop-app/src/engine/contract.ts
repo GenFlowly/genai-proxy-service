@@ -30,9 +30,10 @@ export interface LaunchMessage {
 export const HOST_MODULE = 'hosts.mac';
 export const PYTHON = 'bin/python3.11';
 
-/** The sidecar's exit codes that mean restarting won't help: its version isn't the paired one, or its database is a newer engine's. */
+/** The sidecar's exit codes that mean restarting won't help: its version isn't the paired one, its database is a newer engine's, or a removed account's data can't be deleted. */
 export const EXIT_VERSION_MISMATCH = 65;
 export const EXIT_SCHEMA_TOO_NEW = 66;
+export const EXIT_REMOVAL_FAILED = 71;
 
 /** What each line the sidecar's own log writes to stderr starts with: such a line has no error's text. Whatever a library prints lacks it. */
 export const LOG_MARK = '\u001f';
@@ -57,13 +58,15 @@ export interface EngineHealth {
   ready: boolean;
   modelLoaded: boolean;
   pendingRuns: number;
+  /** A removal noted while no engine could start (removals.ts) wasn't made: an account's data is still here. */
+  removalOpen: boolean;
 }
 
 export function parseHealth(body: unknown): EngineHealth | null {
   if (!body || typeof body !== 'object') return null;
-  const { version, ready, modelLoaded, pendingRuns } = body as Record<string, unknown>;
+  const { version, ready, modelLoaded, pendingRuns, removalOpen } = body as Record<string, unknown>;
   if (typeof version !== 'string' || typeof ready !== 'boolean') return null;
-  return { version, ready, modelLoaded: modelLoaded === true, pendingRuns: typeof pendingRuns === 'number' && pendingRuns >= 0 ? pendingRuns : 0 };
+  return { version, ready, modelLoaded: modelLoaded === true, pendingRuns: typeof pendingRuns === 'number' && pendingRuns >= 0 ? pendingRuns : 0, removalOpen: removalOpen === true };
 }
 
 /** The codes the engine's host side sends; the apps translate them like every server message. */

@@ -552,6 +552,39 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
     expect(h.store.account('cus_1')).toBeNull();
   });
 
+  it('an account noted for removal is held back until the app is signed out of it, and can be removed again where that fails (UA-833)', async () => {
+    const h = fakes({ mode: 'signedIn', user: USER });
+    await h.client.identityChanged();
+    h.refuseWith('ENGINE_FAILED');
+    const told = () => (JSON.parse(String(h.engine.seen.filter((r) => r.path === SYNC_ACCOUNT_PATH).at(-1)!.body)) as { leaving?: true }).leaving;
+    expect(told()).toBeUndefined();
+    h.signOut.mockRejectedValueOnce(new Error('no keychain'));
+    await expect(h.client.removeAccountData('cus_1')).rejects.toThrow('no keychain');
+    expect((await h.client.partitions()).map((p) => [p.id, p.displayName])).toEqual([['cus_1', 'Ana']]);
+
+    let during: unknown;
+    h.signOut.mockImplementationOnce(async () => {
+      // The sidecar starts, and a new token comes, while the sign-out waits.
+      await h.client.engineReady();
+      during = told();
+      throw new Error('no keychain');
+    });
+    await expect(h.client.removeAccountData('cus_1')).rejects.toThrow('no keychain');
+    expect(during).toBe(true);
+    await h.client.identityChanged();
+    expect(told()).toBe(true);
+
+    h.signOut.mockImplementationOnce(async () => {
+      h.who.identity = LOCAL;
+      await h.client.identityChanged();
+    });
+    expect(await h.client.removeAccountData('cus_1')).toEqual({ later: true });
+    expect([told(), h.store.account('cus_1')]).toEqual([undefined, null]);
+    h.who.identity = { mode: 'signedIn', user: USER };
+    await h.client.identityChanged();
+    expect(told()).toBeUndefined();
+  });
+
   it('how much exists only on this Mac is what the sidecar counted, of any account; with no answer neither that nor what the account has here is known (UA-829)', async () => {
     const h = fakes({ mode: 'signedIn', user: USER });
     h.store.upsertAccount({ id: 'cus_1', kind: 'customer', displayName: 'Ana' });

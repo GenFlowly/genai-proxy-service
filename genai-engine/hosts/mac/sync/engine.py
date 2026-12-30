@@ -112,6 +112,7 @@ class _Removal:
     """An account's rows going from this Mac (SyncClient.leaving)."""
     done: bool = False  # they are gone
     left: bool = False  # the app was somebody else since it began
+    noted: bool = False  # made at the start (hosts/mac/removals.py): only the app knows whether it was somebody else
 
 
 class SyncClient:
@@ -159,17 +160,23 @@ class SyncClient:
 
     # --- Electron's calls --------------------------------------------------------
     def account(self, *, mode: str, partition: Optional[str], user: Optional[dict], runner_id: str,
-                device_name: str = "") -> bool:
+                device_name: str = "", leaving: bool = False) -> bool:
         """Who the app is now. False: an account whose rows are going from this Mac (leaving), so nothing is
-        done for it."""
-        self._said = {"mode": mode, "partition": partition, "user": user, "runner_id": runner_id, "device_name": device_name}
+        done for it. `leaving` is the app's word that it removed the account and isn't signed out of it yet."""
+        noted = self._removals.get(partition) if partition else None
+        if leaving and partition and noted is None:
+            self._removals[partition] = _Removal(done=True, noted=True)
+        elif not leaving and noted is not None and noted.noted:
+            del self._removals[partition]
+        who = {"mode": mode, "partition": partition, "user": user, "runner_id": runner_id, "device_name": device_name}
+        self._said = {**who, "leaving": leaving}
         for account_id, removal in self._removals.items():
             removal.left = removal.left or account_id != partition
         self._removals = {account_id: r for account_id, r in self._removals.items() if not (r.done and r.left)}
         if self.is_leaving(partition):
             self._take(mode="none", partition=None, user=None, runner_id=runner_id, device_name=device_name)
             return False
-        self._take(**self._said)
+        self._take(**who)
         return True
 
     def _take(self, *, mode: str, partition: Optional[str], user: Optional[dict], runner_id: str,
@@ -257,6 +264,12 @@ class SyncClient:
                 self._removals.pop(account_id, None)
             if self._said and self._said["partition"] == account_id and not self.is_leaving(account_id):
                 self.account(**self._said)
+
+    def removed(self, account_ids: list[str]) -> None:
+        """Their rows went at this start: none is the app's account until it says so, which it doesn't while it
+        still signs out of one."""
+        for account_id in account_ids:
+            self._removals[account_id] = _Removal(done=True, noted=True)
 
     def is_leaving(self, account_id: Optional[str]) -> bool:
         return account_id in self._removals

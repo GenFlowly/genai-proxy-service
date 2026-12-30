@@ -1,9 +1,9 @@
 """Electron's handle on the sync client, on the api socket (HMAC like every route):
 
-  POST /engine/sync/account {mode, partition, user, runnerId, deviceName}
+  POST /engine/sync/account {mode, partition, user, runnerId, deviceName, leaving?}
       on every identity change: signedIn starts the account's loop, cached waits
       offline and probes, local or none stops it (phase signedOut). 409 for an account whose
-      data is being removed from this Mac.
+      data is being removed from this Mac; `leaving`: the app removed it and is still signing out.
   POST /engine/sync/now     a forced run (a halted client tries too); the status after it.
   POST /engine/sync/changed something of this Mac's the sidecar doesn't see changed (a server's
       secret kept or removed, its registration): a run follows as after a local write.
@@ -46,7 +46,8 @@ async def account(request: Request):
         return JSONResponse({"code": "INVALID_BODY"}, status_code=400)
     if not client.account(mode=mode, partition=partition if isinstance(partition, str) else None,
                           user=body.get("user") if isinstance(body.get("user"), dict) else None,
-                          runner_id=str(body.get("runnerId") or ""), device_name=str(body.get("deviceName") or "")):
+                          runner_id=str(body.get("runnerId") or ""), device_name=str(body.get("deviceName") or ""),
+                          leaving=body.get("leaving") is True):
         return JSONResponse({"code": NOT_SIGNED_IN}, status_code=409)
     return client.status()
 

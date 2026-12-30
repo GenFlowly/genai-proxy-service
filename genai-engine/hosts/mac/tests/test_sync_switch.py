@@ -348,6 +348,26 @@ class ARemoval(SwitchTest):
         await h.settle()
         self.assertEqual((len(self.here(ANA)), h.status()["phase"]), (3, "idle"))
 
+    async def test_one_the_app_removed_and_still_signs_out_of_isnt_taken_until_it_is_signed_in_to_anew(self):
+        h, who = self.h, {"mode": "signedIn", "partition": ANA, "user": None, "runner_id": RUNNER}
+        for start in (lambda: h.client.removed([ANA, BEN]), lambda: None):
+            self.say("local", "local")
+            await asyncio.to_thread(h.storage.remove_partition, ANA, lambda ids: None)
+            start()
+            for _ in range(2):
+                self.assertFalse(h.client.account(**who, leaving=True))
+                await h.client.sync_now()
+                await h.settle()
+                self.assertEqual((self.here(ANA), h.status()["account"], h.client.is_leaving(ANA)), ([], None, True))
+            with self.assertRaises(OSError):
+                async with h.client.leaving(ANA):
+                    raise OSError("disk full")
+            self.assertTrue(h.client.is_leaving(ANA), "removed again in vain, it is held back all the same")
+        self.assertTrue(h.client.account(**who), "signed out of and in to again before the app could say so")
+        self.assertFalse(h.client.is_leaving(BEN), "the app was somebody else")
+        await h.settle()
+        self.assertEqual((len(self.here(ANA)), h.status()["phase"]), (3, "idle"))
+
     async def test_an_account_that_couldnt_be_removed_is_the_apps_again(self):
         h = self.h
         for again in (False, True):

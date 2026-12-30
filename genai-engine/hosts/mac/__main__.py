@@ -4,7 +4,8 @@ Reads the launch line from stdin (config.py), refuses a version it isn't,
 takes the single-instance lock, installs the Mac's ports, constructs DBOS on
 the one SQLite file and serves the API on its Unix socket (0600). Exit codes:
 64 bad launch line, 65 version mismatch, 66 engine.sqlite is from a newer
-engine, 75 another sidecar holds the data folder, 70 startup failed.
+engine, 75 another sidecar holds the data folder, 71 the data of an account that
+was removed can't be deleted (removals.py), 70 startup failed.
 """
 import fcntl
 import logging
@@ -17,6 +18,7 @@ EXIT_BAD_LAUNCH = 64
 EXIT_VERSION = 65
 EXIT_SCHEMA_TOO_NEW = 66
 EXIT_STARTUP = 70
+EXIT_REMOVAL = 71
 EXIT_LOCKED = 75
 TEN_YEARS_SEC = 10 * 365 * 24 * 3600
 # What each line of the log starts with on stderr: such a line has no exception's text. Electron keeps no other line,
@@ -107,11 +109,15 @@ def main() -> None:
 
     from hosts.mac import bootstrap
     from hosts.mac.db import SchemaTooNew
+    from hosts.mac.removals import RemovalFailed
 
     try:
         app, boot, shutdown = bootstrap.prepare(launch, own)
     except SchemaTooNew as e:
         _fail(EXIT_SCHEMA_TOO_NEW, str(e))
+    except RemovalFailed as e:
+        logging.getLogger("engine").exception("startup failed")
+        _fail(EXIT_REMOVAL, str(e))
     except Exception as e:
         logging.getLogger("engine").exception("startup failed")
         _fail(EXIT_STARTUP, f"startup failed ({type(e).__name__})")

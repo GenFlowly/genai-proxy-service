@@ -246,7 +246,7 @@ describe('the engine supervisor (UA-605), against the fake sidecar', () => {
     expect(fakeStarts(dataDir)).toHaveLength(6);
   });
 
-  it.each([[65, 'ENGINE_VERSION_MISMATCH'], [66, 'ENGINE_SCHEMA_TOO_NEW']])('a sidecar that exits %i is failed with %s at once, never restarted', async (exitCode, code) => {
+  it.each([[65, 'ENGINE_VERSION_MISMATCH'], [66, 'ENGINE_SCHEMA_TOO_NEW'], [71, 'ENGINE_REMOVAL_FAILED']])('a sidecar that exits %i is failed with %s at once, never restarted', async (exitCode, code) => {
     setKnobs(dataDir, { crashOnStart: true, exitCode });
     const engine = make();
     await engine.start();
@@ -255,6 +255,21 @@ describe('the engine supervisor (UA-605), against the fake sidecar', () => {
     await new Promise((resolve) => setTimeout(resolve, 200));
     expect(fakeStarts(dataDir)).toHaveLength(1);
     expect(lines.filter((line) => line.startsWith('engine restarting'))).toHaveLength(0);
+  });
+
+  it("a removal that can't be made is failed with a Retry, and one left open is said of a ready sidecar (UA-833)", async () => {
+    setKnobs(dataDir, { crashOnStart: true, exitCode: 71 });
+    const engine = make();
+    await engine.start();
+    await waitFor(() => engine.state.kind === 'failed');
+    expect(engine.canRetry()).toBe(true);
+    setKnobs(dataDir, { removalOpen: true });
+    await engine.retry();
+    await waitFor(() => engine.state.kind === 'ready');
+    expect(engine.state).toMatchObject({ kind: 'ready', removalOpen: true });
+    setKnobs(dataDir, {});
+    process.kill(engine.pid!, 'SIGKILL');
+    await waitFor(() => engine.state.kind === 'ready' && !engine.state.removalOpen);
   });
 
   it('a spawn that fails (no interpreter) is a crash, restarted with the backoff, then failed, never stuck starting', async () => {

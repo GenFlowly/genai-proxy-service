@@ -22,6 +22,8 @@ export interface SyncAccountBody {
   runnerId: string;
   /** This Mac's name, for the server's `macKeys` (which Mac holds a Mac-run server's secrets). */
   deviceName: string;
+  /** The account's data was removed and the app isn't signed out of it yet: the sidecar does nothing for it. */
+  leaving?: true;
 }
 
 /** What a sync run leaves for the vault (`POST /host/sync-keys`): the account, the keys and server secrets removed there, and whether a settings snapshot came. */
@@ -103,6 +105,8 @@ export class EngineSync {
   private registering = false;
   /** When this Mac may be registered again: never once that worked, since a refusal after it is about something else. */
   private registerFrom = 0;
+  /** The account whose data goes at the sidecar's next start, until the app is signed out of it: a sync would bring everything back. */
+  private leaving: Partition | null = null;
   private readonly listeners: ((status: SyncStatus) => void)[] = [];
   private readonly offerListeners: ((offer: AttachOffer) => void)[] = [];
   private readonly keysListeners: ((posted: SyncKeysPosted) => void)[] = [];
@@ -155,7 +159,8 @@ export class EngineSync {
     this.registerFrom = 0;
     if (identity.mode !== 'signedIn' && identity.mode !== 'cached') this.offer = null;
     if (identity.mode === 'signedIn') this.deps.store?.upsertAccount({ id: identity.user.id, kind: 'customer', displayName: identity.user.name });
-    const body = accountBody(identity, this.deps);
+    if (this.leaving !== this.accountPartition()) this.leaving = null;
+    const body: SyncAccountBody = { ...accountBody(identity, this.deps), ...(this.leaving && { leaving: true }) };
     const reply = await this.call('POST', SYNC_ACCOUNT_PATH, body);
     if (reply === null) return;
     if (reply.status !== 200) {
@@ -297,13 +302,19 @@ export class EngineSync {
   }
 
   /** Removes an account's data from this Mac (design rule 3): the sidecar's rows first (it ends the account's sync before), then the account in use is signed out, then the store's go.
-   * With a sidecar that can't run, its rows go at its next start (`later`), and the store's at once: no start in between may copy them for the sidecar again. */
+   * With a sidecar that can't run, its rows go at its next start (`later`), and the store's at once: no start in between may copy them for the sidecar again.
+   * The account in use stays on the list until it is signed out: where that fails, it can be removed again. */
   async removeAccountData(accountId: string): Promise<{ later: boolean }> {
     const account = this.deps.store?.account(accountId);
     if (!account || account.kind !== 'customer' || !this.deps.partitions) throw new Error('Not an account on this Mac.');
     const later = this.deps.partitions.removeLater(accountId);
-    if (later) this.deps.store?.removePartition(accountId);
-    else await this.deps.partitions.remove(accountId);
+    if (later) {
+      this.deps.store?.removePartition(accountId);
+      if (accountId === this.accountPartition()) {
+        this.leaving = accountId;
+        this.deps.store?.upsertAccount({ id: accountId, kind: 'customer', displayName: account.displayName });
+      }
+    } else await this.deps.partitions.remove(accountId);
     if (accountId === this.accountPartition()) await this.deps.signOut?.();
     this.deps.store?.removePartition(accountId);
     this.deps.log('account data removed', { account: accountId, later });

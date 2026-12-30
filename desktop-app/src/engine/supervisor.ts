@@ -5,7 +5,7 @@ import path from 'path';
 import { describeError, LogFields } from '../runner/log';
 import type { Timers } from '../runner/runner';
 import { newToken } from './auth';
-import { EngineHealth, EXIT_SCHEMA_TOO_NEW, EXIT_VERSION_MISMATCH, HOST_MODULE, LaunchMessage, parseHealth, PYTHON } from './contract';
+import { EngineHealth, EXIT_REMOVAL_FAILED, EXIT_SCHEMA_TOO_NEW, EXIT_VERSION_MISMATCH, HOST_MODULE, LaunchMessage, parseHealth, PYTHON } from './contract';
 import { engineHome, newSocketDir, SocketDir, sweepSocketDirs } from './paths';
 import { engineRequest, EngineReply, EngineRequest, openRequest } from './unixHttp';
 
@@ -22,7 +22,8 @@ export type EngineState =
   | { kind: 'off' }
   | { kind: 'installing'; received: number; total: number | null }
   | { kind: 'starting' }
-  | { kind: 'ready'; version: string }
+  /** `removalOpen`: an account's data was to be removed at the start and is still here. */
+  | { kind: 'ready'; version: string; removalOpen?: true }
   | { kind: 'degraded'; restarts: number }
   | { kind: 'failed'; code: EngineFailure };
 
@@ -33,6 +34,8 @@ export type EngineFailure =
   | 'ENGINE_VERSION_MISMATCH'
   /** The engine's database was written by a newer engine (exit 66): the app must be updated. */
   | 'ENGINE_SCHEMA_TOO_NEW'
+  /** The data of an account removed while no engine ran can't be deleted, on a full disk say (exit 71): the engine starts for nobody before it is. */
+  | 'ENGINE_REMOVAL_FAILED'
   | 'ENGINE_CRASHED'
   | 'ENGINE_START_TIMEOUT';
 
@@ -130,7 +133,13 @@ export const QUIT_GRACE_MS = 5_000;
 /** A failed engine download is tried again after 30 s, 1, 2, then every 5 minutes, while online. */
 export const DOWNLOAD_RETRY_MS = [30_000, 60_000, 120_000, 300_000] as const;
 /** The failures a Retry can mend; a version or schema the app can't run needs an update instead. */
-const RETRYABLE: ReadonlySet<EngineFailure> = new Set<EngineFailure>(['ENGINE_MISSING', 'ENGINE_CORRUPT', 'ENGINE_DOWNLOAD_FAILED', 'ENGINE_CRASHED', 'ENGINE_START_TIMEOUT']);
+const RETRYABLE: ReadonlySet<EngineFailure> = new Set<EngineFailure>(['ENGINE_MISSING', 'ENGINE_CORRUPT', 'ENGINE_DOWNLOAD_FAILED', 'ENGINE_CRASHED', 'ENGINE_START_TIMEOUT', 'ENGINE_REMOVAL_FAILED']);
+/** Exits after which a restart at once can't help. */
+const FINAL_EXITS: Partial<Record<number, EngineFailure>> = {
+  [EXIT_VERSION_MISMATCH]: 'ENGINE_VERSION_MISMATCH',
+  [EXIT_SCHEMA_TOO_NEW]: 'ENGINE_SCHEMA_TOO_NEW',
+  [EXIT_REMOVAL_FAILED]: 'ENGINE_REMOVAL_FAILED',
+};
 const HEALTH_FAILURES_TO_RESTART = 3;
 const PID_FILE = 'sidecar.pid';
 
@@ -655,7 +664,7 @@ export class EngineSupervisor {
     this.lastHealth = health;
     this.unready = this.startTimeouts = 0;
     this.retryAttempt = 0;
-    this.set({ kind: 'ready', version: health.version });
+    this.set({ kind: 'ready', version: health.version, ...(health.removalOpen && { removalOpen: true }) });
     this.scheduleHealth(generation);
     this.scheduleWatchdog(generation);
   }
@@ -736,8 +745,7 @@ export class EngineSupervisor {
     this.options.log('engine exited', { code, signal });
     this.clearTimers();
     if (this.stopping) return;
-    // Exit 65 and 66 say a restart can't help: the version isn't the paired one, or the database is a newer engine's.
-    const final: EngineFailure | null = code === EXIT_VERSION_MISMATCH ? 'ENGINE_VERSION_MISMATCH' : code === EXIT_SCHEMA_TOO_NEW ? 'ENGINE_SCHEMA_TOO_NEW' : null;
+    const final = code === null ? undefined : FINAL_EXITS[code];
     if (final) {
       this.failNow(final);
       return;

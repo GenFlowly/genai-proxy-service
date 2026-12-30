@@ -61,13 +61,14 @@ def create_app(token: bytes, *, boot=None, shutdown=None, version: str) -> auth.
     @app.get("/engine/health")
     async def health():
         import durable_runtime
-        from hosts.mac import search
+        from hosts.mac import removals, search
 
         return {
             "version": version,
             "ready": _ready(),
             "modelLoaded": search.model_ready(),
             "pendingRuns": await durable_runtime.pending_runs() if _ready() else 0,
+            **({"removalOpen": True} if removals.is_open() else {}),
             **({"error": state.boot_error} if state.boot_error else {}),
         }
 
@@ -87,7 +88,7 @@ def create_app(token: bytes, *, boot=None, shutdown=None, version: str) -> auth.
     async def remove_partition(account_id: str):
         if not _partition_id(account_id):
             return JSONResponse({"code": "INVALID_BODY"}, status_code=400)
-        return await _partition_change(lambda store: store.remove_partition(account_id), around=lambda: _leaving(account_id), after=_erase)
+        return await _partition_change(lambda store: _remove(store, account_id), around=lambda: _leaving(account_id), after=_erase)
 
     @app.get("/engine/partitions/erased")
     async def erased():
@@ -239,6 +240,15 @@ async def _nothing_writes_for(partition: str) -> bool:
     await chat.titled(SAVED_WAIT_S)
     await memory.learner().leave(partition)
     return await durable_runtime.pending_runs() == 0
+
+
+def _remove(store, account_id: str) -> dict:
+    from hosts.mac import config, removals
+
+    out = store.remove_partition(account_id)
+    if (launch := config.current()) is not None:
+        removals.settle(launch.data_dir, account_id)
+    return out
 
 
 def _erase() -> None:

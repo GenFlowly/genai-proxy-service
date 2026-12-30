@@ -15,6 +15,7 @@
  *   ignoreSigterm    keeps running on SIGTERM (the supervisor must SIGKILL it)
  *   rssMb            holds this many MiB of memory
  *   pendingRuns      what health reports
+ *   removalOpen      health says a noted removal wasn't made
  *   says             what it writes at start: [stream, text], one after the other
  * Each start appends a line to <dataDir>/fake-engine-starts.jsonl: pid, argv, cwd, the env's names
  * (never values), whether the token was found anywhere but stdin.
@@ -130,7 +131,7 @@ async function main() {
     settings = knobs(dataDir);
     const version = settings.version ?? launch.engineVersion;
     const ready = Date.now() - upAt >= (settings.notReadyMs ?? 0);
-    if (url.pathname === '/engine/health') return json(res, 200, { version, ready, modelLoaded: false, pendingRuns: settings.pendingRuns ?? 0 });
+    if (url.pathname === '/engine/health') return json(res, 200, { version, ready, modelLoaded: false, pendingRuns: settings.pendingRuns ?? 0, ...(settings.removalOpen && { removalOpen: true }) });
     if (url.pathname === '/engine/version') return json(res, 200, { version });
     if (!ready) return json(res, 503, { error: 'The engine is starting.', code: 'ENGINE_STARTING', retryAfterMs: 500 }, { 'retry-after': '1' });
     if (url.pathname === '/api/v1/test/identity') return json(res, 200, { identity, partitionHeader: named });
