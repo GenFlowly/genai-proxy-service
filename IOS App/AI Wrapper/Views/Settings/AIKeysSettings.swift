@@ -32,10 +32,9 @@ struct VendorKeySaveResult {
         self.message = message
     }
 
-    /// The app's wording of the code the server gave (never the provider's own words), else the status.
-    init(success: Bool, code: String?, params: [String: String]?, status: String?) {
-        let text = serverMessageText(ServerMessage(code: code, params: params), fallback: status ?? "")
-        self.init(success: success, message: text.isEmpty ? nil : text)
+    /// The app's wording of the code the server gave. Nil leaves it to the page's own words.
+    init(success: Bool, code: String?, params: [String: String]?) {
+        self.init(success: success, message: ServerMessage(code: code, params: params).textAboutKeys)
     }
 }
 
@@ -197,10 +196,7 @@ struct VendorApiKeysManager: View {
         }
     }
 
-    private func errorText(_ error: Error) -> String {
-        let text = error.localizedDescription
-        return text.isEmpty ? L("library.vendorApiKeys.genericError") : text
-    }
+    private func errorText(_ error: Error) -> String { error.keyFailure(L("library.vendorApiKeys.genericError")) }
 
     private func saveKey(_ vendor: String) async {
         let key = state(vendor).keyInput.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -400,7 +396,7 @@ struct AISettingsView: View {
             Task { await ai.fetchModels(vendors: Self.liveModelVendors) }
         }
         return VendorKeySaveResult(
-            success: success, code: response.apiKeyStatus.code, params: response.apiKeyStatus.params, status: response.apiKeyStatus.status
+            success: success, code: response.apiKeyStatus.code, params: response.apiKeyStatus.params
         )
     }
 
@@ -491,14 +487,16 @@ struct EmbeddingKeysSettingsView: View {
                 onDeleteKey: deleteKey
             )
 
-            ForEach(statuses.filter { $0.code?.isEmpty == false }) { status in
-                Text(serverMessageText(ServerMessage(
+            ForEach(statuses) { status in
+                if let problem = ServerMessage(
                     code: status.code, params: (status.params ?? [:]).merging(["vendor": vendorLabel(status.vendor)]) { _, label in label }
-                )))
-                    .webText(13)
-                    .foregroundStyle(AppTheme.textMuted)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityIdentifier("embedding-key-problem-\(status.vendor)")
+                ).textAboutKeys {
+                    Text(problem)
+                        .webText(13)
+                        .foregroundStyle(AppTheme.textMuted)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityIdentifier("embedding-key-problem-\(status.vendor)")
+                }
             }
         }
         .settingsPage(
@@ -537,7 +535,7 @@ struct EmbeddingKeysSettingsView: View {
                 setStatus(EmbeddingKeyStatus(vendor: vendor, isAPIKeyValid: true, status: APIKeyStatus.valid))
             }
             return VendorKeySaveResult(
-                success: success, code: response.apiKeyStatus.code, params: response.apiKeyStatus.params, status: response.apiKeyStatus.status
+                success: success, code: response.apiKeyStatus.code, params: response.apiKeyStatus.params
             )
         }
         let status = try await auth.askOrThrow {
@@ -545,7 +543,7 @@ struct EmbeddingKeysSettingsView: View {
         }
         let success = status.updateSuccessful == true
         if success { setStatus(status) }
-        return VendorKeySaveResult(success: success, code: status.code, params: status.params, status: status.status)
+        return VendorKeySaveResult(success: success, code: status.code, params: status.params)
     }
 
     private func deleteKey(_ vendor: String) async throws -> KeyRemoval {
@@ -655,7 +653,7 @@ struct VectorDBSettingsView: View {
             token = ""
             toasts.showToast(L("dbSettings.databaseConnectionsSettingsWidget.zillizSavedSuccessfully"))
         } catch {
-            toasts.showToast((error as? APIError)?.message ?? (error as? ChangeReplaced)?.errorDescription ?? (error as? UserFacingError)?.message ?? L("dbSettings.databaseConnectionsSettingsWidget.errorSavingZilliz"))
+            toasts.showToast(error.keyFailure(L("dbSettings.databaseConnectionsSettingsWidget.errorSavingZilliz")))
         }
     }
 }

@@ -82,21 +82,28 @@ extension Error {
     private var refusal: ServerMessage? {
         guard !mayBeDone, let error = self as? APIError, !error.isAuthError, let message = error.body.flatMap(ServerMessage.init(body:)),
               let code = message.code, !code.isEmpty, !RepeatRule.codesNotForAPerson.contains(code),
-              !(message.params ?? [:]).keys.contains(where: { $0.hasSuffix("Id") }) else { return nil }
+              !(message.params ?? [:]).keys.contains(where: Self.isOfIds) else { return nil }
         return message
     }
+
+    private static func isOfIds(_ param: String) -> Bool { ["id", "ids"].contains(param) || param.hasSuffix("Id") || param.hasSuffix("Ids") }
 
     /// `own`, the screen's words, unless the server says why it refused.
     func refusalText(_ own: String) -> String { refusal.map { serverMessageText($0, fallback: own) } ?? own }
 
-    /// The same for a key that wasn't saved: only the app's wording of the code, never text from the answer.
-    func keyRefusalText(_ own: String) -> String {
-        refusal.map { serverMessageText(ServerMessage(code: $0.code, params: $0.params), fallback: own) } ?? own
-    }
-
     /// What to say of a change that failed: `refused`, the screen's own words, only when it was not done and the server
     /// doesn't say why.
     func changeFailure(_ refused: String) -> String { isAnswerLost || self is MayBeUndone ? localizedDescription : refusalText(refused) }
+
+    /// The same on every page that saves, removes or lists keys: only the app's own wording, never text of an answer.
+    func keyFailure(_ own: String) -> String {
+        switch self as Error {
+        case is UserFacingError, is MayBeUndone, is ChangeReplaced, is URLError, Auth0Service.AuthError.loginRequired:
+            return localizedDescription.isEmpty ? own : localizedDescription
+        default:
+            return isAnswerLost ? L("errors.answerLost") : refusal?.textAboutKeys ?? own
+        }
+    }
 
     /// Another key was saved while this one was tried: that one stays.
     var isKeyChangedMeanwhile: Bool { (self as? APIError)?.code == "KEY_CHANGED_MEANWHILE" }

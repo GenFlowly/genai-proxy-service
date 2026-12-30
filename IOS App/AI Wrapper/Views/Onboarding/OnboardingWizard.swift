@@ -281,14 +281,11 @@ private struct StepLlmApiKey: View {
                 auth.updateVendorApiKeyStatus(response.apiKeyStatus)
                 onNext()
             } else {
-                message = serverMessageText(
-                    ServerMessage(code: response.apiKeyStatus.code, params: response.apiKeyStatus.params),
-                    fallback: response.apiKeyStatus.status ?? ""
-                )
+                message = ServerMessage(code: response.apiKeyStatus.code, params: response.apiKeyStatus.params).textAboutKeys ?? L("library.vendorApiKeys.keyRejected")
                 messageKind = .error
             }
         } catch {
-            message = error.localizedDescription.isEmpty ? L("onboarding.genericSaveError") : error.localizedDescription
+            message = error.keyFailure(L("onboarding.genericSaveError"))
             messageKind = .error
         }
     }
@@ -379,7 +376,7 @@ private struct StepZillizConfig: View {
                 messageKind = .error
             }
         } catch {
-            message = error.localizedDescription.isEmpty ? L("onboarding.genericSaveError") : error.localizedDescription
+            message = error.keyFailure(L("onboarding.genericSaveError"))
             messageKind = .error
         }
     }
@@ -443,7 +440,7 @@ private struct StepVoyageApiKey: View {
     }
 
     private func fail(_ status: EmbeddingKeyStatus) {
-        message = serverMessageText(ServerMessage(code: status.code, params: status.params), fallback: status.status)
+        message = ServerMessage(code: status.code, params: status.params).textAboutKeys ?? L("library.vendorApiKeys.keyRejected")
         messageKind = .error
     }
 
@@ -469,7 +466,7 @@ private struct StepVoyageApiKey: View {
             if let refused = try answer.get() { return fail(refused) }
             onNext()
         } catch {
-            message = error.localizedDescription.isEmpty ? L("onboarding.genericSaveError") : error.localizedDescription
+            message = error.keyFailure(L("onboarding.genericSaveError"))
             messageKind = .error
         }
     }
@@ -536,7 +533,7 @@ private struct StepTavilyApiKey: View {
             _ = try saved.get()
             onNext()
         } catch {
-            message = error.localizedDescription.isEmpty ? L("onboarding.genericSaveError") : error.localizedDescription
+            message = error.keyFailure(L("onboarding.genericSaveError"))
             messageKind = .error
         }
     }

@@ -37,8 +37,8 @@ struct SettingsDialogOverlay: View {
 
 // MARK: - Profile › Delete your data (DeleteDataSettings.tsx)
 
-/// Every delete in Settings: learned facts, indexed chats, keys and connections (own-key
-/// customers only) and the account. Each asks first; the account needs DELETE typed. Deleting
+/// Every delete in Settings: learned facts, indexed chats, keys and connections and the account. The one of the keys is
+/// always there: without a provider's key a database, a tool's key or a connection can still be stored. Each asks first; the account needs DELETE typed. Deleting
 /// clears our servers only.
 struct DeleteDataSettingsView: View {
     @EnvironmentObject var auth: AuthStore
@@ -56,11 +56,9 @@ struct DeleteDataSettingsView: View {
                     deleteButton(L("settingsPage.deleteData.indexButton"), identifier: "delete-index-button") { dialogs.open(.deleteIndex) }
                 }
             }
-            if auth.hasOwnKeys {
-                SettingsCard(title: L("settingsPage.deleteData.keysCard")) {
-                    SettingsRow(label: L("settingsPage.deleteData.keysRow"), description: L("settingsPage.deleteData.keysRowText")) {
-                        deleteButton(L("settingsPage.deleteData.keysButton"), identifier: "delete-keys-button") { dialogs.open(.deleteKeys) }
-                    }
+            SettingsCard(title: L("settingsPage.deleteData.keysCard")) {
+                SettingsRow(label: L("settingsPage.deleteData.keysRow"), description: L("settingsPage.deleteData.keysRowText")) {
+                    deleteButton(L("settingsPage.deleteData.keysButton"), identifier: "delete-keys-button") { dialogs.open(.deleteKeys) }
                 }
             }
             SettingsCard(title: L("settingsPage.deleteData.accountCard"), danger: true) {
@@ -72,8 +70,8 @@ struct DeleteDataSettingsView: View {
                 }
             }
         }
-        .settingsPage(knowledge: (auth.hasOwnKeys ? [KnowledgeItem(title: L("settingsPage.deleteData.keysTitle"), text: L("settingsPage.deleteData.keysText"))] : [])
-            + [KnowledgeItem(title: L("settingsPage.deleteData.accountTitle"), text: L("settingsPage.deleteData.accountText"))]
+        .settingsPage(knowledge: [KnowledgeItem(title: L("settingsPage.deleteData.keysTitle"), text: L("settingsPage.deleteData.keysText")),
+                                  KnowledgeItem(title: L("settingsPage.deleteData.accountTitle"), text: L("settingsPage.deleteData.accountText"))]
             + (auth.hasOwnKeys ? [KnowledgeItem(title: L("settingsPage.deleteData.providersTitle"), text: L("settingsPage.deleteData.providersText"))] : []))
     }
 
@@ -233,7 +231,7 @@ private func runDelete<Answer>(
     toasts: ToastCenter,
     busy: Binding<Bool>,
     errorText: Binding<String?>,
-    failure: String,
+    failure: (Error) -> String,
     _ delete: (String) async throws -> Answer,
     done: (Answer) -> String?
 ) async {
@@ -250,7 +248,7 @@ private func runDelete<Answer>(
         if let message { toasts.showToast(message) }
     } catch {
         AppObservability.capture(error, context: ["where": "settingsDelete"])
-        errorText.wrappedValue = error.changeFailure(failure)
+        errorText.wrappedValue = failure(error)
     }
 }
 
@@ -277,7 +275,7 @@ struct DeleteFactsDialog: View {
     }
 
     private func delete() async {
-        await runDelete(auth: auth, dialogs: dialogs, toasts: toasts, busy: $busy, errorText: $error, failure: L("settingsPage.learnedFacts.deleteErrorToast")) {
+        await runDelete(auth: auth, dialogs: dialogs, toasts: toasts, busy: $busy, errorText: $error, failure: { $0.changeFailure(L("settingsPage.learnedFacts.deleteErrorToast")) }) {
             try await LearnedFactsService.deleteAll(token: $0)
         } done: { deleted in
             memories.memories = []
@@ -311,7 +309,7 @@ struct DeleteIndexDialog: View {
     }
 
     private func delete() async {
-        await runDelete(auth: auth, dialogs: dialogs, toasts: toasts, busy: $busy, errorText: $error, failure: L("settingsPage.chatIndexing.deleteErrorToast")) {
+        await runDelete(auth: auth, dialogs: dialogs, toasts: toasts, busy: $busy, errorText: $error, failure: { $0.changeFailure(L("settingsPage.chatIndexing.deleteErrorToast")) }) {
             try await ChatIndexingService.deleteIndexedChats(token: $0)
         } done: { _ in L("settingsPage.chatIndexing.deletedToast") }
     }
@@ -340,7 +338,7 @@ struct DeleteKeysDialog: View {
     }
 
     private func delete() async {
-        await runDelete(auth: auth, dialogs: dialogs, toasts: toasts, busy: $busy, errorText: $error, failure: L("settingsPage.profileSettings.deleteData.keysError")) {
+        await runDelete(auth: auth, dialogs: dialogs, toasts: toasts, busy: $busy, errorText: $error, failure: { $0.keyFailure(L("settingsPage.profileSettings.deleteData.keysError")) }) {
             try await AccountService.deleteAllCredentials(token: $0, customerId: auth.customerId)
         } done: { count, removal in
             ai.modelsByVendor = [:]

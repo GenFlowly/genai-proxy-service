@@ -386,14 +386,19 @@ struct RepeatedChangesTests {
         (404, #"{"code":"NEW_ONE"}"#, "own", "own"),
         (400, #"{"code":"INVALID_REQUEST_BODY","error":"Invalid request body"}"#, "own", "own"),
         (403, #"{"code":"CONVERSATION_PIN_FORBIDDEN","params":{"customerId":"1","conversationId":"2"},"error":"Customer 1 cannot"}"#, "own", "own"),
+        (403, #"{"code":"NEW_ONE","params":{"id":"1"},"error":"1 cannot"}"#, "own", "own"),
+        (403, #"{"code":"NEW_ONE","params":{"ids":"1, 2"},"error":"1, 2 cannot"}"#, "own", "own"),
+        (403, #"{"code":"NEW_ONE","params":{"factIds":"1, 2"},"error":"1, 2 cannot"}"#, "own", "own"),
+        (400, #"{"code":"NEW_ONE","params":{"valid":"no","kids":"2"},"error":"Not valid."}"#, "Not valid.", "own"),
         (401, #"{"code":"RATE_LIMITED","error":"Later"}"#, "own", "own"),
         (500, #"{"code":"MEMORY_DELETE_FAILED","error":"Failed"}"#, "own", "own"),
-        (429, #"{"code":"RATE_LIMITED","error":"Later"}"#, "Too many requests. Try again shortly.", "Too many requests. Try again shortly."),
-        (400, #"{"code":"PROJECT_NAME_TOO_LONG","params":{"max":"80"},"error":"Long","detail":"x"}"#, "Project name must be at most 80 characters: x", "Project name must be at most 80 characters"),
+        (429, #"{"code":"RATE_LIMITED","error":"Later"}"#, "Too many requests. Try again shortly.", "own"),
+        (400, #"{"code":"PROJECT_NAME_TOO_LONG","params":{"max":"80"},"error":"Long","detail":"x"}"#, "Project name must be at most 80 characters: x", "own"),
+        (400, #"{"code":"KEY_MODEL_BLANK","error":"Blank","detail":"x"}"#, "Model must not be blank: x", "Model must not be blank"),
     ]) func aRefusalIsToldInTheServersWordsOnlyWhenTheyAreForAPerson(status: Int, body: String, change: String, key: String) {
         let error = APIClient.failure(status: status, body: Data(body.utf8))
         #expect(error.changeFailure("own") == change)
-        #expect(error.keyRefusalText("own") == key)
+        #expect(error.keyFailure("own") == key)
     }
 
     @Test func aChatIsForkedOnceAndThePersonHearsThatItMayExist() async {
