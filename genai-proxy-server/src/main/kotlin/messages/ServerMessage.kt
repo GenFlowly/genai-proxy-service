@@ -1,6 +1,7 @@
 package com.genflowly.messages
 
 import com.genflowly.models.api.ErrorResponse
+import com.genflowly.repository.isTooLargeForDynamoDb
 import com.genflowly.utils.redactedForLog
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
@@ -173,10 +174,21 @@ class ListRefusedException(message: ServerMessage) : RefusedException(HttpStatus
  */
 class DatabaseBusyException : RefusedException(HttpStatusCode.ServiceUnavailable, GeneralMessage.SERVER_BUSY, retryAfterSeconds = 5)
 
-/** The refusal this failure is, itself or as the cause of a failed read; null for any other failure. */
+/**
+ * What was sent takes more than one row of the database holds, counted in bytes: a text under its limit in characters can be over,
+ * since a letter takes up to four. The same request is refused every time.
+ */
+class ItemTooLargeException : RefusedException(HttpStatusCode.PayloadTooLarge, GeneralMessage.ITEM_TOO_LARGE)
+
+/** The refusal this failure is, itself or as the cause of a failed read or write; null for any other failure. */
 fun Throwable.refusal(): RefusedException? =
     generateSequence(this) { it.cause }.take(8).firstNotNullOfOrNull {
-        it as? RefusedException ?: if (it is ApiCallTimeoutException) DatabaseBusyException() else null
+        when {
+            it is RefusedException -> it
+            it is ApiCallTimeoutException -> DatabaseBusyException()
+            it.isTooLargeForDynamoDb() -> ItemTooLargeException()
+            else -> null
+        }
     }
 
 /** Answers [refusal] with its status, its code and, when waiting helps, Retry-After. */

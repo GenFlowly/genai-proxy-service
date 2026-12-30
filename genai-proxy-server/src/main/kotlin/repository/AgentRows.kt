@@ -20,6 +20,7 @@ import com.genflowly.DynamoDBConstants.NODE_CONFIG_KEY
 import com.genflowly.DynamoDBConstants.NODE_ID_KEY
 import com.genflowly.DynamoDBConstants.NODE_NAME_KEY
 import com.genflowly.DynamoDBConstants.NODE_TYPE_KEY
+import com.genflowly.DynamoDBConstants.SYNC_UPDATED_AT_KEY
 import com.genflowly.DynamoDBConstants.VERSION_KEY
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.Put
@@ -110,8 +111,9 @@ object AgentRows {
         version: Int,
         now: String,
         syncClientId: String? = null,
+        syncUpdatedAt: String? = null,
     ): TransactWriteItem {
-        val kept = current.orEmpty() - setOf(GRAPH_LAYOUT_KEY, GRAPH_CATEGORY_KEY, GRAPH_INPUT_NAME_KEY, DELETED_AT_KEY)
+        val kept = current.orEmpty() - setOf(GRAPH_LAYOUT_KEY, GRAPH_CATEGORY_KEY, GRAPH_INPUT_NAME_KEY, DELETED_AT_KEY, SYNC_UPDATED_AT_KEY)
         val item = kept + baseFields(name, isDefault, nodeIds, edges, entryPoint, maxIterations, layout, category, inputName) + mapOf(
             GRAPH_ID_KEY to AttributeValue.builder().s(graphId).build(),
             VERSION_KEY to AttributeValue.builder().n("0").build(),
@@ -119,7 +121,10 @@ object AgentRows {
             LATEST_VERSION_KEY to AttributeValue.builder().n(version.toString()).build(),
             "createdAt" to (current?.get("createdAt") ?: AttributeValue.builder().s(now).build()),
             "updatedAt" to AttributeValue.builder().s(now).build(),
-        ) + listOfNotNull(syncClientId?.let { GRAPH_SYNC_CLIENT_ID_KEY to AttributeValue.builder().s(it).build() })
+        ) + listOfNotNull(
+            syncClientId?.let { GRAPH_SYNC_CLIENT_ID_KEY to AttributeValue.builder().s(it).build() },
+            syncUpdatedAt?.let { SYNC_UPDATED_AT_KEY to AttributeValue.builder().s(it).build() },
+        )
         val put = Put.builder().tableName(CUSTOMER_GRAPHS_TABLE).item(item)
         val latest = current?.get(LATEST_VERSION_KEY)
         when {

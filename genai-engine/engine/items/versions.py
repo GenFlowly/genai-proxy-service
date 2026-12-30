@@ -352,13 +352,14 @@ def save_draft(storage, account_id: str, type_: str, item_id: str, body) -> dict
 
 
 def discard_draft(storage, account_id: str, type_: str, item_id: str, rev=None) -> dict:
-    """DELETE /versioning/{type}/{id}/draft?rev=: discarding a new item's draft discards the item."""
+    """DELETE /versioning/{type}/{id}/draft?rev=: discarding a new item's draft discards the item.
+    A draft is there that the caller doesn't name: 409, it may be another window's."""
     adp = adapter(type_)
     expected = _int_or_none(rev, "rev")
     published = _editable(storage, account_id, adp, item_id)
     with _LOCK:
         current = get_draft(storage, account_id, type_, item_id)
-        if current is not None and expected is not None and int(current.get("rev") or 0) != expected:
+        if current is not None and int(current.get("rev") or 0) != expected:
             raise Refused(409, "VERSION_DRAFT_CHANGED")
         _delete_draft(storage, account_id, type_, item_id)
         hook = getattr(adp, "discarded", None)

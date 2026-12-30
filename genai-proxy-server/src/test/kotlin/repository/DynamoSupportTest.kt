@@ -242,14 +242,16 @@ class DynamoSupportTest {
             "Item size to update has exceeded the maximum allowed size",
             "Transaction payload size cannot exceed 4MB. Payload Size: 4500000",
             "One or more parameter values were invalid: Size limit exceeded",
-            "One or more parameter values were invalid: Size of hashkey has exceeded the maximum size limit of2048 bytes",
-            "Hash primary key values must be under 2048 bytes, and range primary key values must be under 1024 bytes",
         ).forEach {
             assertTrue(refusal("ValidationException", it).isTooLargeForDynamoDb(), it)
             assertTrue(cancelled("None" to null, "ValidationError" to it).isTooLargeForDynamoDb(), it)
             assertFalse(refusal("ThrottlingException", it).isTooLargeForDynamoDb(), it)
         }
         listOf(
+            "One or more parameter values were invalid: Size of hashkey has exceeded the maximum size limit of2048 bytes",
+            "Hash primary key values must be under 2048 bytes, and range primary key values must be under 1024 bytes",
+            "Invalid UpdateExpression: Expression size has exceeded the maximum allowed size; expression size: 5000",
+            "1 validation error detected: Value 'Item size has exceeded the maximum allowed size' at 'key' failed to satisfy constraint",
             "The provided key element does not match the schema",
             "One or more parameter values were invalid: Type mismatch for key id expected: S actual: N",
             "1 validation error detected: Value at 'transactItems' failed to satisfy constraint: Member must have length less than or equal to 100",
@@ -258,7 +260,9 @@ class DynamoSupportTest {
         ).forEach {
             assertFalse(refusal("ValidationException", it).isTooLargeForDynamoDb(), it)
             assertFalse(cancelled("ValidationError" to it).isTooLargeForDynamoDb(), it)
+            assertEquals(it?.contains("ash") == true, refusal("ValidationException", it).hasTooLongKeyForDynamoDb(), it)
         }
+        assertFalse(refusal("ValidationException", "Item size has exceeded the maximum allowed size").hasTooLongKeyForDynamoDb())
         assertFalse(cancelled("ConditionalCheckFailed" to "The conditional request failed").isTooLargeForDynamoDb())
         assertFalse(IllegalStateException("Item size has exceeded the maximum allowed size").isTooLargeForDynamoDb())
     }

@@ -1,5 +1,7 @@
 package com.genflowly.utils
 
+import software.amazon.awssdk.services.dynamodb.model.DynamoDbException
+
 /**
  * Vendor error text made safe to show, store or log. A vendor that refuses
  * a key often quotes it, whole or elided ("sk-abc...wxyz", "xa***yz"), and
@@ -111,12 +113,15 @@ private const val LOGGED_CAUSE_DEPTH = 8
  * A copy of this throwable for a log line: each throwable down the cause chain keeps its class
  * name and stack trace, and its message goes through [SecretRedaction.redact]. A failure's
  * message can quote a key, a vendor's reply or the request; where it was thrown is what the log
- * needs. Suppressed throwables are left out.
+ * needs. Suppressed throwables are left out. A request that DynamoDB calls invalid is logged by that
+ * alone: its message quotes the values sent.
  */
 fun Throwable.redactedForLog(): Throwable = LoggedFailure(this, 0)
 
+private fun Throwable.quotesItsRequest() = (this as? DynamoDbException)?.awsErrorDetails()?.errorCode() == "ValidationException"
+
 private class LoggedFailure(original: Throwable, depth: Int) : RuntimeException(
-    listOfNotNull(original.javaClass.name, SecretRedaction.redact(original.message, maxLength = LOGGED_MESSAGE_LENGTH))
+    listOfNotNull(original.javaClass.name, if (original.quotesItsRequest()) "ValidationException" else SecretRedaction.redact(original.message, maxLength = LOGGED_MESSAGE_LENGTH))
         .joinToString(": "),
     original.cause?.takeIf { it !== original && depth < LOGGED_CAUSE_DEPTH }?.let { LoggedFailure(it, depth + 1) },
 ) {

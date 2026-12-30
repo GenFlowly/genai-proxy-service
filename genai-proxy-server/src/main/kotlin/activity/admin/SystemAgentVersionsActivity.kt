@@ -1,6 +1,7 @@
 package com.genflowly.activity.admin
 
 import com.genflowly.Routes
+import com.genflowly.activity.versioning.draftRev
 import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.HasServerMessage
 import com.genflowly.messages.respondMessage
@@ -71,8 +72,7 @@ fun Route.registerSystemAgentVersionRoutes(
 
         delete(Routes.ADMIN_AGENT_DRAFT, { hidden = true }) {
             call.systemAgent("Failed to discard a System agent's draft") { graphId ->
-                val rev = call.request.queryParameters["rev"]?.toLongOrNull()
-                call.respond(versioningService.discardDraft(call.adminCustomerId, VersionedType.AGENT, graphId, rev, admin = true))
+                call.respond(versioningService.discardDraft(call.adminCustomerId, VersionedType.AGENT, graphId, call.draftRev(), admin = true))
             }
         }
 

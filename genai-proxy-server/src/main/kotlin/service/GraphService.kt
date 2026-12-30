@@ -18,6 +18,7 @@ import com.genflowly.DynamoDBConstants.NODE_CONFIG_KEY
 import com.genflowly.DynamoDBConstants.NODE_ID_KEY
 import com.genflowly.DynamoDBConstants.NODE_NAME_KEY
 import com.genflowly.DynamoDBConstants.SYNC_SEQ_KEY
+import com.genflowly.DynamoDBConstants.SYNC_UPDATED_AT_KEY
 import com.genflowly.DynamoDBConstants.NODE_TYPE_KEY
 import com.genflowly.DynamoDBConstants.VERSION_KEY
 import com.genflowly.GENERATION_NODE_TYPE
@@ -799,6 +800,8 @@ class GraphService(
         val ownerId: String get() = row[CUSTOMER_ID_KEY]?.s() ?: ""
         val version: Int get() = row[LATEST_VERSION_KEY]?.n()?.toInt() ?: 1
         val updatedAt: String? get() = row["updatedAt"]?.s() ?: row["createdAt"]?.s()
+        /** When it was last edited, as the Build sync shows it. */
+        val syncUpdatedAt: String? get() = row[SYNC_UPDATED_AT_KEY]?.s() ?: updatedAt
     }
 
     /** An agent version ready to commit: the writes that publish it, and it as stored. */
@@ -843,7 +846,8 @@ class GraphService(
      * same type, keeps its id; every other step is new and gets one
      * ([fixedIds] names it, else a fresh one), and the edges, the layout and
      * the steps that list steps follow. [validate] false copies an agent as
-     * it is (a fork), as before versions.
+     * it is (a fork), as before versions. The Build sync shows it with
+     * [syncUpdatedAt], when given, else with the time of the commit.
      */
     suspend fun planAgentCommit(
         ownerId: String,
@@ -857,6 +861,7 @@ class GraphService(
         validate: Boolean = true,
         fixedIds: Map<String, String> = emptyMap(),
         syncClientId: String? = null,
+        syncUpdatedAt: String? = null,
     ): AgentCommit {
         requireInput(snapshot.name.isNotBlank(), AgentMessage.AGENT_NAME_BLANK)
         requireInput(snapshot.nodes.isNotEmpty(), AgentMessage.AGENT_NODES_EMPTY)
@@ -930,7 +935,7 @@ class GraphService(
         } + (currentById.keys - nodeIds.toSet()).map { AgentRows.nodeRowRemove(ownerId, it, now) } +
             AgentRows.graphRowPut(
                 current?.row, graphId, ownerId, snapshot.name, isDefault, nodeIds, edges, entryPoint,
-                snapshot.maxIterations, layout, category, inputName, version, now, syncClientId,
+                snapshot.maxIterations, layout, category, inputName, version, now, syncClientId, syncUpdatedAt,
             )
         return AgentCommit(
             graphId, ownerId, version, items,

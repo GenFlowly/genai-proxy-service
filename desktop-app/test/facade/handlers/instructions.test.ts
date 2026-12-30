@@ -145,7 +145,8 @@ describe('instruction handlers (UA-545)', () => {
     const id = await makeInstruction('Analyst', [text('Intro.'), part(cite)]);
     expect(await commitDraft('instructions', id, { name: 'Analyst', instruction: 'Text only.' })).toMatchObject({ status: 409, body: { code: 'INSTRUCTION_HAS_PARTS' } });
 
-    await versioning('draftDelete', 'instructions', id, { method: 'DELETE' });
+    const refused = (await versioning('draftGet', 'instructions', id)).body as { draft: { rev: number } };
+    await versioning('draftDelete', 'instructions', id, { method: 'DELETE', query: { rev: String(refused.draft.rev) } });
     const stale = await versioning('draftPut', 'instructions', id, { method: 'PUT', body: { baseVersion: 1, rev: null, snapshot: { name: 'Analyst', blocks: [text('Mine.'), part(cite)] } } });
     expect(await send('instructions.create', { method: 'POST', body: { existingInstructionId: id, instructionName: 'Analyst', blocks: [text('Theirs.'), part(cite)] } })).toMatchObject({ status: 200, body: { version: 2 } });
     expect(await versioning('commit', 'instructions', id, { method: 'POST', body: { rev: ((stale.body as Body).draft as Body).rev } }))

@@ -80,7 +80,8 @@ fun Route.registerBuildSyncRoutes(
                 "adds each row to the account's usage rollup once, by the Mac's number (seq) and its runner id in the User-Agent " +
                 "(refused as SYNC_BAD_ROW on deviceId without one). Answers { cursor, agentIds, partIds, " +
                 "instructionIds, connectorIds, rejected[{table, id, code, params}], clamped[{table, id, updatedAt}], usageSeq? (the " +
-                "last usage row of this Mac the cloud has) }; the same body twice changes nothing more."
+                "last usage row of this Mac the cloud has) }; cloudTimes: true says that every updatedAt was made with our clock's time, and an " +
+                "edit of a part, an instruction or an agent then counts from it, not from its arrival; the same body twice changes nothing more."
         }) {
             val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
             val text = call.receiveText()

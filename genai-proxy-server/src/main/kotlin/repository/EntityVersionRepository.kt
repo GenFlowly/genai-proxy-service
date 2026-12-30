@@ -55,6 +55,8 @@ class EntityVersionRepository(
         val message: String? = null,
         val details: Map<String, String> = emptyMap(),
         val snapshot: String? = null,
+        /** When the edit was made, if it was pushed later than that; else it was made at [createdAt]. */
+        val editedAt: String? = null,
     )
 
     /** One person's draft: what they have edited since [baseVersion]. */
@@ -116,15 +118,15 @@ class EntityVersionRepository(
         }
 
     /**
-     * When the newest version of an item made for no reason in [except] was made, from [version] down, read
+     * When the edit of the newest version of an item made for no reason in [except] was made, from [version] down, read
      * consistently, [EDIT_PAGE] versions at a time. Null when [version] isn't recorded or there is no such one.
      */
     suspend fun changedAt(type: VersionedType, id: String, version: Int, except: Set<VersionReason>): String? {
         val newestFirst = QueryRequest.builder()
             .tableName(ENTITY_VERSIONS_TABLE)
             .keyConditionExpression("#k = :k AND #v BETWEEN :lo AND :hi")
-            .projectionExpression("#n, #t, #r")
-            .expressionAttributeNames(mapOf("#k" to ENTITY_KEY, "#v" to ENTITY_VERSION_KEY, "#n" to VERSION, "#t" to CREATED_AT, "#r" to REASON))
+            .projectionExpression("#n, #t, #r, #e")
+            .expressionAttributeNames(mapOf("#k" to ENTITY_KEY, "#v" to ENTITY_VERSION_KEY, "#n" to VERSION, "#t" to CREATED_AT, "#r" to REASON, "#e" to EDITED_AT))
             .expressionAttributeValues(mapOf(":k" to s(entityKey(type, id)), ":lo" to s(versionKey(0)), ":hi" to s(versionKey(version))))
             .scanIndexForward(false)
             .consistentRead(true)
@@ -138,7 +140,7 @@ class EntityVersionRepository(
                 recorded = recorded || row.version == version
                 !recorded || row.reason !in skipped
             }
-        return found?.createdAt?.takeIf { recorded }
+        return found?.let { it.editedAt ?: it.createdAt }?.takeIf { recorded }
     }
 
     /** Every version of an item with its snapshot, oldest first, read consistently. */
@@ -227,11 +229,16 @@ class EntityVersionRepository(
         }
     }
 
-    /** Deletes [customerId]'s draft; false when it changed since [expectedRev]. */
+    /**
+     * Deletes [customerId]'s draft; false when it changed since [expectedRev]. Null names no draft: false when there is one, which the
+     * caller doesn't know of (another device's).
+     */
     suspend fun deleteDraft(type: VersionedType, id: String, customerId: String, expectedRev: Long?): Boolean =
         withContext(Dispatchers.IO) {
             val request = DeleteItemRequest.builder().tableName(ENTITY_VERSIONS_TABLE).key(key(type, id, draftKey(customerId)))
-            if (expectedRev != null) {
+            if (expectedRev == null) {
+                request.conditionExpression("attribute_not_exists(#k)").expressionAttributeNames(mapOf("#k" to ENTITY_KEY))
+            } else {
                 request.conditionExpression("#r = :r")
                     .expressionAttributeNames(mapOf("#r" to REV))
                     .expressionAttributeValues(mapOf(":r" to n(expectedRev)))
@@ -393,6 +400,7 @@ class EntityVersionRepository(
             row.message?.takeIf { it.isNotBlank() }?.let { put(MESSAGE, s(it)) }
             if (row.details.isNotEmpty()) put(DETAILS, AttributeValue.builder().m(row.details.mapValues { s(it.value) }).build())
             row.snapshot?.let { put(SNAPSHOT, s(it)) }
+            row.editedAt?.let { put(EDITED_AT, s(it)) }
         }
 
     private fun versionRow(item: Map<String, AttributeValue>) = VersionRow(
@@ -404,6 +412,7 @@ class EntityVersionRepository(
         message = item[MESSAGE]?.s(),
         details = item[DETAILS]?.m()?.mapValues { it.value.s() ?: "" }.orEmpty(),
         snapshot = item[SNAPSHOT]?.s(),
+        editedAt = item[EDITED_AT]?.s(),
     )
 
     private fun draftRow(item: Map<String, AttributeValue>) = DraftRow(
@@ -425,6 +434,7 @@ class EntityVersionRepository(
         const val VERSION = "version"
         const val AUTHOR_ID = "authorId"
         const val CREATED_AT = "createdAt"
+        const val EDITED_AT = "editedAt"
         const val REASON = "reason"
         const val MESSAGE = "message"
         const val DETAILS = "details"

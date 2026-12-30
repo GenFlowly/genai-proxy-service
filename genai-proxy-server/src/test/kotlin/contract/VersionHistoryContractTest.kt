@@ -93,6 +93,10 @@ class VersionHistoryContractTest {
         assertEquals(listOf(time(41), time(2), time(2), time(1)), listOf(41, 40, 3, 1).map { edited("INS-1", it) })
         assertEquals(listOf(null, null, null), listOf(edited("INS-1", 42), edited("INS-2", 40), edited("INS-3", 1)))
         assertEquals(time(39), service.editedAt(instruction, "INS-2", 40, madeAt = time(39)))
+
+        versions.putVersionIfAbsent(instruction, "INS-1", VersionRow(42, owner, owner, time(42), VersionReason.IMPORTED.name, snapshot = "\"x\"", editedAt = time(5)))
+        assertEquals(time(5), edited("INS-1", 42), "a pushed edit counts from when it was made")
+        assertEquals(time(42), versions.listVersions(instruction, "INS-1", null, 1).single().createdAt)
     }
 
     private companion object {

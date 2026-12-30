@@ -1,6 +1,7 @@
 package com.genflowly.config
 
 import com.genflowly.DynamoDBConstants.ARCHIVED_AT_KEY
+import com.genflowly.messages.DatabaseBusyException
 import com.genflowly.observability.Metrics
 import com.genflowly.repository.DynamoDbRetries
 import io.ktor.server.application.Application
@@ -11,6 +12,7 @@ import mu.KotlinLogging
 import software.amazon.awssdk.awscore.AwsRequestOverrideConfiguration
 import software.amazon.awssdk.core.SdkRequest
 import software.amazon.awssdk.core.exception.ApiCallTimeoutException
+import software.amazon.awssdk.core.exception.SdkClientException
 import software.amazon.awssdk.core.interceptor.Context
 import software.amazon.awssdk.core.interceptor.ExecutionAttributes
 import software.amazon.awssdk.core.interceptor.ExecutionInterceptor
@@ -74,10 +76,21 @@ private class RequestWrites {
 
 private val requestWrites = ThreadLocal<RequestWrites?>()
 
+/** Whether the request being answered has stored something, or may have; false outside one. */
+internal fun requestHasStored(): Boolean = requestWrites.get()?.any == true
+
+/**
+ * The failure of a call the database only kept refusing for now. "Try again" ([DatabaseBusyException]) tells the apps that
+ * nothing was done, and they send the request again by themselves, so for a request that has [stored] something it is an
+ * ordinary failure of the database: nobody can say what of it was done.
+ */
+internal fun databaseBusy(stored: Boolean = requestHasStored()): Exception =
+    if (stored) SdkClientException.create("The database refused a part of a call for now, after the request had stored something") else DatabaseBusyException()
+
 /**
  * Gives every request [DatabaseTimeLimits.readLimit] until its first write. The apps send a
- * refused request again by themselves, so one that wrote is never refused for time: that would
- * store it twice. Work outside a request (sweeps, a reply being saved) has only the tries' limit,
+ * refused request again by themselves, so one that wrote is never refused for time or load: that
+ * would store it twice. Work outside a request (sweeps, a reply being saved) has only the tries' limit,
  * since nobody asks for it again.
  */
 fun Application.configureDatabaseTimeLimits() {
@@ -110,6 +123,10 @@ private class TimeLimiter(private val limits: DatabaseTimeLimits) : ExecutionInt
         if (reads && writes?.any == false && own.apiCallTimeout() == null) own.apiCallTimeout(limits.readLimit.toJavaDuration())
         return request.toBuilder().overrideConfiguration(own.build()).build()
     }
+
+    /** A read that began before the request's first write and is given up after it. */
+    override fun modifyException(context: Context.FailedExecution, executionAttributes: ExecutionAttributes): Throwable =
+        if (context.exception() is ApiCallTimeoutException && requestHasStored()) databaseBusy() else context.exception()
 
     override fun onExecutionFailure(context: Context.FailedExecution, executionAttributes: ExecutionAttributes) {
         if (context.exception() !is ApiCallTimeoutException) return
