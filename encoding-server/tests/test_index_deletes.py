@@ -2,9 +2,11 @@ import itertools
 import json
 import math
 import time
+import unittest
 from datetime import datetime, timezone
 from unittest import mock
 
+from tests.index_env import needs_index_packages
 from tests.index_stack import IndexCase, PLATFORM_HOST, Slow, sealed
 
 LATER = 15 * 60
@@ -105,6 +107,21 @@ class DeletesCase(IndexCase):
 
         client, = filter(is_platform_client, get_milvus_clients_for_delete(customer))
         return ZillizVectors(lambda _: client)
+
+
+@needs_index_packages
+class PutBackTest(unittest.TestCase):
+    def test_what_is_saved_again_meanwhile_can_ask_for_the_customers_model_of_then(self):
+        from services import index_customers, index_deletes
+        from services.index_events import IndexEvent
+
+        rag = mock.Mock()
+        rag.remove_leftovers.return_value = mock.Mock(next=None, unknown=0)
+        with mock.patch.object(index_customers, "target_to_save", return_value=None):
+            for item, run in (("n", 1), (None, 2)):
+                index_deletes.delete(rag, IndexEvent("delete", "CU-1", datetime.now(timezone.utc), "memory", item_key=item, run=run),
+                                     mock.Mock(), time.time() + 100)
+        self.assertEqual([index_customers.target] * 2, [call.kwargs["targets"] for call in rag.remove_leftovers.call_args_list])
 
 
 class ItemTest(DeletesCase):

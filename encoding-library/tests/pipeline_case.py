@@ -245,7 +245,7 @@ class PipelineCase(unittest.TestCase):
         doc = Doc(partition, kind, key, text, version, **fields)
         if self.records is not None:
             self.records.put(doc)
-        return self.rag.ingest(doc, target=self.targets.get(partition), mode=mode, now=self.clock())
+        return self.rag.ingest(doc, target=self.targets.get(partition), targets=self.target_of, mode=mode, now=self.clock())
 
     def sent_as(self, key, *, job_id="job-1", partition="A", kind=KIND) -> tuple[str, list[str]]:
         """What a job calls an item whose text is the present one: its group's id, and its chunks'."""
