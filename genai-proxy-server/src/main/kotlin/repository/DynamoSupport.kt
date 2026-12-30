@@ -196,6 +196,11 @@ internal fun Throwable.isTooLargeForDynamoDb(): Boolean = when (this) {
     else -> false
 }
 
+/** Whether DynamoDB refused a write for what it is: its size, its form. The same write meets that again; one of fewer rows may not. */
+internal fun DynamoDbException.isRefusedAsInvalid(): Boolean =
+    if (this is TransactionCanceledException) cancellationReasons().any { it.code() == "ValidationError" }
+    else awsErrorDetails()?.errorCode() == "ValidationException"
+
 /**
  * Whether this failure is a database call's that may go through another time. A request DynamoDB calls invalid is none:
  * it is refused every time.
