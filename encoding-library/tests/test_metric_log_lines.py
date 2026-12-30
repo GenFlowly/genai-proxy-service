@@ -2,11 +2,13 @@
 import contextlib
 import io
 import json
+import logging
 import os
+import sys
 import unittest
 from unittest import mock
 
-from encoding_library.observability import metrics, track
+from encoding_library.observability import metrics, setup_logging, track
 
 
 class MetricLogLinesTest(unittest.TestCase):
@@ -48,6 +50,28 @@ class MetricLogLinesTest(unittest.TestCase):
         for line in lines:
             self.assertNotIn("_aws", line)
             self.assertNotIn("CloudWatchMetrics", line)
+
+    def test_a_log_line_and_the_metric_after_it_are_two_lines(self):
+        class RuntimesHandler(logging.Handler):
+            """As awslambdaric's: it adds no line break."""
+
+            def emit(self, record):
+                sys.stdout.write(self.format(record))
+
+        root = logging.getLogger()
+        for name, value in (("handlers", [RuntimesHandler()]), ("level", root.level)):
+            patch = mock.patch.object(root, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+        def emit():
+            setup_logging("encoding-server")
+            root.warning("index_worker_skipped")
+            metrics.count("index_worker_runs_total", result="not_configured")
+            root.warning("the next one")
+
+        self.assertEqual([json.loads(line).get("message") for line in self.printed(emit)],
+                         ["index_worker_skipped", None, "the next one"])
 
     def test_no_label_can_take_the_place_of_the_name_or_the_value(self):
         self.assertFalse({"metric", "value", "_aws"} & metrics.ALLOWED_DIMENSIONS)
