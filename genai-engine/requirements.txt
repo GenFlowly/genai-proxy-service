@@ -3,9 +3,7 @@ uvicorn[standard]
 pydantic
 # The repository's library: its extras name what the engine needs of it. The lock
 # leaves the library itself out; the image installs it from the checkout.
-# No [ml] extra: embeddings are API-backed (Voyage/OpenAI) — local
-# sentence-transformers/torch would add ~1GB RSS and a multi-GB image.
-../encoding-library[legacy,zilliz,prometheus]
+../encoding-library[aws,zilliz,prometheus]
 
 # Milvus client (../encoding-library[zilliz] takes older ones too)
 pymilvus>=3.0.5
@@ -32,7 +30,6 @@ langchain-core
 langchain-openai
 langchain-anthropic
 langchain-google-genai
-langchain-text-splitters
 # Native tier of the BYOK vendor catalog (see graph/llm_factory.py) — each
 # wraps the vendor's own SDK/API. Everything else goes through ChatLiteLLM.
 langchain-xai

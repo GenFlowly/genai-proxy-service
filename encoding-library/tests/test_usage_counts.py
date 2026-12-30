@@ -1,16 +1,13 @@
 """The counts the usage rollup gets from the library: every vector DB
 operation under its own name (written off the caller's thread in a server,
-at once in a Lambda), each embedding API call next to its tokens, and the
-requests a Voyage batch job served."""
-import json
+at once in a Lambda), and each embedding API call next to its tokens."""
 import threading
 import unittest
-from types import SimpleNamespace
 from unittest import mock
 
 import pymilvus
 
-from encoding_library.utils import embedding_utils, usage_tracking, vector_db, voyage_batch
+from encoding_library.utils import usage_tracking, vector_db
 
 OPERATIONS = (
     "search", "query", "get", "insert", "upsert", "delete",
@@ -178,49 +175,6 @@ class EmbeddingCallTests(unittest.TestCase):
         with mock.patch.object(usage_tracking, "customer_api_usage_table") as table:
             usage_tracking.record_embedding_usage("CU1", "VOYAGE", "voyage-3.5", 5, None)
         self.assertEqual(self.rollup_write(table)["ExpressionAttributeValues"][":calls"], 1)
-
-    def test_voyage_counts_every_api_call_of_an_embedding(self):
-        responses = [SimpleNamespace(embeddings=[[0.1]], total_tokens=n) for n in (10, 20, 30)]
-        client = SimpleNamespace(embed=mock.Mock(side_effect=responses))
-        encoder = SimpleNamespace(
-            _client=client, model="voyage-3.5", truncation=True, output_dimension=None, batch_size=1,
-            _is_context_model=lambda: False,
-            _build_batches=lambda chunks: [([chunk], 1) for chunk in chunks],
-        )
-
-        vectors, tokens, calls = embedding_utils._embed_voyage_with_usage(encoder, ["a", "b", "c"])
-
-        self.assertEqual((len(vectors), tokens, calls), (3, 60, 3))
-
-    def test_create_embeddings_records_the_calls(self):
-        encoder = embedding_utils.VoyageContextualizedEmbeddings("voyage-context-3", "key")
-        with mock.patch.object(encoder, "_call_with_usage", return_value=([[[0.1], [0.2]]], 40)), \
-                mock.patch.object(usage_tracking, "record_embedding_usage") as record, \
-                mock.patch("encoding_library.utils.embedding_pricing.get_embedding_cost_per_mtok", return_value=None):
-            embedding_utils.create_embeddings(["a", "b"], encoder, customer_id="CU1")
-
-        record.assert_called_once_with(
-            "CU1", "VOYAGE", "voyage-context-3", 40, None, request_count=1, platform_key_id=None)
-
-
-class VoyageBatchTests(unittest.TestCase):
-    def test_a_batch_job_counts_the_requests_it_served(self):
-        lines = [
-            {"custom_id": "b0c0", "response": {"status_code": 200, "body": {
-                "data": [{"embedding": [0.1]}], "usage": {"total_tokens": 5}}}},
-            {"custom_id": "b0c1", "response": {"status_code": 200, "body": {
-                "data": [{"embedding": [0.2]}], "usage": {"total_tokens": 6}}}},
-            {"custom_id": "b0c2", "response": {"status_code": 500, "body": {}}},
-            {"custom_id": "b1", "response": {"status_code": 200, "body": {
-                "data": [{"data": [{"index": 0, "embedding": [0.3]}, {"index": 1, "embedding": [0.4]}]}],
-                "usage": {"total_tokens": 9}}}},
-        ]
-        content = "\n".join(json.dumps(line) for line in lines)
-
-        vectors, tokens, requests = voyage_batch.parse_batch_results_counted(content)
-
-        self.assertEqual((sorted(vectors), tokens, requests), (["b0c0", "b0c1", "b1c0", "b1c1"], 20, 3))
-        self.assertEqual(voyage_batch.parse_batch_results(content), (vectors, tokens))
 
 
 if __name__ == "__main__":

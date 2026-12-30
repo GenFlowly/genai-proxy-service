@@ -129,15 +129,14 @@ def _purge_expired_caches() -> int:
 
 
 def _warm_platform_keys() -> None:
-    """Loads the LLM and EMBEDDING platform keys once at boot, so the first
-    PAYGO call waits on no Query or Decrypt. A failure only logs: the pool
-    loads on first use instead."""
-    from encoding_library.utils.platform_keys import KIND_EMBEDDING, KIND_LLM, default_pool
-    for kind in (KIND_LLM, KIND_EMBEDDING):
-        try:
-            default_pool().entries(kind)
-        except Exception as e:
-            logger.warning("Platform key pool: %s not loaded at boot (%s)", kind, type(e).__name__)
+    """Loads the LLM platform keys once at boot, so the first PAYGO call waits
+    on no Query or Decrypt. A failure only logs: the pool loads on first use
+    instead."""
+    from encoding_library.utils.platform_keys import KIND_LLM, default_pool
+    try:
+        default_pool().entries(KIND_LLM)
+    except Exception as e:
+        logger.warning("Platform key pool: %s not loaded at boot (%s)", KIND_LLM, type(e).__name__)
 
 
 @asynccontextmanager

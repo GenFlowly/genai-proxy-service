@@ -1,6 +1,6 @@
 """Items from before the text index: their vectors are all there is of them.
 
-The rows are the ones the Lambdas' processors build, the records are rows as
+The rows are the ones the Lambdas wrote (engine_rows.py), the records are rows as
 the proxy's repositories write them, and the text index starts EMPTY. Over
 the fake Milvus, and over the server RAG_TEST_MILVUS_URI names.
 """
@@ -14,6 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import engine_rows  # noqa: E402
 import records_fixtures as fx  # noqa: E402
 from conformance.fake_milvus import FakeMilvus  # noqa: E402
 from encoding_library.adapters.memory import (  # noqa: E402
@@ -93,24 +94,13 @@ class _Older:
             if name.endswith(self.spec.name.replace("-", "_")):
                 self.client.drop_collection(name)
 
-    # --- writing as the Lambdas do -------------------------------------------------
-    def store(self, data_type, *items, customer=ME):
-        """`items`: (raw_data, [chunk, ...]). One insert, as create_and_store_lambda's of each."""
-        from encoding_library.models.memory_request_internal_state import MemoryRequestInternalState
-        from encoding_library.processors.processor_factory import ProcessorFactory
-        from encoding_library.utils.model_registry import build_collection_description
-        from encoding_library.utils.vector_db import ensure_collection
-
-        rows = []
-        for raw, chunks in items:
-            state = MemoryRequestInternalState(data_type=data_type, customer_id=customer, client="react-app", raw_data=raw,
-                                               model_type="hash", model_name=self.spec.name)
-            processor = ProcessorFactory.get_processor(state)
-            rows += processor.prepare_for_vector_db(state, [{"text": c, "vector": hash_vector(c, DIMS)} for c in chunks])
-        name = processor.get_collection_name(state)
-        ensure_collection(self.client, name, *processor.get_collection_schema(
-            dim=DIMS, description=build_collection_description("hash", self.spec.name, DIMS)))
-        self.client.insert(collection_name=name, data=rows)
+    # --- writing as the Lambdas did ------------------------------------------------
+    def store(self, kind, *items, customer=ME):
+        """`items`: (key, title, the kind's own fields, [chunk, ...])."""
+        rows = [row for key, title, fields, chunks in items for row in engine_rows.lambda_rows(
+            kind, key, [(c, hash_vector(c, DIMS)) for c in chunks], customer_id=customer, title=title, client="react-app",
+            created_at=CREATED, **fields)]
+        engine_rows.lambda_write(self.client, kind, self.spec.name, DIMS, rows, vendor="hash")
 
     def exchanges(self, *items, customer=ME, rows=True):
         """`items`: (message id, conversation id, space, [chunk, ...])."""
@@ -119,14 +109,12 @@ class _Older:
                 self.rows.put("conversation", fx.conversation_row(customer, conversation, title=f"About {conversation}",
                                                                   space=space))
                 self.rows.put("message", fx.message_row(customer, conversation, key, "assistant", "a long enough answer"))
-        self.store("CONVERSATION", *[
-            ({"message_key": key, "conversation_key": conversation, "text": "", "title": "", "created_at": CREATED}, chunks)
-            for key, conversation, _, chunks in items], customer=customer)
+        self.store("conversation", *[(key, "", {"parent": conversation}, chunks) for key, conversation, _, chunks in items],
+                   customer=customer)
 
     def instruction(self, key, *chunks, customer=ME, title="A title", deleted=False):
         self.rows.put("instruction", {**fx.instruction_row(customer, key, 1, title, "body"), "is_delete": deleted})
-        self.store("INSTRUCTION", ({"instruction_id": key, "version": 1, "name": title, "instructions": "",
-                                    "created_at": CREATED}, chunks), customer=customer)
+        self.store("instruction", (key, title, {"version": 1}, chunks), customer=customer)
 
     def search(self, rag=None, query=QUERY, **options):
         self.calls.clear()
@@ -163,12 +151,11 @@ class _OlderItems(_Older):
         chunk = "the pressure plan for next week, in full"
         self.exchanges(("m1", "c1", None, [chunk]))
         self.rows.put("memory", fx.memory_row(ME, "MEM#1", "Takes pressure pills", category="health"))
-        self.store("MEMORY", ({"memory_key": "MEM#1", "memory_value": "", "created_at": CREATED}, [chunk]))
+        self.store("memory", ("MEM#1", "", {}, [chunk]))
         self.rows.put("instruction", fx.instruction_row(ME, "i1", 4, "Coach", "Be kind"))
-        self.store("INSTRUCTION", ({"instruction_id": "i1", "version": 4, "name": "Coach", "instructions": "x",
-                                    "created_at": CREATED}, [chunk]))
+        self.store("instruction", ("i1", "Coach", {"version": 4}, [chunk]))
         self.rows.put("part", fx.part_row(ME, "p1", 2, "Tone", "Warm"))
-        self.store("PART", ({"part_id": "p1", "version": 2, "name": "Tone", "text": "x", "created_at": CREATED}, [chunk]))
+        self.store("part", ("p1", "Tone", {"version": 2}, [chunk]))
         titles = {"m1": "About c1", "MEM#1": "Takes pressure pills", "i1": "Coach", "p1": "Tone"}
         for policy in (search_policy, tool_policy, recall_policy):
             with self.subTest(policy=policy.__name__):
@@ -300,8 +287,7 @@ class OlderItemsFakeTest(_OlderItems, unittest.TestCase):
         self.assertEqual(self.count("vectors.search"), 2)
 
     def test_memories_are_not_searched_wider_for_a_scope_they_never_have(self):
-        self.store("MEMORY", *[({"memory_key": f"MEM#{n}", "memory_value": "", "created_at": CREATED},
-                                [f"blood pressure plan {n}"]) for n in range(210)])
+        self.store("memory", *[(f"MEM#{n}", "", {}, [f"blood pressure plan {n}"]) for n in range(210)])
         for n in range(210):
             self.rows.put("memory", fx.memory_row(ME, f"MEM#{n}", "body"))
         self.assertEqual(self.keys(scopes=["chat"]), [])

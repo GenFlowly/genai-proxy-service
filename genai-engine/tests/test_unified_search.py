@@ -9,11 +9,13 @@ import sys
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from encoding_library.adapters.text_common import TextIndexError
 from encoding_library.adapters.zilliz import ZillizVectors
 from encoding_library.core import EmbedTarget, RagConfig
+from encoding_library.core.embed.protocol import EmbeddingError, EmbedResult
 from encoding_library.utils.vector_db import VectorDBNotConfigured
 from ports.cloud import rag as unified_search
 from ports.cloud.rag import RECALL, SEARCH, TOOL
@@ -505,10 +507,9 @@ class OwnKeysOnlyTest(unittest.TestCase):
                         patch.object(unified_search, "_has_cluster", return_value=True),
                         patch.object(unified_search, "_preferences", return_value={}),
                         patch(keys + "_get_decrypted_key", lambda customer, vendor, *_: self.stored.get((customer, vendor))),
-                        patch(keys + "_has_own_key", lambda customer, vendor: (customer, vendor) in self.stored),
-                        patch(keys + "paygo.account_of", return_value=MagicMock(platform_tier="PAID")),
-                        patch(keys + "paygo.check_caps", return_value=None),
-                        patch(keys + "_pool", return_value=self.pool)):
+                        patch("encoding_library.utils.paygo.account_of", return_value=MagicMock(platform_tier="PAID")),
+                        patch("encoding_library.utils.paygo.check_caps", return_value=None),
+                        patch("encoding_library.utils.platform_keys.default_pool", return_value=self.pool)):
             patched.start()
             self.addCleanup(patched.stop)
 
@@ -541,6 +542,66 @@ class OwnKeysOnlyTest(unittest.TestCase):
         answer = self.find("slate")
         self.assertEqual(([f.key for f in answer.found], answer.mode, answer.part_failed), (["MEM#2"], "hybrid", False))
         self.assertEqual((self.index.vendor.asked, self.pool.mock_calls), ([(SMALL.id, "own")], []))
+
+
+class EmbedTextsTest(_Environment):
+    """Texts to compare, embedded for the similarity tool."""
+
+    def setUp(self):
+        super().setUp()
+        self.stored, self.asked = {}, []
+        self.answer = EmbedResult([[1.0, 0.0], [0.0, 1.0]], 7, 1)
+        keys = "encoding_library.utils.vendor_keys."
+        for patched in (patch.object(unified_search, "_preferences", return_value={}),
+                        patch.object(unified_search, "_registry", return_value=SimpleNamespace(spec={LARGE.id: LARGE, SMALL.id: SMALL}.__getitem__)),
+                        patch.object(unified_search, "_vendors", return_value={"voyage": self, "openai": self}),
+                        patch.object(unified_search, "_has_cluster", side_effect=AssertionError("a cluster was asked for")),
+                        patch(keys + "_get_decrypted_key", lambda customer, vendor, *_: self.stored.get((customer, vendor))),
+                        patch("encoding_library.utils.platform_keys.default_pool", side_effect=AssertionError("a platform key"))):
+            patched.start()
+            self.addCleanup(patched.stop)
+        recorded = patch.object(unified_search, "_record_usage")
+        self.usage = recorded.start()
+        self.addCleanup(recorded.stop)
+
+    def embed(self, texts, *, spec, key, input_type):
+        self.asked.append((list(texts), spec.id, key, input_type))
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+    def test_they_are_embedded_with_the_accounts_model_and_own_key_and_counted_on_its_usage(self):
+        self.stored[(ME, "VOYAGE")] = "own"
+        self.assertEqual(unified_search.embed_texts(ME, ["one", "two"]), (LARGE.name, [[1.0, 0.0], [0.0, 1.0]]))
+        self.assertEqual(self.asked, [(["one", "two"], LARGE.id, "own", "document")])
+        self.usage.assert_called_once_with(ME, LARGE, 7, 1, "document")
+
+    def test_a_vendor_the_account_has_a_key_for_is_asked_for_its_default_model(self):
+        self.stored[(ME, "OPENAI")] = "own"
+        self.assertEqual(unified_search.embed_texts(ME, ["one", "two"])[0], SMALL.name)
+        self.assertEqual(self.asked[0][1:3], (SMALL.id, "own"))
+
+    def test_another_customers_key_and_a_platform_key_are_never_used(self):
+        self.stored[(THEM, "VOYAGE")] = "another customer's"
+        with self.assertRaises(unified_search.NoKey):
+            unified_search.embed_texts(ME, ["one"])
+        self.assertEqual(self.asked, [])
+        self.usage.assert_not_called()
+
+    def test_a_text_over_the_models_window_is_cut_and_not_refused(self):
+        self.stored[(ME, "VOYAGE")] = "own"
+        unified_search.embed_texts(ME, ["word " * 200_000, "two"])
+        long, short = self.asked[0][0]
+        self.assertEqual(short, "two")
+        self.assertTrue(1000 < len(long) < 1_000_000, len(long))
+
+    def test_what_a_failed_call_brought_is_on_the_usage_and_the_failure_goes_on(self):
+        self.stored[(ME, "VOYAGE")] = "own"
+        self.answer = EmbeddingError("rate_limited", retriable=True)
+        self.answer.answered = EmbedResult([[1.0, 0.0]], 5, 1)
+        with self.assertRaises(EmbeddingError):
+            unified_search.embed_texts(ME, ["one", "two"])
+        self.usage.assert_called_once_with(ME, LARGE, 5, 1, "document")
 
 
 class _Cluster:

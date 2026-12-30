@@ -1,9 +1,10 @@
-"""core.chunk.recursive cuts a text exactly as the Lambda's splitter does
-(LangChain's RecursiveCharacterTextSplitter.from_tiktoken_encoder), and loads
-its encoding from a folder with no network."""
-import inspect
+"""core.chunk.recursive cuts a text exactly as LangChain's
+RecursiveCharacterTextSplitter.from_tiktoken_encoder does, and loads its
+encoding from a folder with no network."""
+import hashlib
 import json
 import os
+import pathlib
 import random
 import re
 import socket
@@ -22,6 +23,7 @@ from encoding_library.core.types import Chunk
 
 SIZES = ((1000, 200), (450, 50), (256, 0), (64, 16))
 SMALL_SIZES = ((8, 3), (5, 0), (3, 3), (2, 1), (1, 0))
+CUTS = pathlib.Path(__file__).resolve().parent / "fixtures" / "langchain_cuts.json"
 SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
 
 _TOPICS = ("blood pressure", "the release plan", "a failing test", "the quarterly report", "sleep", "the grant",
@@ -130,97 +132,64 @@ def setUpModule():
                                 f"{type(e).__name__}") from None
 
 
-def _langchain(size: int, overlap: int):
-    try:
-        from langchain_text_splitters import RecursiveCharacterTextSplitter
-    except ImportError:
-        raise unittest.SkipTest("langchain-text-splitters is not installed (the dev extra has it)") from None
-    return RecursiveCharacterTextSplitter.from_tiktoken_encoder(chunk_size=size, chunk_overlap=overlap)
+def _sum(value) -> str:
+    return hashlib.sha256(json.dumps(value).encode()).hexdigest()[:16]
+
+
+SMALL_DOCS = ("short chat", "emoji and combining", "mixed whitespace", "runs of separators", "crlf chat")
+
+
+def _random_documents():
+    rng = random.Random(2026)
+    parts = ("alpha", "beta", "patient", "the", "of", "中文", "テスト", "😀", "e\u0301", "x" * 40, "\t", "\r\n", "\n",
+             "\n\n", "  ", " ", "```", "- ", "User:", "Assistant:")
+    joins = (" ", " ", " ", "\n", "\n\n", "", "\r\n")
+    for size, overlap in SIZES + SMALL_SIZES:
+        for length in (1, 2, 7, 40, 300, 2500):
+            text = "".join(rng.choice(parts) + rng.choice(joins) for _ in range(length))
+            yield f"random {length}", text, size, overlap
+
+
+def cases(docs: dict[str, str]):
+    """(name, text, size, overlap) of every text the fixture has LangChain's cut of."""
+    for size, overlap in SIZES:
+        for name, text in docs.items():
+            yield name, text, size, overlap
+    for size, overlap in SMALL_SIZES:
+        for name in SMALL_DOCS:
+            yield f"{name}, its start", docs[name][:1500], size, overlap
+    yield from _random_documents()
 
 
 class ParityTest(unittest.TestCase):
+    """fixtures/langchain_cuts.json has what langchain-text-splitters 1.1.3 made of each text with its default encoder:
+    a sum of the text, the number of its chunks and a sum of them. Customers' vectors were made of these chunks."""
+
     @classmethod
     def setUpClass(cls):
         cls.docs = corpus()
+        cls.recorded = json.loads(CUTS.read_text(encoding="utf-8"))
 
-    def test_the_encoder_is_the_one_langchain_counts_with_by_default(self):
-        from langchain_text_splitters import RecursiveCharacterTextSplitter
+    def test_the_defaults_are_the_ones_the_stored_vectors_were_made_with(self):
+        defaults = ChunkParams()
+        self.assertEqual((ENCODER, defaults.encoder, defaults.size_tokens, defaults.overlap_tokens),
+                         (self.recorded["encoder"], self.recorded["encoder"], 1000, 200))
 
-        default = inspect.signature(RecursiveCharacterTextSplitter.from_tiktoken_encoder).parameters["encoding_name"]
-        self.assertEqual(default.default, ENCODER)
-        self.assertEqual(ChunkParams().encoder, ENCODER)
+    def test_every_text_is_cut_as_langchain_cut_it(self):
+        seen = set()
+        for name, text, size, overlap in cases(self.docs):
+            case = f"{name} {size}/{overlap}"
+            seen.add(case)
+            with self.subTest(case):
+                chunks = recursive.split(text, ChunkParams(size, overlap))
+                self.assertEqual([_sum(text), len(chunks), _sum(chunks)], self.recorded["cuts"][case])
+        self.assertEqual(seen, set(self.recorded["cuts"]))
 
-    def test_every_document_at_every_size_is_cut_as_langchain_cuts_it(self):
-        for size, overlap in SIZES:
-            reference = _langchain(size, overlap)
-            for name, text in self.docs.items():
-                with self.subTest(doc=name, size=size, overlap=overlap):
-                    self.assertEqual(recursive.split(text, ChunkParams(size, overlap)), reference.split_text(text))
-
-    def test_the_lambdas_chunker_class_gives_the_same_chunks(self):
-        from encoding_library.chunkers.enums import RecursiveTechnique
-        from encoding_library.chunkers.recursive_chunker import RecursiveChunker
-
-        for size, overlap in SIZES:
-            lambdas = RecursiveChunker(technique=RecursiveTechnique.TOKEN, chunk_size=size, chunk_overlap=overlap)
-            for name in ("long chat", "markdown", "crlf", "cjk", "blob inside prose"):
-                with self.subTest(doc=name, size=size):
-                    self.assertEqual(recursive.split(self.docs[name], ChunkParams(size, overlap)),
-                                     lambdas.chunk(self.docs[name]))
-
-    def test_the_defaults_are_the_lambdas_defaults(self):
-        from encoding_library.chunkers.recursive_chunker import RecursiveChunker
-        from encoding_library.chunkers.enums import RecursiveTechnique
-
-        text = self.docs["100 kB"]
-        self.assertEqual(recursive.split(text, ChunkParams()), RecursiveChunker(RecursiveTechnique.TOKEN).chunk(text))
-
-    def test_tiny_sizes_where_a_single_character_fills_a_chunk(self):
-        for size, overlap in SMALL_SIZES:
-            reference = _langchain(size, overlap)
-            for name in ("short chat", "emoji and combining", "mixed whitespace", "runs of separators", "crlf chat"):
-                text = self.docs[name][:1500]
-                with self.subTest(doc=name, size=size, overlap=overlap):
-                    self.assertEqual(recursive.split(text, ChunkParams(size, overlap)), reference.split_text(text))
-
-    def test_random_documents(self):
-        rng = random.Random(2026)
-        parts = ("alpha", "beta", "patient", "the", "of", "中文", "テスト", "😀", "e\u0301", "x" * 40, "\t", "\r\n", "\n",
-                 "\n\n", "  ", " ", "```", "- ", "User:", "Assistant:")
-        joins = (" ", " ", " ", "\n", "\n\n", "", "\r\n")
-        for size, overlap in SIZES + SMALL_SIZES:
-            reference = _langchain(size, overlap)
-            for length in (1, 2, 7, 40, 300, 2500):
-                text = "".join(rng.choice(parts) + rng.choice(joins) for _ in range(length))
-                with self.subTest(size=size, overlap=overlap, length=length):
-                    self.assertEqual(recursive.split(text, ChunkParams(size, overlap)), reference.split_text(text))
-
-    def test_a_special_token_in_the_text_is_ordinary_text_here_and_in_the_lambda(self):
-        from encoding_library.utils.embedding_utils import create_chunks
-
+    def test_a_special_token_in_the_text_is_ordinary_text(self):
         text = "The model stops at <|endoftext|> and " + " ".join(f"word{n}" for n in range(200))
-        with self.assertRaises(ValueError):
-            _langchain(64, 16).split_text(text)
         chunks = recursive.split(text, ChunkParams(64, 16))
         self.assertIn("<|endoftext|>", chunks[0])
         self.assertGreater(len(chunks), 1)
-        self.assertEqual(create_chunks(text, None, chunk_size=64, chunk_overlap=16), chunks)
-
-    def test_the_100_kb_document_takes_no_longer_than_langchain(self):
-        text = self.docs["100 kB"]
-        reference = _langchain(1000, 200)
-
-        def best(fn) -> float:
-            times = []
-            for _ in range(3):
-                start = time.perf_counter()
-                fn()
-                times.append(time.perf_counter() - start)
-            return min(times)
-
-        ours = best(lambda: recursive.split(text, ChunkParams(1000, 200)))
-        theirs = best(lambda: reference.split_text(text))
-        self.assertLess(ours, theirs * 2 + 0.05, f"port {ours:.3f}s, LangChain {theirs:.3f}s")
 
 
 class PortTest(unittest.TestCase):

@@ -1,8 +1,8 @@
 """ZillizVectors against what production's collections hold.
 
 The golden tests hold the adapter's names, schemas, filters and rows equal to
-the ones encoding_library.processors and encoding_library.utils.vector_db
-make: the Lambdas write their vectors with them. ExistingCollections*
+the ones the Lambdas wrote their vectors with (engine_rows.py), and to
+encoding_library.utils.vector_db. ExistingCollections*
 writes a collection with rows as the Lambdas left them before a row's id
 carried its customer (see adapters/zilliz.py) and works on it through the
 adapter, over the fake client and over the Milvus server
@@ -32,6 +32,8 @@ from encoding_library.core.registry import ModelSpec  # noqa: E402
 from encoding_library.core.types import ChunkRef, VectorRow  # noqa: E402
 
 HAS_PYMILVUS = importlib.util.find_spec("pymilvus") is not None
+if HAS_PYMILVUS:
+    import pymilvus
 MILVUS_URI = os.environ.get("RAG_TEST_MILVUS_URI")
 
 P1, P2 = "CU-ZILLIZ-A", "CU-ZILLIZ-B"
@@ -45,50 +47,15 @@ def _spec(name: str = "voyage-4-large", **changes) -> ModelSpec:
     return replace(ModelSpec(id=f"voyage/{name}", vendor="voyage", name=name, dims=DIMS, max_tokens=32000), **changes)
 
 
-# kind -> (the pipeline's data type, a payload of the Lambda, the same item as VectorRow fields).
-def _conversation(key, title):
-    return "CONVERSATION", {"message_key": key, "conversation_key": "conv-1", "text": "t", "title": title,
-                            "created_at": CREATED}, {"parent": "conv-1"}
+# kind -> the item's own fields of a VectorRow.
+ITEMS = {"conversation": {"parent": "conv-1"}, "memory": {}, "instruction": {"version": 7, "category": "Writing"},
+         "part": {"version": 3}}
 
 
-def _memory(key, title):
-    return "MEMORY", {"memory_key": key, "memory_value": "t", "title": title, "created_at": CREATED}, {}
-
-
-def _instruction(key, title):
-    return "INSTRUCTION", {"instruction_id": key, "version": 7, "name": title, "instructions": "t", "category": "Writing",
-                           "created_at": CREATED}, {"version": 7, "category": "Writing"}
-
-
-def _part(key, title):
-    return "PART", {"part_id": key, "version": 3, "name": title, "text": "t", "created_at": CREATED}, {"version": 3}
-
-
-ITEMS = {"conversation": _conversation, "memory": _memory, "instruction": _instruction, "part": _part}
-
-
-def _state(kind, key, title, *, customer_id=P1, client=CLIENT, model="voyage-4-large"):
-    from encoding_library.models.memory_request_internal_state import MemoryRequestInternalState
-
-    data_type, raw, _ = ITEMS[kind](key, title)
-    return MemoryRequestInternalState(data_type=data_type, customer_id=customer_id, client=client, raw_data=raw,
-                                      model_type="voyage", model_name=model)
-
-
-def _processor(state):
-    from encoding_library.processors.processor_factory import ProcessorFactory
-
-    return ProcessorFactory.get_processor(state)
-
-
-def _lambda_rows(kind, key, chunks, *, title="A title", offset=0, **state):
-    """The rows create_and_store_lambda inserts for one batch of an item's chunks."""
-    made = _state(kind, key, title, **state)
-    records = _processor(made).prepare_for_vector_db(made, [{"vector": v, "text": t} for t, v in chunks])
-    for j, record in enumerate(records):
-        if offset and record["id"].endswith(f"_{j}"):
-            record["id"] = f"{record['id'][:-len(str(j))]}{offset + j}"
-    return records
+def _lambda_rows(kind, key, chunks, *, title="A title", offset=0, customer_id=P1, client=CLIENT):
+    """The rows the Lambdas inserted for one batch of an item's chunks."""
+    return engine_rows.lambda_rows(kind, key, chunks, customer_id=customer_id, title=title, client=client, created_at=CREATED,
+                                   first=offset, **ITEMS[kind])
 
 
 def _lambda_records(kind, key, chunks, **options):
@@ -98,7 +65,7 @@ def _lambda_records(kind, key, chunks, **options):
 
 
 def _row(kind, key, n, text, vector, *, title="A title", client=CLIENT) -> VectorRow:
-    _, _, fields = ITEMS[kind](key, title)
+    fields = ITEMS[kind]
     meta = {"title": title, "client": client}
     if "category" in fields:
         meta["category"] = fields["category"]
@@ -106,30 +73,19 @@ def _row(kind, key, n, text, vector, *, title="A title", client=CLIENT) -> Vecto
                      created_at=CREATED, meta=meta)
 
 
-def _lambda_write(client, kind, key, chunks, *, dims=DIMS, **options):
-    """An item stored as create_and_store_lambda stored it: the collection made when missing, then the rows."""
-    from encoding_library.utils.model_registry import build_collection_description
-    from encoding_library.utils.vector_db import ensure_collection
-
-    model = options.get("model", "voyage-4-large")
-    state = _state(kind, key, "A title", model=model)
-    processor = _processor(state)
-    name = processor.get_collection_name(state)
-    schema, index_params = processor.get_collection_schema(
-        dim=dims, description=build_collection_description("voyage", model, dims))
-    ensure_collection(client, name, schema, index_params)
-    client.insert(collection_name=name, data=_lambda_records(kind, key, chunks, **options))
-    return name
+def _lambda_write(client, kind, key, chunks, *, dims=DIMS, model="voyage-4-large", **options):
+    """An item stored as the Lambdas stored it: the collection made when missing, then the rows."""
+    return engine_rows.lambda_write(client, kind, model, dims, _lambda_records(kind, key, chunks, **options))
 
 
 @unittest.skipUnless(HAS_PYMILVUS, "pymilvus is not installed")
 class GoldenTest(unittest.TestCase):
-    """The adapter's spelling is the Lambdas'."""
+    """The adapter's spelling is the one the Lambdas had."""
 
     def setUp(self):
         self.index = ZillizVectors(lambda partition: None)
 
-    def test_every_kinds_row_is_the_row_its_processor_builds(self):
+    def test_every_kinds_row_is_the_row_the_lambdas_wrote(self):
         chunks = [("first chunk", [1.0, 0.0, 0.0, 0.0]), ("second chunk", [0.0, 1.0, 0.0, 0.0])]
         self.assertEqual(set(ITEMS), set(DEFAULT_KINDS))
         for kind in DEFAULT_KINDS:
@@ -161,28 +117,23 @@ class GoldenTest(unittest.TestCase):
         record = self.index.record(P1, "memory", _row("memory", "item-1", 0, "日" * 30_000, [1.0, 0.0, 0.0, 0.0]))
         self.assertEqual(record["note_value"], "日" * (65_535 // 3))
 
-    def test_every_kinds_schema_and_index_are_its_processors(self):
+    def test_every_kinds_schema_and_index_are_the_lambdas(self):
         for kind, shape in DEFAULT_KINDS.items():
             with self.subTest(kind=kind):
-                state = _state(kind, "item-1", None)
-                expected, expected_index = _processor(state).get_collection_schema(dim=1024, description="d")
+                expected, expected_index = engine_rows.lambda_collection(pymilvus.MilvusClient, kind, 1024, "d")
                 schema, index = zilliz.schema_for(FakeMilvus(), shape, 1024, "d")
                 self.assertEqual(schema.to_dict(), expected.to_dict())
                 self.assertEqual([i.to_dict() for i in index], [i.to_dict() for i in expected_index])
 
-    def test_collection_names_are_the_processors_for_every_known_model(self):
-        from encoding_library.utils.model_registry import EMBEDDING_MODEL_DIMENSIONS
-        from encoding_library.utils.vector_db import collection_data_type, shared_collection_name
+    def test_collection_names_are_the_lambdas_for_every_known_model(self):
+        from encoding_library.adapters.dynamo_registry import HOSTED_MODELS
+        from encoding_library.utils.vector_db import collection_data_type
 
         for kind, shape in DEFAULT_KINDS.items():
-            for _, model in EMBEDDING_MODEL_DIMENSIONS:
-                state = _state(kind, "item-1", None, model=model)
+            for model in (model_id.partition("/")[2] for model_id in HOSTED_MODELS):
                 name = zilliz.collection_name(shape, model)
-                self.assertEqual(name, _processor(state).get_collection_name(state))
-                # A part's rows lie among the instructions'.
-                token = "instructions" if kind == "part" else shape.token
-                self.assertEqual(name, shared_collection_name(token, model))
-                self.assertEqual(collection_data_type(name), token)
+                self.assertEqual(name, engine_rows.lambda_collection_name(kind, model))
+                self.assertEqual(collection_data_type(name), engine_rows.TOKENS[kind])
 
     def test_the_tenant_filter_and_its_sizes_are_vector_dbs(self):
         from encoding_library.utils import vector_db
@@ -192,17 +143,14 @@ class GoldenTest(unittest.TestCase):
             self.assertEqual(zilliz.customer_filter(value), vector_db.customer_filter(value))
             self.assertEqual(zilliz.customer_filter(value, "a == 1"), vector_db.customer_filter(value, "a == 1"))
         self.assertEqual(zilliz.CUSTOMER_ID_FIELD, vector_db.CUSTOMER_ID_FIELD)
-        self.assertEqual(zilliz.CUSTOMER_ID_MAX_LENGTH, vector_db.CUSTOMER_ID_MAX_LENGTH)
         self.assertEqual(zilliz.DEFAULT_MAX_FILTER_CHARS, vector_db._MAX_FILTER_LENGTH)
 
-    def test_a_description_says_what_the_librarys_says_and_the_chunking(self):
-        from encoding_library.utils.model_registry import build_collection_description, parse_collection_description
-
+    def test_a_description_says_what_the_lambdas_said_and_the_chunking(self):
         spec = _spec(revision="r1", dims=1024)
-        written = parse_collection_description(zilliz.collection_description(spec))
+        written = json.loads(zilliz.collection_description(spec))
         self.assertEqual(written.pop("model_revision"), "r1")
         self.assertEqual(written.pop("chunk_params"), spec.chunk_params.as_dict())
-        self.assertEqual(written, json.loads(build_collection_description("voyage", spec.name, 1024)))
+        self.assertEqual(written, json.loads(engine_rows.lambda_description(spec.name, 1024)))
 
     def test_the_item_fields_are_the_stored_rows(self):
         for kind, shape in DEFAULT_KINDS.items():
@@ -253,13 +201,16 @@ class ChunkIdTest(unittest.TestCase):
                 self.assertEqual(zilliz.split_chunk_id(form, None, P1), (key, 3))
         self.assertEqual(zilliz.split_chunk_id("whole"), ("whole", 0))
 
-    def test_it_is_the_id_the_lambdas_give_a_row(self):
-        from encoding_library.utils.vector_db import row_id
-
-        for customer in (P1, P2, "cust-1"):
-            for key in self.KEYS:
-                for n in (0, 7, 12345):
-                    self.assertEqual(zilliz.chunk_id(customer, key, n), row_id(customer, key, n))
+    def test_it_is_the_id_customers_rows_have(self):
+        for customer, key, n, expected in (
+            ("CU1", "MEM#1", 0, "215c283a10b3f2a7:MEM#1_0"),
+            ("CU2", "MEM#1", 0, "d042568b67d356c7:MEM#1_0"),
+            ("CU1", "part:PRT-1", 12, "215c283a10b3f2a7:part:PRT-1_12"),
+            ("CU1", "k" * 237, 0, "215c283a10b3f2a7:" + "k" * 237 + "_0"),
+            ("CU1", "k" * 238, 1, "215c283a10b3f2a7:d7dc465296c6a89ee84b91d4bafe65eb_1"),
+        ):
+            with self.subTest(customer=customer, key=key[:12], n=n):
+                self.assertEqual(zilliz.chunk_id(customer, key, n), expected)
 
     def test_an_id_without_a_number_is_chunk_zero(self):
         self.assertEqual(zilliz.split_chunk_id("MEM#77", "MEM#77"), ("MEM#77", 0))

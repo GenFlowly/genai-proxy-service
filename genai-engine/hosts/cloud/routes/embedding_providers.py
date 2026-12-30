@@ -46,9 +46,7 @@ def _per_mtok(info: dict, key: str) -> float | None:
         return None
 
 
-# Embedding providers this platform actually supports (encoding_library's
-# get_embedding_model only instantiates voyage/openai hosted encoders, plus a
-# keyless local sentence-transformer that has no cost and no catalog need).
+# The hosted vendors encoding_library has an adapter for.
 _SUPPORTED_PROVIDERS = {"voyage", "openai"}
 
 

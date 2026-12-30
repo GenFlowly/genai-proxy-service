@@ -2,11 +2,14 @@
 
 An item is seeded as the proxy stores it, loaded by a record store, and taken
 through the text index and the pipeline's store step to ZillizVectors.record.
-Beside it, the request the proxy once sent for the same item becomes a row through the
-item's processor. The two are equal, field for field."""
+Beside it, the request the proxy once sent for the same item becomes a row as the
+Lambdas made it (engine_rows.py). The two are equal, field for field."""
+import json
 import unittest
 import uuid
+from pathlib import Path
 
+import engine_rows
 import records_fixtures as fx
 from encoding_library.adapters.memory import MemoryPending, MemoryText
 from encoding_library.adapters.zilliz import DEFAULT_KINDS, ZillizVectors, chunk_id
@@ -29,15 +32,6 @@ def _id(prefix: str) -> str:
 def _cut(text: str) -> list[tuple[str, list[float]]]:
     """The text in two chunks, each with a vector."""
     return [(text[:25], [1.0, 0.0, 0.0, 0.0]), (text[25:], [0.0, 1.0, 0.0, 0.0])]
-
-
-def _both_cases(**fields) -> dict:
-    """EncodingModels.kt sends every field in snake_case and in camelCase."""
-    out = dict(fields)
-    for name, value in fields.items():
-        head, *tail = name.split("_")
-        out[head + "".join(part.title() for part in tail)] = value
-    return out
 
 
 class _Written:
@@ -63,16 +57,16 @@ class _VectorRows:
         table, names = TABLE_KEYS[what]
         self.rows[(table, *(row[name] for name in names))] = row
 
-    # --- the request the proxy sends, by kind: (key, parent, client, data) ---------
+    # --- the request the proxy sent, by kind: (key, parent, client, data) ----------
     def conversation(self, *, client="REACT_APP", sent_client="REACT_APP", **fields):
-        """ConversationIndexingService.indexExchangeAsync sends the request's client, which the reply's row keeps;
-        retryExchange sends that row's, "web" when blank. The title is always ""."""
+        """ConversationIndexingService.indexExchangeAsync sent the request's client, which the reply's row keeps;
+        retryExchange sent that row's, "web" when blank. The title was always ""."""
         conversation, question, reply = _id("C"), _id("M"), _id("M")
         self.put("conversation", fx.conversation_row(self.me, conversation, title="Trip to Lisbon", **fields))
         self.put("message", fx.message_row(self.me, conversation, question, "user", "Where should we go in May?"))
         self.put("message", {**fx.message_row(self.me, conversation, reply, "assistant", "Lisbon is warm and quiet in May.",
                                               previous=question), "client": client})
-        return reply, conversation, "CONVERSATION", sent_client, _both_cases(
+        return reply, conversation, sent_client, dict(
             conversation_key=conversation, message_key=reply, title="", created_at=fx.CREATED,
             text="User: Where should we go in May?\nAssistant: Lisbon is warm and quiet in May.")
 
@@ -82,15 +76,14 @@ class _VectorRows:
         key = f"MEM#{uuid.uuid4()}"
         text = "Prefers window seats on long flights"
         self.put("memory", fx.memory_row(self.me, key, text, **fields))
-        return key, None, "MEMORY", "memory", _both_cases(memory_key=key, memory_value=text, title=f"[memory] {label}",
-                                                          created_at=fx.CREATED)
+        return key, None, "memory", dict(memory_key=key, memory_value=text, title=f"[memory] {label}", created_at=fx.CREATED)
 
     def instruction(self, **persona):
         """InstructionService.encodeInstructionAsync."""
         key = _id("INS")
         self.put("instruction", fx.instruction_row(self.me, key, 1, "Old name", "Speak like a pirate."))
         self.put("instruction", fx.instruction_row(self.me, key, 2, "Haiku", "Answer every question in haiku.", **persona))
-        return key, None, "INSTRUCTION", "instruction", _both_cases(
+        return key, None, "instruction", dict(
             instruction_id=key, version=2, name="Haiku", instructions="Answer every question in haiku.",
             category=persona.get("category"), tags=persona.get("tags"), created_at=fx.CREATED)
 
@@ -98,8 +91,8 @@ class _VectorRows:
         """PartService.indexVersion."""
         key = _id("PRT")
         self.put("part", fx.part_row(self.me, key, 3, "Tone of voice", "Be warm and brief, and cite your sources."))
-        return key, None, "PART", "part", _both_cases(part_id=key, version=3, name="Tone of voice", created_at=fx.CREATED,
-                                                      text="Be warm and brief, and cite your sources.")
+        return key, None, "part", dict(part_id=key, version=3, name="Tone of voice", created_at=fx.CREATED,
+                                      text="Be warm and brief, and cite your sources.")
 
     # --- the three rows ------------------------------------------------------------
     def stored(self, kind, key, parent):
@@ -114,31 +107,20 @@ class _VectorRows:
         self.assertTrue(batch.store_item(rag, row, SPEC, rag.text.chunks(self.me, kind, key), [v for _, v in pieces], 0.0))
         return doc.text, rag.vectors.records
 
-    def sent(self, data_type, client, data):
-        """The state ingest_notes_lambda builds from the proxy's request."""
-        from encoding_library.models.memory_request_internal_state import MemoryRequestInternalState
-
-        return MemoryRequestInternalState(data_type=data_type, customer_id=self.me, client=client, raw_data=data,
-                                          model_type="voyage", model_name=SPEC.name)
-
-    @staticmethod
-    def processed(state):
-        """(the text the item's processor encodes, the rows it builds)."""
-        from encoding_library.processors.processor_factory import ProcessorFactory
-
-        processor = ProcessorFactory.get_processor(state)
-        processor.validate(state)
-        text = processor.get_text_to_encode(state)
-        return text, processor.prepare_for_vector_db(state, [{"text": piece, "vector": v} for piece, v in _cut(text)])
+    def earlier(self, kind, key, parent, client, data):
+        """(the text the Lambdas embedded of the proxy's request, the rows they made of it)."""
+        text = engine_rows.lambda_text(kind, data)
+        return text, engine_rows.lambda_rows(
+            kind, key, _cut(text), customer_id=self.me, title=data["name" if kind in ("instruction", "part") else "title"],
+            client=client, created_at=data["created_at"], parent=parent, version=data.get("version"), category=data.get("category"))
 
     def agree(self, kind, request) -> dict:
-        key, parent, data_type, client, data = request
+        key, parent, client, data = request
         text, records = self.stored(kind, key, parent)
-        state = self.sent(data_type, client, data)
-        expected = self.processed(state)
+        expected = self.earlier(kind, key, parent, client, data)
         named = DEFAULT_KINDS[kind].id_prefix + key
         self.assertEqual([row["id"] for row in expected[1]], [chunk_id(self.me, named, n) for n in range(len(records))])
-        # The one field a Lambda does not write.
+        # The one field the Lambdas did not write.
         self.assertEqual(len({row.pop("made_from") for row in records}), 1)
         self.assertEqual((text, records), expected)
         return records[0]
@@ -162,6 +144,18 @@ class _VectorRows:
         self.assertEqual(self.agree("memory", self.memory(label="core", kind="CORE"))["title"], "[memory] core")
         self.assertEqual(self.agree("instruction", self.instruction())["category"], "")
         self.assertEqual(self.agree("conversation", self.conversation(client="", sent_client="web"))["client"], "web")
+
+    def test_an_instruction_and_a_part_are_indexed_as_the_text_the_proxy_knows(self):
+        """The proxy tells by it which passage a search found (CurrentTextTest reads the same file): another form
+        needs its rule there first."""
+        cases = json.loads((Path(__file__).parent / "fixtures" / "indexed_item_texts.json").read_text(encoding="utf-8"))["cases"]
+        for case in cases:
+            kind, key = case["kind"].lower(), _id("X")
+            row = fx.part_row(self.me, key, 1, case["name"], case["text"]) if kind == "part" else fx.instruction_row(
+                self.me, key, 1, case["name"], case["text"], category=case["category"], tags=case["tags"])
+            self.put(kind, row)
+            with self.subTest(case["name"]):
+                self.assertEqual(self.sandbox.records().load(self.me, kind, key).text, case["library"])
 
     # --- what the copies must not do -------------------------------------------------
     def test_a_rename_is_not_a_new_version_and_shows_at_once(self):
