@@ -125,6 +125,24 @@ class JobsTest(unittest.IsolatedAsyncioTestCase):
         stored = h.server.jobs[job]
         self.assertEqual((stored["record"]["status"], len(stored["events"]), stored["diff"]), ("finished", 1, "--- a"))
 
+    async def test_a_jobs_end_alone_goes_up(self):
+        h = self.h
+        h.sign_in()
+        await h.synced()
+        failed, finished = h.job(), h.job()
+        for job in (failed, finished):
+            await h.event(job, 1, {"type": "text"})
+        await h.client.sync_now()
+        self.assertEqual(h.state.pending_count(P), 0)
+
+        await self.h.coding._dispatch(failed, "fail", 2, json.dumps({"code": "CODING_AGENT_CLI_MISSING", "params": {"agent": "Codex"}}))
+        await h.finish(finished, 2, {"finalAnswer": "Nothing to change.", "exitStatus": 0})
+        self.assertEqual(h.state.pending_count(P), 2)
+        await h.client.sync_now()
+        record = h.server.jobs[failed]["record"]
+        self.assertEqual((record["status"], record["errorCode"]), ("failed", "CODING_AGENT_CLI_MISSING"))
+        self.assertEqual(h.server.jobs[finished]["record"]["status"], "finished")
+
     async def test_a_job_naming_an_instruction_takes_the_servers_id_for_it(self):
         h = self.h
         ins = h.instruction("Analyst", [text("You are an analyst.")])
