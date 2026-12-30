@@ -1,5 +1,7 @@
 package com.genflowly.repository
 
+import com.genflowly.config.IndexWrite
+import com.genflowly.config.indexed
 import com.genflowly.DynamoDBConstants.ITEM_SYNC_CLIENT_ID_KEY
 import com.genflowly.DynamoDBConstants.PART_CREATOR_GSI
 import com.genflowly.DynamoDBConstants.PART_CREATOR_KEY
@@ -105,7 +107,7 @@ class PartRepository(
                 .build()
         ).build()
 
-    /** Deletes every version of [partId]; returns how many rows it deleted. */
+    /** Deletes every version of [partId], for a caller whose job tells the index; returns how many rows it deleted. */
     suspend fun delete(partId: String): Int = withContext(Dispatchers.IO) {
         val keys = dynamoDbClient.queryPaginator(
             QueryRequest.builder()
@@ -121,7 +123,7 @@ class PartRepository(
             var attempts = 0
             while (pending.isNotEmpty()) {
                 pending = dynamoDbClient.batchWriteItem(
-                    BatchWriteItemRequest.builder().requestItems(mapOf(PART_TABLE to pending)).build()
+                    BatchWriteItemRequest.builder().requestItems(mapOf(PART_TABLE to pending)).overrideConfiguration { it.indexed(IndexWrite.DeletedByJob) }.build()
                 ).unprocessedItems()[PART_TABLE].orEmpty()
                 check(pending.isEmpty() || ++attempts <= 8) { "DynamoDB left ${pending.size} part row(s) undeleted" }
                 if (pending.isNotEmpty()) kotlinx.coroutines.delay(50L shl attempts)

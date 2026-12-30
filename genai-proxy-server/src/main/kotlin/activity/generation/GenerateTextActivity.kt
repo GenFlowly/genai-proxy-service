@@ -138,6 +138,7 @@ fun Route.registerGenerateTextRoutes(
                         EngineIdentity(customerId, client), engineJson.encodeToString(GenerateTextRequest.serializer(), request),
                     )
                     if (answered != null) {
+                        storedReplies(answered).forEach { (conversationId, messageId) -> exchangeSideEffects.replySaved(customerId, conversationId, messageId) }
                         call.respondText(answered, ContentType.Application.Json)
                         return@post
                     }
@@ -197,6 +198,13 @@ fun Route.registerGenerateTextRoutes(
 
 
 private val toolCallsJsonParser = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+
+/** The conversation and message ids in the engine's [answer], whose rows it stored itself; none when it can't be read. */
+private fun storedReplies(answer: String): List<Pair<String, String>> =
+    runCatching { toolCallsJsonParser.decodeFromString(BatchGenerateTextResponse.serializer(), answer) }.getOrNull()?.results.orEmpty().mapNotNull {
+        val conversationId = it.conversationId ?: return@mapNotNull null
+        conversationId to (it.messageId ?: return@mapNotNull null)
+    }
 
 private fun createResponse(message: Message): GenerateTextResponse {
     return GenerateTextResponse(

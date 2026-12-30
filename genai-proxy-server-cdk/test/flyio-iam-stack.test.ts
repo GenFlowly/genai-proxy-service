@@ -55,6 +55,26 @@ for (const stage of STAGES_UNDER_TEST) {
     });
   });
 
+  test(`${stage}: the proxy sends to the index-events queue and reads only a customer's deletion of the index's table (UA-766)`, () => {
+    const grants = (prefix: string) =>
+      statementsOf(prefix)
+        .map((s) => flat(s.statement))
+        .filter((s) => s.Effect === 'Allow' && /index-events|embedding-queue/.test(JSON.stringify(s.Resource)))
+        .map(({ Action, Resource, Condition }) => ({ Action, Resource, Condition }));
+    const arn = (service: string, name: string) => `arn:<Partition>:${service}:<Region>:<AccountId>:${name}`;
+    assert.deepEqual(grants('FlyioServiceUser'), [
+      { Action: 'sqs:SendMessage', Resource: arn('sqs', `encoding-service-${stage}-index-events`), Condition: undefined },
+      {
+        Action: 'dynamodb:GetItem',
+        Resource: arn('dynamodb', `table/encoding-service-${stage}-embedding-queue`),
+        Condition: { 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['deletion#*'] } },
+      },
+    ]);
+    assert.deepEqual(grants('RetrievalServerUser'), []);
+    const sends = statementsOf('FlyioServiceUser').filter((s) => list<string>(s.statement.Action).some((a) => a.startsWith('sqs:') || a === '*'));
+    assert.equal(sends.length, 1);
+  });
+
   test(`${stage}: the retrieval server only decrypts, with the vendor-key key and the sealing key (UA-510, UA-580)`, () => {
     assert.deepEqual(kmsActions('RetrievalServerUser'), {
       'vendor-key': ['kms:Decrypt'],

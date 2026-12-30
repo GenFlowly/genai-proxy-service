@@ -1,6 +1,8 @@
 package com.genflowly.service
 
 import com.genflowly.di.AppScope
+import com.genflowly.models.IndexEvent
+import com.genflowly.models.IndexKind
 import com.genflowly.observability.Metrics
 import com.genflowly.providers.VectorEncodeException
 import com.genflowly.repository.PendingVectorItem
@@ -23,13 +25,17 @@ import org.slf4j.LoggerFactory
  * off between attempts and gives up after [MAX_ATTEMPTS]. An embed refused at a
  * FREE cap (429 LIMIT_REACHED) waits for the cap's reset ([limitRetryAt]). A row
  * that stops retrying stays in the table, so its record remains keyword-findable.
+ * Where the index embeds ([EmbeddingPath]), a due row is handed over to it instead: what waited here as the stage changed
+ * over is embedded once, by the index.
  * Safe on every instance: the claim is conditional on the dueAt it read.
  */
 class VectorRetryService(
     private val vectorSyncPendingRepository: VectorSyncPendingRepository,
     private val conversationIndexingService: ConversationIndexingService,
     private val memoryExtractionService: MemoryExtractionService,
-    private val appScope: AppScope
+    private val appScope: AppScope,
+    private val path: EmbeddingPath,
+    private val index: IndexEvents,
 ) {
     private val logger = LoggerFactory.getLogger(VectorRetryService::class.java)
 
@@ -64,6 +70,7 @@ class VectorRetryService(
     private suspend fun retry(item: PendingVectorItem, attempt: Int) {
         val label = "${item.type.token} ${item.key}"
         try {
+            if (path.byTheIndex) return handOver(item)
             val exists = when (item.type) {
                 PendingVectorType.CONVERSATION -> item.conversationId
                     ?.let { conversationIndexingService.retryExchange(item.customerId, it, item.key) }
@@ -106,6 +113,18 @@ class VectorRetryService(
                 logger.warn("Vector retry for $label failed (attempt $attempt): ${e.message}")
             }
         }
+    }
+
+    /** Stored for the index before the row goes, so it is never in neither place. The indexer looks at the record, its owner's consent and keys. */
+    private suspend fun handOver(item: PendingVectorItem) {
+        val event = when (item.type) {
+            PendingVectorType.CONVERSATION -> item.conversationId?.let { IndexEvent.savedExchange(item.customerId, it, item.key, index.now()) }
+            PendingVectorType.MEMORY -> IndexEvent.saved(item.customerId, IndexKind.MEMORY, item.key, index.now())
+            PendingVectorType.NOTE -> null
+        }
+        event?.let { index.request(it) }
+        vectorSyncPendingRepository.clear(item.customerId, item.type, item.key)
+        Metrics.count("vector_retry_total", 1.0, "type" to item.type.token, "status" to "handed_over")
     }
 
     companion object {

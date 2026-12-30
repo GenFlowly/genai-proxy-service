@@ -26,6 +26,7 @@ import com.genflowly.repository.SyncChangeRepository
 import com.genflowly.service.BlockService
 import com.genflowly.service.CacheVersionService
 import com.genflowly.service.ContentFilter
+import com.genflowly.service.EmbeddingPath
 import com.genflowly.service.InstructionService
 import com.genflowly.service.InstructionVersionAdapter
 import com.genflowly.service.PartRenderCascade
@@ -52,7 +53,11 @@ import software.amazon.awssdk.services.dynamodb.DynamoDbClient
  * allowed (so search builds a mixed semantic and keyword answer). No one is
  * blocked. [ddb] is DynamoDB Local's client, or one that also counts calls.
  */
-class InstructionsStack(private val ddb: DynamoDbClient = DynamoDbLocal.client) {
+class InstructionsStack(
+    private val ddb: DynamoDbClient = DynamoDbLocal.client,
+    path: EmbeddingPath = EmbeddingPath(byTheIndex = false),
+    private val encoding: EncodingServerClient = mockk(relaxed = true),
+) {
     private val logger = KotlinLogging.logger("InstructionsStack")
 
     val partRepository = PartRepository(ddb, logger)
@@ -63,9 +68,8 @@ class InstructionsStack(private val ddb: DynamoDbClient = DynamoDbLocal.client) 
     private val feed = SyncChangeRepository(ddb, BuildSyncSequenceRepository(ddb, logger))
     private val cacheVersions = CacheVersionService(CacheVersionRepository(ddb))
     private val sharedUsers = SharedUsersResolver(shares, profiles)
-    private val entitlements = entitlementServiceWith()
+    private val entitlements = entitlementServiceWith(path = path)
     private val scope = AppScope()
-    private val encoding = mockk<EncodingServerClient>(relaxed = true)
     private val retrieval = mockk<RetrievalServerClient>(relaxed = true).also { client ->
         coEvery { client.search(any(), any(), any(), any(), any()) } answers {
             val allowed = arg<Map<String, Map<String, List<String>>>?>(4)?.values?.flatMap { it.values.flatten() }.orEmpty()

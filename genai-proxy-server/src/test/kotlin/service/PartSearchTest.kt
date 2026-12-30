@@ -53,7 +53,7 @@ class PartSearchTest {
         store.repo, store.shareRepo, blocks, ContentFilter(emptyList()), null, versions,
         retrieval = retrieval,
         entitlements = CustomerEntitlementService(
-            mockk { coEvery { getEntitlements(any()) } answers { entitlements } }, mockk(), mockk()
+            mockk { coEvery { getEntitlements(any()) } answers { entitlements } }, mockk(), mockk(), path = EmbeddingPath(byTheIndex = false)
         ),
     )
 

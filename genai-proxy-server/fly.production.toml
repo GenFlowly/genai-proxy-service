@@ -37,6 +37,12 @@ primary_region = "iad"
   # "dry-run" until a Mac app that sends the addresses with a key is released.
   # Setting it back undoes none of that: development.md has the way back (UA-810).
   KEY_ADDRESS_MIGRATION = "dry-run"
+  # The queue of the index: "encoding-service-production-index-events" once the
+  # stage has one (encoding-server/postgres/README.md), "" until then. With it
+  # the index embeds what is saved, without it the encoding server does, never
+  # both. development.md, "Switching a stage over, and back", has the order.
+  INDEX_EVENTS_QUEUE = ""
+  INDEX_QUEUE_TABLE = "encoding-service-production-embedding-queue"
 
 [http_service]
   internal_port = 8080

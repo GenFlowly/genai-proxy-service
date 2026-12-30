@@ -19,7 +19,7 @@ import org.slf4j.LoggerFactory
  * retried by [VectorRetryService] (one refused at a FREE cap, after the cap
  * resets); a permanent failure is not. Nothing is
  * sent for a customer whose entitlements say they can't index (no vector DB
- * or embedding key).
+ * or embedding key), nor where the index embeds ([EmbeddingPath]).
  */
 class MemoryVectorService(
     private val memoryRepository: MemoryRepository,
@@ -37,7 +37,7 @@ class MemoryVectorService(
      * replaces the memory's earlier vectors rather than adding to them.
      */
     suspend fun encode(customerId: String, memory: CustomerMemory) {
-        if (!canIndex(customerId)) return
+        if (!customerEntitlementService.embedsIntoCollections(customerId)) return
         try {
             embed(customerId, memory)
         } catch (e: CancellationException) {
@@ -70,7 +70,7 @@ class MemoryVectorService(
      * [VectorEncodeException] when the customer can't index.
      */
     suspend fun retry(customerId: String, memoryId: String): Boolean {
-        if (!canIndex(customerId)) {
+        if (!customerEntitlementService.embedsIntoCollections(customerId)) {
             throw VectorEncodeException(409, "Customer $customerId has no vector DB or embedding key")
         }
         val memory = memoryRepository.getMemory(customerId, memoryId) ?: return false
@@ -103,10 +103,6 @@ class MemoryVectorService(
             modelName = model ?: EmbeddingConstants.MODEL_NAME,
         )
     }
-
-    /** Flags that can't be read count as entitled: a failed read never drops a vector. */
-    private suspend fun canIndex(customerId: String): Boolean =
-        customerEntitlementService.getOrNull(customerId)?.canIndex != false
 
     private companion object {
         const val FIRST_RETRY_DELAY_SECONDS = 60L

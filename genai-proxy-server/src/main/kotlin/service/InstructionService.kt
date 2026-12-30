@@ -1,5 +1,6 @@
 package com.genflowly.service
 
+import com.genflowly.models.IndexKind
 import com.genflowly.messages.HasServerMessage
 import com.genflowly.messages.InstructionMessage
 import com.genflowly.messages.ModerationMessage
@@ -94,6 +95,7 @@ class InstructionService(
     private val reads: ConversationReads = ConversationReads(),
     limits: ItemLimits = ItemLimits(),
     private val holds: BackgroundRunHolds = BackgroundRunHolds(),
+    private val index: IndexEvents? = null,
 ) {
     /** Customers with a backfill under way: a page load signs in more than once. */
     private val backfilling = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
@@ -315,7 +317,7 @@ class InstructionService(
     ) {
         appScope.launch {
             try {
-                if (customerEntitlementService.getOrNull(customerId)?.canIndex == false) return@launch
+                if (!customerEntitlementService.embedsIntoCollections(customerId)) return@launch
                 val prefs = runCatching { customerProfileRepository.getAIConfigPreferences(customerId) }.getOrNull()
                 encodingServerClient.encodeInstruction(
                     EncodingSaveInstructionRequest(
@@ -932,7 +934,7 @@ class InstructionService(
      * parts' followers, its embeddings and its shares, last of the rows: they say who is to be told of it. All of it stays when [delete] answers false.
      */
     private suspend fun removing(creator: String, instructionId: String, delete: suspend () -> Boolean) {
-        val gone = readers.removing(instructionId, creator) {
+        val gone = index.deleting(creator, IndexKind.INSTRUCTION, instructionId) { readers.removing(instructionId, creator) {
             delete().also { gone ->
                 if (gone) {
                     versions?.deleteItem(VersionedType.INSTRUCTION, instructionId)
@@ -940,7 +942,7 @@ class InstructionService(
                     shareRepository.getSharesForEntity(instructionId).forEach { (sharedWith, _) -> shareRepository.unshareEntityWithCustomer(instructionId, sharedWith) }
                 }
             }
-        }
+        } }
         if (!gone) return
         // Hard-delete its embeddings asynchronously (same fire-and-forget
         // convention as notes); a failure leaves orphaned vectors but

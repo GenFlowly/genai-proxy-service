@@ -1,5 +1,6 @@
 package com.genflowly.contract
 
+import com.genflowly.config.IndexedWrites
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -67,8 +68,21 @@ abstract class LocalDatabase(private val storage: List<String>, private val memo
             .endpointOverride(URI.create(endpoint))
             .region(Region.US_EAST_1)
             .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("local", "local")))
-            .overrideConfiguration { override(it) }
+            .overrideConfiguration {
+                it.addExecutionInterceptor(IndexedWrites(saved = {}, undeclared = ::refuseFromTheServer))
+                override(it)
+            }
             .build()
+
+    /**
+     * A repository that saves or deletes an indexed item in a way the index doesn't hear of fails every contract test that
+     * goes that way: say whose the rows are, or that a deletion job tells of them ([com.genflowly.config.IndexWrite]).
+     * What a test itself arranges in a table is no such write.
+     */
+    private fun refuseFromTheServer(table: String) {
+        val byTheServer = Thread.currentThread().stackTrace.any { it.className.startsWith("com.genflowly.repository.") }
+        check(!byTheServer) { "The index doesn't hear of this write to $table" }
+    }
 
     /** Every table the CDK stack defines, by table name. */
     val schema: Map<String, TableSchema> get() = SCHEMA

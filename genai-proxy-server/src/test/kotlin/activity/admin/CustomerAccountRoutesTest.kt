@@ -258,7 +258,7 @@ class CustomerAccountRoutesTest {
         val now = Instant.parse("2026-12-25T12:00:00Z")
         coEvery { purgeJobs.waiveVectors(any(), any(), any(), any(), any()) } returns false
         coEvery {
-            purgeJobs.waiveVectors("ACCOUNT#$ADA", com.genflowly.service.PurgeEscalation.VECTORS_UNREACHABLE, ADMIN_ID, "cluster deleted by its owner", now)
+            purgeJobs.waiveVectors("ACCOUNT#$ADA", com.genflowly.service.PurgeEscalation.WAIVABLE, ADMIN_ID, "cluster deleted by its owner", now)
         } returns true
         setUp(service = CustomerAccountAdminService(world.profileRepo, world.profiles, purgeJobs = purgeJobs) { now })
 

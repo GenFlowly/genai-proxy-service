@@ -29,6 +29,7 @@ import com.genflowly.service.ConversationService
 import com.genflowly.service.MemoryCleanup
 import com.genflowly.service.MemoryService
 import com.genflowly.service.MemoryVectorService
+import com.genflowly.service.entitlementServiceWith
 import com.genflowly.service.PurgeEscalation
 import com.genflowly.service.PurgeJobRunner
 import com.genflowly.service.PurgeJobWorker
@@ -108,7 +109,7 @@ class DurableMemoryCleanupContractTest {
             ConversationRepository(ddb, logger, mockk(relaxed = true), reads = ConversationReads()), mockk(), mockk(), mockk(), mockk(), mockk(), mockk(),
         )
         val cleanup = MemoryCleanup(
-            jobs, runner, memories, conversations, PurgeRepository(ddb, logger), MemoryVectorService(memories, mockk(), engine, mockk(), mockk { coEvery { getOrNull(any()) } returns null }), scope,
+            jobs, runner, memories, conversations, PurgeRepository(ddb, logger), MemoryVectorService(memories, mockk(), engine, mockk(), entitlementServiceWith()), scope,
             PurgeEscalation(jobs, support) { now },
         ) { now }
         val service = MemoryService(memories, mockk(), mockk(relaxed = true), cleanup, mockk(), conversations, scope)
@@ -438,7 +439,7 @@ class DurableMemoryCleanupContractTest {
         assertTrue(server.jobs.leaveVectors(ada, "MEM#3", now))
         val job = server.jobs.get(PurgeJobType.MEMORY_VECTORS, ada)!!
         server.jobs.addWarningOnce(job, PurgeEscalation.VECTORS_UNREACHABLE)
-        assertTrue(server.jobs.waiveVectors(job.jobKey, PurgeEscalation.VECTORS_UNREACHABLE, "ADMIN-1", "cluster deleted", now))
+        assertTrue(server.jobs.waiveVectors(job.jobKey, PurgeEscalation.WAIVABLE, "ADMIN-1", "cluster deleted", now))
         val waived = Server(now.plusSeconds(3)).also { it.sweep() }
         assertEquals(0, waived.vectorCalls)
         assertTrue(rows(PURGE_JOBS_TABLE).none { "pendingShard" in it })

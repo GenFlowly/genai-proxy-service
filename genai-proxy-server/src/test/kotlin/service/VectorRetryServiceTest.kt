@@ -7,6 +7,8 @@ import com.genflowly.repository.PendingVectorType
 import com.genflowly.repository.VectorSyncPendingRepository
 import io.mockk.coEvery
 import io.mockk.coVerify
+import io.mockk.coVerifyOrder
+import io.mockk.every
 import io.mockk.mockk
 import java.time.Duration
 import java.time.Instant
@@ -26,7 +28,9 @@ class VectorRetryServiceTest {
     private val pending = mockk<VectorSyncPendingRepository>(relaxed = true)
     private val conversations = mockk<ConversationIndexingService>()
     private val memories = mockk<MemoryExtractionService>()
-    private val service = VectorRetryService(pending, conversations, memories, AppScope())
+    private val index = mockk<IndexEvents> { every { now() } returns Instant.parse("2026-12-29T10:00:00Z") }
+    private val service = service(byTheIndex = false)
+    private fun service(byTheIndex: Boolean) = VectorRetryService(pending, conversations, memories, AppScope(), EmbeddingPath(byTheIndex), index)
 
     private val exchange = PendingVectorItem(
         customerId = "CU1", type = PendingVectorType.CONVERSATION, key = "MSG2",
@@ -37,6 +41,24 @@ class VectorRetryServiceTest {
     private fun due(item: PendingVectorItem, attempt: Int?) {
         coEvery { pending.dueRetries(any(), any()) } returns listOf(item)
         coEvery { pending.startAttempt(item, any()) } returns attempt
+    }
+
+    @Test
+    fun `what waits when the index takes over goes to it, and its row only once it is stored there`() = runTest {
+        for ((item, told) in listOf(exchange to "upsert|conversation|CONV1|MSG2", memory to "upsert|memory||MEM#a")) {
+            due(item, attempt = 1)
+            coEvery { index.request(any()) } throws IllegalStateException("table away")
+            service(byTheIndex = true).processDueRetries()
+            coVerify(exactly = 0) { pending.clear(any(), item.type, any()) }
+
+            coEvery { index.request(any()) } returns Unit
+            service(byTheIndex = true).processDueRetries()
+            coVerifyOrder {
+                index.request(match { it.customerId == "CU1" && it.subject == told })
+                pending.clear("CU1", item.type, item.key)
+            }
+        }
+        // Neither [conversations] nor [memories] knows of a call: nothing was embedded into the collections.
     }
 
     @Test

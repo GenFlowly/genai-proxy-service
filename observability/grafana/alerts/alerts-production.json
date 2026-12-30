@@ -898,5 +898,105 @@
       "summary": "For 10 minutes the production proxy has kept giving up reads that DynamoDB didn't answer within DATABASE_READ_TIMEOUT_SECONDS; each such request was refused with 503 SERVER_BUSY (\"The server is busy. Try again shortly.\"). Check the health of DynamoDB in the region and the proxy's network to it; the proxy's log names the operation and the table (\"had no answer in time\"). Backend Services > Database (DynamoDB) (UA-836)."
     },
     "labels": { "severity": "critical", "service": "genai-proxy-server" }
+  },
+  {
+    "uid": "index-write-unseen-prod",
+    "title": "A write the index was not told of",
+    "ruleGroup": "genflowly-production",
+    "folderUID": "genflowly-production",
+    "orgID": 1,
+    "condition": "C",
+    "data": [
+      {
+        "refId": "A",
+        "relativeTimeRange": { "from": 3600, "to": 0 },
+        "datasourceUid": "__PROM_DS_UID__",
+        "model": {
+          "refId": "A",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "intervalMs": 1000,
+          "maxDataPoints": 43200,
+          "expr": "sum(increase(index_write_unseen_total{app=\"genai-proxy-server-production\"}[1h])) > 0"
+        }
+      },
+      {
+        "refId": "B",
+        "relativeTimeRange": { "from": 0, "to": 0 },
+        "datasourceUid": "__expr__",
+        "model": { "refId": "B", "type": "reduce", "expression": "A", "reducer": "last" }
+      },
+      {
+        "refId": "C",
+        "relativeTimeRange": { "from": 0, "to": 0 },
+        "datasourceUid": "__expr__",
+        "model": {
+          "refId": "C",
+          "type": "threshold",
+          "expression": "B",
+          "conditions": [
+            { "evaluator": { "params": [-1e308], "type": "gt" }, "operator": { "type": "and" }, "query": { "params": ["C"] }, "reducer": { "type": "last", "params": [] }, "type": "query" }
+          ]
+        }
+      }
+    ],
+    "noDataState": "OK",
+    "execErrState": "Error",
+    "for": "0s",
+    "annotations": {
+      "summary": "The production proxy saved or deleted an exchange, memory, instruction or part without telling the index, so search may miss it or still find it. status=undeclared: the code has a way to write a table (kind) that names neither the owner nor the deletion job; add it as config/IndexedWrites.kt says. status=failed: looking at a write failed; the proxy's log names the error. The write itself is done either way. genai-proxy-server/development.md, \"Telling the index\" (UA-766)."
+    },
+    "labels": { "severity": "warning", "service": "genai-proxy-server" }
+  },
+  {
+    "uid": "index-events-lost-prod",
+    "title": "Index events lost",
+    "ruleGroup": "genflowly-production",
+    "folderUID": "genflowly-production",
+    "orgID": 1,
+    "condition": "C",
+    "data": [
+      {
+        "refId": "A",
+        "relativeTimeRange": { "from": 3600, "to": 0 },
+        "datasourceUid": "__PROM_DS_UID__",
+        "model": {
+          "refId": "A",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "intervalMs": 1000,
+          "maxDataPoints": 43200,
+          "expr": "sum(increase(index_event_total{app=\"genai-proxy-server-production\",status=\"lost\"}[1h])) > 0"
+        }
+      },
+      {
+        "refId": "B",
+        "relativeTimeRange": { "from": 0, "to": 0 },
+        "datasourceUid": "__expr__",
+        "model": { "refId": "B", "type": "reduce", "expression": "A", "reducer": "last" }
+      },
+      {
+        "refId": "C",
+        "relativeTimeRange": { "from": 0, "to": 0 },
+        "datasourceUid": "__expr__",
+        "model": {
+          "refId": "C",
+          "type": "threshold",
+          "expression": "B",
+          "conditions": [
+            { "evaluator": { "params": [-1e308], "type": "gt" }, "operator": { "type": "and" }, "query": { "params": ["C"] }, "reducer": { "type": "last", "params": [] }, "type": "query" }
+          ]
+        }
+      }
+    ],
+    "noDataState": "OK",
+    "execErrState": "Error",
+    "for": "0s",
+    "annotations": {
+      "summary": "The production proxy could neither send nor store events for the index: more than 50,000 were waiting, or both the queue and DynamoDB failed. The items are saved; search has their old text until their next save. No deletion is among them: those are stored first, or fail. Check index_event_total{status=\"not_sent\"} and the proxy's log. genai-proxy-server/development.md, \"Telling the index\" (UA-766)."
+    },
+    "labels": { "severity": "warning", "service": "genai-proxy-server" }
   }
 ]

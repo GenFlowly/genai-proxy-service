@@ -26,6 +26,7 @@ import com.genflowly.models.AIConfig
 import mu.KLogger
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
 import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException
 import software.amazon.awssdk.services.dynamodb.model.DeleteItemRequest
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
@@ -930,7 +931,32 @@ class CustomerProfileRepository(
         ).item()?.get(INDEX_CHATS)?.bool() == true
     }
 
-    suspend fun getAIConfigPreferences(customerId: String): AIConfigPreferences? =
+    /** The family of the model that all of the customer's items have been embedded with; null until their model first changes. */
+    suspend fun embeddedFamily(customerId: String): String? = withContext(Dispatchers.IO) {
+        dynamoDbClient.getItem {
+            it.tableName(CUSTOMER_PREFERENCES_TABLE).key(preferencesKey(customerId)).projectionExpression(EMBEDDED_FAMILY).consistentRead(true)
+        }.item()?.get(EMBEDDED_FAMILY)?.s()
+    }
+
+    /** Notes [family], unless one is noted. */
+    suspend fun noteEmbeddedFamily(customerId: String, family: String): Unit = withContext(Dispatchers.IO) {
+        dynamoDbClient.updateItem {
+            it.tableName(CUSTOMER_PREFERENCES_TABLE).key(preferencesKey(customerId))
+                .updateExpression("SET $EMBEDDED_FAMILY = if_not_exists($EMBEDDED_FAMILY, :family)")
+                .expressionAttributeValues(mapOf(":family" to AttributeValue.fromS(family)))
+        }
+    }
+
+    /** The write that notes [to] where [from] is noted, for a caller's transaction: of two at once, one is refused. */
+    fun embeddedFamilyMoves(customerId: String, from: String, to: String): TransactWriteItem = TransactWriteItem.builder().update {
+        it.tableName(CUSTOMER_PREFERENCES_TABLE).key(preferencesKey(customerId))
+            .updateExpression("SET $EMBEDDED_FAMILY = :to").conditionExpression("$EMBEDDED_FAMILY = :from")
+            .expressionAttributeValues(mapOf(":from" to AttributeValue.fromS(from), ":to" to AttributeValue.fromS(to)))
+    }.build()
+
+    private fun preferencesKey(customerId: String) = mapOf(CUSTOMER_ID_KEY to AttributeValue.fromS(customerId))
+
+    suspend fun getAIConfigPreferences(customerId: String, consistent: Boolean = false): AIConfigPreferences? =
         withContext(Dispatchers.IO) {
             val key = mapOf(
                 CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build()
@@ -939,6 +965,7 @@ class CustomerProfileRepository(
             val request = GetItemRequest.builder()
                 .tableName(CUSTOMER_PREFERENCES_TABLE)
                 .key(key)
+                .consistentRead(consistent)
                 .build()
 
             val response = dynamoDbClient.getItem(request)
@@ -1402,6 +1429,7 @@ class CustomerProfileRepository(
     companion object {
         /** The one chosen model (UA-637); the per-category fields older clients wrote are read for the lock and removed on a save. */
         private const val EMBEDDING_MODEL_ATTRIBUTE = "embeddingModel"
+        private const val EMBEDDED_FAMILY = "embeddedFamily"
         private val LEGACY_EMBEDDING_MODEL_ATTRIBUTES = listOf("embeddingModelConversations", "embeddingModelNotes")
         private val EMBEDDING_MODEL_ATTRIBUTES = listOf(EMBEDDING_MODEL_ATTRIBUTE) + LEGACY_EMBEDDING_MODEL_ATTRIBUTES
 

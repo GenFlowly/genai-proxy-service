@@ -199,6 +199,26 @@ export class FlyioIamStack extends cdk.Stack {
             ],
         });
 
+        // The proxy tells the index what changed, and reads how far a customer's deletion is there.
+        // The queue and the table are the encoding service's, so they are referenced by name; the
+        // queue's own policy lets this user in by its name. The table also holds what waits to be
+        // embedded, which the proxy may not read.
+        const encodingService = `encoding-service-${props.stage}`;
+        new iam.ManagedPolicy(this, 'ProxyIndexEvents', {
+            users: [flyioUser],
+            statements: [
+                new iam.PolicyStatement({
+                    actions: ['sqs:SendMessage'],
+                    resources: [`arn:${cdk.Aws.PARTITION}:sqs:${cdk.Aws.REGION}:${cdk.Aws.ACCOUNT_ID}:${encodingService}-index-events`],
+                }),
+                new iam.PolicyStatement({
+                    actions: ['dynamodb:GetItem'],
+                    resources: [`arn:${cdk.Aws.PARTITION}:dynamodb:${cdk.Aws.REGION}:${cdk.Aws.ACCOUNT_ID}:table/${encodingService}-embedding-queue`],
+                    conditions: { 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['deletion#*'] } },
+                }),
+            ],
+        });
+
         // The proxy's customer-documents purge worker lists and hard-deletes
         // object VERSIONS in the per-stage customer-documents bucket. That
         // bucket belongs to the encoding service's stacks, so it is referenced
