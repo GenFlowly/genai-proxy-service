@@ -39,6 +39,7 @@ export interface IndexLambdaStackProps extends cdk.StackProps {
     indexRepo: ecr.IRepository;
     imageTag: string;
     eventsQueue: sqs.IQueue;
+    eventsDeadLetterQueue: sqs.IQueue;
     embeddingQueueTable: dynamodb.ITable;
     postgresOwnerSecret: secretsmanager.ISecret;
     postgresWriterSecret: secretsmanager.ISecret;
@@ -63,12 +64,13 @@ export const STATUS_CONCURRENCY = 2;
 /** What gets its vectors at once, and does not wait for a batch job: what is saved seldom and searched at once. */
 const TYPE_MODES = 'instruction:sync,part:sync';
 
-/** The write path of the unified index: the indexer on the index-events queue, the scheduled workers, the Lambda that makes the text index's tables, and the one that tells how a customer's items stand. */
+/** The write path of the unified index: the indexer on the index-events queue, the scheduled workers, the Lambda that makes the text index's tables, the one that tells how a customer's items stand, and the daily heartbeat of the vector databases. */
 export class IndexLambdaStack extends cdk.Stack {
     public readonly indexerLambda: lambda.Function;
     public readonly workerLambdas: Record<'sweep' | 'poll' | 'embed', lambda.Function>;
     public readonly schemaLambda: lambda.Function;
     public readonly statusLambda: lambda.Function;
+    public readonly heartbeatLambda: lambda.Function;
 
     constructor(scope: Construct, id: string, private readonly props: IndexLambdaStackProps) {
         super(scope, id, props);
@@ -80,6 +82,10 @@ export class IndexLambdaStack extends cdk.Stack {
             environment: { INDEX_POSTGRES_SECRET_ID: props.postgresOwnerSecret.secretArn },
         });
         const schema = this.runOnDeploy(this.schemaLambda);
+        new cdk.CfnOutput(this, 'IndexSchemaResult', {
+            value: schema.getAttString('result'),
+            description: 'ready, or not_configured while the owner\'s secret has no value',
+        });
 
         // The queue's policy believes this role by its name.
         this.indexerLambda = this.function('index-events', 'handlers.index_events_lambda.handler', {
@@ -116,20 +122,29 @@ export class IndexLambdaStack extends cdk.Stack {
         }));
 
         this.workerLambdas = {
-            sweep: this.worker('sweep', props.sweepIntervalMinutes),
-            poll: this.worker('poll', props.pollIntervalMinutes),
-            embed: this.worker('embed', props.embedIntervalMinutes, {
-                role: this.namedRole('EmbedRole', names.embedRole),
-                environment: { ...this.indexEnvironment(), INDEX_EVENTS_QUEUE_URL: props.eventsQueue.queueUrl },
+            sweep: this.worker('sweep', props.sweepIntervalMinutes, {
+                role: this.namedRole('SweepRole', names.sweepRole),
+                environment: {
+                    ...this.indexEnvironment(),
+                    INDEX_EVENTS_QUEUE_URL: props.eventsQueue.queueUrl,
+                    INDEX_EVENTS_DLQ_URL: props.eventsDeadLetterQueue.queueUrl,
+                },
             }),
+            poll: this.worker('poll', props.pollIntervalMinutes),
+            embed: this.worker('embed', props.embedIntervalMinutes),
         };
-        // It has the indexer say that it takes events, by which the deploy knows that the stage is set up.
-        this.workerLambdas.embed.addToRolePolicy(new iam.PolicyStatement({
+        // Dead letters return by themselves (encoding-server/services/index_returns.py).
+        this.workerLambdas.sweep.addToRolePolicy(new iam.PolicyStatement({
+            actions: ['sqs:ReceiveMessage', 'sqs:DeleteMessage'],
+            resources: [props.eventsDeadLetterQueue.queueArn],
+        }));
+        this.workerLambdas.sweep.addToRolePolicy(new iam.PolicyStatement({
             actions: ['sqs:SendMessage'],
             resources: [props.eventsQueue.queueArn],
         }));
 
         this.statusLambda = this.status(names.proxyUser);
+        this.heartbeatLambda = this.heartbeat();
 
         // New code finds its tables made.
         for (const fn of [this.indexerLambda, ...Object.values(this.workerLambdas)]) {
@@ -142,6 +157,7 @@ export class IndexLambdaStack extends cdk.Stack {
         this.runAlarms('index-poll', this.workerLambdas.poll, props.pollIntervalMinutes);
         this.runAlarms('index-embed', this.workerLambdas.embed, props.embedIntervalMinutes);
         this.runAlarms('index-status', this.statusLambda, 0, 'Whoever asked for the state of a customer\'s index had no answer.');
+        this.runAlarms('index-heartbeat', this.heartbeatLambda, 0, 'The next one is tomorrow; Zilliz suspends a free cluster after seven days without one.');
         // The names the runs count themselves by.
         this.workerAlarm('index-sweep', 'sweep');
         this.workerAlarm('index-poll', 'poll');
@@ -206,9 +222,9 @@ export class IndexLambdaStack extends cdk.Stack {
                 alarmName: `${RESOURCE_NAMES.ENCODING_SERVICE}-${this.props.stage}-${name}`, alarmDescription, metric, ...when,
             });
         alarm('index-event-dead', pointsOf('index_events_dead_total', ['source', 'service']),
-            'An index event failed five times, and the cause is ours. It is in the dead letter queue: fix the cause, then redrive it.');
+            'An index event failed five times, and the cause is ours. It is in the dead letter queue and returns by itself: fix the cause.');
         alarm('index-event-dead-customer', pointsOf('index_events_dead_total', ['source', 'customer']),
-            'An index event failed five times at the customer\'s own vector database or vendor. It is in the dead letter queue: redrive it when theirs answers again.');
+            'An index event failed five times at the customer\'s own vector database or vendor. It is in the dead letter queue and returns by itself, until it is two weeks old.');
         alarm('index-items-parked', pointsOf('rag_items_parked_total'),
             'Items were given up after eight tries and have no vectors. Their `code` says why; saving one again, or queue-missing, tries it anew.');
         alarm('index-customer-on-hold', pointsOf('index_long_holds_total'),
@@ -323,6 +339,36 @@ export class IndexLambdaStack extends cdk.Stack {
         }));
         fn.addPermission('Proxy', {
             principal: new iam.ArnPrincipal(this.formatArn({ service: 'iam', region: '', resource: 'user', resourceName: proxyUser })),
+        });
+        return fn;
+    }
+
+    /**
+     * One real read a day against every customer's own cluster and every platform cluster, whose capacity it
+     * records: Zilliz suspends a free cluster after seven days without one. It lists the customers who have
+     * a cluster, which no other Lambda may.
+     */
+    private heartbeat(): lambda.Function {
+        const { tables } = this.props;
+        const fn = this.function('index-heartbeat', 'handlers.zilliz_heartbeat_lambda.handler', {
+            timeout: cdk.Duration.minutes(15),
+            memorySize: 512,
+            environment: {
+                CUSTOMER_VECTOR_DB_CONFIG_TABLE: tables.CUSTOMER_VECTOR_DB_CONFIG_TABLE,
+                SYSTEM_API_KEYS_TABLE: tables.SYSTEM_API_KEYS_TABLE,
+                SEALING_KMS_KEY_ID: cdk.Fn.importValue('SealingKMSKeyArn'),
+            },
+        });
+        const allow = (actions: string[], resources: string[]) =>
+            fn.addToRolePolicy(new iam.PolicyStatement({ actions, resources }));
+        allow(['dynamodb:Scan', 'dynamodb:GetItem'], [this.tableArn(tables.CUSTOMER_VECTOR_DB_CONFIG_TABLE)]);
+        allow(['dynamodb:Query'], [`${this.tableArn(tables.SYSTEM_API_KEYS_TABLE)}/index/kindIndex`]);
+        allow(['dynamodb:UpdateItem'], [this.tableArn(tables.SYSTEM_API_KEYS_TABLE)]);
+        allow(['kms:Decrypt'], [cdk.Fn.importValue('KMSKeyArn'), cdk.Fn.importValue('SealingKMSKeyArn')]);
+        new events.Rule(this, 'Index-heartbeat-schedule', {
+            ruleName: `${RESOURCE_NAMES.ENCODING_SERVICE}-${this.props.stage}-index-heartbeat`,
+            schedule: events.Schedule.rate(cdk.Duration.days(1)),
+            targets: [new targets.LambdaFunction(fn)],
         });
         return fn;
     }

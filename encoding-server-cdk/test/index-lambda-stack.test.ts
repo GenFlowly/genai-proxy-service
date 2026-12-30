@@ -31,10 +31,10 @@ const list = <T>(v: T | T[]): T[] => (Array.isArray(v) ? v : [v]);
 
 for (const stage of [STAGES.BETA, STAGES.PROD]) {
   const app = new cdk.App();
-  const data = new IndexDataStack(app, 'IndexData', { stage, env });
+  const data = new IndexDataStack(app, 'IndexData', { stage, env, alertEmails: '' });
   const stack = new IndexLambdaStack(app, 'IndexLambda', {
     stage, env, indexRepo: new EcrStack(app, 'Ecr', { stage, env }).indexRepo, imageTag: 'index-abc1234',
-    eventsQueue: data.eventsQueue, embeddingQueueTable: data.embeddingQueueTable,
+    eventsQueue: data.eventsQueue, eventsDeadLetterQueue: data.eventsDeadLetterQueue, embeddingQueueTable: data.embeddingQueueTable,
     postgresOwnerSecret: data.postgresOwnerSecret, postgresWriterSecret: data.postgresWriterSecret, tables: TABLES,
     embeddingDefaultModels: '', sweepIntervalMinutes: 30, pollIntervalMinutes: 10, embedIntervalMinutes: 5,
     logRetention: RetentionDays.THREE_MONTHS,
@@ -88,11 +88,11 @@ for (const stage of [STAGES.BETA, STAGES.PROD]) {
   };
 
   test(`${stage}: the lambdas are the ones this test knows, on handlers that exist`, () => {
-    assert.deepEqual([...functions.keys()].sort(), ['embed', 'events', 'poll', 'schema', 'status', 'sweep']);
+    assert.deepEqual([...functions.keys()].sort(), ['embed', 'events', 'heartbeat', 'poll', 'schema', 'status', 'sweep']);
     for (const [name, fn] of functions) {
       const [module, handler] = fn.ImageConfig.Command[0].replace('handlers.', '').split('.');
       assert.ok(existsSync(join(SERVER, 'handlers', `${module}.py`)), name);
-      assert.match(readFileSync(join(SERVER, 'handlers', `${module}.py`), 'utf8'), new RegExp(`^def ${handler}\\(event, context\\)`, 'm'));
+      assert.match(readFileSync(join(SERVER, 'handlers', `${module}.py`), 'utf8'), new RegExp(`^def ${handler}\\(event\\b.*, context\\b.*\\)`, 'm'));
       assert.match(JSON.stringify(plain(fn.Code)), /index-abc1234/);
     }
   });
@@ -114,7 +114,7 @@ for (const stage of [STAGES.BETA, STAGES.PROD]) {
         kms: { '<KMSKeyArn>': ['Decrypt'], '<SealingKMSKeyArn>': ['Decrypt'] },
         secretsmanager: { [`<${names.postgresWriterSecret}>`]: ['GetSecretValue'] },
         ...(name === 'events' && { sqs: queue }),
-        ...(name === 'embed' && { sqs: { [`<${names.eventsQueue}>`]: CALLS.embed.sqs['-'] } }),
+        ...(name === 'sweep' && { sqs: { [`<${names.eventsQueue}>`]: ['SendMessage'], [`<${names.eventsDeadLetterQueue}>`]: ['DeleteMessage', 'ReceiveMessage'] } }),
       });
     });
   }
@@ -125,7 +125,7 @@ for (const stage of [STAGES.BETA, STAGES.PROD]) {
       cloudformation: { [`arn:aws:cloudformation:${REGION}:${ACCOUNT}:stack/IndexLambda/*`]: ['DescribeStacks'] },
     });
     for (const [name, fn] of functions) {
-      assert.equal(plain(fn.Environment.Variables.INDEX_POSTGRES_SECRET_ID), name === 'status' ? undefined
+      assert.equal(plain(fn.Environment.Variables.INDEX_POSTGRES_SECRET_ID), ['heartbeat', 'status'].includes(name) ? undefined
         : `<${name === 'schema' ? names.postgresOwnerSecret : names.postgresWriterSecret}>`);
     }
   });
@@ -140,10 +140,37 @@ for (const stage of [STAGES.BETA, STAGES.PROD]) {
     for (const name of ['events', ...Object.keys(WORKERS)]) assert.equal(modes(name), modes('status'), name);
   });
 
+  test(`${stage}: only the daily heartbeat lists the customers with a cluster, and nobody else scans a table`, () => {
+    const table = (name: string) => `arn:aws:dynamodb:${REGION}:${ACCOUNT}:table/${name}`;
+    assert.deepEqual(allowed('heartbeat'), {
+      dynamodb: {
+        [table('CustomerVectorDBConfig')]: ['GetItem', 'Scan'], [table('SystemApiKeys')]: ['UpdateItem'],
+        [`${table('SystemApiKeys')}/index/kindIndex`]: ['Query'],
+      },
+      kms: { '<KMSKeyArn>': ['Decrypt'], '<SealingKMSKeyArn>': ['Decrypt'] },
+    });
+    for (const name of functions.keys()) {
+      const scans = Object.values(allowed(name).dynamodb ?? {}).some((actions) => actions.includes('Scan'));
+      assert.equal(scans, name === 'heartbeat', name);
+    }
+    const { id } = functions.get('heartbeat')!;
+    const rules = ofType('AWS::Events::Rule').map(([, r]) => r.Properties).filter((r) => r.Targets.some((t: any) => t.Arn['Fn::GetAtt'][0] === id));
+    assert.deepEqual(rules.map((r) => [r.ScheduleExpression, r.State]), [['rate(1 day)', 'ENABLED']]);
+  });
+
   test(`${stage}: the template names the secrets and holds no address of Postgres`, () => {
     const text = JSON.stringify(template);
     assert.doesNotMatch(text, /postgres(ql)?:\/\/|RAG_POSTGRES_DSN|resolve:secretsmanager|SecretString/i);
-    assert.equal(Object.keys(template.Outputs ?? {}).length, 0);
+    // The deploy workflows ask this one whether the stage has its database.
+    assert.deepEqual(Object.keys(template.Outputs), ['IndexSchemaResult']);
+    assert.equal(template.Outputs.IndexSchemaResult.Value['Fn::GetAtt'][1], 'result');
+    for (const [name, workflow] of [['development', 'dev'], ['production', 'prod']]) {
+      const steps = readFileSync(join(__dirname, `../../.github/workflows/${workflow}-encoding-server.yml`), 'utf8');
+      assert.ok(steps.includes("OutputKey=='IndexSchemaResult'") && steps.includes(`::warning title=No search on ${name}::`), name);
+      assert.ok(!/^\s+if: .*(vars|secrets)\./m.test(steps), `${name}: no setting decides whether the index is deployed`);
+    }
+    const schema = readFileSync(join(SERVER, 'handlers/index_schema_lambda.py'), 'utf8');
+    for (const result of ['ready', 'not_configured']) assert.ok(schema.includes(`_result("${result}")`), result);
   });
 
   for (const [name, rate] of Object.entries(WORKERS)) {
@@ -163,10 +190,11 @@ for (const stage of [STAGES.BETA, STAGES.PROD]) {
   test(`${stage}: the indexer takes the events under the role the queue believes, and gives back only what failed`, () => {
     const fn = functions.get('events')!;
     assert.equal(resources[fn.Role['Fn::GetAtt'][0]].Properties.RoleName, names.indexerRole);
-    // The embedding worker asks it to sign in, under the other name the queue believes.
-    const embed = functions.get('embed')!;
-    assert.equal(resources[embed.Role['Fn::GetAtt'][0]].Properties.RoleName, names.embedRole);
-    assert.deepEqual(embed.Environment.Variables.INDEX_EVENTS_QUEUE_URL, fn.Environment.Variables.INDEX_EVENTS_QUEUE_URL);
+    // The sweeper returns the dead letters, under the other name the queue believes.
+    const sweep = functions.get('sweep')!;
+    assert.equal(resources[sweep.Role['Fn::GetAtt'][0]].Properties.RoleName, names.sweepRole);
+    assert.deepEqual(sweep.Environment.Variables.INDEX_EVENTS_QUEUE_URL, fn.Environment.Variables.INDEX_EVENTS_QUEUE_URL);
+    assert.equal(plain(sweep.Environment.Variables.INDEX_EVENTS_DLQ_URL), `<${names.eventsDeadLetterQueue}>`);
     const [[, mapping], ...others] = ofType('AWS::Lambda::EventSourceMapping');
     assert.equal(others.length, 0);
     assert.equal(plain(mapping.Properties.EventSourceArn), `<${names.eventsQueue}>`);
@@ -289,10 +317,10 @@ for (const stage of [STAGES.BETA, STAGES.PROD]) {
     }
   });
 
-  test(`${stage}: every alarm mails the pipeline's subscribers, and no data is good news, but of a worker`, () => {
+  test(`${stage}: every alarm mails the topic's subscribers, and no data is good news, but of a worker`, () => {
     assert.equal(alarms.size, 2 * functions.size + 10 + Object.keys(WORKERS).length);
     for (const [name, alarm] of alarms) {
-      assert.deepEqual(plain(alarm.AlarmActions), [`arn:aws:sns:${REGION}:${ACCOUNT}:encoding-service-${stage}-pipeline-alerts`], name);
+      assert.deepEqual(plain(alarm.AlarmActions), [`arn:aws:sns:${REGION}:${ACCOUNT}:encoding-service-${stage}-index-alerts`], name);
       if (!name.endsWith('-not-through')) {
         assert.deepEqual([alarm.TreatMissingData, alarm.ComparisonOperator], ['notBreaching', 'GreaterThanOrEqualToThreshold'], name);
       }

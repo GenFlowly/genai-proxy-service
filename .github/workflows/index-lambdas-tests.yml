@@ -1,15 +1,15 @@
 name: Index Lambdas Tests
 
-# The unified index's Lambdas (encoding-server/handlers/index_*.py) over a real Postgres and DynamoDB
-# Local, with the packages of their image. The deploy workflows run the rest of encoding-server's tests,
-# with other packages, and skip these. RAG_REQUIRE_SERVICES makes a test that would skip fail.
+# The index's Lambdas (encoding-server/handlers) over a real Postgres and DynamoDB
+# Local, with the packages of their image. The deploy workflows run the rest of encoding-server's tests
+# and skip these. RAG_REQUIRE_SERVICES makes a test that would skip fail.
 #
 # Only before a release and by hand, because of the minutes: README.md of encoding-library, section 6.
 on:
   pull_request:
     branches: [main]
     paths:
-      - 'encoding-server/handlers/index_*.py'
+      - 'encoding-server/handlers/**'
       - 'encoding-server/services/**'
       - 'encoding-server/postgres/*.sql'
       - 'encoding-server/requirements-index.lock.txt'
@@ -19,7 +19,6 @@ on:
       - 'encoding-library/src/**'
       - 'encoding-library/tests/conformance/**'
       - 'encoding-library/tests/services.sh'
-      - 'genai-engine/deploy/index_switch.py'
       - '.github/workflows/index-lambdas-tests.yml'
   workflow_dispatch:
 

@@ -10,7 +10,7 @@ export interface EcrStackProps extends cdk.StackProps {
     stage: STAGES;
     /**
      * IAM user or role the deploy pipeline pushes images as, granted pull and
-     * push on every repository here. Docker 29 (containerd image store) checks
+     * push on the index's repository. Docker 29 (containerd image store) checks
      * the manifest with a HEAD before pushing it, which needs ecr:BatchGetImage.
      */
     deployPrincipalArn?: string;
@@ -18,12 +18,6 @@ export interface EcrStackProps extends cdk.StackProps {
 
 export class EcrStack extends cdk.Stack {
 
-    public readonly ingestionRepo: IRepository;
-    public readonly parseAndChunkRepo: IRepository;
-    // storeEmbeddingsRepo stays: the Voyage batch lambdas ride its image.
-    public readonly storeEmbeddingsRepo: IRepository;
-    public readonly createAndStoreRepo: IRepository;
-    public readonly createCollectionsRepo: IRepository;
     public readonly indexRepo: IRepository;
 
     constructor(scope: Construct, id: string, props: EcrStackProps) {
@@ -40,77 +34,36 @@ export class EcrStack extends cdk.Stack {
             lifecycleRules: [{ maxImageCount: 3 }],
         };
 
-        // Ingestion Lambda Repository
-        this.ingestionRepo = new Repository(this, 'IngestionLambdaRepo', {
-            repositoryName: `${RESOURCE_NAMES.ENCODING_SERVICE}-${props.stage}-ingestion-repo`,
-            ...repositoryOptions,
-        });
+        // The images of the Lambdas that this app no longer has. The stacks those belong to
+        // (encoding-service-LambdaStack, -StepFunctionsV2Stack) exist until a person deletes them, and import
+        // these repositories: CloudFormation refuses to drop an export that is in use. Once both stacks are
+        // deleted, this list goes, and the repositories with it.
+        for (const [id, name] of [
+            ['IngestionLambdaRepo', 'ingestion'],
+            ['ParseAndChunkLambdaRepo', 'parse-and-chunk'],
+            ['StoreEmbeddingsLambdaRepo', 'store-embeddings'],
+            ['CreateAndStoreLambdaRepo', 'create-and-store'],
+            ['CreateCollectionsLambdaRepo', 'create-collections'],
+        ]) {
+            const retired = new Repository(this, id, {
+                repositoryName: `${RESOURCE_NAMES.ENCODING_SERVICE}-${props.stage}-${name}-repo`,
+                ...repositoryOptions,
+            });
+            this.exportValue(retired.repositoryArn);
+            this.exportValue(retired.repositoryName);
+        }
 
-        // Parse and Chunk Lambda Repository
-        this.parseAndChunkRepo = new Repository(this, 'ParseAndChunkLambdaRepo', {
-            repositoryName: `${RESOURCE_NAMES.ENCODING_SERVICE}-${props.stage}-parse-and-chunk-repo`,
-            ...repositoryOptions,
-        });
-
-        // Store Embeddings Lambda Repository
-        this.storeEmbeddingsRepo = new Repository(this, 'StoreEmbeddingsLambdaRepo', {
-            repositoryName: `${RESOURCE_NAMES.ENCODING_SERVICE}-${props.stage}-store-embeddings-repo`,
-            ...repositoryOptions,
-        });
-
-        // Create-and-Store Lambda Repository (merged embed+store step)
-        this.createAndStoreRepo = new Repository(this, 'CreateAndStoreLambdaRepo', {
-            repositoryName: `${RESOURCE_NAMES.ENCODING_SERVICE}-${props.stage}-create-and-store-repo`,
-            ...repositoryOptions,
-        });
-
-        // Create Collections Lambda Repository
-        this.createCollectionsRepo = new Repository(this, 'CreateCollectionsLambdaRepo', {
-            repositoryName: `${RESOURCE_NAMES.ENCODING_SERVICE}-${props.stage}-create-collections-repo`,
-            ...repositoryOptions,
-        });
-
-        // Unified index Lambdas (indexer, workers, schema): one image
+        // Unified index Lambdas (indexer, workers, schema, heartbeat): one image
         this.indexRepo = new Repository(this, 'IndexLambdaRepo', {
             repositoryName: `${RESOURCE_NAMES.ENCODING_SERVICE}-${props.stage}-index-repo`,
             ...repositoryOptions,
         });
 
         if (props.deployPrincipalArn) {
-            const deployer = new ArnPrincipal(props.deployPrincipalArn);
-            for (const repo of [
-                this.ingestionRepo,
-                this.parseAndChunkRepo,
-                this.storeEmbeddingsRepo,
-                this.createAndStoreRepo,
-                this.createCollectionsRepo,
-                this.indexRepo,
-            ]) {
-                repo.grantPullPush(deployer);
-            }
+            this.indexRepo.grantPullPush(new ArnPrincipal(props.deployPrincipalArn));
         }
 
         // Outputs
-        new CfnOutput(this, 'IngestionRepoUri', {
-            value: this.ingestionRepo.repositoryUri,
-        });
-
-        new CfnOutput(this, 'ParseAndChunkRepoUri', {
-            value: this.parseAndChunkRepo.repositoryUri,
-        });
-
-        new CfnOutput(this, 'StoreEmbeddingsRepoUri', {
-            value: this.storeEmbeddingsRepo.repositoryUri,
-        });
-
-        new CfnOutput(this, 'CreateAndStoreRepoUri', {
-            value: this.createAndStoreRepo.repositoryUri,
-        });
-
-        new CfnOutput(this, 'CreateCollectionsRepoUri', {
-            value: this.createCollectionsRepo.repositoryUri,
-        });
-
         new CfnOutput(this, 'IndexRepoUri', {
             value: this.indexRepo.repositoryUri,
         });
