@@ -71,8 +71,8 @@ stage. Until step 1 is done nothing of the index is deployed; until the rest is,
    | `RAG_POSTGRES_SSL_ROOT_CERT` | the certificate of step 4, as PEM text with its line breaks |
 
    The stage's proxy workflow gives them to the engine with its next deploy. Without both, the deploy goes through with
-   a warning. While the engine has no address, or one it refuses, it answers searches as before the index and logs
-   `rag_not_ready` with a code. Once it can read the tables it logs `rag_ready`.
+   a warning. They may be there early: the engine answers searches as before the index, and doesn't use the address,
+   until a stage's `RAG_SEARCH_USES` names what the index answers (genai-engine/development.md).
 
 ## Without the secrets
 
@@ -103,4 +103,5 @@ account's deletion has come.
 
 Set it with `\password`, then put the new value into the secret. The Lambdas read the secret again after
 the first call that fails; the events in between are tried again. The engine has `rag_reader`'s until the next
-deploy of the proxy workflow: change the GitHub secret of step 8 and deploy at once, since its searches fail until then.
+deploy of the proxy workflow: change the GitHub secret of step 8 and deploy at once. Where the engine already answers
+from the index, its searches fail until then.

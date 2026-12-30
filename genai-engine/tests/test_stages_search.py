@@ -1,5 +1,5 @@
 """What answers a search on the deployed stages: the engine is started with each stage's own settings (fly.toml,
-fly.production.toml, and what the deploy workflows give it), and says what it answers from.
+fly.production.toml, and the secrets the deploy workflows give it), and says what it answers from.
 
 Run with `python -m unittest tests.test_stages_search`."""
 import json
@@ -15,6 +15,8 @@ from tests.test_deploys_agree import given
 
 ENGINE = pathlib.Path(__file__).resolve().parents[1]
 STAGES = {"fly.toml": "dev-proxy-server.yml", "fly.production.toml": "prod-proxy-server.yml"}
+# Where the index is, for the engine to read. Neither says that anything is answered from it.
+ADDRESS = {"RAG_POSTGRES_DSN": "postgresql://rag_reader@127.0.0.1:1/rag", "RAG_POSTGRES_SSL_ROOT_CERT": "a CA's PEM"}
 
 _STARTED = """
 import asyncio, json, sys, threading
@@ -40,24 +42,26 @@ print(json.dumps({"checked": checked.is_set(), "uses": [use for use in rag.USES 
 
 
 class StagesSearchTest(unittest.TestCase):
-    def started(self, config: str) -> tuple[dict, str]:
+    def started(self, config: str, secrets: dict[str, str]) -> tuple[dict, str]:
         """The engine as the stage starts it: its secrets are there by name, and none that this machine has is."""
         env = {name: value for name, value in os.environ.items() if not name.startswith(("RAG_", "DATABASE_", "ENGINE_SERVICE_"))}
         env.update(tomllib.loads((ENGINE / config).read_text())["env"])
+        env.update(secrets)
         done = subprocess.run([sys.executable, "-B", "-c", _STARTED], cwd=ENGINE, env=env, capture_output=True, text=True, timeout=900)
         self.assertEqual(done.returncode, 0, done.stderr[-2000:])
         return json.loads(done.stdout.strip().splitlines()[-1]), done.stdout + done.stderr
 
-    def test_no_stage_has_a_setting_of_the_unified_index_and_its_search_answers_as_before(self):
+    def test_a_stage_answers_as_before_with_and_without_the_address_of_the_unified_index(self):
         today = json.loads(search_fixture.TODAY.read_text())
         for config, workflow in STAGES.items():
-            with self.subTest(config):
-                names = {name.split()[1] for name in set().union(*given(workflow).values())}
-                self.assertEqual([name for name in names if name.startswith("RAG_")], [])
-                started, output = self.started(config)
-                self.assertEqual((started["checked"], started["uses"], started["driver"]), (True, [], False))
-                self.assertEqual(started["answers"], today)
-                self.assertNotIn("rag_not_ready", output)
+            names = {name.split()[1] for name in set().union(*given(workflow).values())}
+            self.assertEqual({name for name in names if name.startswith("RAG_")}, set(ADDRESS))
+            for secrets in ({}, ADDRESS):
+                with self.subTest(config, secrets=sorted(secrets)):
+                    started, output = self.started(config, secrets)
+                    self.assertEqual((started["checked"], started["uses"], started["driver"]), (True, [], False))
+                    self.assertEqual(started["answers"], today)
+                    self.assertNotIn("rag_not_ready", output)
 
 
 if __name__ == "__main__":
