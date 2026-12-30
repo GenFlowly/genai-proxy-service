@@ -297,19 +297,25 @@ def _is_embedded(rag: "Rag", spec: ModelSpec, stored: Sequence[StoredChunk], hol
 
 
 def _is_older(rag: "Rag", doc: Doc, spec: Optional[ModelSpec]) -> bool:
-    """Whether the item has vectors, none of them in the model's space. Yes when that cannot be read. A model the
-    registry does not have shares its space with none."""
+    """Whether the item, as it is now, has vectors, none of them in the model's space. Yes when that cannot be read. A
+    model the registry does not have shares its space with none. Vectors of an earlier text are none: they answer for
+    what the item no longer says. An item that only the store's listing names has vectors no model is asked for, such
+    as those in a layout the store has left: which text they are of is not recorded."""
     try:
         if spec is not None and doc.key in _held(rag, doc.partition, spec, doc.kind, [doc.key]):
             return False
+        outdated = False
         for model_id in rag.vectors.models(doc.partition, kinds=[doc.kind], besides=[spec] if spec is not None else ()):
             try:
                 other = rag.spec(model_id)
             except UnknownModel:
                 return True
-            if doc.key in rag.vectors.versions(doc.partition, other, doc.kind, [doc.key]):
-                return True
-        return False
+            versions = rag.vectors.versions(doc.partition, other, doc.kind, [doc.key])
+            if doc.key in versions:
+                if versions[doc.key] in (None, doc.version):
+                    return True
+                outdated = True
+        return not outdated and doc.key in rag.vectors.keys(doc.partition, doc.kind, parent=doc.parent or None)
     except Exception as e:
         code = batch.error_code(e)
         logger.warning("Whether an item has older vectors could not be read: code=%s", code)

@@ -42,6 +42,14 @@ def time_limit(left: Callable[[], float], *, instead: bool = False) -> Iterator[
         _left.reset(token)
 
 
+@contextmanager
+def keep_back(seconds: float) -> Iterator[None]:
+    """All but the last `seconds` of what is left, for a step others follow that must not go without."""
+    before = _left.get()
+    with time_limit(lambda: before() - seconds):
+        yield
+
+
 def seconds_left() -> float:
     return _left.get()()
 

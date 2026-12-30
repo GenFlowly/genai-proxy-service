@@ -65,7 +65,8 @@ The vector leg never fails a search. No target, a model that
 cannot embed now, a vendor or vector-store error: the search is
 answered by words, and `mode` says what the answer was made from. Every error of
 a vendor or of the vector store sets `part_failed` (SearchResult), whatever
-was found without it. An error of the text index or of the record store is
+was found without it. Of a host's time limit it leaves WORDS_SECONDS, so one
+that hangs doesn't cost the words either. An error of the text index or of the record store is
 raised: what a searcher may see is not known without them.
 """
 import logging
@@ -77,6 +78,7 @@ from encoding_library.core import metrics
 from encoding_library.core.config import POLICY_RECALL
 from encoding_library.core.embed.protocol import EmbeddingError
 from encoding_library.core.index.vectors import nearness
+from encoding_library.core.net.time_limit import keep_back
 from encoding_library.core.registry import LOCAL_VENDOR, ModelSpec, UnknownModel, split_model_id
 from encoding_library.core.search import terms as search_terms
 from encoding_library.core.search.fusion import reciprocal_rank_fusion
@@ -98,6 +100,11 @@ TEXTS = "vector_texts"
 KEY_MISSING = "key_missing"  # EmbeddingError.code
 # How many times `candidates` the second search asks for.
 WIDER_TIMES = 20
+
+# Of the host's time limit (core.net.time_limit), what a vendor or a vector store that hangs doesn't get: the records of
+# what the words found are still read after it, and what no text could be read of is still answered.
+WORDS_SECONDS = 2.0
+ANSWER_SECONDS = 0.5
 
 
 # partition -> the (kind, key) of the items the searcher may see there.
@@ -616,7 +623,8 @@ def _with_texts(rag, reach: _Reach, pairs: list[tuple[Item, Hit]], older: Collec
     texts: dict[ChunkRef, str] = {}
     for refs in by_model.values():
         try:
-            texts.update(rag.vectors.texts(reach.searcher, refs, models[refs[0]]))
+            with keep_back(ANSWER_SECONDS):
+                texts.update(rag.vectors.texts(reach.searcher, refs, models[refs[0]]))
         except Exception as e:
             failures.add(TEXTS, e)
     return [(item, replace(hit, text=texts.get(hit.ref, "")) if hit.ref in older else hit) for item, hit in pairs]
@@ -671,8 +679,9 @@ def _search(rag, reach: _Reach, query: str, top_n: int, policy: Policy,
     failures = _Failures()
     with metrics.timed(metrics.SEARCH_LATENCY, leg=LEG_VECTOR):
         stored = {hit.chunk.ref: hit.chunk for hit in text_hits}
-        groups = _groups(rag, reach, target, earlier, failures)
-        meaning = _vector_leg(rag, groups, query, reach, policy, embedded, stored, top_n, unit, failures)
+        with keep_back(WORDS_SECONDS):
+            groups = _groups(rag, reach, target, earlier, failures)
+            meaning = _vector_leg(rag, groups, query, reach, policy, embedded, stored, top_n, unit, failures)
     by_meaning, searched = meaning.hits, meaning.searched
     older = {hit.ref for hit in by_meaning.values() if hit.ref not in stored}
 

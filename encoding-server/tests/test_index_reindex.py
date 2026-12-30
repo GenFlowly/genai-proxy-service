@@ -67,6 +67,26 @@ class ReindexTest(ReindexCase):
         self.assertEqual(2, len(self.queued(customer)))
         self.assertEqual({"instruction", "part"}, {key for _, key in set(self.vectors(customer)) - set(before)})
 
+    def test_nothing_older_is_queued_while_the_key_cannot_be_read(self):
+        customer = self.customer()
+        entries = one_of_each(customer)
+        self.save(*entries)
+        self.work("sweep")
+        self.finish(customer)
+        self.work("poll")
+        before = self.vectors(customer)
+        self.assertEqual([], self.deliver(self.event("reindex", customer)))
+        upserts = [message for message, _ in self.sent if message["event"] == "upsert"]
+        self.give_key(customer, "openai")
+        self.preferences(customer, indexChats=True, embeddingModel="text-embedding-3-small", embeddedFamily="voyage-4")
+
+        broken = self.breaks("Decrypt", service="kms")
+        self.assertEqual(len(upserts), len(self.deliver(*upserts)), "they come again")
+        self.assertEqual([], self.queued(customer))
+        del self.broken[broken]
+        self.assertEqual([], self.deliver(*upserts))
+        self.assertEqual(([], before), (self.queued(customer), self.vectors(customer)))
+
     def test_only_the_kind_that_was_asked_for(self):
         customer = self.customer()
         self.store(*one_of_each(customer))

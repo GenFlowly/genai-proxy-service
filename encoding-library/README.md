@@ -455,8 +455,8 @@ assert rag.poll(targets=targets).stored == 1
   of another family, until they say yes. `queue_missing` queues nothing for such a target (`not_allowed`), and a pass that
   ends an item for the former model does not queue it again. Items saved from then on are embedded with the new model.
   A host that goes through items nobody has saved now says so, `rag.ingest(doc, ..., looked_at=True)`: one with vectors
-  of the former model alone keeps them then (`report.older`), and so does one whose vectors cannot be asked for. Only its
-  words are written.
+  of the former model alone keeps them then (`report.older`), also where only `VectorIndex.keys` still names them, and so
+  does one whose vectors cannot be asked for. Only its words are written.
 - **After a change of model, one call is enough**, made when `targets` answers with the new model. An item whose vectors
   are being made for the old one at that moment is queued again: `sweep`, `poll` and `embed_pending` ask `targets` once
   more after they have stored something. A save that embeds the item itself does the same when it gets them too:
@@ -1059,7 +1059,8 @@ it at the end of their `sweep`, for two minutes at most (`encoding-server/servic
 
 **The deadline.** No request to a vendor goes on past the `deadline` of `sweep`, `poll` and `embed_pending`, whatever
 the vendor's own time limits are. The library gives each request only the time that is left, and begins none that
-embeds documents or moves a file with less than 15 seconds left. A search's query, one short text, needs one second. What the deadline cuts is not counted as a failure of the
+embeds documents or moves a file with less than 15 seconds left. A search's query, one short text, needs one second, and
+a search leaves the last two of its limit to what the words found: a vendor that hangs costs only the meaning. What the deadline cuts is not counted as a failure of the
 item, the key or the vendor. It is there for the next call. `rag.until` does the same for a call that takes no
 `deadline`: a save whose vectors do not come in time is queued.
 

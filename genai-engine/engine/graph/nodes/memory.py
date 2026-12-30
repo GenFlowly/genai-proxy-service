@@ -58,7 +58,8 @@ _DEFAULT_RECALL_HALF_LIFE_DAYS = 30.0
 
 # What a reply waits for its memories at most, then it goes on without them.
 _LOAD_SECONDS = 8.0
-_RECALL_SECONDS = 8.0
+# The search keeps 2 of them for what the words found: a vendor that hangs holds the reply up for 4.
+_RECALL_SECONDS = 6.0
 
 _CACHE_TTL_SECONDS = 60
 _CACHE_MAX_SIZE = 256
