@@ -11,6 +11,8 @@ export interface IdentityRecord {
   /** The account is gone from our server (404 or 410 with a good token); its data on this Mac stays until removed. */
   detached: boolean;
   signedInAt: string | null;
+  /** The account's data was removed from this Mac and the sign-out hasn't ended: the next start ends it. */
+  leaving?: true;
 }
 
 export const EMPTY_IDENTITY_RECORD: IdentityRecord = { version: 1, user: null, detached: false, signedInAt: null };
@@ -51,6 +53,8 @@ export interface IdentityDeps {
   signedIn?(user: HostUser): void;
   /** The account signed out: its vendor keys leave this Mac (UA-636); what went. */
   signedOut?(user: HostUser): Promise<SignOutEffects>;
+  /** The app ended between the removal of the account's data and the sign-out: what else this Mac has of the account goes. */
+  finishRemoval?(user: HostUser): Promise<void>;
   /** Our server says the account no longer exists (UA-636), once: its vendor keys leave this Mac, its data stays. */
   accountGone?(user: HostUser): Promise<SignOutEffects>;
   now?: () => number;
@@ -103,6 +107,17 @@ export class IdentityService {
   /** The account is gone from our server; the Account page offers to remove its data on this Mac. */
   get detached(): boolean {
     return this.record.detached;
+  }
+
+  /** The account's data was removed from this Mac: the app is signed out of it, at its next start at the latest, whatever ends it before. */
+  leave(account: string): void {
+    if (this.record.user?.id !== account) return;
+    this.record = { ...this.record, leaving: true };
+    this.deps.record.write(this.record);
+  }
+
+  get leaving(): boolean {
+    return this.record.leaving === true;
   }
 
   /** Hears every change of who the app is. Returns the unsubscribe. */
@@ -159,11 +174,15 @@ export class IdentityService {
 
   /**
    * At launch: the remembered account signs in again with its refresh token; without one, or when
-   * the token is refused, the app is This Mac. With Auth0 away the account is cached.
+   * the token is refused, or the account's data was removed (`leaving`), the app is This Mac. With Auth0 away the account is cached.
    */
   async start(): Promise<void> {
     this.record = { ...EMPTY_IDENTITY_RECORD, ...this.deps.record.read() };
     const refreshToken = this.record.user ? await this.deps.secrets.get(APP_SECRET_NAMES.refreshToken) : null;
+    if (this.record.user && this.record.leaving) {
+      await this.finishLeaving(this.record.user, refreshToken);
+      return;
+    }
     if (!this.record.user || !refreshToken) {
       if (this.record.user) this.forgetAccount();
       this.set(LOCAL);
@@ -267,6 +286,19 @@ export class IdentityService {
     this.cancelRefresh();
   }
 
+  /** The mark stays while something of the account does, for the start after; nobody is signed in to it either way. */
+  private async finishLeaving(user: HostUser, refreshToken: string | null): Promise<void> {
+    try {
+      await this.deps.finishRemoval?.(user);
+      this.forgetAccount();
+      this.deps.log('sign-out after a removal finished');
+      if (refreshToken) void this.deps.auth0.revoke(refreshToken).catch((error) => this.deps.log('sign-out: revoke failed', { error: describeError(error) }));
+    } catch (error) {
+      this.deps.log('sign-out after a removal not finished', { error: describeError(error) });
+    }
+    this.set(LOCAL);
+  }
+
   private async runSignIn(): Promise<void> {
     const generation = ++this.generation;
     const { authorizeUrl, state } = this.deps.auth0.beginSignIn(this.deps.redirectUri);
@@ -341,10 +373,10 @@ export class IdentityService {
   }
 
   /** Keeps a token set: the refresh token in the secrets, the display fields on disk, the access token here. */
-  private async keep(tokens: TokenSet, user: HostUser, detached: boolean): Promise<void> {
+  private async keep(tokens: TokenSet, user: HostUser, detached: boolean, leaving = false): Promise<void> {
     this.tokens = tokens;
     if (tokens.refreshToken) await this.deps.secrets.set(APP_SECRET_NAMES.refreshToken, tokens.refreshToken);
-    this.record = { version: 1, user, detached, signedInAt: this.record.signedInAt ?? new Date(this.now()).toISOString() };
+    this.record = { version: 1, user, detached, signedInAt: this.record.signedInAt ?? new Date(this.now()).toISOString(), ...(leaving && { leaving: true }) };
     this.deps.record.write(this.record);
     for (const listener of this.tokenListeners) listener();
   }
@@ -376,7 +408,7 @@ export class IdentityService {
       // The server's id and name, kept from the sign-in, stay; the ID token fills what is missing.
       const claims = decodeIdToken(tokens.idToken);
       const filled = this.userOf(claims, null);
-      await this.keep({ ...tokens, refreshToken: tokens.refreshToken ?? refreshToken }, { ...filled, ...user }, this.record.detached);
+      await this.keep({ ...tokens, refreshToken: tokens.refreshToken ?? refreshToken }, { ...filled, ...user }, this.record.detached, this.leaving);
       this.set({ mode: 'signedIn', user: this.record.user! });
       this.scheduleRefresh();
       return true;

@@ -7,7 +7,7 @@ import time
 import unittest
 from unittest import mock
 
-from hosts.mac import db, removals
+from hosts.mac import db, exit_codes, removals
 from hosts.mac.blobs import FolderBlobs
 from hosts.mac.storage import SqliteStorage
 from hosts.mac.tests.test_durability import _Durable, _seed
@@ -120,7 +120,17 @@ class NoteTest(unittest.TestCase):
             self.write(text)
             with mock.patch.object(removals.logger, "warning"):
                 self.assertEqual((removals.run(self.store, self.dir), len(self.left()), removals.is_open(), os.path.exists(self.note)), ([], 3, True, True), text)
-        removals.settle(self.dir, "cust-B")
+        self.store.put_item("System", "Message", {"messageId": "M1", "text": "x"})
+        for listed in (None, ["cust-B"]):
+            if listed is not None:
+                removals.list_accounts(listed)
+            self.store.remove_partition("cust-B", lambda ids: None)
+            removals.settle(self.store, self.dir, "cust-B")
+            self.assertEqual((removals.is_open(), os.path.exists(self.note)), (True, True), "cust-A has rows, and the app no line for it")
+        # Signed in to again, and removed.
+        removals.list_accounts(["cust-B", "cust-A"])
+        self.store.remove_partition("cust-A", lambda ids: None)
+        removals.settle(self.store, self.dir, "cust-A")
         self.assertEqual((removals.is_open(), os.path.exists(self.note)), (False, False))
 
     def test_an_entry_that_names_no_account_or_no_time_removes_nothing_and_holds_up_no_other(self):
@@ -130,6 +140,10 @@ class NoteTest(unittest.TestCase):
         with open(self.note) as f:
             self.assertEqual(json.load(f), others)
         self.assertEqual((os.stat(self.note).st_mode & 0o777, os.path.exists(f"{self.note}.new")), (0o600, False))
+        for listed, still in ((["cust-C"], True), (["cust-B"], False)):
+            removals.list_accounts(listed)
+            removals.settle(self.store, self.dir, "cust-C")
+            self.assertEqual((removals.is_open(), os.path.exists(self.note)), (still, still))
 
     def test_an_account_written_since_its_removal_keeps_everything_until_it_is_removed_again(self):
         at = int(time.time() * 1000) + 1
@@ -137,7 +151,7 @@ class NoteTest(unittest.TestCase):
         self.database.write(lambda conn: conn.execute("INSERT INTO runs (run_id, account_id, created_at) VALUES ('r', 'cust-B', ?)", (at + 1,)))
         self.assertEqual((removals.run(self.store, self.dir), self.left(), removals.is_open()), (["cust-A"], ["cust-B", "local"], True))
         self.assertEqual((removals.run(self.store, self.dir), self.left(), removals.is_open()), ([], ["cust-B", "local"], True))
-        removals.settle(self.dir, "cust-A")
+        removals.settle(self.store, self.dir, "cust-A")
         self.assertTrue(removals.is_open(), "another account's removal says nothing of it")
         # Removed again while no engine could start.
         self.write(noted("cust-B", at=at + 1))
@@ -156,7 +170,7 @@ class NoteTest(unittest.TestCase):
         from hosts.mac import bootstrap, config
 
         launch = mock.Mock(data_dir=self.dir)
-        for error, code in ((removals.RemovalFailed("x"), 71), (OSError("x"), 70)):
+        for error, code in ((removals.RemovalFailed("x"), exit_codes.REMOVAL), (OSError("x"), exit_codes.STARTUP)):
             with mock.patch.object(config, "parse", return_value=launch), mock.patch.object(config, "set_current"), mock.patch.object(host, "_lock"), \
                     mock.patch.object(host, "_log_to_stderr"), mock.patch.object(host.sys, "stdin"), mock.patch.object(host.sys, "stderr"), \
                     mock.patch.object(host.os, "umask"), mock.patch.dict(os.environ), mock.patch.object(tempfile, "tempdir", None), \

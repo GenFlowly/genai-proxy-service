@@ -11,12 +11,11 @@ import time
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from hosts.mac import at_work, auth, routes, turns
+from hosts.mac import at_work, auth, exit_codes, routes, turns
 
 logger = logging.getLogger(__name__)
 
 RETRY_AFTER_MS = 1000
-EXIT_BOOT_FAILED = 70  # __main__.EXIT_STARTUP
 SAVED_WAIT_S = 10
 # Below what the app waits for it (desktop-app/src/engine/partitions.ts).
 ERASE_WAIT_S = 30
@@ -247,7 +246,7 @@ def _remove(store, account_id: str) -> dict:
 
     out = store.remove_partition(account_id)
     if (launch := config.current()) is not None:
-        removals.settle(launch.data_dir, account_id)
+        removals.settle(store, launch.data_dir, account_id)
     return out
 
 
@@ -298,4 +297,4 @@ async def _boot(boot, state: State) -> None:
     except Exception as e:
         state.boot_error = type(e).__name__
         logger.exception("The engine could not start; exiting so the supervisor restarts it")
-        asyncio.get_running_loop().call_later(0.5, os._exit, EXIT_BOOT_FAILED)
+        asyncio.get_running_loop().call_later(0.5, os._exit, exit_codes.STARTUP)

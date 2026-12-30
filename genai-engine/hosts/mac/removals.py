@@ -16,6 +16,8 @@ logger = logging.getLogger(__name__)
 FILE = "removals.json"
 _ACCOUNT = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _open = False
+# The accounts the app has a line for, as it last said (`POST /engine/sync/account`); None before.
+_listed: Optional[frozenset[str]] = None
 
 
 class RemovalFailed(RuntimeError):
@@ -36,10 +38,15 @@ def is_open() -> bool:
     return _open
 
 
+def list_accounts(accounts: list[str]) -> None:
+    global _listed
+    _listed = frozenset(accounts)
+
+
 def run(store, data_dir: str) -> list[str]:
     """The accounts that went. Their files are left to `store.finish_files`."""
-    global _open
-    _open = False
+    global _open, _listed
+    _open, _listed = False, None
     try:
         entries = _read(data_dir)
     except (OSError, ValueError) as e:
@@ -65,17 +72,22 @@ def run(store, data_dir: str) -> list[str]:
     return gone
 
 
-def settle(data_dir: str, account: str) -> None:
-    """After the account was removed while the engine runs: a removal of it is no longer open. Nor is one that
-    can't be read: that it was this account's is the best that can be told."""
+def settle(store, data_dir: str, account: str) -> None:
+    """After the account was removed while the engine runs: a removal of it is no longer open. What can't be read
+    stays open while an account has rows here that the app doesn't list: it may be the one that was to go."""
     global _open
     if not _open:
         return
     try:
         try:
-            left = [entry for entry in _read(data_dir) or [] if (noted := _noted(entry)) is not None and noted.account != account]
+            entries = _read(data_dir) or []
         except ValueError:
-            left = []
+            if _unlisted(store.db.conn()):
+                return
+            entries = []
+        named = [(entry, _noted(entry)) for entry in entries]
+        unclear = any(noted is None for _, noted in named) and _unlisted(store.db.conn())
+        left = [entry for entry, noted in named if (unclear if noted is None else noted.account != account)]
         _write(data_dir, left)
         _open = bool(left)
     except OSError as e:
@@ -114,6 +126,16 @@ def _noted(entry) -> Optional[Noted]:
     if not isinstance(account, str) or not _ACCOUNT.fullmatch(account) or account == "local":
         return None
     return Noted(account, at) if type(at) is int and at > 0 else None
+
+
+_WITH_ROWS = "SELECT account_id FROM items UNION SELECT account_id FROM runs UNION SELECT account_id FROM coding_jobs"
+
+
+def _unlisted(conn) -> bool:
+    """Whether an account has rows here that the app doesn't list, or hasn't said yet which it does."""
+    from hosts.mac.sync.engine import UNSYNCED_PARTITIONS
+
+    return _listed is None or any(r[0] not in _listed and r[0] not in UNSYNCED_PARTITIONS for r in conn.execute(_WITH_ROWS))
 
 
 # When each was last written, by SQLite's own clock. Not sync_marks: a mark's number can be ahead of the time.

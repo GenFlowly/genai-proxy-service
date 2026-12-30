@@ -143,7 +143,6 @@ describe('useMacEngine', () => {
         expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
         send({ kind: 'ready', version: '1.0.0', removalOpen: true })
         expect(screen.getByRole('status')).toHaveTextContent('The data of an account you removed is still on this Mac.')
-        send({ kind: 'starting' })
         send({ kind: 'ready', version: '1.0.0' })
         expect(screen.queryByRole('status')).toBeNull()
     })

@@ -139,7 +139,7 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
     const engine = fakeEngine();
     const signOut = jest.fn(async () => void calls.push('signed out'));
     const log = jest.fn();
-    const who = { identity };
+    const who = { identity, leaving: null as string | null };
     let cloud: VendorKeysInCloud | null = { keys: [], answered: true };
     const vault = new MemoryVault();
     const vendors = attachableVendorKeys(vault, { quiet: async () => undefined, inCloud: async () => cloud, setHere: async (partition, { vendor }) => void calls.push(`set here ${partition} ${vendor}`) });
@@ -149,6 +149,7 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
     const client = new EngineSync({
       request: engine.request, identity: () => who.identity, runnerId: 'r-1', deviceName: 'Mac', log,
       partitions, store, signOut, attachEnded,
+      leave: (account) => { who.leaving = account; calls.push(`leaving ${account}`); }, leaving: () => who.leaving !== null,
       vendorKeysHere: () => vendorKeysOf(vault, 'local').length,
       attachable: {
         keys: [connectors, {
@@ -533,7 +534,7 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
     expect(h.signOut).toHaveBeenCalledTimes(1);
     // Before the wait for the file: until then the sidecar has to refuse the account the app says it is (UA-840).
     await h.client.erased();
-    expect(h.calls.slice(2)).toEqual(['engine remove cus_1', 'signed out', 'store remove cus_1', 'erased']);
+    expect(h.calls.slice(2)).toEqual(['engine remove cus_1', 'leaving cus_1', 'signed out', 'store remove cus_1', 'erased']);
     await expect(h.client.removeAccountData('nobody')).rejects.toThrow('Not an account on this Mac.');
     h.refuseWith('PARTITION_BUSY');
     h.store.upsertAccount({ id: 'cus_3', kind: 'customer' });
@@ -547,7 +548,7 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
     h.calls.length = 0;
     h.refuseWith('ENGINE_FAILED');
     expect(await h.client.removeAccountData('cus_1')).toEqual({ later: true });
-    expect(h.calls.slice(0, 3)).toEqual(['engine notes cus_1', 'store remove cus_1', 'signed out']);
+    expect(h.calls.slice(0, 4)).toEqual(['engine notes cus_1', 'store remove cus_1', 'leaving cus_1', 'signed out']);
     expect(h.partitions.remove).not.toHaveBeenCalled();
     expect(h.store.account('cus_1')).toBeNull();
   });
@@ -577,12 +578,18 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
     h.signOut.mockImplementationOnce(async () => {
       h.who.identity = LOCAL;
       await h.client.identityChanged();
+      expect(told()).toBeUndefined();
+      h.who.leaving = null;
     });
     expect(await h.client.removeAccountData('cus_1')).toEqual({ later: true });
     expect([told(), h.store.account('cus_1')]).toEqual([undefined, null]);
     h.who.identity = { mode: 'signedIn', user: USER };
+    h.store.upsertAccount({ id: 'cus_2', kind: 'customer' });
+    h.store.upsertAccount({ id: 'local', kind: 'local' });
     await h.client.identityChanged();
     expect(told()).toBeUndefined();
+    // The sidecar tells by them whether it holds rows of an account the app has no line for.
+    expect(JSON.parse(String(h.engine.seen.at(-1)!.body)).accounts).toEqual(['cus_2', 'cus_1']);
   });
 
   it('how much exists only on this Mac is what the sidecar counted, of any account; with no answer neither that nor what the account has here is known (UA-829)', async () => {

@@ -30,13 +30,27 @@ export interface LaunchMessage {
 export const HOST_MODULE = 'hosts.mac';
 export const PYTHON = 'bin/python3.11';
 
-/** The sidecar's exit codes that mean restarting won't help: its version isn't the paired one, its database is a newer engine's, or a removed account's data can't be deleted. */
-export const EXIT_VERSION_MISMATCH = 65;
-export const EXIT_SCHEMA_TOO_NEW = 66;
-export const EXIT_REMOVAL_FAILED = 71;
+/** What the sidecar ends with when it can't start (hosts/mac/exit_codes.py). None is from 64 to 78, where sandbox-exec, which launches it, has its own: 71 for a program it can't start, 65 for a profile it can't read. */
+export const EXIT_CODES = {
+  BAD_LAUNCH: 40,
+  /** It isn't the version it was launched as. */
+  VERSION: 41,
+  /** Its database is a newer engine's. */
+  SCHEMA_TOO_NEW: 42,
+  /** The data of a removed account can't be deleted. */
+  REMOVAL: 43,
+  STARTUP: 44,
+  LOCKED: 45,
+} as const;
+
+/** The codes of engines before 0.1.3 for VERSION and SCHEMA_TOO_NEW: theirs only with a line of the sidecar's own on stderr. */
+export const EARLIER_EXIT_CODES = { VERSION: 65, SCHEMA_TOO_NEW: 66 } as const;
 
 /** What each line the sidecar's own log writes to stderr starts with: such a line has no error's text. Whatever a library prints lacks it. */
 export const LOG_MARK = '\u001f';
+
+/** Whether the line is the sentence the sidecar ends with (`__main__._fail`), without the mark in engines before 0.1.3. */
+export const isLastWords = (line: string): boolean => (line.startsWith(LOG_MARK) ? line.slice(LOG_MARK.length) : line).startsWith('engine: ');
 
 /** `X-Identity` on every api request: the mode, the partition the request reads and writes, and the user. */
 export interface IdentityHeader {
