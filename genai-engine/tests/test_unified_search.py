@@ -40,6 +40,42 @@ class _Counts:
         return [(value, labels) for seen, value, labels in self.seen if seen == name]
 
 
+class OwnStageTest(unittest.TestCase):
+    """The address of another stage's index is refused, whatever else is right about it."""
+
+    def asked(self, dsn=REMOTE, *, row=None, failure=None):
+        class Error(Exception):
+            sqlstate = "42P01"
+
+        conn = MagicMock()
+        conn.__enter__.return_value = conn
+        conn.execute.return_value.fetchone.return_value = row
+        self.psycopg = MagicMock(Error=Error)
+        self.psycopg.connect.return_value = conn
+        if failure:
+            self.psycopg.connect.side_effect = Error(REMOTE)
+        with patch.object(unified_search, "cloud_module", return_value=self.psycopg), patch.dict("os.environ", {"APP_ENV": "production"}):
+            unified_search._require_own_stage(dsn)
+        return conn.execute.call_args_list[-1].args if self.psycopg.connect.called else None
+
+    def test_only_a_sign_in_of_this_stage_lets_it_answer(self):
+        statement, parameters = self.asked(row=(1,))
+        self.assertIn("WHERE stage = %s", statement)
+        self.assertEqual(parameters, ("production",))
+        with self.assertRaises(unified_search.NotOurIndex) as refused:
+            self.asked()
+        self.assertEqual(unified_search.code_of(refused.exception), "index_of_another_stage")
+
+    def test_a_database_without_the_sign_ins_is_said_by_a_code(self):
+        with self.assertRaises(unified_search.NotOurIndex) as failed:
+            self.asked(failure=True)
+        self.assertEqual((failed.exception.code, failed.exception.__cause__), ("postgres_failed_42P01", None))
+        self.assertNotIn(PASSWORD, str(failed.exception))
+
+    def test_an_index_on_this_machine_has_no_stage(self):
+        self.assertIsNone(self.asked("postgresql://reader@127.0.0.1:5432/rag"))
+
+
 class _Environment(unittest.TestCase):
     def setUp(self):
         unified_search.reset()
@@ -49,9 +85,20 @@ class _Environment(unittest.TestCase):
         patched = patch.dict("os.environ", {**kept, FED: "on"}, clear=True)
         patched.start()
         self.addCleanup(patched.stop)
+        own = patch.object(unified_search, "_require_own_stage")
+        self.own_stage = own.start()
+        self.addCleanup(own.stop)
 
 
 class SwitchTest(_Environment):
+    def test_an_index_that_this_stages_lambdas_never_signed_in_to_answers_nothing(self):
+        os.environ[ANSWERS] = "search"
+        self.own_stage.side_effect = unified_search.NotOurIndex("index_of_another_stage")
+        with patch.object(unified_search, "_build", return_value=MagicMock()), self.assertLogs(unified_search.logger, logging.ERROR) as logs:
+            unified_search.check()
+            self.assertFalse(unified_search.answers(SEARCH))
+        self.assertIn("code=index_of_another_stage", logs.output[0])
+
     def test_while_the_proxy_does_not_feed_the_index_every_use_is_answered_as_before(self):
         os.environ[ANSWERS] = "search,tool,recall"
         for fed in ("", "off", "done"):

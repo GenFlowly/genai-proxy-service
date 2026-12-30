@@ -155,27 +155,45 @@ class RolesTest(unittest.TestCase):
                     self.hosted.run(role, statement)
         self.assertEqual(writer.remove("CU-1", "memory", "MEM#1"), 1)
 
-    def test_the_writer_notes_its_sign_in_and_the_deploy_reads_it_as_the_reader(self):
+    def test_each_stages_lambdas_note_their_sign_in_and_the_deploy_reads_it_as_the_reader(self):
         import psycopg
 
         spec = importlib.util.spec_from_file_location("index_switch", SWITCH)
         switch = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(switch)
-        with self.assertRaises(psycopg.Error) as before_the_setup:
-            self.hosted.superuser(switch.LAST_SIGN_IN)
-        self.assertEqual(before_the_setup.exception.sqlstate, "42P01")
+
+        def asked(stage, role="rag_reader"):
+            with mock.patch.dict(os.environ, STAGE=stage):
+                return [int(number) for number in self.hosted.run(role, switch.sign_ins())[0][0].split()]
+
+        def signs_in(stage, who, role="rag_writer"):
+            with mock.patch.dict(os.environ, APP_ENV=stage):
+                return index_text.sign_in(self.hosted.dsn(role), who)
+
+        self.hosted.run(self.hosted.ADMIN, SETUP.read_text())
+        with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+            asked("development")
         self.set_up()
-        asked = lambda: self.hosted.run("rag_reader", switch.LAST_SIGN_IN)[0][0]  # noqa: E731
-        self.assertEqual(asked(), -1)
-        for _ in range(2):
-            index_text.sign_in(self.hosted.dsn("rag_writer"))
-        self.assertIn(asked(), range(10))
+        self.assertEqual(asked("development"), [-1, -1, 0])
+        self.assertIsNone(signs_in("development", index_text.WORKER))
+        self.assertEqual(asked("development")[1:], [-1, 0])
+        self.assertLess(signs_in("development", index_text.INDEXER), 10)
+        self.assertLess(signs_in("development", index_text.WORKER), 10)
+        worker, indexer, others = asked("development")
+        self.assertTrue(0 <= worker < 10 and 0 <= indexer < 10 and others == 0)
+        # The other stage was given this one's address.
+        self.assertEqual(asked("production"), [-1, -1, 2])
+        self.assertIsNone(signs_in("production", index_text.WORKER))
+        self.assertEqual((asked("development")[2], asked("production")[2]), (1, 2))
+        self.hosted.superuser("UPDATE rag.rag_sign_ins SET at = now() - interval '3 hours' WHERE stage = 'production'")
+        self.assertEqual(asked("development")[2], 0)
+        self.assertGreater(asked("production")[0], switch.LATELY_SECONDS)
+
         with self.assertRaisesRegex(TextIndexError, "^postgres_sign_in_failed_42501$"):
-            index_text.sign_in(self.hosted.dsn("rag_reader"))
-        for role, statement in (("rag_reader", "DELETE FROM rag.rag_sign_ins"), ("rag_writer", "DELETE FROM rag.rag_sign_ins"),
-                                ("rag_writer", "INSERT INTO rag.rag_sign_ins VALUES ('rag_reader', now())")):
-            with self.subTest(statement, role=role), self.assertRaises(psycopg.errors.InsufficientPrivilege):
-                self.hosted.run(role, statement)
+            signs_in("development", index_text.WORKER, role="rag_reader")
+        for role in ("rag_reader", "rag_writer"):
+            with self.subTest(role), self.assertRaises(psycopg.errors.InsufficientPrivilege):
+                self.hosted.run(role, "DELETE FROM rag.rag_sign_ins")
 
     def test_no_other_role_reads_the_words(self):
         import psycopg

@@ -9,7 +9,9 @@ nothing and say so.
 """
 import dataclasses
 import logging
+import os
 import time
+from datetime import datetime, timezone
 from typing import Optional
 
 # Before the library: some of its AWS clients are made when it is imported.
@@ -17,9 +19,10 @@ from services import index_aws  # noqa: F401
 from encoding_library.observability import configure_observability, count, setup_logging, track
 from encoding_library.utils.usage_tracking import flush_vector_db_ops
 
-from services import index_customers, index_progress, index_rag, index_status
+from services import index_customers, index_progress, index_rag, index_status, index_text
 from services.content_logging import default_log_level
 from services.index_codes import code_of
+from services.index_events import SIGN_IN, IndexEvent
 from services.index_text import NotConfigured
 
 setup_logging("encoding-server", level=default_log_level())
@@ -29,6 +32,8 @@ logger = logging.getLogger(__name__)
 # Nothing is asked of a vendor after the deadline. What it has brought by then is stored: up to 600 items, some 30
 # seconds, after a write that may have to make its collection, which is given up after 90.
 SPARE_SECONDS = 120.0
+# The deploy believes a sign-in for two hours (genai-engine/deploy/index_switch.py).
+INDEXER_SIGNS_IN_SECONDS = 30 * 60.0
 
 
 class WorkerFailed(RuntimeError):
@@ -44,9 +49,21 @@ def _ended(operation: str, result: str, code: Optional[str] = None) -> None:
         logger.warning("index_worker_run_not_kept operation=%s code=%s", operation, code_of(e))
 
 
-def _sign_in() -> None:
+def _send_sign_in() -> None:
+    import boto3
+
+    boto3.client("sqs").send_message(
+        QueueUrl=os.environ["INDEX_EVENTS_QUEUE_URL"], MessageGroupId=SIGN_IN,
+        MessageBody=IndexEvent(SIGN_IN, "", datetime.now(timezone.utc)).body())
+
+
+def _sign_in(operation: str) -> None:
+    """Notes that this stage's workers reach the text index. The one that runs
+    most often also has the indexer do so, over the queue."""
     try:
-        index_rag.sign_in()
+        indexer = index_rag.sign_in(index_text.WORKER)
+        if operation == "embed_pending" and (indexer is None or indexer > INDEXER_SIGNS_IN_SECONDS):
+            _send_sign_in()
     except Exception as e:
         # The run needs nothing of it. A stage whose index is not in use yet stays so.
         logger.warning("index_sign_in_not_kept code=%s", code_of(e))
@@ -56,7 +73,7 @@ def _run(operation: str, context, **more) -> dict:
     deadline = time.time() + context.get_remaining_time_in_millis() / 1000 - SPARE_SECONDS
     try:
         rag = index_rag.answering_index()
-        _sign_in()
+        _sign_in(operation)
         report = getattr(rag, operation)(targets=index_customers.target, deadline=deadline, **more)
     except NotConfigured as e:
         logger.warning("index_worker_skipped operation=%s code=%s", operation, code_of(e))

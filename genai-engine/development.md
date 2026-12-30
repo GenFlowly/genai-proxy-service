@@ -33,7 +33,8 @@ Both stages name every use (`fly.toml`, `fly.production.toml`; `tests/test_deplo
 while `RAG_INDEX_FED` is `on`: the live proxy sends the index what people save. No file sets that. `deploy/index_switch.py`, which
 the proxy workflows run around the proxy's deploy, does. It switches a stage over by itself once the steps of
 `encoding-server/postgres/README.md` are done, the proxy first and the engine after it, and it takes the engine back before a
-proxy that stops feeding the index. A process without these settings, a local one for example, builds and imports nothing of it.
+proxy that stops feeding the index. It then also sets `RAG_INDEX_BEHIND`, a secret that the engine does not read: while it is
+there, the deploy does not switch the engine to the index again. A process without these settings, a local one for example, builds and imports nothing of it.
 
 **The emergency brake** is `RAG_SEARCH_USES = ""` in the stage's file and a deploy: every use is then answered as it was before
 the unified index.
@@ -58,7 +59,8 @@ A use that is named is answered as before until the index is ready: built from t
 answered. What is in the way is logged as `rag_not_ready` with a code when the server starts, and counted in
 `rag_not_ready_total`: `text_table_missing` until the table is made (`ensure_schema()`), `ConfigError` or a
 `DATABASE_...` code for a setting. A setting is read again at the next start only. A database that is away, or without
-the table, is asked again every minute, and `rag_ready` says when the uses were switched over. From then on a store that
+the table, is asked again every minute, and so is one that this stage's Lambdas never signed in to (`index_of_another_stage`: the
+address of the wrong stage). `rag_ready` says when the uses were switched over. From then on a store that
 fails is an error of the search, never an empty answer.
 
 A customer without an embedding key or a cluster of their own is answered by words: `mode` is `keyword_only`. So is one whose key,

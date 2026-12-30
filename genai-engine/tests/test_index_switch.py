@@ -38,7 +38,7 @@ FAKE = textwrap.dedent("""\
         answer = world["database"]
         if answer == "hangs":
             time.sleep(60)
-        if isinstance(answer, int):
+        if answer[:1].isdigit() or answer[:1] == "-":
             print(answer)
             sys.exit(0)
         sys.stderr.write(answer)
@@ -53,8 +53,15 @@ FAKE = textwrap.dedent("""\
         print("HTTP/2 200\\r\\ncontent-type: application/json\\r\\n" + saves + "\\r")
         sys.exit(0)
     app = args[args.index("--app") + 1]
+    if world["fails"].get(" ".join(args[:2])):
+        world["fails"][" ".join(args[:2])] -= 1
+        keep()
+        sys.exit(1)
     if args[:2] == ["secrets", "list"]:
-        print(json.dumps([{{"name": secret, "digest": "d", "status": "Deployed"}} for secret in world["secrets"][app]]))
+        print(json.dumps([{{world["called"]: secret, "digest": "d", "status": "Deployed"}} for secret in world["secrets"][app]]))
+        sys.exit(0)
+    if args[:2] == ["machines", "list"] and "proxy" in app:
+        print(json.dumps([{{"id": digest, "state": "started", "image_ref": {{"digest": digest}}}} for digest in world["images"]]))
         sys.exit(0)
     if args[:2] == ["machines", "list"]:
         print(json.dumps([{{"id": "m1", "state": "started", "checks": [{{"status": world["checks"]}}]}},
@@ -81,7 +88,7 @@ class _Deploy(unittest.TestCase):
             fake = self.folder / "bin" / name
             fake.write_text(FAKE.format(python=sys.executable, world=str(self.world_file)))
             fake.chmod(0o755)
-        self.world(database=60, health=[""], checks="passing", secrets={ENGINE: ["DATABASE_URL"], PROXY: ["KMS_KEY_ID"]}, did=[], psql=[])
+        self.world(database="60 90 0", health=[""], checks="passing", fails={}, called="name", images=["new", "new"], secrets={ENGINE: ["DATABASE_URL"], PROXY: ["KMS_KEY_ID"]}, did=[], psql=[])
         self.configure()
 
     def world(self, **changes) -> dict:
@@ -98,7 +105,7 @@ class _Deploy(unittest.TestCase):
         output.write_text("")
         env = {"PATH": f"{self.folder / 'bin'}:/usr/bin:/bin", "STAGE": "development", "PROXY_CONFIG": str(self.folder / "proxy.toml"),
                "ENGINE_CONFIG": str(self.folder / "engine.toml"), "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary),
-               "WAIT_SECONDS": "0", "WAIT_ATTEMPTS": "3", **environment}
+               "WAIT_SECONDS": "0", "WAIT_ATTEMPTS": "12", **environment}
         done = subprocess.run([sys.executable, str(SCRIPT), step], env=env, capture_output=True, text=True, timeout=120)
         said = done.stdout + done.stderr
         self.assertEqual(done.returncode, 1 if fails else 0, said)
@@ -124,11 +131,12 @@ class _Deploy(unittest.TestCase):
         self.before()
         self.world(health=["on"])
         self.after()
+        self.assertIn("RAG_INDEX_FED", self.world()["secrets"][ENGINE])
         self.did()
 
 
 FED_ON = [["secrets import", "retrieval", "RAG_INDEX_FED=on"], ["secrets deploy", "retrieval", ""], ["machine start", "retrieval", ""]]
-FED_OFF = [["secrets unset", "retrieval", "RAG_INDEX_FED"], ["secrets deploy", "retrieval", ""], ["machine start", "retrieval", ""]]
+FED_OFF = [["secrets import", "retrieval", "RAG_INDEX_BEHIND=on"], ["secrets unset", "retrieval", "RAG_INDEX_FED"], ["secrets deploy", "retrieval", ""], ["machine start", "retrieval", ""]]
 
 
 class HalfDoneTest(_Deploy):
@@ -164,7 +172,10 @@ class HalfDoneTest(_Deploy):
                 (at + "timeout expired\n", "step 8: the database"),
                 (f'psql: error: could not translate host name "{HOST}" to address: Name or service not known\n', "step 8: the database"),
                 ("ERROR:  42P01\n", "step 6: the tables"), ("ERROR:  3F000\n", "step 6: the tables"), ("ERROR:  42501\n", "step 6: the tables"),
-                (-1, "step 6: no Lambda"), (3 * 3600, "step 6: the index's Lambdas have not signed in")):
+                ("-1 -1 0", "step 6: no worker of the index has signed in"), ("60 -1 0", "step 6: the workers have signed in, and the Lambda that takes"),
+                (f"{3 * 3600} 60 0", "step 6: the index's workers have not signed in"), (f"60 {3 * 3600} 0", "step 6: the Lambda that takes the events has not"),
+                ("60 90 1", "step 5 or 8: the Lambdas of another stage"), ("-1 -1 2", "step 5 or 8: the Lambdas of another stage"),
+                ("1 2", "step 6: the database's answer could not be read")):
             with self.subTest(database=str(database).replace(HOST, "")):
                 self.world(database=database)
                 self.stays_off(self.before(), step)
@@ -191,7 +202,7 @@ class SwitchTest(_Deploy):
         self.assertIn("this deploy switches it on", self.before())
         self.assertEqual((self.feeds, self.did()), ("on", [["secrets import", "proxy", "INDEX_SET_UP=done"]]))
         # The old release answers until the new one has taken over.
-        self.world(health=["", "down", "on"])
+        self.world(health=["", "down", "on", "on", "", "on"])
         self.assertIn("the engine answers from it (search,tool,recall)", self.after())
         self.assertEqual(self.did(), FED_ON)
 
@@ -212,24 +223,72 @@ class SwitchTest(_Deploy):
         self.assertIn("::error::The live proxy does not answer", self.after(fails=True))
         self.assertEqual(self.did(), [])
 
-    def test_a_failed_deploy_leaves_the_engine_with_the_proxy_that_is_live(self):
-        self.switched_on()
+    def test_one_machine_of_another_release_keeps_the_engine_from_switching(self):
         self.before()
-        self.after("failure")
+        self.did()
+        self.world(health=["on"], images=["new", "old"])
+        self.assertIn("or not every machine of it", self.after())
         self.assertEqual(self.did(), [])
 
-    def test_saves_off_takes_the_engine_back_before_the_proxy_and_on_brings_it_again_after(self):
+    def test_a_failed_deploy_never_switches_the_engine_on_and_may_take_it_back(self):
+        self.before()
+        self.did()
+        self.world(health=["on"])
+        for outcome in ("failure", "cancelled", "skipped", ""):
+            self.assertIn("did not succeed", self.after(outcome))
+        self.assertEqual(self.did(), [])
+        self.after()
+        self.assertEqual(self.did(), FED_ON)
+        self.after("failure")
+        self.assertEqual(self.did(), [])
+        self.world(health=[""])
+        self.after("failure")
+        self.assertEqual(self.did(), FED_OFF)
+
+    def test_fly_that_does_not_answer_fails_no_deploy_of_a_stage_without_an_index(self):
+        for call, times in (("secrets list", 2), ("secrets list", 30), ("secrets import", 30)):
+            with self.subTest(call, times=times):
+                self.world(fails={call: times}, health=[""], secrets={ENGINE: [], PROXY: []}, database="60 90 0")
+                self.before()
+                self.assertEqual(self.feeds, "" if call == "secrets import" else "on")
+                if not self.feeds:
+                    self.after()
+                    self.assertEqual(self.did(), [])
+                self.world(did=[])
+        # Neither Fly nor the proxy says anything.
+        self.world(fails={"secrets list": 30}, health=["down"])
+        self.assertIn("this deploy leaves it as it is", self.before())
+        self.assertEqual((self.feeds, self.did()), ("", []))
+        self.configure(saves="off")
+        self.world(fails={"secrets list": 30})
+        self.before(fails=True)
+
+    def test_a_list_in_another_form_never_hides_that_the_engine_is_fed(self):
+        self.switched_on()
+        self.configure(saves="off")
+        self.world(called="Name")
+        self.assertIn("in a form this script does not know", self.before(fails=True))
+        self.assertEqual(self.did(), [])
+
+    def test_saves_off_takes_the_engine_back_before_the_proxy_and_on_alone_does_not_bring_it_again(self):
         self.switched_on()
         self.configure(saves="off")
         self.before(dsn="")
         self.assertEqual((self.feeds, self.did()), ("off", FED_OFF))
+        self.before(dsn="")
+        self.assertEqual((self.feeds, self.did()), ("off", []))
         self.world(health=["on", "off"])
         self.assertIn("is off", self.after())
         self.assertEqual(self.did(), [])
         self.configure()
         self.before(dsn="")
         self.assertEqual((self.feeds, self.did()), ("on", []))
+        # The index has not heard of what was saved in between, until a person says that it has.
         self.world(health=["on"])
+        self.assertIn("RAG_INDEX_BEHIND is removed", self.after())
+        self.assertEqual(self.did(), [])
+        self.world(secrets={**self.world()["secrets"], ENGINE: ["DATABASE_URL"]})
+        self.before(dsn="")
         self.after()
         self.assertEqual(self.did(), FED_ON)
 
@@ -257,10 +316,11 @@ class StagesFilesTest(_Deploy):
         """A stage whose set-up is done lacks nothing else."""
         for stage, (_, config) in STAGES.items():
             with self.subTest(stage):
-                self.world(secrets={f"genai-proxy-server-{stage}": [], f"genai-retrieval-server-{stage}": []})
+                self.world(secrets={f"genai-proxy-server-{stage}": [], f"genai-retrieval-server-{stage}": []}, psql=[])
                 said = self.before(STAGE=stage, PROXY_CONFIG=str(ROOT / "genai-proxy-server" / config),
                                    ENGINE_CONFIG=str(ROOT / "genai-engine" / config))
                 self.assertIn(f"The set-up of the unified index of {stage} is done", said)
+                self.assertIn(f"stage = '{stage}'", " ".join(self.world()["psql"][0]["args"]))
 
 
 class WorkflowsTest(unittest.TestCase):

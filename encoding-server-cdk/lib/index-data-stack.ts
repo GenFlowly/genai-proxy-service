@@ -19,6 +19,7 @@ export const indexNames = (stage: STAGES) => ({
     postgresOwnerSecret: `${RESOURCE_NAMES.ENCODING_SERVICE}-${stage}-index-postgres-owner`,
     postgresWriterSecret: `${RESOURCE_NAMES.ENCODING_SERVICE}-${stage}-index-postgres-writer`,
     indexerRole: `${RESOURCE_NAMES.ENCODING_SERVICE}-${stage}-index-events-role`,
+    embedRole: `${RESOURCE_NAMES.ENCODING_SERVICE}-${stage}-index-embed-role`,
     // The proxy's Fly.io identity (genai-proxy-server-cdk FlyioIamStack, FlyioServiceUser).
     proxyUser: `gen-ai-proxy-service-${stage}-flyio-user`,
 });
@@ -97,6 +98,8 @@ export class IndexDataStack extends cdk.Stack {
         this.denySendUnless(this.eventsQueue, [
             iamArn('user', names.proxyUser),
             iamArn('role', names.indexerRole),
+            // Its one event is of no customer: `sign-in` (encoding-server/services/index_events.py).
+            iamArn('role', names.embedRole),
             ...(props.operatorPrincipalArn ? [props.operatorPrincipalArn] : []),
         ]);
         this.denySendUnless(this.eventsDeadLetterQueue, []);

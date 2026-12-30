@@ -10,14 +10,20 @@ proxy feeds it. So the proxy goes first when the index comes on, and the engine 
 
 `before`, on a stage that isn't switched on yet, looks for the first step of the set-up that is missing. The
 last one gives the workflow the address the engine reads the index at. With it the index's own database is
-asked whether `rag_writer`, whose secret only the index's Lambdas read, has signed in lately: that is true only
-once the roles, the certificate, the tables, both of the Lambdas' secrets and the Lambdas are there. When
-something is missing nothing is changed, and the run says what. Otherwise the proxy gets INDEX_SET_UP=done with
-its deploy. Nothing takes it away again, so a database that is away during a later deploy switches nothing back.
-When the new proxy will not feed the index, the engine stops answering from it here.
+asked whether this stage's workers and its indexer have signed in lately as `rag_writer`, whose secret only they
+read. The indexer does so for an event that a worker sent over the queue. So a yes means that the roles, the
+certificate, the tables, both of the Lambdas' secrets, the Lambdas and the queue are there and work together. A
+database where another stage's Lambdas sign in too is refused. When something is missing nothing is changed, and
+the run says what. Otherwise the proxy gets INDEX_SET_UP=done with its deploy. Nothing here takes it away again,
+so a database that is away during a later deploy switches nothing back. When the new proxy will not feed the
+index, the engine stops answering from it here.
 
 `after` asks the live proxy (GET /health, X-Index-Saves) and gives the engine RAG_INDEX_FED=on, or takes it
-away. It restarts the engine only when that changes something.
+away. It restarts the engine only when that changes something, and gives it only after a deploy that succeeded.
+
+What is saved while the proxy doesn't feed an index that was in use, the index never hears of. The engine then
+gets RAG_INDEX_BEHIND, and while that is there it isn't switched to the index again. A person removes it once
+what was saved in between is indexed (genai-proxy-server/development.md).
 
 INDEX_SAVES = "off" in the proxy's configuration and RAG_SEARCH_USES = "" in the engine's win over all of this.
 
@@ -35,15 +41,22 @@ import tomllib
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-SET_UP, FED = "INDEX_SET_UP", "RAG_INDEX_FED"
+SET_UP, FED, BEHIND = "INDEX_SET_UP", "RAG_INDEX_FED", "RAG_INDEX_BEHIND"
+STAGES = ("development", "production")
 README = "encoding-server/postgres/README.md"
-# The Lambdas sign in every few minutes. More than this and they don't run.
+# A worker signs in every few minutes, and the indexer every half an hour. More than this and they don't run.
 LATELY_SECONDS = 2 * 60 * 60
 CONNECT_SECONDS, ANSWER_SECONDS = 10, 30
+# One answer of /health is one machine's.
+IN_A_ROW = 5
 
-LAST_SIGN_IN = """
-SELECT coalesce(extract(epoch FROM now() - max(s.at))::bigint, -1) FROM rag.rag_sign_ins s
-WHERE s.role = 'rag_writer' AND (SELECT count(*) FROM (SELECT FROM rag.rag_chunks LIMIT 1) c) >= 0
+# Seconds since this stage's workers and its indexer signed in last (-1: never), and how many of another stage's have lately.
+# The count of chunks is there for the right to read them.
+SIGN_INS = """
+SELECT concat_ws(' ', coalesce(extract(epoch FROM now() - max(at) FILTER (WHERE stage = '{stage}' AND who = 'worker'))::bigint, -1),
+                      coalesce(extract(epoch FROM now() - max(at) FILTER (WHERE stage = '{stage}' AND who = 'indexer'))::bigint, -1),
+                      count(*) FILTER (WHERE stage <> '{stage}' AND at > now() - make_interval(secs => {lately})))
+FROM rag.rag_sign_ins WHERE (SELECT count(*) FROM (SELECT FROM rag.rag_chunks LIMIT 1) c) >= 0
 """
 
 
@@ -60,7 +73,14 @@ def say(text: str, level: str = "notice") -> None:
 
 
 def stage() -> str:
-    return os.environ["STAGE"]
+    name = os.environ["STAGE"]
+    if name not in STAGES:
+        raise Failed("STAGE is not one of the stages")
+    return name
+
+
+def sign_ins() -> str:
+    return SIGN_INS.format(stage=stage(), lately=LATELY_SECONDS)
 
 
 def engine_app() -> str:
@@ -77,35 +97,60 @@ def setting(config: str, name: str) -> str:
 
 
 # --- Fly ------------------------------------------------------------------------
-def flyctl(*arguments: str, given: str = "") -> str:
-    done = subprocess.run(["flyctl", *arguments], input=given, stdout=subprocess.PIPE, text=True)
-    if done.returncode:
-        raise Failed(f"flyctl {arguments[0]} {arguments[1]} failed")
-    return done.stdout
+def flyctl(*arguments: str, given: str = "", tries_left: int = 3) -> str:
+    """Tried again: whatever is asked of it here may be done twice."""
+    while True:
+        done = subprocess.run(["flyctl", *arguments], input=given, stdout=subprocess.PIPE, text=True)
+        if not done.returncode:
+            return done.stdout
+        tries_left -= 1
+        if not tries_left:
+            raise Failed(f"flyctl {arguments[0]} {arguments[1]} failed")
+        pause()
+
+
+def _listed(*arguments: str) -> list[dict]:
+    try:
+        found = json.loads(flyctl(*arguments, "--json"))
+    except ValueError:
+        found = ""
+    if found is None:
+        return []
+    if not isinstance(found, list) or not all(isinstance(entry, dict) for entry in found):
+        raise Failed(f"flyctl {arguments[0]} {arguments[1]} answered in a form this script does not know")
+    return found
 
 
 def has_secret(app: str, name: str) -> bool:
-    return name in {secret.get("name") for secret in json.loads(flyctl("secrets", "list", "--app", app, "--json") or "[]")}
+    names = [secret.get("name") for secret in _listed("secrets", "list", "--app", app)]
+    # Taken for "not there", an entry of another form would keep the engine on an index that is no longer fed.
+    if not all(isinstance(known, str) and known for known in names):
+        raise Failed("flyctl secrets list answered in a form this script does not know")
+    return name in names
 
 
-def machines() -> list[dict]:
-    return json.loads(flyctl("machines", "list", "--app", engine_app(), "--json"))
+def machines(app: str) -> list[dict]:
+    return _listed("machines", "list", "--app", app)
+
+
+def set_staged(app: str, name: str, value: str) -> None:
+    flyctl("secrets", "import", "--app", app, "--stage", given=f"{name}={value}\n")
 
 
 def feed_engine(on: bool) -> None:
     """One rolling restart, and the engine's health checks after it."""
     if on:
-        flyctl("secrets", "import", "--app", engine_app(), "--stage", given=f"{FED}=on\n")
+        set_staged(engine_app(), FED, "on")
     else:
         flyctl("secrets", "unset", "--app", engine_app(), "--stage", FED)
     flyctl("secrets", "deploy", "--app", engine_app())
-    for machine in machines():
+    for machine in machines(engine_app()):
         if machine.get("state") == "stopped":
             flyctl("machine", "start", machine["id"], "--app", engine_app())
     for attempt in range(tries()):
         if attempt:
             pause()
-        if {check.get("status") for machine in machines() for check in machine.get("checks") or []} == {"passing"}:
+        if {check.get("status") for machine in machines(engine_app()) for check in machine.get("checks") or []} == {"passing"}:
             return
     raise Failed(f"{engine_app()} did not reach passing health checks after {FED} was {'set' if on else 'removed'}")
 
@@ -130,7 +175,7 @@ def signed_in_lately(address: dict[str, str], certificate: str) -> str:
         try:
             done = subprocess.run(
                 ["psql", "--no-psqlrc", "--no-password", "--tuples-only", "--no-align", "--set=VERBOSITY=sqlstate",
-                 f"--command={LAST_SIGN_IN}"],
+                 f"--command={sign_ins()}"],
                 env=environment, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=ANSWER_SECONDS)
         except subprocess.TimeoutExpired:
             return "step 8: the database of RAG_POSTGRES_DSN did not answer in time"
@@ -139,14 +184,22 @@ def signed_in_lately(address: dict[str, str], certificate: str) -> str:
     if done.returncode:
         return _failure(done.stderr)
     try:
-        seconds = int(done.stdout.strip())
+        worker, indexer, others = (int(number) for number in done.stdout.split())
     except ValueError:
         return "step 6: the database's answer could not be read"
-    if seconds < 0:
-        return ("step 6: no Lambda of the index has signed in as rag_writer yet. They try every five minutes once the "
+    if others:
+        return (f"step 5 or 8: the Lambdas of another stage use this database too, or did in the last two hours. {stage()} needs "
+                "the addresses of its own Supabase project")
+    if worker < 0:
+        return ("step 6: no worker of the index has signed in as rag_writer yet. They try every five minutes once the "
                 "writer's secret has its value")
-    if seconds > LATELY_SECONDS:
-        return "step 6: the index's Lambdas have not signed in as rag_writer for more than two hours. Look at their alarms"
+    if indexer < 0:
+        return ("step 6: the workers have signed in, and the Lambda that takes the events from the queue has not yet. It follows "
+                "within five minutes; else look at the alarms of index-events")
+    if worker > LATELY_SECONDS:
+        return "step 6: the index's workers have not signed in as rag_writer for more than two hours. Look at their alarms"
+    if indexer > LATELY_SECONDS:
+        return "step 6: the Lambda that takes the events has not signed in for more than two hours. Look at the alarms of index-events"
     return ""
 
 
@@ -189,24 +242,58 @@ def missing() -> str:
 
 
 # --- the two steps -------------------------------------------------------------------
+def is_set_up() -> bool | None:
+    """None when neither Fly nor the live proxy says."""
+    try:
+        return has_secret(proxy_app(), SET_UP)
+    except Failed as e:
+        print(e, flush=True)
+    said = proxy_says()
+    return None if said is None else said != ""
+
+
+def take_engine_back(fed: bool = True) -> None:
+    """It answers as before the index, and the index misses what is saved from now on."""
+    if not has_secret(engine_app(), BEHIND):
+        set_staged(engine_app(), BEHIND, "on")
+    if fed:
+        feed_engine(False)
+
+
 def before() -> None:
     saves, uses = setting("PROXY_CONFIG", "INDEX_SAVES") == "on", setting("ENGINE_CONFIG", "RAG_SEARCH_USES")
-    set_up = has_secret(proxy_app(), SET_UP)
-    if not set_up:
+    set_up = is_set_up()
+    if set_up is None:
+        if not saves:
+            raise Failed("Neither Fly nor the live proxy says whether the engine answers from the index, and the new proxy stops feeding it")
+        say(f"Whether the unified index of {stage()} is set up could not be asked: this deploy leaves it as it is.", "warning")
+    elif not set_up:
         reason = ('INDEX_SAVES is not "on" in the proxy\'s configuration' if not saves
                   else "RAG_SEARCH_USES is empty in the engine's configuration" if not uses else missing())
         if reason:
             say(f"The unified index of {stage()} stays off, and everything is as before it. Missing: {reason}. ({README})")
         else:
-            flyctl("secrets", "import", "--app", proxy_app(), "--stage", given=f"{SET_UP}=done\n")
-            say(f"The set-up of the unified index of {stage()} is done: this deploy switches it on.")
-            set_up = True
+            try:
+                set_staged(proxy_app(), SET_UP, "done")
+                set_up = True
+                say(f"The set-up of the unified index of {stage()} is done: this deploy switches it on.")
+            except Failed as e:
+                say(f"The unified index of {stage()} is set up, but could not be switched on: {e}. The next deploy tries again.", "warning")
     feeds = ("on" if saves else "off") if set_up else ""
     with open(os.environ["GITHUB_OUTPUT"], "a") as f:
         f.write(f"feeds={feeds}\n")
-    if feeds != "on" and has_secret(engine_app(), FED):
-        feed_engine(False)
-        say("The proxy is about to stop feeding the unified index: the engine answers as before it from now on.")
+    if set_up is None or feeds == "on":
+        return
+    try:
+        fed = has_secret(engine_app(), FED)
+        if fed or set_up:
+            take_engine_back(fed)
+        if fed:
+            say("The proxy is about to stop feeding the unified index: the engine answers as before it from now on.")
+    except Failed:
+        if set_up:
+            raise
+        say(f"Fly did not say whether the engine of {stage()} answers from an index. None is set up there.", "warning")
 
 
 def proxy_says() -> str | None:
@@ -223,31 +310,59 @@ def proxy_says() -> str | None:
     return ""
 
 
-def after() -> None:
-    expected, deployed = os.environ.get("FEEDS", ""), os.environ.get("PROXY_DEPLOYED") == "success"
-    fed = has_secret(engine_app(), FED)
-    if not expected and not fed:
-        return
-    said = None
+def one_release() -> bool:
+    """Whether every machine of the proxy has the same image, the stopped ones too: they may be started again."""
+    images = [(machine.get("image_ref") or {}).get("digest") for machine in machines(proxy_app())]
+    return bool(images) and all(images) and len(set(images)) == 1
+
+
+def all_say(expected: str) -> tuple[bool, str | None]:
+    """Whether every machine of the live proxy says so, as far as answers in a row can tell, and the last answer."""
+    in_a_row, said = 0, None
     for attempt in range(tries()):
-        if attempt:
+        if attempt and not in_a_row:
             pause()
         said = proxy_says()
-        if said == expected or (said is not None and not deployed):
-            break
-    if said is None:
+        in_a_row = in_a_row + 1 if said == expected else 0
+        if in_a_row >= IN_A_ROW:
+            if one_release():
+                return True, said
+            in_a_row = 0
+    return False, said
+
+
+def after() -> None:
+    expected, deployed = os.environ.get("FEEDS", ""), os.environ.get("PROXY_DEPLOYED") == "success"
+    if not expected:
+        return
+    fed = has_secret(engine_app(), FED)
+    if not deployed:
+        # The release before is live, in part or as a whole. It may take the engine back, and never brings it on.
+        if fed and proxy_says() in ("", "off"):
+            take_engine_back()
+        say(f"The proxy's deploy did not succeed: the engine of {stage()} is not switched to the unified index by this run.", "warning")
+        return
+    settled, said = all_say(expected)
+    if not settled and said is None:
         raise Failed(f"The live proxy does not answer /health: whether the engine answers from the unified index stays as it was, {'on' if fed else 'off'}.")
-    if (said == "on") != fed:
-        feed_engine(said == "on")
-    if said == "on":
+    if not settled and expected == "on":
+        if fed:
+            take_engine_back()
+        say(f"The live proxy does not feed the unified index of {stage()}, or not every machine of it: the engine answers as before it. "
+            "Look at the proxy's deploy and its /health.", "warning")
+    elif expected == "off":
+        if fed:
+            take_engine_back()
+        say(f"The unified index of {stage()} is off: the proxy embeds and the engine answers as before it.")
+    elif not fed and has_secret(engine_app(), BEHIND):
+        say(f"The proxy feeds the unified index of {stage()} again, and the engine still answers as before it: the index has not heard of "
+            f"what was saved while it was off. genai-proxy-server/development.md says what comes before {BEHIND} is removed.", "warning")
+    else:
+        if not fed:
+            feed_engine(True)
         uses = setting("ENGINE_CONFIG", "RAG_SEARCH_USES")
         say(f"The unified index of {stage()} is on: the proxy feeds it, and the engine answers "
             + (f"from it ({uses})." if uses else "as before it, because RAG_SEARCH_USES is empty."))
-    elif expected == "on":
-        say(f"The live proxy does not feed the unified index of {stage()}: the engine answers as before it. "
-            "Look at the proxy's deploy and its /health.", "warning")
-    else:
-        say(f"The unified index of {stage()} is off: the proxy embeds and the engine answers as before it.")
 
 
 def main(arguments: list[str]) -> int:

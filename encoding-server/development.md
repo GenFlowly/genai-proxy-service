@@ -69,7 +69,8 @@ sends its events here and nothing to `/encode-*` (`genai-proxy-server/developmen
 The vectors go into the same collections as before, and items saved earlier keep theirs. The
 owner sets a stage up (`postgres/README.md`), and the next deploy of the proxy workflow switches
 the proxy and the engine's search over by itself. Each run of a worker notes in `rag.rag_sign_ins`
-that it reaches the database; that is how the deploy knows. The design is in
+that it reaches the database, and about every half an hour the embedding worker sends the indexer the event `sign-in`, for
+which it notes the same; that is how the deploy knows. The design is in
 `encoding-library/README.md`; the Lambdas here (`handlers/index_*_lambda.py`) wire it up.
 
 ```

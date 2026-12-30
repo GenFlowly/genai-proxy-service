@@ -19,7 +19,7 @@ class IndexEventsTest(unittest.TestCase):
                 event = parse(json.dumps(message))
                 self.assertEqual((event.event, event.customer_id, event.kind, event.item_key, event.parent_key,
                                   event.run, event.after, event.left),
-                                 (message["event"], message["customerId"], message.get("kind"), message.get("itemKey"),
+                                 (message["event"], message.get("customerId", ""), message.get("kind"), message.get("itemKey"),
                                   message.get("parentKey"), message.get("pass", 1), message.get("after"),
                                   message.get("left", False)))
                 self.assertEqual(parse(event.body()), event)
@@ -30,7 +30,7 @@ class IndexEventsTest(unittest.TestCase):
         self.assertEqual({m["event"] for m in valid}, set(index_events._FIELDS))
         self.assertEqual({m["kind"] for m in valid if m["event"] == "upsert"}, set(index_events.KINDS))
         self.assertLessEqual({name for m in valid for name in m}, FIELDS)
-        self.assertEqual({example["sender"] for example in EXAMPLES["valid"]}, {"proxy", "indexer"})
+        self.assertEqual({example["sender"] for example in EXAMPLES["valid"]}, {"proxy", "indexer", "embed"})
 
     def test_what_is_not_known_in_full_is_refused_by_a_code(self):
         for example in EXAMPLES["refused"]:

@@ -184,6 +184,7 @@ class _Switch:
                     self._built = _build(compare=self._variable == COMPARES)
                 self._again_at = time.monotonic() + CHECK_AGAIN_SECONDS
                 self._built.text.version(_NOBODY, CONVERSATION, _NOBODY)
+                _require_own_stage(self._built.config.postgres_dsn)
             except Exception as e:
                 code = code_of(e)
                 self._say(TABLE_MISSING if code in _NO_SUCH_TABLE else code)
@@ -283,6 +284,29 @@ def _dsn() -> Optional[str]:
         _require_transaction_pooler(dsn)
     return tls_checked_url(dsn, required=not local, root_cert_pem=os.environ.get("RAG_POSTGRES_SSL_ROOT_CERT"),
                            name="RAG_POSTGRES_DSN", cert_name="RAG_POSTGRES_SSL_ROOT_CERT")
+
+
+class NotOurIndex(RuntimeError):
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+def _require_own_stage(dsn: str) -> None:
+    """The Lambdas of this stage have signed in to the index (encoding-server/postgres/grants.sql). An address that was
+    given to the wrong stage has none of theirs, and what it holds is other people's words. An index on this machine
+    has no Lambdas."""
+    if urlsplit(dsn).hostname in _LOCAL_HOSTS:
+        return
+    psycopg = cloud_module("psycopg", "the unified search")
+    try:
+        with psycopg.connect(dsn, connect_timeout=10, prepare_threshold=None) as conn:
+            conn.execute("SELECT set_config('statement_timeout', '10s', true)")
+            found = conn.execute("SELECT 1 FROM rag.rag_sign_ins WHERE stage = %s LIMIT 1", (os.environ.get("APP_ENV", ""),)).fetchone()
+    except psycopg.Error as e:
+        raise NotOurIndex(f"postgres_failed_{e.sqlstate or 'connection'}") from None
+    if found is None:
+        raise NotOurIndex("index_of_another_stage")
 
 
 def _tables():

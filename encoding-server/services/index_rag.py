@@ -129,6 +129,6 @@ def answering_index() -> Rag:
     return index()
 
 
-def sign_in() -> None:
+def sign_in(who: str) -> Optional[float]:
     """Tells the deploy that this process reaches the text index (index_text.sign_in)."""
-    index_text.sign_in(_dsn)
+    return index_text.sign_in(_dsn, who)

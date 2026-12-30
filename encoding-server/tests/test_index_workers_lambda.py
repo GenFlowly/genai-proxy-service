@@ -241,13 +241,39 @@ class RunTest(WorkersCase):
         self.work("sweep")
         self.assertEqual({"submitted": 2}, self.states(customer))
 
-    def test_every_run_tells_the_deploy_that_the_lambdas_reach_the_index(self):
-        last = "SELECT role::text FROM rag.rag_sign_ins"
+    def no_sign_ins(self):
         self.postgres.run("rag_owner", "DELETE FROM rag.rag_sign_ins")
+        self.addCleanup(self.postgres.run, "rag_writer",
+                        "INSERT INTO rag.rag_sign_ins VALUES ('development', 'indexer', now()) ON CONFLICT (stage, who) DO UPDATE SET at = now()")
+
+    def signed_in(self) -> list:
+        return sorted(who for who, in self.postgres.run("rag_reader", "SELECT who FROM rag.rag_sign_ins WHERE stage = 'development'"))
+
+    def test_every_run_tells_the_deploy_that_the_workers_reach_the_index(self):
         for name in ("sweep", "poll", "embed"):
+            self.no_sign_ins()
+            self.sent.clear()
             self.work(name)
-            self.assertEqual([("rag_writer",)], self.postgres.run("rag_reader", last))
-            self.postgres.run("rag_owner", "DELETE FROM rag.rag_sign_ins")
+            self.assertEqual(["worker"], self.signed_in())
+            self.assertEqual(["sign-in"] if name == "embed" else [], [message["event"] for message, _ in self.sent])
+
+    def test_the_indexer_signs_in_for_the_event_a_worker_sends_and_touches_nothing_else(self):
+        self.no_sign_ins()
+        self.sent.clear()
+        self.work("embed")
+        (message, delay), = self.sent
+        self.assertEqual(({"v", "event", "occurredAt"}, 0), (set(message), delay))
+        self.asked.clear()
+        self.assertEqual([], self.deliver(message))
+        self.assertEqual(["indexer", "worker"], self.signed_in())
+        self.assertEqual([], self.asked)
+        # It has, for the next half an hour.
+        self.sent.clear()
+        self.work("embed")
+        self.assertEqual([], self.sent)
+        self.postgres.run("rag_owner", "UPDATE rag.rag_sign_ins SET at = now() - interval '31 minutes'")
+        self.work("embed")
+        self.assertEqual(1, len(self.sent))
 
     def test_a_sign_in_that_cannot_be_noted_stops_no_run(self):
         from services import index_text
