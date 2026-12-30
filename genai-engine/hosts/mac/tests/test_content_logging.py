@@ -184,7 +184,7 @@ main()
         ran = subprocess.run([sys.executable, "-B", "-c", script], cwd=ENGINE, capture_output=True, text=True, timeout=60)
         self.assertEqual(ran.returncode, 1)
         self.assertNotIn(WORD, ran.stdout + ran.stderr)
-        self.assertIn(f"{LOG_MARK}content_logging.ErrorWithoutText: ValueError", ran.stderr)
+        self.assertIn(f"{LOG_MARK}encoding_library.observability.logging_util.ErrorWithoutText: ValueError\n", ran.stderr)
         self.assertIn("CRITICAL engine: uncaught", ran.stderr)
 
     def test_why_the_engine_cannot_start_is_a_line_of_the_log(self):

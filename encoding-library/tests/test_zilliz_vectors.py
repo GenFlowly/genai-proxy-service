@@ -25,6 +25,7 @@ from conformance.fake_milvus import FakeMilvus  # noqa: E402
 from encoding_library.adapters import zilliz  # noqa: E402
 from encoding_library.adapters.zilliz import DEFAULT_KINDS, ZillizKind, ZillizVectors  # noqa: E402
 from encoding_library.core import metrics  # noqa: E402
+from encoding_library.core.index.vectors import nearness  # noqa: E402
 from encoding_library.core.registry import ModelSpec  # noqa: E402
 from encoding_library.core.types import ChunkRef, VectorRow  # noqa: E402
 
@@ -957,7 +958,7 @@ class RequestTest(unittest.TestCase):
         kinds = [h.ref.kind for h in hits]
         self.assertEqual((kinds.count("conversation"), kinds.count("memory")), (3, 3 * zilliz.UNRECORDED_OVERFETCH))
         self.assertEqual({h.parent for h in hits if h.ref.kind == "conversation"}, {"c-0"})
-        self.assertEqual([h.cosine for h in hits], sorted((h.cosine for h in hits), reverse=True))
+        self.assertEqual(hits, sorted(hits, key=nearness))
 
     def test_an_empty_filter_matches_nothing_whether_or_not_it_is_recorded(self):
         self._exchanges(3)

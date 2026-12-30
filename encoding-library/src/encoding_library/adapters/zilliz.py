@@ -81,6 +81,7 @@ from typing import Any, Callable, Iterator, Mapping, NamedTuple, Optional, Seque
 
 from encoding_library.core import metrics
 from encoding_library.core.config import RagConfig
+from encoding_library.core.index.vectors import nearness
 from encoding_library.core.net.time_limit import seconds_for, time_limit
 from encoding_library.core.registry import ModelSpec, split_model_id
 from encoding_library.core.types import ChunkRef, CollectionInfo, VectorHit, VectorRow
@@ -350,14 +351,10 @@ def _groups(values: Sequence[Any], max_chars: int) -> Iterator[list[Any]]:
         yield group
 
 
-def _nearest(hit: VectorHit) -> tuple:
-    return (-hit.cosine, hit.ref.key, hit.ref.n)
-
-
 def _once(hits: Sequence[VectorHit]) -> list[VectorHit]:
     """Best first, a chunk stored under two ids once."""
     nearest: dict[ChunkRef, VectorHit] = {}
-    for hit in sorted(hits, key=_nearest):
+    for hit in sorted(hits, key=nearness):
         nearest.setdefault(hit.ref, hit)
     return list(nearest.values())
 
