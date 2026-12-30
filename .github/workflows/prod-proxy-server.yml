@@ -327,6 +327,8 @@ jobs:
           ENGINE_IMAGE: ${{ steps.images.outputs.engine }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_CA_CERT: ${{ secrets.SUPABASE_CA_CERT }}
+          RAG_POSTGRES_DSN: ${{ secrets.RAG_POSTGRES_DSN }}
+          RAG_POSTGRES_SSL_ROOT_CERT: ${{ secrets.RAG_POSTGRES_SSL_ROOT_CERT }}
         run: |
           APP_NAME="genai-retrieval-server-${{ env.STAGE }}"
           
@@ -354,6 +356,14 @@ jobs:
           # it as DATABASE_SSL_ROOT_CERT.
           if [ -n "$SUPABASE_CA_CERT" ]; then
             flyctl secrets set --app "$APP_NAME" --stage DATABASE_SSL_ROOT_CERT="$SUPABASE_CA_CERT"
+          fi
+
+          # Where the unified index has its text (encoding-server/postgres/README.md, step 8). Without
+          # both, the deploy goes on and the engine answers searches as before the index.
+          if [ -n "$RAG_POSTGRES_DSN" ] && [ -n "$RAG_POSTGRES_SSL_ROOT_CERT" ]; then
+            flyctl secrets set --app "$APP_NAME" --stage RAG_POSTGRES_DSN="$RAG_POSTGRES_DSN" RAG_POSTGRES_SSL_ROOT_CERT="$RAG_POSTGRES_SSL_ROOT_CERT"
+          else
+            echo "::warning::The production environment lacks RAG_POSTGRES_DSN or RAG_POSTGRES_SSL_ROOT_CERT: the unified index's address was not set."
           fi
 
           # Pin the prod config: the default fly.toml is dev-only (Flycast + auto_stop)
