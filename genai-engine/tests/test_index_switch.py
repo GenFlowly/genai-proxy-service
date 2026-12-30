@@ -252,6 +252,17 @@ class SwitchTest(_Deploy):
         self.assertIn("did not reach passing health checks", self.after(fails=True))
 
 
+class StagesFilesTest(_Deploy):
+    def test_neither_brake_is_on_in_the_stages_own_files(self):
+        """A stage whose set-up is done lacks nothing else."""
+        for stage, (_, config) in STAGES.items():
+            with self.subTest(stage):
+                self.world(secrets={f"genai-proxy-server-{stage}": [], f"genai-retrieval-server-{stage}": []})
+                said = self.before(STAGE=stage, PROXY_CONFIG=str(ROOT / "genai-proxy-server" / config),
+                                   ENGINE_CONFIG=str(ROOT / "genai-engine" / config))
+                self.assertIn(f"The set-up of the unified index of {stage} is done", said)
+
+
 class WorkflowsTest(unittest.TestCase):
     def test_both_deploys_run_it_around_the_proxys_deploy(self):
         for stage, (workflow, config) in STAGES.items():
