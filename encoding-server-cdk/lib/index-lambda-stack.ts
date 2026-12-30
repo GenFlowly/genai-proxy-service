@@ -138,6 +138,11 @@ export class IndexLambdaStack extends cdk.Stack {
             actions: ['sqs:ReceiveMessage', 'sqs:DeleteMessage'],
             resources: [props.eventsDeadLetterQueue.queueArn],
         }));
+        // It copies older vectors, and lists the customers who have a cluster (services/index_copy.py).
+        this.workerLambdas.sweep.addToRolePolicy(new iam.PolicyStatement({
+            actions: ['dynamodb:Scan'],
+            resources: [this.tableArn(props.tables.CUSTOMER_VECTOR_DB_CONFIG_TABLE)],
+        }));
         this.workerLambdas.sweep.addToRolePolicy(new iam.PolicyStatement({
             actions: ['sqs:SendMessage'],
             resources: [props.eventsQueue.queueArn],
@@ -346,7 +351,7 @@ export class IndexLambdaStack extends cdk.Stack {
     /**
      * One real read a day against every customer's own cluster and every platform cluster, whose capacity it
      * records: Zilliz suspends a free cluster after seven days without one. It lists the customers who have
-     * a cluster, which no other Lambda may.
+     * a cluster, which only the sweep may besides.
      */
     private heartbeat(): lambda.Function {
         const { tables } = this.props;

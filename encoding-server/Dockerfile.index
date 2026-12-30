@@ -36,6 +36,7 @@ COPY encoding-server/services/content_logging.py ${LAMBDA_TASK_ROOT}/services/co
 COPY encoding-server/services/index_actions.py ${LAMBDA_TASK_ROOT}/services/index_actions.py
 COPY encoding-server/services/index_aws.py ${LAMBDA_TASK_ROOT}/services/index_aws.py
 COPY encoding-server/services/index_codes.py ${LAMBDA_TASK_ROOT}/services/index_codes.py
+COPY encoding-server/services/index_copy.py ${LAMBDA_TASK_ROOT}/services/index_copy.py
 COPY encoding-server/services/index_customers.py ${LAMBDA_TASK_ROOT}/services/index_customers.py
 COPY encoding-server/services/index_deletes.py ${LAMBDA_TASK_ROOT}/services/index_deletes.py
 COPY encoding-server/services/index_events.py ${LAMBDA_TASK_ROOT}/services/index_events.py
