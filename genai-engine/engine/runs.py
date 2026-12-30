@@ -43,6 +43,7 @@ import contextlib
 import contextvars
 import functools
 import logging
+import math
 import os
 import threading
 import time
@@ -145,6 +146,22 @@ async def _wait_for_coding_job(request: dict) -> dict | None:
         if isinstance(value, dict) and value.get("coding_job") == request.get("job"):
             return value
         logger.info("Dropped a reply that isn't for coding job %s", request.get("job"))
+    return None
+
+
+async def _wait_for_person():
+    """What the person sent, or None once the wait's time runs out. A coding job's end is never their answer: it can
+    reach a run again that went on since, and it is dropped without starting the wait's time over."""
+    from dbos import DBOS
+
+    deadline = time.monotonic() + _RESUME_TIMEOUT_SEC
+    remaining = _RESUME_TIMEOUT_SEC
+    while remaining > 0:
+        value = await DBOS.recv_async(topic=_RESUME_TOPIC, timeout_seconds=remaining)
+        if not (isinstance(value, dict) and "coding_job" in value):
+            return value
+        logger.info("Dropped the end of coding job %s: the run waits for a person", value["coding_job"])
+        remaining = math.ceil(deadline - time.monotonic())
     return None
 
 
@@ -541,7 +558,7 @@ async def _run_agent_graph(run_id: str, run_input: dict) -> dict:
                 await events.publish({"awaiting_input": _ai_payload})
                 count("agent_run_awaiting_input_total")
 
-                value = await DBOS.recv_async(topic=_RESUME_TOPIC, timeout_seconds=_RESUME_TIMEOUT_SEC)
+                value = await _wait_for_person()
                 # A cancel doesn't wake a waiting recv, so an answer sent after Stop
                 # still arrives here; it must not resume the run.
                 if await _cancelled(run_id, stop):

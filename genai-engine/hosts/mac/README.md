@@ -259,7 +259,7 @@ Vendor endpoints the gateway must pass through (paths below `/vendor/<vendor>`).
   * The stream ends after `finish` or `fail`. A 404 means the runner has lost the job, and the sidecar fails the step with `CODING_AGENT_DISCONNECTED`. The sidecar reconnects with `from` after a drop.
 * `POST /coding/jobs/{id}/answer` with `{"requestId", "reply", "selections"}`: the person's answer to the open question.
 * `POST /coding/jobs/{id}/stop`: the run was stopped, or the step's time limit ran out.
-* What a job writes (its record, events and diff) waits for the sync from the same write on, and a run that isn't over hears of its ended jobs again at the engine's next start: a stop between the two loses neither.
+* What a job writes (its record, events and diff) waits for the sync from the same write on, and a run that isn't over and wasn't told how its job ended is told at the engine's next start: a stop between the two loses neither. A run that waits for a person never takes a job's end for their answer (`engine/runs.py`).
 * `GET /coding/jobs/{id}`: the record and its diff.
 
 * The job record's `preferences` carry `conversationId`, `projectId` and `agentId` (where the person's saved level is looked up and saved; the runner resolves the level itself) and, when the Mac's composer picked a folder for the turn, `workspace`. A step whose agent says `"workspace": "{workspace}"` (the bundled Code agents) works in that folder; without one, the runner takes the conversation's last folder, or asks for one under a name of the conversation's own.
