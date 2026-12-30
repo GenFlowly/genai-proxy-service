@@ -33,23 +33,23 @@ def upsert(rag: Rag, event: IndexEvent, send: Send, deadline: float) -> None:
         # Deleted, or not under the parent the event names.
         index_deletes.remove_item(rag, event)
         return
-    unreadable = None
     try:
-        target = index_customers.target(event.customer_id)
-    except index_customers.TargetUnreadable as e:
-        target, unreadable = index_customers.without_key(e), e
-    try:
+        try:
+            target = index_customers.target(event.customer_id)
+        except index_customers.TargetUnreadable as unreadable:
+            if event.again and not unreadable.for_good:
+                # The event comes again and then knows which model it is and whether the customer has decided. A guess
+                # could queue what they have not said yes to, so only the words are written until then.
+                if rag.text.version(doc.partition, doc.kind, doc.key) != doc.version:
+                    rag.ingest(doc, saved_at=event.occurred_at.timestamp())
+                raise
+            target = index_customers.without_key(unreadable)
         # Asked again once vectors are stored: the customer may have chosen another model meanwhile.
         rag.ingest(doc, target=target, targets=index_customers.target, saved_at=event.occurred_at.timestamp(),
                    looked_at=event.again)
     except DocumentTooLarge as e:
         # No other try would end differently, and the item's earlier version is still found.
         logger.warning("index_item_refused code=%s", e.code)
-        return
-    if event.again and unreadable is not None and not unreadable.for_good:
-        # The words are there. Whether the item gets vectors is known when the key can be read; after a broken key, a new
-        # one queues what has none.
-        raise unreadable
 
 
 def queue_missing(rag: Rag, event: IndexEvent, send: Send, deadline: float) -> None:

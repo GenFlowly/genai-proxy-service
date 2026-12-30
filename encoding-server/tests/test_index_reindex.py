@@ -101,6 +101,28 @@ class ReindexTest(ReindexCase):
                 self.assertEqual([], self.queued(customer))
                 del self.broken[broken]
 
+    def test_a_guessed_model_queues_nothing_the_customer_has_not_said_yes_to(self):
+        """While the settings can't be read the model is a guess, and older vectors look like those of the model in use."""
+        customer = self.customer()
+        entries = one_of_each(customer)
+        self.save(*entries)
+        self.work("sweep")
+        self.finish(customer)
+        self.work("poll")
+        before = self.vectors(customer)
+        self.assertEqual([], self.deliver(self.event("reindex", customer)))
+        upserts = [message for message, _ in self.sent if message["event"] == "upsert"]
+        self.give_key(customer, "openai")
+        self.preferences(customer, indexChats=True, embeddingModel="text-embedding-3-small", embeddedFamily="voyage-4")
+        self.postgres.run("rag_owner", 'DELETE FROM rag.rag_chunks WHERE "partition" = %s', (customer,))
+
+        broken = self.breaks("GetItem", "CustomerPreferences")
+        self.assertEqual(len(upserts), len(self.deliver(*upserts)))
+        self.assertEqual((len(entries), []), (len(self.words(customer)), self.queued(customer)))
+        del self.broken[broken]
+        self.assertEqual([], self.deliver(*upserts))
+        self.assertEqual(([], before), (self.queued(customer), self.vectors(customer)))
+
     def test_only_the_kind_that_was_asked_for(self):
         customer = self.customer()
         self.store(*one_of_each(customer))

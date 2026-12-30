@@ -89,7 +89,8 @@ Stay in one terminal window, in this folder (`encoding-server/postgres`): the st
    ls -d "$TMPDIR"rag-credentials-*
    ```
 
-   The last line finds the folder of an earlier run, or of a terminal that was closed. Delete those too.
+   The last line finds the folder of an earlier run, or of a terminal that was closed. Delete those too. "No matches
+   found" means that nothing is left.
 
 Search is there once that deploy is through and a scheduled Lambda has run with the writer's secret, which takes ten
 minutes at most. The engine searches only a database that this stage's own Lambdas have signed in to: each stage has its own
