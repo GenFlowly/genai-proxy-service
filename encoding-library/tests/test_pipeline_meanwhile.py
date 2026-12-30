@@ -264,6 +264,29 @@ class NewModelTest(MeanwhileCase):
                                {key: None for key in keys} if spec.id == SMALL.id else {}):
             self.assertTrue(self.look_at("n3", another_text(self), 2).older, "a store that records no version")
 
+    def test_an_item_only_the_listing_names_keeps_its_vectors(self):
+        self.targets["A"] = EmbedTarget(LARGE.id, "key-a", older_stay=True)
+        listed = []
+
+        def keys(partition, kind, *, parent=None):
+            listed.append((partition, kind, parent))
+            return {"n1": None, "n3": None}
+
+        with mock.patch.object(self.vectors, "keys", keys):
+            self.assertTrue(self.look_at("n1", version=2).older)
+            self.assertEqual((self.times_paid("alpha beta"), self.queue(), listed), (0, {}, [("A", KIND, None)]))
+            self.assertTrue(self.look_at("n2", another_text(self)).embedded)
+            self.assertTrue(self.look_at("n2", another_text(self)).unchanged)
+
+            self.targets["A"] = EmbedTarget(SMALL.id, "key-a")
+            self.ingest("n3", TEXT, mode=MODE_SYNC)
+            self.targets["A"] = EmbedTarget(LARGE.id, "key-a", older_stay=True)
+            listed.clear()
+            self.assertTrue(self.look_at("n3", "iota kappa", 2).embedded, "its vectors of version 1 are the later ones")
+            self.assertEqual(listed, [])
+        with mock.patch.object(self.vectors, "keys", side_effect=RuntimeError):
+            self.assertTrue(self.look_at("n4", "lambda mu").older, "nothing is bought on a guess")
+
     def test_the_cutoff_and_an_item_no_job_holds_too(self):
         def cutoff():
             self.ingest("n1", TEXT, mode=MODE_BATCH)

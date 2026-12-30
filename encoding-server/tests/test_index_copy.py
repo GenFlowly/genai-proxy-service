@@ -4,6 +4,7 @@ import time
 from unittest import mock
 
 from tests.index_stack import PLATFORM_HOST, IndexCase, sealed
+from tests.test_index_reindex import ReindexCase
 
 HALF_AN_HOUR = 1800
 
@@ -32,17 +33,22 @@ class CopyCase(IndexCase):
 
     def older(self, customer, count=1, *, record=True, cluster=None):
         """Memories whose vectors the pipeline of before has made, and whose words no index has."""
-        import engine_rows
         from conformance import library
 
         entries = [library.memory(customer, f"MEM#{n:03d}", f"A kettle, the {n}th.") for n in range(count)]
         if record:
             self.store(*entries)
-        rows = [row for n, entry in enumerate(entries) for row in engine_rows.lambda_rows(
-            "memory", entry.key, [(f"A kettle, the {n}th.", [1.0] + [0.0] * (self.DIMS - 1))], customer_id=customer, title="",
-            client="", created_at="")]
-        engine_rows.lambda_write(cluster if cluster is not None else self.cluster(customer), "memory", self.MODEL, self.DIMS, rows)
+        self.write_older(customer, *entries, cluster=cluster)
         return entries
+
+    def write_older(self, customer, *entries, cluster=None):
+        import engine_rows
+
+        for entry in entries:
+            rows = engine_rows.lambda_rows(entry.kind, entry.key, [("A kettle.", [1.0] + [0.0] * (self.DIMS - 1))],
+                                           customer_id=customer, title="", client="", created_at="", parent=entry.parent or "")
+            engine_rows.lambda_write(cluster if cluster is not None else self.cluster(customer), entry.kind, self.MODEL,
+                                     self.DIMS, rows)
 
     def copied(self, customer) -> list:
         return [key for label, key in self.vectors(customer) if label == "memory of voyage-4"]
@@ -274,3 +280,64 @@ class DeletedTest(CopyCase):
                 return getattr(self._client, name)
 
         return lambda *args, **kwargs: Hooked(own_client(*args, **kwargs))
+
+
+class UndecidedTest(CopyCase, ReindexCase):
+    """A customer who has moved to another model family and not said yet whether their older items are embedded again,
+    while the vectors of those are still where the pipeline of before has left them."""
+
+    def undecided(self, customer):
+        self.give_key(customer, "openai")
+        self.preferences(customer, indexChats=True, embeddingModel="text-embedding-3-small", embeddedFamily="voyage-4")
+
+    def openai(self, customer) -> list:
+        return self.vendors.accounts[self.key_of(customer, "openai")].requests
+
+    def test_the_family_changes_while_a_reindex_waits(self):
+        ann, ben = self.customer(), self.customer()
+        self.older(ben, 3)
+        entries = self.older(ann, 2)
+        self.store(*self.stored(ann, 3)[2:])
+        self.assertEqual([], self.deliver(self.event("reindex", ann)))
+        upserts = [message for message, _ in self.sent if message["event"] == "upsert"]
+        self.assertEqual(3, len(upserts))
+        self.undecided(ann)
+        self.assertEqual([], self.deliver(*upserts))
+        self.assertEqual([("memory", "MEM#002", "pending")], self.queued(ann), "only what has no vectors, whoever else has some")
+        self.assertEqual([], self.openai(ann))
+        self.assertEqual(["MEM#000", "MEM#001", "MEM#002"], self.words(ann))
+
+        self.preferences(ann, indexChats=True, embeddingModel="text-embedding-3-small", embeddedFamily="openai/text-embedding-3-small")
+        self.assertEqual([], self.deliver(*upserts))
+        self.assertEqual({"MEM#002", *(entry.key for entry in entries)}, {key for _, key, _ in self.queued(ann)})
+
+    def test_a_late_deletion_of_a_conversation_that_is_there(self):
+        from conformance import library
+
+        customer = self.customer()
+        chats = [library.exchange(customer, "C-1", key, f"Which kettle, {key}?", "The copper one.") for key in ("first", "second")]
+        self.store(*chats)
+        self.write_older(customer, *chats)
+        self.undecided(customer)
+        self.assertEqual([], self.deliver(self.event("delete", customer, "conversation", parent="C-1")))
+        again, = [message for message, _ in self.sent if message["event"] == "reindex"]
+        self.sent.clear()
+        self.assertEqual([], self.deliver(again))
+        self.assertEqual(["first", "second"], [message["itemKey"] for message, _ in self.sent])
+        self.assertEqual([], self.deliver(*(message for message, _ in self.sent)))
+        self.assertEqual(([], [], ["first", "second"]), (self.openai(customer), self.queued(customer), self.words(customer)))
+
+    def test_a_lost_save_leaves_vectors_of_the_text_before(self):
+        from conformance import library
+
+        customer = self.customer()
+        self.save(library.memory(customer, "MEM#1", "A kettle of copper."))
+        self.work("sweep")
+        self.finish(customer)
+        self.work("poll")
+        self.assertEqual(["memory of voyage-4"], [label for label, _ in self.vectors(customer)])
+        self.write_older(customer, library.memory(customer, "MEM#1", "A kettle of copper."))
+        self.undecided(customer)
+        self.store(library.memory(customer, "MEM#1", "A kettle of iron.", version=2))
+        self.assertEqual(1, len(self.reindex(customer)))
+        self.assertEqual([("memory", "MEM#1", "pending")], self.queued(customer))

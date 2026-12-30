@@ -455,8 +455,8 @@ assert rag.poll(targets=targets).stored == 1
   of another family, until they say yes. `queue_missing` queues nothing for such a target (`not_allowed`), and a pass that
   ends an item for the former model does not queue it again. Items saved from then on are embedded with the new model.
   A host that goes through items nobody has saved now says so, `rag.ingest(doc, ..., looked_at=True)`: one with vectors
-  of the former model alone keeps them then (`report.older`), and so does one whose vectors cannot be asked for. Only its
-  words are written.
+  of the former model alone keeps them then (`report.older`), also where only `VectorIndex.keys` still names them, and so
+  does one whose vectors cannot be asked for. Only its words are written.
 - **After a change of model, one call is enough**, made when `targets` answers with the new model. An item whose vectors
   are being made for the old one at that moment is queued again: `sweep`, `poll` and `embed_pending` ask `targets` once
   more after they have stored something. A save that embeds the item itself does the same when it gets them too:
