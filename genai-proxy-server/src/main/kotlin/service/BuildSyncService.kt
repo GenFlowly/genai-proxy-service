@@ -89,6 +89,7 @@ import com.genflowly.repository.SyncPosition
 import com.genflowly.repository.UsageSyncRepository
 import com.genflowly.repository.dynamoNumber
 import com.genflowly.repository.isFailedDatabaseCall
+import com.genflowly.repository.hasTooLongKeyForDynamoDb
 import com.genflowly.repository.isTooLargeForDynamoDb
 import com.genflowly.utils.SharedMessageView
 import com.genflowly.utils.StoredTextScrub
@@ -548,7 +549,7 @@ class BuildSyncService(
 
     /**
      * Runs [block] for a pushed row, refusing that row alone: with the code of a coded failure, or with
-     * SYNC_ROW_TOO_LARGE when the database takes nothing of its size. The Mac never sends such a row again, so any
+     * SYNC_ROW_TOO_LARGE when the database takes nothing of its size, or of the length of an id it names. The Mac never sends such a row again, so any
      * other failure, and a refusal that trying again later helps, is the whole push's. An item that other commits kept
      * overtaking is refused with SYNC_UNKNOWN_PARENT, which the Mac answers by sending that row again after its next
      * pull, whatever kind it is, while every other row goes on. A refused tombstone is final whatever its code: the Mac
@@ -565,7 +566,7 @@ class BuildSyncService(
                 e is ConflictException && e.serverMessage == VersionMessage.VERSION_DRAFT_CHANGED && table != TOMBSTONES ->
                     context.reject(table, id, SyncMessage.SYNC_UNKNOWN_PARENT, "id" to id)
                 e is HasServerMessage -> context.reject(table, id, e.serverMessage, *e.params.toList().toTypedArray())
-                e.isTooLargeForDynamoDb() -> context.reject(table, id, SyncMessage.SYNC_ROW_TOO_LARGE, "table" to table, "id" to id)
+                e.isTooLargeForDynamoDb() || e.hasTooLongKeyForDynamoDb() -> context.reject(table, id, SyncMessage.SYNC_ROW_TOO_LARGE, "table" to table, "id" to id)
                 else -> throw e
             }
         }

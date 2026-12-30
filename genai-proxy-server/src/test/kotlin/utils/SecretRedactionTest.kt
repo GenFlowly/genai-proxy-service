@@ -170,6 +170,15 @@ class SecretRedactionTest {
     }
 
     @Test
+    fun `a request that DynamoDB calls invalid is logged without its message, which quotes the request`() {
+        val invalid = software.amazon.awssdk.services.dynamodb.model.DynamoDbException.builder().message("Value 'the note text' at 'key' failed to satisfy constraint")
+            .awsErrorDetails(software.amazon.awssdk.awscore.exception.AwsErrorDetails.builder().errorCode("ValidationException").errorMessage("Value 'the note text' at 'key'").build()).build()
+        val logged = RuntimeException("wrapped", invalid).redactedForLog().cause!!
+        assertEquals("${invalid.javaClass.name}: ValidationException", logged.message)
+        assertEquals(invalid.stackTrace.toList(), logged.stackTrace.toList())
+    }
+
+    @Test
     fun `a throwable without a message, or with a deep cause chain, is logged within bounds`() {
         val bare = IllegalStateException()
         assertEquals("java.lang.IllegalStateException", bare.redactedForLog().message)
