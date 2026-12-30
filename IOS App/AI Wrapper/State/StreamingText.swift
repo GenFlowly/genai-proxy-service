@@ -1,9 +1,9 @@
 import Foundation
 import Combine
 
-/// A streaming reply's text as its card shows it. Every turn on screen watches the store's
-/// `blocks`, so writing each streamed update there renders the whole conversation again; only
-/// the reply's own card watches this.
+/// A streaming reply's text as its card shows it. The page watches the store's `blocks`, so
+/// writing each streamed update there evaluates the page and compares every turn; only the
+/// reply's own card watches this.
 @MainActor
 final class StreamingText: ObservableObject {
     /// Stands in for a reply that isn't streaming: its card shows the message's own text.

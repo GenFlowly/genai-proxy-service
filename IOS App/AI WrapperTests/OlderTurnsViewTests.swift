@@ -115,6 +115,46 @@ struct OlderTurnsViewTests {
         #expect(page.chat.server.asked.count == 1)
     }
 
+    /// Evaluating every loaded turn takes longer than many frames, and the chat changes with every step of a running reply.
+    @Test func aChangeOfTheChatIsEvaluatedOnlyInTheTurnsItIsAbout() async throws {
+        let page = try await HostedChat(["evaluations": 60], open: "evaluations")
+        defer { page.close() }
+        let store = page.chat.store
+        page.chat.signIn()
+        let turns = store.blocks.map(\.conversationBlockId)
+        try #require(turns.count > 25)
+        func evaluations(_ change: () async throws -> Void) async rethrows -> [String: Int] {
+            try? await Task.sleep(for: .milliseconds(400))
+            TurnEvaluations.counts = TurnEvaluations.counts.filter { !turns.contains($0.key) }
+            try await change()
+            try? await Task.sleep(for: .milliseconds(400))
+            return TurnEvaluations.counts.filter { turns.contains($0.key) }
+        }
+        func evaluated(_ change: () async throws -> Void) async rethrows -> Set<String> { Set(try await evaluations(change).keys) }
+
+        #expect(await evaluated { store.editorPrompt = "typed" }.isEmpty)
+        #expect(await evaluated { store.conversationTitle = "Title" }.isEmpty)
+        #expect(await evaluated { store.setSelectedResponse(for: turns[3], responseId: "evaluations-r39") } == [turns[3]])
+        #expect(await evaluated { store.updateBlock(turns[5]) { $0.responseMessages[0].text = "Another" } } == [turns[5]])
+
+        // A reply with its steps, then its text in pieces, the first of which show at once and the others a second later.
+        let steps = DebugFixtures.sortingActivity
+        store.streamTurn = { _, _, onMetadata, callbacks in
+            onMetadata(StreamMetadata(conversationId: "evaluations", messageId: "evaluations-p61", responseMessageId: "evaluations-r61"))
+            try await Task.sleep(for: .milliseconds(300))
+            for step in steps { callbacks.onActivity(step); try await Task.sleep(for: .milliseconds(20)) }
+            for piece in 1...30 { callbacks.onDelta("Piece \(piece) "); try await Task.sleep(for: .milliseconds(50)) }
+        }
+        let draft = try #require(store.trailingDraft?.conversationBlockId)
+        let sent = await evaluations { await store.generateResponsesStream(blockId: draft, overridePrompt: "Next") }
+        #expect(store.blocks.contains { $0.responseMessages.last?.text.contains("Piece 30") == true })
+        #expect(sent[draft, default: 0] > steps.count)
+        // The turn before it loses Regenerate and Follow up, and one that scrolls by looks at its own place. Neither is
+        // evaluated for every step.
+        let others = sent.filter { $0.key != draft }
+        #expect(others.count < 6 && others.values.allSatisfy { $0 <= 12 }, "\(others)")
+    }
+
     /// The page starts at the top and goes to the newest answer once it has laid out, however long
     /// that takes.
     @Test func layingOutSlowlyIsNotScrollingUp() async throws {
@@ -582,5 +622,52 @@ struct ReadingPlaceTests {
     @Test func anOffsetTheShorterContentCutIsNotCutTwice() {
         #expect(ReadingPlace.offset(9000, before: 13500, movedBy: -4000, range: -60...9000, isMoving: false) == 9500)
         #expect(ReadingPlace.offset(8000, before: 8000, movedBy: -4000, range: -60...9000, isMoving: false) == 4000)
+    }
+}
+
+@Suite("What a turn shows of its chat")
+@MainActor
+struct TurnStateTests {
+    private let store = ConversationStore()
+
+    /// Two answered turns, the second one by two models, and an editor.
+    init() {
+        func turn(_ id: String, _ vendors: [AIVendor]) -> ConversationBlock {
+            ConversationBlock(conversationBlockId: id, prompt: id, responseMessages: vendors.map { Message(aiVendor: $0, text: "Hi", messageId: "\(id)-\($0.rawValue)") }, isLoading: false, status: .resolved)
+        }
+        store.conversationId = "c"
+        store.blocks = [turn("a", [.openai]), turn("b", [.openai, .claude]), ConversationBlock(conversationBlockId: "draft", prompt: "", responseMessages: [], isLoading: false, status: .draft)]
+    }
+
+    private var states: [TurnState] {
+        let states = TurnStates(store)
+        return store.blocks.map(states.state)
+    }
+
+    @Test func onlyTheEndOfTheChatIsTheLast() {
+        #expect(states.map(\.isLast) == [false, false, true])
+        #expect(states.map(\.isLastWithResponses) == [false, true, false])
+        #expect(states.allSatisfy { $0.conversationId == "c" && $0.role == .owner && $0.frontRequest == nil })
+    }
+
+    @Test func aRequestIsKnownToItsOwnTurnAndTheLast() {
+        store.awaitingInputs = ["b-CLAUDE": DebugFixtures.approvalRequest]
+        #expect(states.map { $0.frontRequest?.messageId } == [nil, "b-CLAUDE", "b-CLAUDE"])
+        #expect(states.map { $0.requests.keys.sorted() } == [[], ["b-CLAUDE"], []])
+        #expect(states[2].frontRequest?.source == AIVendor.claude.displayName)
+        store.awaitingInputs["a-OPENAI"] = DebugFixtures.approvalRequest
+        #expect(states.map { $0.frontRequest?.messageId } == ["a-OPENAI", nil, "a-OPENAI"])
+        #expect(states[2].frontRequest?.source == nil, "it has no other reply")
+    }
+
+    @Test func aPickChangesOnlyItsOwnTurn() {
+        let before = states
+        store.setVendorSelection(for: "b", vendors: ["CLAUDE"])
+        store.setSelectedResponse(for: "b", responseId: "b-CLAUDE")
+        store.editorPrompt = "typed"
+        #expect(zip(before, states).map { $0 == $1 } == [true, false, true])
+        #expect(states[1].vendorSelection == ["CLAUDE"] && states[1].selectedResponse == "b-CLAUDE")
+        store.conversationRole = .view
+        #expect(zip(before, states).allSatisfy { $0 != $1 })
     }
 }
