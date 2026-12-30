@@ -193,13 +193,11 @@ jobs:
         working-directory: ${{ env.ENCODING_CDK_PATH }}
         env:
           INDEX_IMAGE_TAG: ${{ env.INDEX_IMAGE_TAG }}
-          # Who is mailed when an alarm of the index is on.
-          ADMIN_EMAILS: ${{ secrets.ADMIN_EMAILS }}
           # As the proxy has it; unset, both use the same defaults.
           EMBEDDING_DEFAULT_MODELS: ${{ vars.EMBEDDING_DEFAULT_MODELS }}
         run: node_modules/.bin/cdk deploy encoding-service-S3Stack encoding-service-IndexDataStack encoding-service-IndexLambdaStack --require-approval never
 
-      # Without a value in the Postgres secrets the deploy succeeds, and the stage has no search.
+      # Without the parameter that holds its Postgres the deploy succeeds, and the stage has no search.
       - name: Say whether the index has its database
         run: |
           RESULT=$(aws cloudformation describe-stacks \

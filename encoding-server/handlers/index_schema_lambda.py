@@ -1,15 +1,14 @@
 """Makes the text index's tables, on every deploy: the custom resource of
-encoding-server-cdk's IndexLambdaStack calls it, and the owner may, by hand.
-Nothing else does, and no request reaches it.
+encoding-server-cdk's IndexLambdaStack calls it. Nothing else does, and no
+request reaches it.
 
-It signs in as the tables' owner (postgres/setup.sql), whose secret only this
-Lambda's role reads, and gives the writing and the searching role their rights
-(postgres/grants.sql).
+It signs in as the Lambdas' role, which owns the tables (postgres/setup.sql),
+and gives the searching role its rights (postgres/grants.sql).
 
-A secret without a value is no failure: the deploy goes on and says so, and
-the next one, or a call by hand, makes the tables. Any other failure fails the
-deploy, by its code. While the stack rolls back nothing is done: older code
-does not know a newer table, and a failure here would leave the stack stuck.
+A parameter that is not there is no failure: the deploy goes on and says so,
+and the next one makes the tables. Any other failure fails the deploy, by its
+code. While the stack rolls back nothing is done: older code does not know a
+newer table, and a failure here would leave the stack stuck.
 """
 import logging
 from pathlib import Path

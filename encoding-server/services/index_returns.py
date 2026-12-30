@@ -3,8 +3,8 @@ failed five times to the index-events queue again, once the index answers.
 
 An event waits in the dead letter queue as long again as it was old when it was
 last sent, and FIRST_WAIT at least: about six returns, each after twice the
-wait. One older than OLDEST is not sent again. It stays for a person, and the
-queue's alarm with it, until SQS drops it. So does one nobody can read.
+wait. One older than OLDEST is not sent again. It stays for a person until
+SQS drops it. So does one nobody can read.
 """
 import logging
 import os

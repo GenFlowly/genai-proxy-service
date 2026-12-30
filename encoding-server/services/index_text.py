@@ -1,14 +1,14 @@
-"""The Postgres text index of the unified index, reached with what a Secrets
-Manager secret holds.
+"""The Postgres text index of the unified index, reached with what an SSM
+parameter holds.
 
-The secret's value is JSON: `dsn`, a postgresql:// address with
-sslmode=verify-full, and `sslRootCert`, the PEM text of the CA that signed the
-server's certificate (Supabase's is not a public one). It is read at run time
-only: the Lambda's environment names the secret and never holds its value.
+The parameter is a SecureString. Its value is JSON: `dsn`, a postgresql://
+address with sslmode=verify-full, and `sslRootCert`, the PEM text of the CA
+that signed the server's certificate (Supabase's is not a public one). It is
+read at run time only: the Lambda's environment names the parameter and never
+holds its value.
 
-encoding-server-cdk creates the secrets empty and the owner fills them in
-(postgres/README.md). Until then an index is not configured (NotConfigured),
-which each Lambda answers in its own way.
+A person makes the parameter (postgres/README.md). Until then an index is not
+configured (NotConfigured), which each Lambda answers in its own way.
 """
 import json
 import os
@@ -19,27 +19,27 @@ from encoding_library.adapters.postgres_text import PostgresText
 from encoding_library.adapters.text_common import TextIndexError
 from encoding_library.core.config import RagConfig
 
-SECRET_ENV = "INDEX_POSTGRES_SECRET_ID"
+PARAMETER_ENV = "INDEX_POSTGRES_PARAMETER"
 WORKER = "worker"
 
 
 class NotConfigured(RuntimeError):
-    """The secret that says where the text index is has no value yet."""
+    """There is no parameter yet that says where the text index is."""
     code = "index_postgres_not_configured"
 
     def __init__(self):
         super().__init__(self.code)
 
 
-def _secret_value(secret_id: str, client=None) -> str:
+def _parameter_value(name: str, client=None) -> str:
     import boto3
 
-    client = client or boto3.client("secretsmanager")
+    client = client or boto3.client("ssm")
     try:
-        value = client.get_secret_value(SecretId=secret_id).get("SecretString")
-    except client.exceptions.ResourceNotFoundException:
+        value = client.get_parameter(Name=name, WithDecryption=True)["Parameter"]["Value"]
+    except client.exceptions.ParameterNotFound:
         raise NotConfigured() from None
-    if not value or not value.strip():
+    if not value.strip():
         raise NotConfigured()
     return value
 
@@ -53,17 +53,17 @@ def _private_file(pem: str) -> str:
 
 
 def dsn_of(value: str) -> str:
-    """The address in a secret's value, with its CA. The errors quote nothing of it."""
+    """The address in the parameter's value, with its CA. The errors quote nothing of it."""
     from psycopg import Error
     from psycopg.conninfo import make_conninfo
 
     try:
-        secret = json.loads(value)
-        dsn, pem = secret["dsn"], secret.get("sslRootCert")
+        held = json.loads(value)
+        dsn, pem = held["dsn"], held.get("sslRootCert")
     except (ValueError, KeyError, TypeError, AttributeError):
-        raise TextIndexError("postgres_secret_invalid") from None
+        raise TextIndexError("postgres_parameter_invalid") from None
     if not isinstance(dsn, str) or not dsn.strip() or not isinstance(pem, (str, type(None))):
-        raise TextIndexError("postgres_secret_invalid")
+        raise TextIndexError("postgres_parameter_invalid")
     if not (pem or "").strip():
         return dsn
     try:
@@ -73,11 +73,11 @@ def dsn_of(value: str) -> str:
 
 
 def load_config(*, client=None) -> RagConfig:
-    """The environment's RAG_* settings, with the address of the secret it names."""
-    secret_id = os.environ.get(SECRET_ENV, "").strip()
-    if not secret_id:
+    """The environment's RAG_* settings, with the address in the parameter it names."""
+    name = os.environ.get(PARAMETER_ENV, "").strip()
+    if not name:
         raise NotConfigured()
-    return RagConfig.from_env({**os.environ, "RAG_POSTGRES_DSN": dsn_of(_secret_value(secret_id, client))})
+    return RagConfig.from_env({**os.environ, "RAG_POSTGRES_DSN": dsn_of(_parameter_value(name, client))})
 
 
 def open_text(config: RagConfig) -> PostgresText:

@@ -13,7 +13,7 @@ const ACCOUNT = '111111111111';
 const env = { account: ACCOUNT, region: 'us-east-1' };
 
 const synth = (stage: STAGES) => {
-  const stack = new IndexDataStack(new cdk.App(), 'IndexData', { stage, env, alertEmails: 'one@example.com, two@example.com,' });
+  const stack = new IndexDataStack(new cdk.App(), 'IndexData', { stage, env });
   const resources = Template.fromStack(stack).toJSON().Resources as Record<string, any>;
   const ofType = (type: string) => Object.values(resources).filter((r) => r.Type === type);
   return { stack, resources, ofType };
@@ -72,15 +72,11 @@ for (const stage of [STAGES.BETA, STAGES.PROD]) {
     assert.equal(dlq.properties.MessageRetentionPeriod, 14 * 24 * 3600);
   });
 
-  test(`${stage}: the Postgres secrets are made without a value, and no template or output holds one`, () => {
-    const secrets = ofType('AWS::SecretsManager::Secret');
-    assert.deepEqual(secrets.map((s) => s.Properties.Name).sort(), [names.postgresOwnerSecret, names.postgresWriterSecret]);
-    for (const secret of secrets) {
-      assert.deepEqual(Object.keys(secret.Properties).sort(), ['Description', 'Name']);
-      assert.equal(secret.DeletionPolicy, 'RetainExceptOnCreate');
-    }
-    const outputs = Template.fromStack(stack).toJSON().Outputs;
-    assert.deepEqual(Object.keys(outputs), ['IndexEventsQueueUrl']);
+  test(`${stage}: the stack makes its queues and its table, and nothing that costs by the month or mails anybody`, () => {
+    assert.deepEqual([...new Set(Object.values(resources).map((r) => r.Type))].sort(),
+      ['AWS::DynamoDB::Table', 'AWS::SQS::Queue', 'AWS::SQS::QueuePolicy']);
+    assert.deepEqual(Object.keys(Template.fromStack(stack).toJSON().Outputs), ['IndexEventsQueueUrl']);
+    assert.equal(stack.dependencies.length, 0);
   });
 
   const denials = (queueId: string) =>
@@ -107,34 +103,5 @@ for (const stage of [STAGES.BETA, STAGES.PROD]) {
     for (const id of [events.id, dlq.id]) {
       assert.ok(denials(id).some((s: any) => s.Condition?.Bool?.['aws:SecureTransport'] === 'false'), 'TLS only');
     }
-  });
-
-  test(`${stage}: a failed event and an old one mail the addresses of the stack's own topic`, () => {
-    const [topicId] = Object.entries(resources).find(([, r]) => r.Type === 'AWS::SNS::Topic')!;
-    const alarms = ofType('AWS::CloudWatch::Alarm').map((a) => a.Properties);
-    assert.equal(alarms.length, 2);
-    const dead = alarms.find((a) => a.MetricName);
-    assert.deepEqual([dead?.MetricName, dead?.Threshold, dead?.ComparisonOperator],
-      ['ApproximateNumberOfMessagesVisible', 1, 'GreaterThanOrEqualToThreshold']);
-    // A deletion's second pass, held back for 15 minutes, is no reason for an alarm.
-    const old = alarms.find((a) => a.Metrics);
-    assert.deepEqual([old?.Threshold, old?.ComparisonOperator], [600, 'GreaterThanThreshold']);
-    const metrics = Object.fromEntries(old?.Metrics.map((m: any) =>
-      [m.Id, m.Expression ?? [m.MetricStat.Metric.MetricName, m.MetricStat.Stat, m.MetricStat.Period]]));
-    assert.deepEqual(metrics, {
-      expr_1: 'IF(ready > 0, age, 0)',
-      ready: ['ApproximateNumberOfMessagesVisible', 'Minimum', 300],
-      age: ['ApproximateAgeOfOldestMessage', 'Maximum', 300],
-    });
-    for (const alarm of alarms) {
-      assert.deepEqual(alarm.AlarmActions, [{ Ref: topicId }]);
-    }
-    assert.equal(resources[topicId].Properties.TopicName, `encoding-service-${stage}-index-alerts`);
-    assert.deepEqual(ofType('AWS::SNS::Subscription').map((s) => [s.Properties.Protocol, s.Properties.Endpoint, s.Properties.TopicArn]),
-      ['one@example.com', 'two@example.com'].map((address) => ['email', address, { Ref: topicId }]));
-    for (const id of [...Object.keys(resources), ...stack.node.findAll().map((construct) => construct.node.path)]) {
-      assert.doesNotMatch(id, /example|@/, 'a resource is named after an address, and the deploy logs its name');
-    }
-    assert.equal(stack.dependencies.length, 0);
   });
 }

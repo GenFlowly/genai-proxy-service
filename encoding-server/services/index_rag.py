@@ -60,7 +60,7 @@ class WatchedPending(DynamoPending):
 
     def hold(self, partition: str, hold: Optional[Hold]) -> None:
         super().hold(partition, hold)
-        # The hold of a model whose batches are off has no code, and an alarm of its own.
+        # The hold of a model whose batches are off has no code, and a count of its own.
         if hold is not None and hold.code and hold.waits >= LONG_HOLD and (hold.waits - LONG_HOLD) % LONG_HOLD_AGAIN == 0:
             count("index_long_holds_total", code=hold.code)
             logger.warning("index_long_hold code=%s waits=%d", hold.code, hold.waits)
@@ -100,7 +100,7 @@ def _build() -> Rag:
 
 
 def index() -> Rag:
-    """This process's index. index_text.NotConfigured while the secret has no value."""
+    """This process's index. index_text.NotConfigured while its parameter is not there."""
     global _rag, _text_failed
     if _rag is None:
         _rag = _build()
@@ -114,7 +114,7 @@ def index() -> Rag:
 
 
 def text_failed() -> None:
-    """The next index() reads the secret again, which may hold a new password, and connects anew."""
+    """The next index() reads the parameter again, which may hold a new password, and connects anew."""
     global _text_failed
     _text_failed = True
 

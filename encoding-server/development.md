@@ -48,7 +48,7 @@ def handler(event, context):
 Every outbound call to a vendor or a cluster goes through the library, which tries again (`encoding_library.utils.retry`). Each retry emits `retry_attempt_total{operation}`; giving up emits `retry_exhausted_total{operation}`.
 
 - **Milvus/Zilliz**: `get_milvus_client()` already returns a retry-wrapped client — use it, never construct `MilvusClient` directly.
-- **boto3 (SQS, DynamoDB, Secrets Manager)** has its own built-in backoff — don't double-wrap.
+- **boto3 (SQS, DynamoDB, Parameter Store)** has its own built-in backoff — don't double-wrap.
 
 ## The unified index: the write path
 
@@ -138,7 +138,7 @@ proxy ── event (ids only) ──> index-events queue ──> indexer ──>
   (`services/index_status.py`): counts, times and codes from the queue table. It has no route: AWS lets the proxy's
   identity call it by its name, and nobody else is given that right. Each worker keeps when its last run ended, and how, in
   the same table (`pk = worker#<operation>`, `sk = run`).
-- **Postgres**: the roles, the secrets and what happens without them are in `postgres/README.md`.
+- **Postgres**: the roles, their passwords and what happens without them are in `postgres/README.md`.
 
 What to look at, in CloudWatch metrics (`GenFlowly`), besides the library's own `rag_*`:
 
@@ -177,7 +177,7 @@ Their tests run over a real Postgres and DynamoDB Local; the command is in `AGEN
 | `index_event_failed operation= code= try= message=` | one try of an event. After the fifth, the message with this id is in the dead letter queue |
 | `index_events_returned events=` | so many failed events were sent again |
 | `index_worker operation= report=` | what a run of a worker did, in counts |
-| `index_worker_skipped operation= code=` | the secret has no address of Postgres yet (`postgres/README.md`) |
+| `index_worker_skipped operation= code=` | there is no parameter with the address of Postgres yet (`postgres/README.md`) |
 | `index_target_unreadable code=` | a customer's settings, key or cluster address could not be read |
 | `index_consent_unreadable code=` | "Index my chats" could not be read, or is neither yes nor no (`index_chats_unreadable`) |
 | `index_deletions_unattended deletions=` | so many open deletions have not been sent again for two days |

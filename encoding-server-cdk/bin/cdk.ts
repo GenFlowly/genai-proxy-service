@@ -24,20 +24,16 @@ const app = new cdk.App();
 const ecrStack = new EcrStack(app, `${RESOURCE_NAMES.ENCODING_SERVICE}-EcrStack`, { stage, deployPrincipalArn });
 new S3Stack(app, `${RESOURCE_NAMES.ENCODING_SERVICE}-S3Stack`, { stage });
 
-const indexDataStack = new IndexDataStack(app, `${RESOURCE_NAMES.ENCODING_SERVICE}-IndexDataStack`, {
-    stage,
-    alertEmails: process.env.ADMIN_EMAILS || '',
-});
+const indexDataStack = new IndexDataStack(app, `${RESOURCE_NAMES.ENCODING_SERVICE}-IndexDataStack`, { stage });
 
 new IndexLambdaStack(app, `${RESOURCE_NAMES.ENCODING_SERVICE}-IndexLambdaStack`, {
     stage,
     indexRepo: ecrStack.indexRepo,
     imageTag: process.env.INDEX_IMAGE_TAG || 'latest',
+    deployId: new Date().toISOString(),
     eventsQueue: indexDataStack.eventsQueue,
     eventsDeadLetterQueue: indexDataStack.eventsDeadLetterQueue,
     embeddingQueueTable: indexDataStack.embeddingQueueTable,
-    postgresOwnerSecret: indexDataStack.postgresOwnerSecret,
-    postgresWriterSecret: indexDataStack.postgresWriterSecret,
     tables: {
         CONVERSATION_TABLE: process.env.CONVERSATION_TABLE_NAME || 'Conversation',
         MESSAGE_TABLE: process.env.MESSAGE_TABLE_NAME || 'Message',
