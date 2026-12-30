@@ -49,6 +49,8 @@ LATELY_SECONDS = 2 * 60 * 60
 CONNECT_SECONDS, ANSWER_SECONDS = 10, 30
 # One answer of /health is one machine's.
 IN_A_ROW = 5
+# What a release says that does not feed the index.
+NOT_FED = ("", "off")
 
 # Seconds since this stage's workers and its indexer signed in last (-1: never), and how many of another stage's have lately.
 # The count of chunks is there for the right to read them.
@@ -313,22 +315,29 @@ def proxy_says() -> str | None:
 def one_release() -> bool:
     """Whether every machine of the proxy has the same image, the stopped ones too: they may be started again."""
     images = [(machine.get("image_ref") or {}).get("digest") for machine in machines(proxy_app())]
-    return bool(images) and all(images) and len(set(images)) == 1
+    if not images or not all(images):
+        raise Failed("flyctl machines list names no image_ref.digest for a machine of the proxy, so nothing tells whether they all "
+                     "have the new release")
+    return len(set(images)) == 1
 
 
-def all_say(expected: str) -> tuple[bool, str | None]:
-    """Whether every machine of the live proxy says so, as far as answers in a row can tell, and the last answer."""
-    in_a_row, said = 0, None
+def ask_proxy(expected: str, fed: bool) -> tuple[bool, set]:
+    """Whether every machine of the live proxy says so, as far as answers in a row can tell, and all that was said (None: no
+    answer). For an engine that is fed, one answer that the index is not is enough."""
+    in_a_row, answers = 0, set()
     for attempt in range(tries()):
         if attempt and not in_a_row:
             pause()
         said = proxy_says()
+        answers.add(said)
+        if fed and said in NOT_FED:
+            break
         in_a_row = in_a_row + 1 if said == expected else 0
         if in_a_row >= IN_A_ROW:
             if one_release():
-                return True, said
+                return True, answers
             in_a_row = 0
-    return False, said
+    return False, answers
 
 
 def after() -> None:
@@ -338,14 +347,17 @@ def after() -> None:
     fed = has_secret(engine_app(), FED)
     if not deployed:
         # The release before is live, in part or as a whole. It may take the engine back, and never brings it on.
-        if fed and proxy_says() in ("", "off"):
+        if fed and proxy_says() in NOT_FED:
             take_engine_back()
         say(f"The proxy's deploy did not succeed: the engine of {stage()} is not switched to the unified index by this run.", "warning")
         return
-    settled, said = all_say(expected)
-    if not settled and said is None:
+    settled, answers = ask_proxy(expected, fed)
+    if answers == {None}:
         raise Failed(f"The live proxy does not answer /health: whether the engine answers from the unified index stays as it was, {'on' if fed else 'off'}.")
-    if not settled and expected == "on":
+    if fed and expected == "on" and not settled and not answers & set(NOT_FED):
+        say(f"Not every machine of the proxy of {stage()} is known to feed the unified index, and none said that it does not: the engine "
+            "goes on answering from it. Look at the proxy's machines (flyctl machines list) and its /health.", "warning")
+    elif not settled and expected == "on":
         if fed:
             take_engine_back()
         say(f"The live proxy does not feed the unified index of {stage()}, or not every machine of it: the engine answers as before it. "

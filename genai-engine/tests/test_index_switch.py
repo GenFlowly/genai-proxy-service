@@ -230,6 +230,27 @@ class SwitchTest(_Deploy):
         self.assertIn("or not every machine of it", self.after())
         self.assertEqual(self.did(), [])
 
+    def test_an_engine_that_is_fed_stays_on_until_a_machine_says_that_the_index_is_not(self):
+        self.switched_on()
+        self.before()
+        self.world(images=["new", "old"])
+        self.assertIn("goes on answering from it", self.after())
+        self.world(images=["new", "new"], health=["on", "down"] * 12)
+        self.assertIn("goes on answering from it", self.after())
+        self.assertEqual(self.did(), [])
+        for answer in ("", "off"):
+            with self.subTest(answer=answer):
+                self.world(health=["on", "down", "on", answer, "on"], secrets={ENGINE: ["RAG_INDEX_FED"], PROXY: ["INDEX_SET_UP"]})
+                self.assertIn("the engine answers as before it", self.after())
+                self.assertEqual(self.did(), FED_OFF)
+
+    def test_machines_without_an_image_are_an_error_that_says_so(self):
+        self.before()
+        self.did()
+        self.world(health=["on"], images=["new", None])
+        self.assertIn("::error::flyctl machines list names no image_ref.digest", self.after(fails=True))
+        self.assertEqual(self.did(), [])
+
     def test_a_failed_deploy_never_switches_the_engine_on_and_may_take_it_back(self):
         self.before()
         self.did()
