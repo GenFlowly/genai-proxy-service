@@ -85,7 +85,9 @@ proxy ── event (ids only) ──> index-events queue ──> indexer ──>
   `upsert` for each: three a second. 10,000 items take about an hour. An item that is as it was costs no embedding, also
   when the vector database was away as it was looked at: the workers look there again before they buy. One without words
   or vectors gets them, one that was given up is tried again. A reindex ends no wait (`queue-missing` does), and does
-  not look for what is in the index without a record.
+  not look for what is in the index without a record. When the customer's key can't be read, the words are
+  written all the same, and the event comes again for the vectors. If what is stored is broken it does not: the
+  `queue-missing` of a new key finds those items.
 - **Reindexes do not hold up saves.** The upserts of all customers' reindexes have one message group, `reindex`. SQS
   hands out the messages of a group that has many in work after everybody else's, so ten customers at once are no more
   in the way than one. It does not run them one after the other: each sends three a second, and together they wait.

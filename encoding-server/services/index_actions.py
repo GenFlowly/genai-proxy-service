@@ -33,10 +33,11 @@ def upsert(rag: Rag, event: IndexEvent, send: Send, deadline: float) -> None:
         # Deleted, or not under the parent the event names.
         index_deletes.remove_item(rag, event)
         return
-    # Without a readable key it isn't known whether the customer has still to decide on their older items. A save waits
-    # in the queue for its vectors; an item that is only looked at would be bought from there, so its event fails and
-    # comes again.
-    target = (index_customers.target if event.again else index_customers.target_to_save)(event.customer_id)
+    unreadable = None
+    try:
+        target = index_customers.target(event.customer_id)
+    except index_customers.TargetUnreadable as e:
+        target, unreadable = index_customers.without_key(e), e
     try:
         # Asked again once vectors are stored: the customer may have chosen another model meanwhile.
         rag.ingest(doc, target=target, targets=index_customers.target, saved_at=event.occurred_at.timestamp(),
@@ -44,6 +45,11 @@ def upsert(rag: Rag, event: IndexEvent, send: Send, deadline: float) -> None:
     except DocumentTooLarge as e:
         # No other try would end differently, and the item's earlier version is still found.
         logger.warning("index_item_refused code=%s", e.code)
+        return
+    if event.again and unreadable is not None and not unreadable.for_good:
+        # The words are there. Whether the item gets vectors is known when the key can be read; after a broken key, a new
+        # one queues what has none.
+        raise unreadable
 
 
 def queue_missing(rag: Rag, event: IndexEvent, send: Send, deadline: float) -> None:

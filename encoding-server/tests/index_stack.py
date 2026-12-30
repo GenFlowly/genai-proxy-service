@@ -411,12 +411,12 @@ class IndexCase(unittest.TestCase):
         return sum(value for written, value, dims in self.metrics.written
                    if written == name and labels.items() <= dims.items())
 
-    def breaks(self, operation, table=None, *, service="dynamodb"):
+    def breaks(self, operation, table=None, *, service="dynamodb", code="InternalServerError"):
         """The call fails, as in an outage, until it is taken out of `broken`."""
         import botocore.exceptions
 
         where = (service, operation, table)
-        self.broken[where] = botocore.exceptions.ClientError({"Error": {"Code": "InternalServerError"}}, operation)
+        self.broken[where] = botocore.exceptions.ClientError({"Error": {"Code": code}}, operation)
         return where
 
     # --- customers -------------------------------------------------------------

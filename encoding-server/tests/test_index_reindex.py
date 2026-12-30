@@ -87,6 +87,20 @@ class ReindexTest(ReindexCase):
         self.assertEqual([], self.deliver(*upserts))
         self.assertEqual(([], before), (self.queued(customer), self.vectors(customer)))
 
+    def test_a_key_that_can_never_be_read_costs_a_reindex_no_words(self):
+        for code, comes_again in (("InvalidCiphertextException", False), ("ThrottlingException", True)):
+            with self.subTest(code):
+                customer = self.customer()
+                entries = one_of_each(customer)
+                self.store(*entries)
+                self.assertEqual([], self.deliver(self.event("reindex", customer)))
+                upserts, self.sent[:] = [message for message, _ in self.sent if message["event"] == "upsert"], []
+                broken = self.breaks("Decrypt", service="kms", code=code)
+                self.assertEqual(len(upserts) if comes_again else 0, len(self.deliver(*upserts)))
+                self.assertEqual(len(entries), len(self.words(customer)))
+                self.assertEqual([], self.queued(customer))
+                del self.broken[broken]
+
     def test_only_the_kind_that_was_asked_for(self):
         customer = self.customer()
         self.store(*one_of_each(customer))

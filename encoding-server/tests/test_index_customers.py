@@ -150,6 +150,7 @@ class TargetTest(CustomerCase):
                     self.target()
                 self.assertEqual(("OSError", "voyage/voyage-4-large"), (str(raised.exception), raised.exception.model_id))
                 self.assertIsNone(raised.exception.__cause__)
+                self.assertFalse(raised.exception.for_good)
 
 
 class VectorsTest(CustomerCase):
