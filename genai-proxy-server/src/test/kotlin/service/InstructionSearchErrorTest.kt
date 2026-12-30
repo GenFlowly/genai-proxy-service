@@ -36,7 +36,7 @@ class InstructionSearchErrorTest {
         mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), retrievalServerClient,
         mockk(relaxed = true),
         CustomerEntitlementService(
-            mockk { coEvery { getEntitlements(any()) } answers { entitlements } }, mockk(), mockk()
+            mockk { coEvery { getEntitlements(any()) } answers { entitlements } }, mockk(), mockk(), path = EmbeddingPath(byTheIndex = false)
         ), mockk(relaxed = true), ContentFilter(emptyList())
     )
 

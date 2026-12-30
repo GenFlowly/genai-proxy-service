@@ -15,7 +15,7 @@ import com.genflowly.models.AIVendor
 import com.genflowly.models.Conversation
 import com.genflowly.models.IndexEvent
 import com.genflowly.models.IndexKind
-import com.genflowly.models.api.MemoryChangeCause
+import com.genflowly.repository.MemoryChangeCause
 import com.genflowly.models.api.MemoryChangeType
 import com.genflowly.models.api.MemoryKind
 import com.genflowly.models.api.MemoryPlacement

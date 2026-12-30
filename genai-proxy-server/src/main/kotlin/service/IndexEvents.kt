@@ -17,10 +17,12 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.slf4j.LoggerFactory
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
 
 /**
  * What [com.genflowly.config.IndexedWrites] saw and [IndexEvents] still has to send. A save leaves its event here and goes
- * on: nothing waits for the queue. Kept in memory, at most [CAPACITY]; where the stage has no index ([on] is false) nothing is.
+ * on: nothing waits for the queue. Kept in memory, at most [CAPACITY]; where the index doesn't embed what is saved ([on],
+ * from [EmbeddingPath]) nothing is.
  */
 class IndexSaves(val on: Boolean) {
     private val waiting = Channel<IndexEvent>(CAPACITY)
@@ -56,6 +58,8 @@ class IndexEvents(
     private val queue: IndexEventQueue?,
     private val jobs: PurgeJobRepository,
     private val appScope: AppScope,
+    /** Whether the customer has still to say if items of another model are embedded again ([OlderItems.undecided]). */
+    private val undecided: suspend (String) -> Boolean = { false },
     private val clock: () -> Instant = Instant::now,
 ) : PurgeJobHandler {
     private val logger = LoggerFactory.getLogger(IndexEvents::class.java)
@@ -63,7 +67,7 @@ class IndexEvents(
     val on: Boolean get() = queue != null
 
     fun start() {
-        if (queue == null) return logger.info("INDEX_EVENTS_QUEUE_URL is not set: the index is told of nothing")
+        if (queue == null) return logger.info("INDEX_EVENTS_QUEUE is not set: the index is told of nothing")
         appScope.launch {
             while (true) {
                 val events = listOf(saves.next()) + saves.more(BATCH - 1)
@@ -112,6 +116,15 @@ class IndexEvents(
         if (on && event.isValid) send(store(event, dueIn = RETRY_IN), event)
     }
 
+    /** [request] in one write with [together]: false, and nothing is stored or sent, when the condition of that doesn't hold. */
+    suspend fun requestWith(event: IndexEvent, together: TransactWriteItem): Boolean {
+        check(on && event.isValid) { "No index to ask" }
+        val job = jobOf(event)
+        if (!jobs.storeWith(job, clock().plus(RETRY_IN), together)) return false
+        send(job, event)
+        return true
+    }
+
     /**
      * [delete]s an item and has the index drop it. The event is stored before anything is deleted, so a server that is killed
      * on the way leaves it to the sweep; answers whether [delete] did. One it refused is not told of.
@@ -126,7 +139,7 @@ class IndexEvents(
 
     /** Says that a reply is being written elsewhere: when nobody calls [saved] with it, the sweep has the index look for it. */
     fun expectReply(owner: suspend () -> String?, conversationId: String, replyId: String): ExpectedReply? {
-        if (!on || conversationId.isBlank() || replyId.isBlank()) return null
+        if (!saves.on || conversationId.isBlank() || replyId.isBlank()) return null
         val reply = ExpectedReply()
         reply.stored = appScope.launch {
             try {
@@ -159,21 +172,34 @@ class IndexEvents(
     /** One attempt of the sweep at a stored event. The queue being away is no error of the job's. */
     override suspend fun run(job: PurgeJob): PurgeOutcome {
         val event = job.itemId?.let { IndexEvent.of(job.customerId, it, job.requestedAt) } ?: return PurgeOutcome.Done
+        if (withheld(event)) return PurgeOutcome.Done
         val left = queue?.send(listOf(event)) ?: listOf(event)
         return if (left.isEmpty()) PurgeOutcome.Done
         else PurgeOutcome.WaitUntil(clock().plusSeconds(PurgeJobRunner.retryDelaySeconds(job.attempts)))
     }
 
     private suspend fun store(event: IndexEvent, dueIn: Duration): PurgeJob {
-        val job = PurgeJob(PurgeJobType.INDEX_EVENT, event.customerId, event.subject, event.occurredAt)
+        val job = jobOf(event)
         jobs.store(job, dueAt = clock().plus(dueIn))
         return job
     }
 
+    private fun jobOf(event: IndexEvent) = PurgeJob(PurgeJobType.INDEX_EVENT, event.customerId, event.subject, event.occurredAt)
+
     /** Sends the stored [event] now, so it needn't wait for the sweep; what fails here is left to that. */
     private suspend fun send(job: PurgeJob, event: IndexEvent) {
-        if (queue?.send(listOf(event))?.isEmpty() == true) dropped(job)
+        val withheld = try {
+            withheld(event)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return logger.warn("Whether {} may be sent can't be read: {}", event.type.wire, e.javaClass.simpleName)
+        }
+        if (withheld || queue?.send(listOf(event))?.isEmpty() == true) dropped(job)
     }
+
+    /** `queue-missing` also queues what has vectors of another family, at the customer's cost: theirs to decide. */
+    private suspend fun withheld(event: IndexEvent): Boolean = event.type == IndexEventType.QUEUE_MISSING && undecided(event.customerId)
 
     private suspend fun dropped(job: PurgeJob) {
         try {

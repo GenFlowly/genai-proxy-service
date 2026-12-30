@@ -24,10 +24,12 @@ class AccountEmbeddingModelService(
     private val profiles: CustomerProfileRepository,
     private val defaults: Map<String, String> = emptyMap(),
 ) {
-    suspend fun resolve(customerId: String): AccountEmbeddingModel? {
+    /** [asOfNow]: what is stored at this moment, and an error when it can't be read rather than the vendor's default. */
+    suspend fun resolve(customerId: String, asOfNow: Boolean = false): AccountEmbeddingModel? {
         val keyed = PREFERENCE.filter { vendor -> !credentials.getCustomerApiKey(vendor.name, customerId).isNullOrBlank() }
         if (keyed.isEmpty()) return null
-        val chosen = runCatching { profiles.getAIConfigPreferences(customerId)?.embeddingModel }.getOrNull()
+        val chosen = runCatching { profiles.getAIConfigPreferences(customerId, consistent = asOfNow)?.embeddingModel }
+            .getOrElse { if (asOfNow) throw it else null }
             ?.trim()?.takeIf { it.isNotEmpty() }
         val chosenVendor = chosen?.let { EmbeddingConstants.vendorFor(it) }
         if (chosen != null && chosenVendor != null && chosenVendor in keyed) return AccountEmbeddingModel(chosenVendor, chosen)

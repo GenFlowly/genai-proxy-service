@@ -13,6 +13,8 @@ enum class IndexEventType(val wire: String) {
     DELETE_VECTORS("delete-vectors"),
     DELETE_CUSTOMER("delete-customer"),
     QUEUE_MISSING("queue-missing"),
+    /** Every item of the customer is looked at again. Only a customer's own request sends one. */
+    REINDEX("reindex"),
 }
 
 enum class IndexKind(val wire: String) { CONVERSATION("conversation"), MEMORY("memory"), INSTRUCTION("instruction"), PART("part") }
@@ -35,6 +37,9 @@ data class IndexEvent(
     /** Whether the indexer takes it: what it refuses could never have been indexed either. */
     val isValid: Boolean get() = CUSTOMER_ID.matches(customerId) && customerId != DynamoDBConstants.SYSTEM_GRAPH_OWNER &&
         listOfNotNull(itemKey, parentKey).all(::isKey)
+
+    /** The queue's fair share is the customer's, but all reindexes have one together, so they never hold a save up. */
+    val group: String get() = if (type == IndexEventType.REINDEX) type.wire else customerId
 
     fun toJson(): String = buildJsonObject {
         put("v", VERSION)

@@ -396,7 +396,6 @@ jobs:
           AUTH0_MGMT_DOMAIN: ${{ secrets.AUTH0_MGMT_DOMAIN }}
           AUTH0_MGMT_CLIENT_ID: ${{ secrets.AUTH0_MGMT_CLIENT_ID }}
           AUTH0_MGMT_CLIENT_SECRET: ${{ secrets.AUTH0_MGMT_CLIENT_SECRET }}
-          INDEX_EVENTS: ${{ vars.INDEX_EVENTS_PRODUCTION }}
         run: |
           APP_NAME="genai-proxy-server-${{ env.STAGE }}"
           RETRIEVAL_APP="genai-retrieval-server-${{ env.STAGE }}"
@@ -421,9 +420,10 @@ jobs:
           # restarted the only machine on the old image and dropped live
           # requests while the JVM booted.
           # Content reports are emailed through the support topic, named per stage by SupportStack.
-          SUPPORT_TOPIC_ARN="arn:aws:sns:${{ env.AWS_REGION }}:$(aws sts get-caller-identity --query Account --output text):gen-ai-proxy-service-${{ env.STAGE }}-support-requests"
+          AWS_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+          SUPPORT_TOPIC_ARN="arn:aws:sns:${{ env.AWS_REGION }}:$AWS_ACCOUNT_ID:gen-ai-proxy-service-${{ env.STAGE }}-support-requests"
 
-          flyctl secrets set --app $APP_NAME --stage AWS_REGION=${{ env.AWS_REGION }} KMS_KEY_ID=$KMS_KEY_ID SEALING_KMS_KEY_ID=$SEALING_KMS_KEY_ID SUPPORT_TOPIC_ARN="$SUPPORT_TOPIC_ARN" AUTH0_SPA_DOMAIN="$AUTH0_SPA_DOMAIN" AUTH0_API_AUDIENCE="$AUTH0_API_AUDIENCE" RETRIEVAL_SERVER_URL="http://${RETRIEVAL_APP}.flycast" ENCODING_SERVER_URL=$ENCODING_SERVER_URL ATTACHMENTS_BUCKET=$ATTACHMENTS_BUCKET RELEASES_BUCKET=$RELEASES_BUCKET ADMIN_EMAILS="$ADMIN_EMAILS" AUTH0_REACT_APP_CLIENT_IDS="$AUTH0_REACT_APP_CLIENT_IDS" AUTH0_ADMIN_PANEL_CLIENT_IDS="$AUTH0_ADMIN_PANEL_CLIENT_IDS"
+          flyctl secrets set --app $APP_NAME --stage AWS_REGION=${{ env.AWS_REGION }} AWS_ACCOUNT_ID=$AWS_ACCOUNT_ID KMS_KEY_ID=$KMS_KEY_ID SEALING_KMS_KEY_ID=$SEALING_KMS_KEY_ID SUPPORT_TOPIC_ARN="$SUPPORT_TOPIC_ARN" AUTH0_SPA_DOMAIN="$AUTH0_SPA_DOMAIN" AUTH0_API_AUDIENCE="$AUTH0_API_AUDIENCE" RETRIEVAL_SERVER_URL="http://${RETRIEVAL_APP}.flycast" ENCODING_SERVER_URL=$ENCODING_SERVER_URL ATTACHMENTS_BUCKET=$ATTACHMENTS_BUCKET RELEASES_BUCKET=$RELEASES_BUCKET ADMIN_EMAILS="$ADMIN_EMAILS" AUTH0_REACT_APP_CLIENT_IDS="$AUTH0_REACT_APP_CLIENT_IDS" AUTH0_ADMIN_PANEL_CLIENT_IDS="$AUTH0_ADMIN_PANEL_CLIENT_IDS"
 
           # Auth0 Management API credentials (a machine-to-machine app granted
           # delete:users), so account deletion also removes the Auth0 login.
@@ -431,16 +431,6 @@ jobs:
           # the login survives deletion and the job records a warning.
           if [ -n "$AUTH0_MGMT_CLIENT_SECRET" ]; then
             flyctl secrets set --app "$APP_NAME" --stage AUTH0_MGMT_DOMAIN="$AUTH0_MGMT_DOMAIN" AUTH0_MGMT_CLIENT_ID="$AUTH0_MGMT_CLIENT_ID" AUTH0_MGMT_CLIENT_SECRET="$AUTH0_MGMT_CLIENT_SECRET"
-          fi
-
-          # The proxy tells the index what changed only where the variable INDEX_EVENTS_PRODUCTION is "on": set it
-          # once the stage has the index (encoding-server/postgres/README.md). To stop it again, unset the variable
-          # and both secrets.
-          if [ "$INDEX_EVENTS" = "on" ]; then
-            ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
-            flyctl secrets set --app "$APP_NAME" --stage \
-              INDEX_EVENTS_QUEUE_URL="https://sqs.$AWS_REGION.amazonaws.com/$ACCOUNT_ID/encoding-service-$STAGE-index-events" \
-              INDEX_QUEUE_TABLE="encoding-service-$STAGE-embedding-queue"
           fi
 
           flyctl deploy --config fly.production.toml --app $APP_NAME --image "$PROXY_IMAGE" --yes

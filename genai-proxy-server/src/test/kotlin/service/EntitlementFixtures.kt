@@ -10,8 +10,10 @@ val ALL_ENTITLEMENTS = CustomerEntitlements(
 )
 
 /** A real [CustomerEntitlementService] that reads [entitlements] for every customer. */
-fun entitlementServiceWith(entitlements: CustomerEntitlements = ALL_ENTITLEMENTS): CustomerEntitlementService {
+fun entitlementServiceWith(
+    entitlements: CustomerEntitlements = ALL_ENTITLEMENTS, path: EmbeddingPath = EmbeddingPath(byTheIndex = false),
+): CustomerEntitlementService {
     val profiles = mockk<CustomerProfileRepository>()
     coEvery { profiles.getEntitlements(any()) } returns entitlements
-    return CustomerEntitlementService(profiles, mockk(), mockk())
+    return CustomerEntitlementService(profiles, mockk(), mockk(), path = path)
 }

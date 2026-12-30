@@ -27,6 +27,7 @@ class CustomerEntitlementService(
     private val embeddingModelCatalogRepository: EmbeddingModelCatalogRepository,
     /** Class and tier; without it every customer's flags come from their own credentials only. */
     private val accounts: CustomerAccountCache? = null,
+    private val path: EmbeddingPath,
 ) {
 
     /**
@@ -58,6 +59,15 @@ class CustomerEntitlementService(
         logger.warn { "Could not read entitlements for $customerId: ${e.message}" }
         null
     }
+
+    /** The stage's index embeds what is saved ([EmbeddingPath]). */
+    val indexEmbeds: Boolean get() = path.byTheIndex
+
+    /**
+     * Whether a text the customer saves goes to the encoding server or the engine to be embedded into their collections:
+     * never where the index embeds it. Flags that can't be read count as entitled: a failed read drops no text.
+     */
+    suspend fun embedsIntoCollections(customerId: String): Boolean = !indexEmbeds && getOrNull(customerId)?.canIndex != false
 
     /** Re-derives the customer's flags from their stored credentials and saves them. */
     suspend fun refresh(customerId: String): CustomerEntitlements {

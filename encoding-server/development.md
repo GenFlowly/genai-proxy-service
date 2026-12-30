@@ -63,8 +63,12 @@ Note: these are call-level retries. The Step Functions tasks themselves have no 
 
 ## The unified index: the write path
 
-A second way in, beside the pipeline above. The proxy sends the events (`genai-proxy-server/development.md`, "Telling the index") where its deploy has the queue's address, and no search reads it yet, and a stage has it only once its
-owner has switched it on (`postgres/README.md`). The design is in
+It replaces the pipeline above. Where the proxy's stage file names the queue, the proxy
+sends its events here and nothing to `/encode-*` (`genai-proxy-server/development.md`,
+"Telling the index"), so each text is embedded once; elsewhere it is the other way round.
+The vectors go into the same
+collections as before, and items saved earlier keep theirs. A stage has the index only
+once its owner has switched it on (`postgres/README.md`). The design is in
 `encoding-library/README.md`; the Lambdas here (`handlers/index_*_lambda.py`) wire it up.
 
 ```
@@ -85,8 +89,8 @@ proxy ── event (ids only) ──> index-events queue ──> indexer ──>
 | `delete` with `parentKey` only | removes every exchange of the conversation. One that is there again was restored: nothing of it is removed, and its exchanges are indexed again |
 | `delete-vectors` | "Delete my indexed chats": the vectors go, the words stay |
 | `delete-customer` | removes everything of the customer, and has the vendor delete their batch jobs |
-| `queue-missing` | queues the items without vectors: after a first key, a new model, a first vector database, or a yes to "Index my chats". Also after a replaced key: it ends the wait the old one earned. The proxy sends it once, after the change is stored. Once it has worked, the indexer looks again by itself 15 minutes later, for what was being saved at that moment |
-| `reindex` | looks at every item the customer has, or at those of one `kind`, as if each had just been saved. With `kind: conversation` and `parentKey` at the exchanges of one chat: **the proxy sends that when a chat is taken out of the archive**, after its row is stored, with the customer's id as `MessageGroupId`. No other event brings its words back |
+| `queue-missing` | queues the items without vectors: after a first key, a new model, a first vector database, or a yes to "Index my chats". Also after a replaced key: it ends the wait the old one earned. The proxy sends it once, after the change is stored. Once it has worked, the indexer looks again by itself 15 minutes later, for what was being saved at that moment. While a move to another model family waits for the customer's answer (`embeddedFamily` of their preferences is another family than their model's) the proxy sends none, and one under way queues nothing: items with older vectors are embedded again only when they ask |
+| `reindex` | sent for a whole customer only when they ask for their older items to be embedded with a model of another family. Looks at every item the customer has, or at those of one `kind`, as if each had just been saved. With `kind: conversation` and `parentKey` at the exchanges of one chat: **the proxy sends that when a chat is taken out of the archive**, after its row is stored, with the customer's id as `MessageGroupId`. No other event brings its words back |
 
 - **Every deletion has a second pass** 15 minutes later, for what a Lambda that was killed while it wrote has left. It
   removes only what has no record any more (`services/index_deletes.py`).

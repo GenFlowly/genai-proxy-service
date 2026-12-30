@@ -134,7 +134,7 @@ class PartService(
         val scope = appScope ?: return
         scope.launch {
             try {
-                if (entitlements?.getOrNull(authorId)?.canIndex == false) return@launch
+                if (entitlements?.embedsIntoCollections(authorId) == false) return@launch
                 val prefs = runCatching { profiles?.getAIConfigPreferences(authorId) }.getOrNull()
                 val now = Instant.now().toString()
                 encoding.encodePart(

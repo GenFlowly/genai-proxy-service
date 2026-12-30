@@ -555,6 +555,12 @@ object EmbeddingConstants {
         modelName.startsWith("text-embedding") -> "openai"
         else -> MODEL_TYPE
     }
+
+    /** The models whose vectors can be compared with each other: FAMILIES of encoding_library/adapters/dynamo_registry.py. */
+    private val VOYAGE_4 = setOf("voyage-4-large", "voyage-4", "voyage-4-lite", "voyage-4-nano")
+
+    /** The name of a model's vector space: its family's, else its own. */
+    fun familyOf(modelType: String, modelName: String): String = if (modelName in VOYAGE_4) "voyage-4" else "$modelType/$modelName"
 }
 
 // Node type of a locally-executed single-LLM-call graph node whose config

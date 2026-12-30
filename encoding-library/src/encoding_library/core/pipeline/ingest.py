@@ -413,7 +413,8 @@ def queue_missing(rag: "Rag", partition: str, kind: str, target: EmbedTarget, *,
     holds. Safe to repeat: an item that waits already is not queued twice, and
     a parked one starts afresh.
 
-    An error of the permission is raised: nothing was queued on a guess."""
+    An error of the permission is raised: nothing was queued on a guess.
+    With the target's `older_stay` nothing is queued either."""
     if limit < 1:
         raise ValueError("limit is at least 1")
     mode = mode or rag.mode_for(kind)
@@ -425,7 +426,7 @@ def queue_missing(rag: "Rag", partition: str, kind: str, target: EmbedTarget, *,
     allowed = batch.may_embed(rag, partition, kind)
     if allowed is None:
         raise PermissionUnknown(batch.CONSENT_UNKNOWN)
-    if not allowed:
+    if not allowed or target.older_stay:
         return MissingReport(not_allowed=True)
     items = rag.text.items(partition, kind, after=after, limit=limit)
     # The text index is asked again at the end, once for the page: see `batch.queue_item`.

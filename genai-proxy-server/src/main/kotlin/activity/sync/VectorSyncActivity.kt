@@ -12,6 +12,7 @@ import com.genflowly.providers.EngineVectorsClient
 import com.genflowly.service.AccountEmbeddingModelService
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.DesktopReleaseService
+import com.genflowly.service.EmbeddingPath
 import com.genflowly.service.ReadableItems
 import com.genflowly.utils.requireAuthenticatedCustomerId
 import io.github.smiley4.ktoropenapi.get
@@ -48,7 +49,7 @@ data class SyncEmbeddingModelResponse(val model: String?, val vendor: String?, v
  * Chat rows go no further than here unless the customer turned chat indexing on (UA-793), and an instruction's
  * or a part's only while the account may read the item ([ReadableItems]). An installed Mac app checks neither
  * itself. It marks every row of a push as sent on a 200, whatever it says was stored, and sends them all again on
- * anything else.
+ * anything else. Where the index embeds ([EmbeddingPath]) none of them is stored: it embeds the synced item itself.
  */
 fun Route.registerVectorSyncRoutes(
     vectors: EngineVectorsClient,
@@ -56,6 +57,7 @@ fun Route.registerVectorSyncRoutes(
     customerProfileService: CustomerProfileService,
     readableItems: ReadableItems,
     maxRows: Int,
+    path: EmbeddingPath,
     releases: DesktopReleaseService? = null,
 ) {
     desktopRunnerRoutes(releases) {
@@ -88,6 +90,7 @@ fun Route.registerVectorSyncRoutes(
                 return@post call.respondMessage(HttpStatusCode.PayloadTooLarge, SyncMessage.SYNC_VECTORS_TOO_MANY, "maxRows" to maxRows.toString())
             }
             if (!call.modelIsTheAccounts(body, accountModel, customerId)) return@post
+            if (path.byTheIndex) return@post call.respond(NONE_STORED)
             val allowed = try {
                 rows.withoutChatsUnlessIndexed(customerId, customerProfileService).withoutUnreadableItems(customerId, readableItems)
             } catch (e: CancellationException) {
@@ -99,7 +102,7 @@ fun Route.registerVectorSyncRoutes(
             }
             when {
                 allowed.size == rows.size -> call.relayEngine(vectors.upsert(customerId, text))
-                allowed.isEmpty() -> call.respond(JsonObject(mapOf("upserted" to JsonPrimitive(0))))
+                allowed.isEmpty() -> call.respond(NONE_STORED)
                 else -> call.relayEngine(vectors.upsert(customerId, JsonObject(body + ("rows" to JsonArray(allowed))).toString()))
             }
         }
@@ -118,6 +121,8 @@ fun Route.registerVectorSyncRoutes(
         }
     }
 }
+
+private val NONE_STORED = JsonObject(mapOf("upserted" to JsonPrimitive(0)))
 
 private fun String.asJsonObject(): JsonObject? = runCatching { lenientJson.parseToJsonElement(this) as? JsonObject }.getOrNull()
 

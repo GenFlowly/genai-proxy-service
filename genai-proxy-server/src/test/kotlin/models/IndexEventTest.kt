@@ -1,6 +1,7 @@
 package com.genflowly.models
 
 import com.genflowly.config.IndexConfig
+import com.genflowly.service.EmbeddingPath
 import java.io.File
 import java.time.Instant
 import kotlin.test.Test
@@ -32,15 +33,19 @@ class IndexEventTest {
         "the customer was deleted" to IndexEvent(IndexEventType.DELETE_CUSTOMER, customer, occurredAt = at),
         "a key was added or the model changed: every kind" to IndexEvent(IndexEventType.QUEUE_MISSING, customer, occurredAt = at),
         "index my chats was turned on: one kind" to IndexEvent(IndexEventType.QUEUE_MISSING, customer, IndexKind.CONVERSATION, occurredAt = at),
+        "the customer asks for their older items to be embedded again: every kind" to IndexEvent(IndexEventType.REINDEX, customer, occurredAt = at),
     )
 
-    /** What the proxy may send and has no reason to: single exchanges are never deleted, and nobody reindexes from here. */
-    private val notSent = setOf("one exchange of a conversation was deleted")
+    /** What the proxy may send and has no reason to: single exchanges are never deleted, a chat never leaves the archive, and nobody reindexes one kind. */
+    private val notSent = setOf(
+        "one exchange of a conversation was deleted", "an admin asks for a reindex: one kind",
+        "a chat is taken out of the archive: a reindex of its exchanges",
+    )
 
     @Test
     fun `every message the proxy sends is one the indexer takes`() {
         val expected = fixture.getValue("valid").jsonArray.map { it.jsonObject }
-            .filter { it.getValue("sender").jsonPrimitive.content == "proxy" && it.getValue("message").jsonObject.getValue("event").jsonPrimitive.content != "reindex" }
+            .filter { it.getValue("sender").jsonPrimitive.content == "proxy" }
             .associate { it.getValue("name").jsonPrimitive.content to it.getValue("message").jsonObject }
 
         assertEquals(expected.keys - notSent, ours.keys)
@@ -55,7 +60,7 @@ class IndexEventTest {
         val odd = IndexEvent.savedExchange(customer, "a|b%7Cc", "%25|", at)
         for (event in ours.values + odd) assertEquals(event, IndexEvent.of(event.customerId, event.subject, event.occurredAt))
         assertEquals((ours.values + odd).size, (ours.values + odd).map { it.subject }.distinct().size)
-        assertNull(IndexEvent.of(customer, "reindex|||", at))
+        assertNull(IndexEvent.of(customer, "archive|||", at))
         assertNull(IndexEvent.of(customer, "", at))
     }
 
@@ -70,11 +75,26 @@ class IndexEventTest {
 
     @Test
     fun `a stage without the queue's address has no index, and one with half its settings doesn't start`() {
-        val set = mapOf("INDEX_EVENTS_QUEUE_URL" to " https://sqs/q ", "INDEX_QUEUE_TABLE" to "queue")
-        assertEquals(IndexConfig("https://sqs/q", "queue"), IndexConfig.fromEnv(set::get))
+        val set = mapOf("INDEX_EVENTS_QUEUE" to " events ", "INDEX_QUEUE_TABLE" to "table", "AWS_REGION" to "us-east-1", "AWS_ACCOUNT_ID" to "111111111111")
+        val on = IndexConfig("https://sqs.us-east-1.amazonaws.com/111111111111/events", "table")
+        assertEquals(on, IndexConfig.fromEnv(set::get))
         assertNull(IndexConfig.fromEnv { null })
-        assertNull(IndexConfig.fromEnv { "" })
-        assertNull(IndexConfig.fromEnv((set - "INDEX_EVENTS_QUEUE_URL")::get))
-        assertFailsWith<IllegalStateException> { IndexConfig.fromEnv((set - "INDEX_QUEUE_TABLE")::get) }
+        assertNull(IndexConfig.fromEnv((set + ("INDEX_EVENTS_QUEUE" to ""))::get))
+        for (name in set.keys - "INDEX_EVENTS_QUEUE") assertFailsWith<IllegalStateException>(name) { IndexConfig.fromEnv((set - name)::get) }
+
+        val back = IndexConfig.fromEnv((set + ("INDEX_SAVES" to "off"))::get)
+        assertEquals(on.copy(takesSaves = false), back)
+        assertEquals(listOf(true, false, false), listOf(on, back, null).map { EmbeddingPath(it).byTheIndex }, "the collections take over, and the queue still hears of deletions")
+        assertFailsWith<IllegalStateException> { IndexConfig.fromEnv((set + ("INDEX_SAVES" to "of"))::get) }
+    }
+
+    /** A stage names its own queue or none; the names are those of encoding-server-cdk/lib/index-data-stack.ts. */
+    @Test
+    fun `each stage's file names its own queue and table`() {
+        for ((stage, file) in mapOf("development" to "fly.toml", "production" to "fly.production.toml")) {
+            val set = Regex("""(?m)^  (INDEX_\w+) = "(.*)"$""").findAll(File(file).readText()).associate { it.groupValues[1] to it.groupValues[2] }
+            assertTrue(set["INDEX_EVENTS_QUEUE"] in setOf("", "encoding-service-$stage-index-events"), file)
+            assertEquals("encoding-service-$stage-embedding-queue", set["INDEX_QUEUE_TABLE"], file)
+        }
     }
 }

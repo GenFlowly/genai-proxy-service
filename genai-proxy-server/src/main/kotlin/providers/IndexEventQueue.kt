@@ -34,7 +34,7 @@ class IndexEventQueue(
         val away = awaySince
         val left = if (away != null && nanoTime() - away < AWAY.toNanos()) batch else try {
             val entries = batch.mapIndexed { i, event ->
-                SendMessageBatchRequestEntry.builder().id("$i").messageBody(event.toJson()).messageGroupId(event.customerId).build()
+                SendMessageBatchRequestEntry.builder().id("$i").messageBody(event.toJson()).messageGroupId(event.group).build()
             }
             val failed = sqs.sendMessageBatch(SendMessageBatchRequest.builder().queueUrl(queueUrl).entries(entries).build()).failed()
             awaySince = null

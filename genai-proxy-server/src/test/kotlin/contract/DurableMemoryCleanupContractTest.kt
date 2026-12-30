@@ -29,6 +29,7 @@ import com.genflowly.service.ConversationService
 import com.genflowly.service.MemoryCleanup
 import com.genflowly.service.MemoryService
 import com.genflowly.service.MemoryVectorService
+import com.genflowly.service.entitlementServiceWith
 import com.genflowly.service.PurgeEscalation
 import com.genflowly.service.PurgeJobRunner
 import com.genflowly.service.PurgeJobWorker
@@ -108,7 +109,7 @@ class DurableMemoryCleanupContractTest {
             ConversationRepository(ddb, logger, mockk(relaxed = true), reads = ConversationReads()), mockk(), mockk(), mockk(), mockk(), mockk(), mockk(),
         )
         val cleanup = MemoryCleanup(
-            jobs, runner, memories, conversations, PurgeRepository(ddb, logger), MemoryVectorService(memories, mockk(), engine, mockk(), mockk { coEvery { getOrNull(any()) } returns null }), scope,
+            jobs, runner, memories, conversations, PurgeRepository(ddb, logger), MemoryVectorService(memories, mockk(), engine, mockk(), entitlementServiceWith()), scope,
             PurgeEscalation(jobs, support) { now },
         ) { now }
         val service = MemoryService(memories, mockk(), mockk(relaxed = true), cleanup, mockk(), conversations, scope)

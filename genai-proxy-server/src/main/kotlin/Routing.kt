@@ -162,6 +162,8 @@ object Routes {
     const val EMBEDDING_KEY = "$API_V1/embedding-keys/{vendor}"
     const val STORE_EMBEDDING_KEY = "$API_V1/store-embedding-key"
     const val EMBEDDING_MODELS = "$API_V1/embedding-models"
+    const val OLDER_ITEMS = "$EMBEDDING_MODELS/older-items"
+    const val OLDER_ITEMS_EMBED_AGAIN = "$OLDER_ITEMS/embed-again"
     const val STORE_VECTOR_DB_CONFIG = "$API_V1/store-vector-db-config"
     const val ONBOARD_CUSTOMER = "$API_V1/onboard"
     const val UPDATE_USERNAME = "$API_V1/profile/username"
@@ -391,6 +393,8 @@ fun Application.configureRouting(
     devices: com.genflowly.repository.CustomerDeviceRepository? = null,
     deviceKeys: com.genflowly.service.DeviceKeyDeliveryService? = null,
     vectorSync: com.genflowly.providers.EngineVectorsClient? = null,
+    embeddingPath: com.genflowly.service.EmbeddingPath? = null,
+    olderItems: com.genflowly.service.OlderItems,
     accountEmbeddingModel: com.genflowly.service.AccountEmbeddingModelService? = null,
     readableItems: com.genflowly.service.ReadableItems? = null,
     partService: com.genflowly.service.PartService? = null,
@@ -441,7 +445,7 @@ fun Application.configureRouting(
         registerBlobSyncRoutes(attachmentService, customerProfileService, Duration.ofSeconds(appConfig.syncBlobUrlSeconds), desktopReleases)
         devices?.let { registerDeviceRoutes(it, customerProfileService, desktopReleases, deviceKeys, com.genflowly.repository.DeviceLimits.of(appConfig), com.genflowly.activity.desktop.DeviceAccess.of(appConfig)) }
         if (vectorSync != null && accountEmbeddingModel != null && readableItems != null) {
-            registerVectorSyncRoutes(vectorSync, accountEmbeddingModel, customerProfileService, readableItems, appConfig.syncVectorsMaxRows, desktopReleases)
+            registerVectorSyncRoutes(vectorSync, accountEmbeddingModel, customerProfileService, readableItems, appConfig.syncVectorsMaxRows, requireNotNull(embeddingPath), desktopReleases)
         }
         codingAudit?.let { registerCodingJobRecordRoutes(it, customerProfileService) }
         registerCodingPreferenceRoutes(codingPreferenceService, customerProfileService)
@@ -506,7 +510,7 @@ fun Application.configureRouting(
         registerAttachmentRoutes(attachmentService, customerProfileService)
         registerMemoryRoutes(memoryService, customerProfileService, conversationService, conversationReads)
         registerAccountRoutes(accountDeletionService, customerCredentialsService, customerProfileService)
-        registerIndexingRoutes(conversationIndexingService, customerProfileService)
+        registerIndexingRoutes(conversationIndexingService, customerProfileService, olderItems)
         registerDeveloperApiKeysRoutes(developerApiKeyService, customerProfileService)
         registerSystemVendorApiKeysRoutes(systemApiKeyService, aiModelsService, modelCatalogService, adminGuard, cacheVersionService)
         registerRequestAgentMapRoutes(requestAgentMapAdminService, adminGuard, cacheVersionService)

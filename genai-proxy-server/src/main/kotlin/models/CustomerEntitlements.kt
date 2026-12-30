@@ -14,12 +14,6 @@ data class CustomerEntitlements(
     /** A web search key is stored. */
     val isWebSearchEnabled: Boolean = false,
 ) {
-    /**
-     * Indexing and semantic search need both; without either, no text is sent to be indexed.
-     *
-     * Every call that has a saved text embedded by the encoding server asks this first. So where the index is to embed
-     * instead ([com.genflowly.service.IndexEvents], which knows nothing of these calls), this is the one place that hands
-     * the texts over to it, and each is embedded once.
-     */
+    /** The customer's collections need both; without either, no text is sent to be embedded into them. */
     val canIndex: Boolean get() = isVectorDbStoringEnabled && isEmbeddingCreationEnabled
 }

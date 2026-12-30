@@ -91,6 +91,7 @@ class CustomerCredentialsService(
     private val hostResolver: com.genflowly.utils.HostResolver = com.genflowly.utils.HostResolver.SYSTEM,
     /** What the customer's background runs hold back from: a saved key may open it. */
     private val holds: BackgroundRunHolds? = null,
+    private val olderItems: OlderItems? = null,
 ) {
 
     /**
@@ -106,11 +107,13 @@ class CustomerCredentialsService(
     /**
      * An embedding key appeared or changed (UA-637): the account's vectors follow its model, re-embedded by
      * the engine in the background on that key, chats only while the account indexes them (the engine reads the
-     * preference itself). Fire-and-forget; a failure only logs, the next change tries again.
+     * preference itself). Fire-and-forget; a failure only logs, the next change tries again. Where the index embeds,
+     * it hears of the key itself, and nothing older is embedded again unless the customer asks ([OlderItems]).
      */
     private fun reembedAsync(customerId: String) {
         val resolver = accountEmbeddingModel ?: return
         val engine = engineVectors ?: return
+        if (customerEntitlementService.indexEmbeds) return
         appScope.launch {
             runCatching {
                 val model = resolver.resolve(customerId) ?: return@runCatching
@@ -166,6 +169,7 @@ class CustomerCredentialsService(
         setOn: String = KEY_SET_ON_WEBSITE,
         knownSavedAt: String? = null,
     ): com.genflowly.models.AIVendorAPIKeyStatus {
+        if (vendor.name == com.genflowly.models.EmbeddingVendor.OPENAI.name) olderItems?.noteFamily(customerId)
         val (result, savedAt) = stageAndValidate(customerId, vendor.name, vendor.toProviderString(), apiKey, sealed, "llm", setOn, knownSavedAt)
 
         return if (result.valid) {
@@ -409,6 +413,7 @@ class CustomerCredentialsService(
                 savedAt = KeyPlace.VENDOR.savedAt(row),
             )
         }
+        olderItems?.noteFamily(customerId)
         val (result, savedAt) = stageAndValidate(customerId, vendor.name, vendor.toProviderString(), apiKey, sealed, "embedding", setOn, knownSavedAt)
 
         return if (result.valid) {
@@ -582,7 +587,7 @@ class CustomerCredentialsService(
     fun ensureCollectionsExistAsync(customerId: String, authHeader: String?) {
         if (authHeader != null) {
             appScope.launch {
-                if (customerEntitlementService.getOrNull(customerId)?.canIndex == false) return@launch
+                if (!customerEntitlementService.embedsIntoCollections(customerId)) return@launch
                 val prefs = runCatching { customerProfileRepository.getAIConfigPreferences(customerId) }.getOrNull()
                 encodingServerClient.ensureCollections(customerId, authHeader, prefs?.embeddingModel)
             }
@@ -757,6 +762,7 @@ class CustomerCredentialsService(
      * vector DB stay there. Returns how many credentials were removed.
      */
     suspend fun deleteAllCredentials(customerId: String): Int {
+        olderItems?.noteFamily(customerId)
         val keys = customerCredentialsRepository.deleteAllCustomerApiKeys(customerId)
         val vectorDb = if (customerCredentialsRepository.deleteCustomerVectorDBConfig(customerId)) 1 else 0
         val tools = customerCredentialsRepository.removeAllToolCredentials(customerId)

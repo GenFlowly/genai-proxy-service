@@ -93,7 +93,7 @@ class IndexEventsContractTest {
         away = true
         events.sendSaved(listOf(IndexEvent.savedExchange(ada, "C|1", "m1", now)))
         assertEquals(setOf("INDEX_EVENT#$ada#upsert|conversation|C%7C1|m1"), rows().map { it.getValue("jobKey").s() }.toSet())
-        assertEquals(setOf("jobKey", "type", "customerId", "itemId", "requestedAt", "state", "stage", "attempts", "dueAt", "pendingShard"), rows().single().keys)
+        assertEquals(setOf("jobKey", "type", "customerId", "itemId", "requestedAt", "stage", "attempts", "dueAt", "pendingShard"), rows().single().keys)
 
         later(Duration.ofMinutes(1))
         assertEquals(1, rows().size)

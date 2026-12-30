@@ -13,6 +13,7 @@ import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
 import software.amazon.awssdk.services.dynamodb.model.ReturnValue
 import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
+import software.amazon.awssdk.services.dynamodb.model.TransactionCanceledException
 import software.amazon.awssdk.services.dynamodb.model.Update
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
 
@@ -128,6 +129,16 @@ class PurgeJobRepository(private val dynamoDbClient: DynamoDbClient) {
     /** Stores [job], in the place of one of the same key. */
     suspend fun store(job: PurgeJob, dueAt: Instant): Unit = withContext(Dispatchers.IO) {
         dynamoDbClient.transactWriteItems { it.transactItems(put(job, dueAt)) }
+    }
+
+    /** [store] in one write with [together]; false when a condition of that refuses it, and then nothing is stored. */
+    suspend fun storeWith(job: PurgeJob, dueAt: Instant, together: TransactWriteItem): Boolean = withContext(Dispatchers.IO) {
+        try {
+            dynamoDbClient.transactWriteItems { it.transactItems(put(job, dueAt), together) }
+            true
+        } catch (e: TransactionCanceledException) {
+            if (e.cancellationReasons().any { it.code() == "ConditionalCheckFailed" }) false else throw e
+        }
     }
 
     suspend fun get(type: PurgeJobType, customerId: String, itemId: String? = null): PurgeJob? =

@@ -8,6 +8,7 @@ import com.genflowly.providers.EngineVectorsClient
 import com.genflowly.service.AccountEmbeddingModel
 import com.genflowly.service.AccountEmbeddingModelService
 import com.genflowly.service.CustomerProfileService
+import com.genflowly.service.EmbeddingPath
 import com.genflowly.service.ReadableItems
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.get
@@ -48,14 +49,14 @@ class VectorSyncRoutesTest {
     private val profiles = mockk<CustomerProfileService>(relaxed = true)
     private val voyage = AccountEmbeddingModel(EmbeddingVendor.VOYAGE, "voyage-4-large")
 
-    private fun ApplicationTestBuilder.setUp(maxRows: Int = 200, indexChats: Boolean = true, readableItems: ReadableItems = ReadableItems { _, _, ids -> ids.toSet() }) {
+    private fun ApplicationTestBuilder.setUp(maxRows: Int = 200, indexChats: Boolean = true, readableItems: ReadableItems = ReadableItems { _, _, ids -> ids.toSet() }, byTheIndex: Boolean = false) {
         coEvery { profiles.indexesChats("CU-A") } returns indexChats
         install(ContentNegotiation) { json() }
         install(Authentication) {
             bearer("auth0") { authenticate { ApiKeyPrincipal(it.token) } }
             bearer("apiKey") { authenticate { ApiKeyPrincipal(it.token) } }
         }
-        routing { registerVectorSyncRoutes(engine, accountModel, profiles, readableItems, maxRows) }
+        routing { registerVectorSyncRoutes(engine, accountModel, profiles, readableItems, maxRows, EmbeddingPath(byTheIndex)) }
     }
 
     private suspend fun HttpResponse.json() = Json.parseToJsonElement(bodyAsText()).jsonObject
@@ -98,6 +99,19 @@ class VectorSyncRoutesTest {
         assertEquals(HttpStatusCode.OK, response.status)
         assertEquals("""{"upserted":2}""", response.bodyAsText())
         assertEquals(push(2), body.captured)
+    }
+
+    @Test
+    fun `where the index embeds, a Mac's vectors are taken as sent and stored nowhere, and its deletions still go through`() = testApplication {
+        setUp(byTheIndex = true)
+        coEvery { accountModel.resolve("CU-A") } returns voyage
+        coEvery { engine.delete("CU-A", any()) } returns EngineReply(200, """{"deleted":1}""")
+
+        val pushed = post("/api/v1/sync/vectors", push(2))
+        assertEquals(HttpStatusCode.OK to """{"upserted":0}""", pushed.status to pushed.bodyAsText())
+        coVerify(exactly = 0) { engine.upsert(any(), any()) }
+
+        assertEquals("""{"deleted":1}""", post("/api/v1/sync/vectors/delete", """{"model":"voyage/voyage-4-large","itemIds":["M1"]}""").bodyAsText())
     }
 
     private fun row(dataType: String?, id: String) =

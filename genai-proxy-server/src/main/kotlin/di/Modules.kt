@@ -136,13 +136,14 @@ fun appModule(): Module = module {
         client
     }
 
-    single { com.genflowly.service.IndexSaves(on = get<AppConfig>().index != null) }
+    single { com.genflowly.service.EmbeddingPath(get<AppConfig>().index) }
+    single { com.genflowly.service.IndexSaves(on = get<com.genflowly.service.EmbeddingPath>().byTheIndex) }
     single {
         val config = get<AppConfig>()
         com.genflowly.service.IndexEvents(
             get(),
             config.index?.let { com.genflowly.providers.IndexEventQueue(com.genflowly.providers.IndexEventQueue.client(config.awsRegion), it.eventsQueueUrl) },
-            get(), get(),
+            get(), get(), undecided = { get<com.genflowly.service.OlderItems>().undecided(it) },
         )
     }
 
@@ -190,6 +191,7 @@ fun appModule(): Module = module {
     single { com.genflowly.providers.EngineKeysClient(get(), get(), get<AppConfig>().retrievalServerUrl) }
     single { com.genflowly.providers.EngineVectorsClient(get(), get(), get<AppConfig>().retrievalServerUrl) }
     single { com.genflowly.service.AccountEmbeddingModelService(get(), get(), get<AppConfig>().embeddingDefaultModels) }
+    single { com.genflowly.service.OlderItems(get(), get(), get(), get()) }
     single { com.genflowly.service.DeviceKeyDeliveryService(get(), get(), get(), get()) }
     single { com.genflowly.service.LocalMcpServerService(get(), get()) }
     single {
@@ -239,7 +241,7 @@ fun appModule(): Module = module {
     single { com.genflowly.service.CacheVersionService(get()) }
 
     single { SharedUsersResolver(get(), get()) }
-    single { com.genflowly.service.CustomerEntitlementService(get(), get(), get(), accounts = get()) }
+    single { com.genflowly.service.CustomerEntitlementService(get(), get(), get(), accounts = get(), path = get()) }
     single {
         com.genflowly.service.EmbeddingModelCatalogService(
             get(), get(), get(), get<com.genflowly.di.AppScope>(), get()
@@ -255,7 +257,7 @@ fun appModule(): Module = module {
             requireKeyAddresses = com.genflowly.service.KeyAddressMigration.Mode.of(get<AppConfig>().keyAddressMigration) ==
                 com.genflowly.service.KeyAddressMigration.Mode.APPLY,
             keyAddresses = get(),
-            accountEmbeddingModel = get(), engineVectors = get(), devices = get(),
+            accountEmbeddingModel = get(), engineVectors = get(), devices = get(), olderItems = get(),
         )
     }
     single {
@@ -353,7 +355,7 @@ fun appModule(): Module = module {
     single { com.genflowly.service.CustomerAccountCache(get(), paygoEnabled = get<AppConfig>().paygoEnabled) }
     single { com.genflowly.repository.PaygoCapRepository(get()) }
     single { com.genflowly.service.PaygoCapService(get(), get()) }
-    single { CustomerProfileService(get(), get(), get(), get(), get(), authCache = get(), accounts = get(), paygoCaps = get()) }
+    single { CustomerProfileService(get(), get(), get(), get(), get(), authCache = get(), accounts = get(), paygoCaps = get(), olderItems = get()) }
     single { com.genflowly.service.CustomerAccountAdminService(get(), get(), paygoCaps = get(), purgeJobs = get()) }
     single {
         InstructionService(
@@ -407,7 +409,7 @@ fun appModule(): Module = module {
         )
     }
     single { com.genflowly.service.ConversationIndexingService(get(), get(), get(), get(), get(), get(), get(), index = get()) }
-    single { com.genflowly.service.VectorRetryService(get(), get(), get(), get()) }
+    single { com.genflowly.service.VectorRetryService(get(), get(), get(), get(), path = get(), index = get()) }
     single { com.genflowly.providers.CustomerDocumentsPurger(get(), get<AppConfig>().customerDocumentsBucket) }
     single { com.genflowly.providers.Auth0ManagementClient(get(), get<AppConfig>().auth0Management) }
     single { com.genflowly.service.PurgeJobRunner(get()) }

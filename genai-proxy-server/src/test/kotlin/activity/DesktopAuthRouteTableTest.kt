@@ -68,7 +68,7 @@ class DesktopAuthRouteTableTest {
                 mockk(relaxed = true), guard, mockk(relaxed = true),
                 desktopReleases = mockk(relaxed = true), buildSync = mockk(relaxed = true),
                 devices = mockk(relaxed = true), deviceKeys = mockk(relaxed = true),
-                vectorSync = mockk(relaxed = true), accountEmbeddingModel = mockk(relaxed = true), readableItems = mockk(relaxed = true),
+                vectorSync = mockk(relaxed = true), embeddingPath = com.genflowly.service.EmbeddingPath(byTheIndex = false), olderItems = mockk(relaxed = true), accountEmbeddingModel = mockk(relaxed = true), readableItems = mockk(relaxed = true),
             )
             routes = leaves(plugin(RoutingRoot))
         }

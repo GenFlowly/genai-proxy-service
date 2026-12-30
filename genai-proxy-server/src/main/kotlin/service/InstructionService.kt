@@ -317,7 +317,7 @@ class InstructionService(
     ) {
         appScope.launch {
             try {
-                if (customerEntitlementService.getOrNull(customerId)?.canIndex == false) return@launch
+                if (!customerEntitlementService.embedsIntoCollections(customerId)) return@launch
                 val prefs = runCatching { customerProfileRepository.getAIConfigPreferences(customerId) }.getOrNull()
                 encodingServerClient.encodeInstruction(
                     EncodingSaveInstructionRequest(

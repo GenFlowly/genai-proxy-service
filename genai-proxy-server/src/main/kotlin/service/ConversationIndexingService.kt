@@ -73,6 +73,7 @@ class ConversationIndexingService(
     fun indexCopiesAsync(customerId: String, conversationId: String, client: String, exchanges: List<Pair<String, String>>, bearerToken: String?) {
         if (bearerToken == null || exchanges.isEmpty()) return
         appScope.launch {
+            if (!customerEntitlementService.embedsIntoCollections(customerId)) return@launch
             if (runCatching { customerProfileRepository.getAIConfigPreferences(customerId) }.getOrNull()?.indexChats != true) return@launch
             repeat(minOf(COPIES_AT_ONCE, exchanges.size)) { first ->
                 launch {
@@ -104,7 +105,7 @@ class ConversationIndexingService(
             }
             // Sent only when it can be both embedded and stored. Flags that
             // can't be read must not drop the exchange.
-            if (customerEntitlementService.getOrNull(customerId)?.canIndex == false) {
+            if (!customerEntitlementService.embedsIntoCollections(customerId)) {
                 return
             }
 
@@ -186,7 +187,7 @@ class ConversationIndexingService(
         if (prefs?.indexChats != true) {
             throw VectorEncodeException(409, "Customer $customerId has chat indexing off")
         }
-        if (customerEntitlementService.getOrNull(customerId)?.canIndex == false) {
+        if (!customerEntitlementService.embedsIntoCollections(customerId)) {
             throw VectorEncodeException(409, "Customer $customerId has no vector DB or embedding key")
         }
         val response = conversationRepository.getMessage(conversationId, responseMessageId) ?: return false

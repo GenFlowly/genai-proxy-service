@@ -66,7 +66,7 @@ class RouteTableTest {
                 mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
                 mockk(relaxed = true), guard, mockk(relaxed = true),
                 customerAccounts = mockk(relaxed = true), paygoCaps = mockk(relaxed = true),
-                customerUsage = mockk(relaxed = true),
+                customerUsage = mockk(relaxed = true), olderItems = mockk(relaxed = true),
             )
             adminRoutes = leaves(plugin(RoutingRoot)).filter { it.path.startsWith("/api/v1/admin") }
         }

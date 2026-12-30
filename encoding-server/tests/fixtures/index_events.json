@@ -97,7 +97,7 @@
       "message": {"v": 1, "event": "queue-missing", "customerId": "CU-1a2b3c", "kind": "memory", "after": "MEM#0500", "occurredAt": "2026-12-27T17:00:00+00:00"}
     },
     {
-      "name": "an admin asks for a reindex: every kind",
+      "name": "the customer asks for their older items to be embedded again: every kind",
       "sender": "proxy",
       "message": {"v": 1, "event": "reindex", "customerId": "CU-1a2b3c", "occurredAt": "2026-12-27T17:00:00Z"}
     },

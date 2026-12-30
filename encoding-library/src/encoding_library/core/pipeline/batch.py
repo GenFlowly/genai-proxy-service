@@ -910,10 +910,11 @@ def has_left(rag: "Rag", targets: TargetResolver, partition: str, spec: ModelSpe
     come by before that, when a row was still there, and nothing else would
     embed the items with the new model. Without an answer it has not: items
     queued on a guess are bought again in every pass for as long as the
-    answers fail."""
+    answers fail. Nor has a partition whose `older_stay`: these are older
+    items as soon as they are stored."""
     try:
         target = targets(partition)
-        if target is None or target.model_id in (spec.id, spec.name):
+        if target is None or target.older_stay or target.model_id in (spec.id, spec.name):
             return False
         try:
             return rag.spec(target.model_id).id != spec.id
