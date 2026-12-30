@@ -1,10 +1,15 @@
 # Set up the search database
 
-Do this once for development and once for production. It takes about 15 minutes each time. You may stop halfway and go
-on later at the same step. Only do steps 7 to 10 in one go.
+There are two lists: one for [development](#development) and one for [production](#production). Do each once, from its
+first step to its last. It takes about 15 minutes. You may stop halfway and go on later at the same step. Only do steps
+7 to 10 in one go.
 
 You need: the stage's Supabase project, its AWS account, and GitHub. If something looks different from what is written
 here, look under [If a step fails](#if-a-step-fails).
+
+## Development
+
+Every command and name in this list is for development.
 
 **1. Open a terminal in the repository, get its newest version, and go to this folder.**
 
@@ -13,104 +18,210 @@ git pull
 cd encoding-server/postgres
 ```
 
-**2. Copy the address of the database.** In Supabase, open the stage's project. Click **Connect** at the top, choose
-**Transaction pooler**, and copy the address.
+**2. Copy the address of the development database.** In Supabase, open the **development** project. Click **Connect** at the
+top, choose **Transaction pooler**, and copy the address.
 
 ✅ It starts with `postgresql://postgres.` and has `.pooler.supabase.com` in it. Leave `[YOUR-PASSWORD]` as it is.
 
 **3. Run the script.** Paste the address when it asks, and press Return.
 
-| Development | Production |
-| -- | -- |
-| `python3 make_setup.py development` | `python3 make_setup.py production` |
+```sh
+python3 make_setup.py development
+```
 
-✅ It says `Done`.
+✅ It says `Done`, and the ID of the Supabase project the files are for.
 
 **4. Copy the SQL.**
 
-| Development | Production |
-| -- | -- |
-| `pbcopy < "$TMPDIR/rag-setup-development/supabase.sql"` | `pbcopy < "$TMPDIR/rag-setup-production/supabase.sql"` |
+```sh
+pbcopy < "$TMPDIR/rag-setup-development/supabase.sql"
+```
 
 ✅ It prints nothing.
 
-**5. Run the SQL.** In the same Supabase project, open **SQL Editor**, paste, and click **Run**. If Supabase warns about
-the query, confirm it.
+**5. Run the SQL in the development project.** Look at the address in the browser: it must have the project ID that step 3
+showed. Open **SQL Editor**, paste, and click **Run**. If Supabase warns about the query, confirm it.
 
 ✅ The result is one row: `done`.
 
-**6. Turn on "Enforce SSL".** In Supabase, open **Database**, then **Settings**, and find **SSL Configuration**. Turn on
-**Enforce SSL on incoming connections**.
+**6. Turn on "Enforce SSL".** In the same project, open **Database**, then **Settings**, and find **SSL Configuration**.
+Turn on **Enforce SSL on incoming connections**.
 
 ✅ The switch stays on.
 
-**7. Store the password in AWS.** Run the line of your stage, signed in to that stage's AWS account. Not
-sure which account that is? Do it [in the browser](#step-7-in-the-browser) instead.
-
-Development:
+**7. Store the password in AWS**, signed in to the **development** account. Not sure which account that is? Do it
+[in the browser](#step-7-in-the-browser-development) instead.
 
 ```sh
 aws ssm put-parameter --region us-east-1 --name /encoding-service/development/index-postgres --type SecureString --tier Standard --key-id alias/gen-ai-proxy-service-development-vendor-api-key-encryption-key --overwrite --value "file://$TMPDIR/rag-setup-development/aws.json"
 ```
 
-Production:
+✅ It prints `"Tier": "Standard"` and a `"Version"`. If it says `AccessDenied`, do it
+[in the browser](#step-7-in-the-browser-development).
+
+**8. Add the first GitHub secret.** Copy its value:
+
+```sh
+pbcopy < "$TMPDIR/rag-setup-development/github-dsn.txt"
+```
+
+In GitHub, open the repository's **Settings**, then **Environments**, then **development**. Under **Environment secrets**,
+click **Add environment secret**. The name is `RAG_POSTGRES_DSN`. Paste the value and save.
+
+✅ `RAG_POSTGRES_DSN` is in the list.
+
+**9. Add the second GitHub secret** in the same place. Its name is `RAG_POSTGRES_SSL_ROOT_CERT`. Copy its value:
+
+```sh
+pbcopy < "$TMPDIR/rag-setup-development/github-ca.txt"
+```
+
+✅ `RAG_POSTGRES_SSL_ROOT_CERT` is in the list.
+
+**10. Run the first workflow.** In GitHub, open **Actions** and choose **Development Encoding Server** on the left. Click
+**Run workflow**, choose the branch `development`, and click the green button.
+
+✅ The run is green, and its page has no warning "No search on …".
+
+**11. Run the second workflow** in the same way: **Development Proxy Server**, on the branch `development`.
+
+✅ The run is green, and its page has no warning "No search on …".
+
+**12. Delete the files.**
+
+```sh
+rm -r "$TMPDIR/rag-setup-development"; pbcopy < /dev/null
+```
+
+✅ It prints nothing.
+
+**13. Try it.** Wait ten minutes. Save something new in the development app, and search for a word of it.
+
+✅ The search finds it.
+
+### Step 7 in the browser: development
+
+1. Copy the value:
+
+   ```sh
+   pbcopy < "$TMPDIR/rag-setup-development/aws.json"
+   ```
+2. In the AWS console of the **development** account, choose the region **N. Virginia (us-east-1)**, open **Systems Manager**,
+   then **Parameter Store**, and click **Create parameter**. If the parameter exists already, click it and then **Edit**.
+3. Name: `/encoding-service/development/index-postgres`
+4. Tier: **Standard**. Type: **SecureString**.
+5. KMS key source: **My current account**. KMS key ID: `alias/gen-ai-proxy-service-development-vendor-api-key-encryption-key`
+6. Paste the value and save.
+
+✅ The parameter is in the list, with the type `SecureString`.
+
+## Production
+
+Every command and name in this list is for production.
+
+**1. Open a terminal in the repository, get its newest version, and go to this folder.**
+
+```sh
+git pull
+cd encoding-server/postgres
+```
+
+**2. Copy the address of the production database.** In Supabase, open the **production** project. Click **Connect** at the
+top, choose **Transaction pooler**, and copy the address.
+
+✅ It starts with `postgresql://postgres.` and has `.pooler.supabase.com` in it. Leave `[YOUR-PASSWORD]` as it is.
+
+**3. Run the script.** Paste the address when it asks, and press Return.
+
+```sh
+python3 make_setup.py production
+```
+
+✅ It says `Done`, and the ID of the Supabase project the files are for.
+
+**4. Copy the SQL.**
+
+```sh
+pbcopy < "$TMPDIR/rag-setup-production/supabase.sql"
+```
+
+✅ It prints nothing.
+
+**5. Run the SQL in the production project.** Look at the address in the browser: it must have the project ID that step 3
+showed. Open **SQL Editor**, paste, and click **Run**. If Supabase warns about the query, confirm it.
+
+✅ The result is one row: `done`.
+
+**6. Turn on "Enforce SSL".** In the same project, open **Database**, then **Settings**, and find **SSL Configuration**.
+Turn on **Enforce SSL on incoming connections**.
+
+✅ The switch stays on.
+
+**7. Store the password in AWS**, signed in to the **production** account. Not sure which account that is? Do it
+[in the browser](#step-7-in-the-browser-production) instead.
 
 ```sh
 aws ssm put-parameter --region us-east-1 --name /encoding-service/production/index-postgres --type SecureString --tier Standard --key-id alias/gen-ai-proxy-service-production-vendor-api-key-encryption-key --overwrite --value "file://$TMPDIR/rag-setup-production/aws.json"
 ```
 
 ✅ It prints `"Tier": "Standard"` and a `"Version"`. If it says `AccessDenied`, do it
-[in the browser](#step-7-in-the-browser).
+[in the browser](#step-7-in-the-browser-production).
 
 **8. Add the first GitHub secret.** Copy its value:
 
-| Development | Production |
-| -- | -- |
-| `pbcopy < "$TMPDIR/rag-setup-development/github-dsn.txt"` | `pbcopy < "$TMPDIR/rag-setup-production/github-dsn.txt"` |
+```sh
+pbcopy < "$TMPDIR/rag-setup-production/github-dsn.txt"
+```
 
-In GitHub, open the repository's **Settings**, then **Environments**, then the environment with the stage's name. Under
-**Environment secrets**, click **Add environment secret**. The name is `RAG_POSTGRES_DSN`. Paste the value and save.
+In GitHub, open the repository's **Settings**, then **Environments**, then **production**. Under **Environment secrets**,
+click **Add environment secret**. The name is `RAG_POSTGRES_DSN`. Paste the value and save.
 
 ✅ `RAG_POSTGRES_DSN` is in the list.
 
-**9. Add the second GitHub secret** in the same place. Its name is `RAG_POSTGRES_SSL_ROOT_CERT`, and this copies its value:
+**9. Add the second GitHub secret** in the same place. Its name is `RAG_POSTGRES_SSL_ROOT_CERT`. Copy its value:
 
-| Development | Production |
-| -- | -- |
-| `pbcopy < "$TMPDIR/rag-setup-development/github-ca.txt"` | `pbcopy < "$TMPDIR/rag-setup-production/github-ca.txt"` |
+```sh
+pbcopy < "$TMPDIR/rag-setup-production/github-ca.txt"
+```
 
 ✅ `RAG_POSTGRES_SSL_ROOT_CERT` is in the list.
 
-**10. Run the first workflow.** In GitHub, open **Actions** and choose it on the left. Click **Run workflow**, choose the
-branch, and click the green button.
-
-| | Development | Production |
-| -- | -- | -- |
-| Workflow | Development Encoding Server | Production Encoding Server |
-| Branch | `development` | `main` |
+**10. Run the first workflow.** In GitHub, open **Actions** and choose **Production Encoding Server** on the left. Click
+**Run workflow**, choose the branch `main`, and click the green button.
 
 ✅ The run is green, and its page has no warning "No search on …".
 
-**11. Run the second workflow** in the same way.
-
-| | Development | Production |
-| -- | -- | -- |
-| Workflow | Development Proxy Server | Production Proxy Server |
-| Branch | `development` | `main` |
+**11. Run the second workflow** in the same way: **Production Proxy Server**, on the branch `main`.
 
 ✅ The run is green, and its page has no warning "No search on …".
 
 **12. Delete the files.**
 
-| Development | Production |
-| -- | -- |
-| `rm -r "$TMPDIR/rag-setup-development"; pbcopy < /dev/null` | `rm -r "$TMPDIR/rag-setup-production"; pbcopy < /dev/null` |
+```sh
+rm -r "$TMPDIR/rag-setup-production"; pbcopy < /dev/null
+```
 
 ✅ It prints nothing.
 
-**13. Try it.** Wait ten minutes. Save something new in the app, and search for a word of it.
+**13. Try it.** Wait ten minutes. Save something new in the production app, and search for a word of it.
 
 ✅ The search finds it.
+
+### Step 7 in the browser: production
+
+1. Copy the value:
+
+   ```sh
+   pbcopy < "$TMPDIR/rag-setup-production/aws.json"
+   ```
+2. In the AWS console of the **production** account, choose the region **N. Virginia (us-east-1)**, open **Systems Manager**,
+   then **Parameter Store**, and click **Create parameter**. If the parameter exists already, click it and then **Edit**.
+3. Name: `/encoding-service/production/index-postgres`
+4. Tier: **Standard**. Type: **SecureString**.
+5. KMS key source: **My current account**. KMS key ID: `alias/gen-ai-proxy-service-production-vendor-api-key-encryption-key`
+6. Paste the value and save.
+
+✅ The parameter is in the list, with the type `SecureString`.
 
 ## If a step fails
 
@@ -121,8 +232,9 @@ You can do every step again. Nothing is lost by it.
 | 3 | "That is not the address of the transaction pooler" | Copy it again as in step 2. If you only see one with `db.` in it, switch to the shared pooler there (the switch may be called **Use IPv4 connection**). |
 | 3 | "does not vouch for" | Supabase has a new certificate. Do what the message says. |
 | 3 | "The files of an earlier start are still there" | If you did step 5 with them, go on after it. If not, delete them with the line it shows, and start again. |
+| 5 | You ran it in the other stage's project | Run the right stage's SQL there (its list, steps 4 and 5). It replaces the passwords, and there is nothing else to undo. Then do step 5 in the right project. |
 | 5 | An error in red | Nothing was stored in AWS or GitHub yet. Do steps 4 and 5 again. If the error stays, stop and pass it on. |
-| 7 | `AccessDenied` | Do it [in the browser](#step-7-in-the-browser). |
+| 7 | `AccessDenied` | Do it in the browser: [development](#step-7-in-the-browser-development), [production](#step-7-in-the-browser-production). |
 | 7 | `NotFoundException` or `InvalidKeyId` | You are signed in to the other stage's AWS account. |
 | 7 | `Unable to load paramfile` | The files are gone. Start again at step 3, and do every step again. |
 | 10 | Red, with `postgres_failed_…` or `postgres_unavailable` | The password in AWS and the one in Supabase differ, or the SQL did not run. Do steps 4, 5, 7 and 10 again. |
@@ -130,23 +242,10 @@ You can do every step again. Nothing is lost by it.
 | 11 | The warning "No search on …" | A GitHub secret is missing, or it is not in the stage's environment. Do steps 8, 9 and 11 again. |
 | 13 | The search isn't available | Wait ten more minutes. Then see [Is it on?](#is-it-on) |
 
-### Step 7 in the browser
-
-1. Copy the value: `pbcopy < "$TMPDIR/rag-setup-development/aws.json"` (or `rag-setup-production`).
-2. In the AWS console of that stage's account, choose the region **N. Virginia (us-east-1)**, open **Systems Manager**, then
-   **Parameter Store**, and click **Create parameter**.
-3. Name: `/encoding-service/development/index-postgres` (or `/encoding-service/production/index-postgres`).
-4. Tier: **Standard**. Type: **SecureString**.
-5. KMS key source: **My current account**. KMS key ID:
-   `alias/gen-ai-proxy-service-development-vendor-api-key-encryption-key` (or `…-production-…`).
-6. Paste the value and click **Create parameter**.
-
-✅ The parameter is in the list, with the type `SecureString`.
-
 ## A new password
 
 Do steps 1 to 5 and 7 to 12 again. The passwords of both users change. Until steps 10 and 11 are through, searches fail,
-and what is saved meanwhile is found later. If the parameter exists already, click it in the browser and then **Edit**.
+and what is saved meanwhile is found later.
 
 ## What this is
 

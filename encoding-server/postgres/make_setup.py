@@ -120,7 +120,8 @@ def main(arguments) -> int:
     except Refused as e:
         print(f"\nStopped, nothing was made. {e}", file=sys.stderr)
         return 1
-    print(f"\nDone: the files for {arguments[0]} are made.")
+    print(f"\nDone: the files for {arguments[0]} are made."
+          f"\nRun the SQL only in the Supabase project with this ID: {project}")
     return 0
 
 

@@ -6,6 +6,7 @@ import hmac
 import importlib.util
 import io
 import json
+import re
 import shutil
 import socket
 import tempfile
@@ -50,6 +51,20 @@ class MakeSetupTest(unittest.TestCase):
 
     def password(self, address):
         return address.split(":")[2].split("@")[0]
+
+    def test_it_says_which_project_the_sql_is_for(self):
+        self.assertIn(PROJECT, self.run_it()[1])
+
+    def test_each_stages_list_in_the_guide_is_whole_and_names_no_other_stage(self):
+        guide = (POSTGRES / "README.md").read_text()
+        development, production = guide.index("\n## Development\n"), guide.index("\n## Production\n")
+        for stage, other, part in (("development", "production", guide[development:production]),
+                                   ("production", "development", guide[production:guide.index("\n## If a step fails")])):
+            with self.subTest(stage):
+                self.assertNotIn(other, part.lower())
+                self.assertEqual([str(n) for n in range(1, 14)], re.findall(r"^\*\*(\d+)\. ", part, re.M))
+                for name in ("supabase.sql", "aws.json", "github-dsn.txt", "github-ca.txt"):
+                    self.assertIn(f"rag-setup-{stage}/{name}", part)
 
     def test_the_verifier_is_the_one_of_rfc_7677(self):
         """The example's client proof, made from the stored key alone."""
