@@ -209,6 +209,7 @@ class InstructionRepository(
             itemMap[DynamoDBConstants.INSTRUCTION_FROZEN_KEY] = AttributeValue.builder().s(InstructionBlocksJson.encodeFrozen(instruction.frozen)).build()
         }
         instruction.syncClientId?.let { itemMap[DynamoDBConstants.ITEM_SYNC_CLIENT_ID_KEY] = AttributeValue.builder().s(it).build() }
+        instruction.syncUpdatedAt?.let { itemMap[DynamoDBConstants.SYNC_UPDATED_AT_KEY] = AttributeValue.builder().s(it).build() }
         return withTimestamps(itemMap)
     }
 
@@ -367,6 +368,7 @@ class InstructionRepository(
             blocks = item[DynamoDBConstants.INSTRUCTION_BLOCKS_KEY]?.s()?.let(InstructionBlocksJson::decodeBlocks),
             frozen = item[DynamoDBConstants.INSTRUCTION_FROZEN_KEY]?.s()?.let(InstructionBlocksJson::decodeFrozen).orEmpty(),
             syncClientId = item[DynamoDBConstants.ITEM_SYNC_CLIENT_ID_KEY]?.s(),
+            syncUpdatedAt = item[DynamoDBConstants.SYNC_UPDATED_AT_KEY]?.s(),
         )
     }
 

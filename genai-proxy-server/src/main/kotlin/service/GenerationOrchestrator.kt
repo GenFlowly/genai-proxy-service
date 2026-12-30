@@ -667,7 +667,7 @@ class GenerationOrchestrator(
             var answer = generateOn(key)
             while (answer.text == null && answer.toolCallsJson == null) {
                 // A platform key the vendor refused or limited gives way to the vendor's next one.
-                val failure = chatKeys.failureOf(key, answer.failure)
+                val failure = chatKeys.failureOf(key, answer)
                 if (failure == KeyFailure.OTHER) break
                 val next = chatKeys.next(key, failure)
                 if (next == null) {

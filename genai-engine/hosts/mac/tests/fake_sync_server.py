@@ -235,7 +235,7 @@ class FakeSyncServer:
             part_id = id or f"PRT-{uuid.uuid4()}"
             item = self.parts.get(part_id) or {"id": part_id, "clientId": None, "deletedAt": None, "creator": creator, "role": role,
                                                 "creatorName": creator_name, "visibility": visibility, "versions": []}
-            item.update({"name": name, "updatedAt": stamp})
+            item.update({"name": name, "updatedAt": stamp, "editedAt": stamp})
             item["versions"].append({"name": name, "text": text})
             self.parts[part_id] = item
             self._record("parts", part_id)
@@ -586,11 +586,12 @@ class FakeSyncServer:
         return kept
 
     def _apply_push(self, body: dict, device_id: Optional[str] = None) -> dict:
-        from hosts.mac.sync.rows import after
+        from hosts.mac.sync.rows import _instant, after
 
         rejected: list[dict] = []
         clamped: list[dict] = []
-        body = {table: self._not_refused(table, sent, rejected) for table, sent in body.items()}
+        cloud_times = body.get("cloudTimes") is True
+        body = {table: self._not_refused(table, sent, rejected) for table, sent in body.items() if table != "cloudTimes"}
         part_ids: dict[str, str] = {}
         instruction_ids: dict[str, str] = {}
         agent_ids: dict[str, str] = {}
@@ -616,6 +617,13 @@ class FakeSyncServer:
             rejected.append({"table": table, "id": row["id"], "code": "SYNC_UNKNOWN_PARENT", "params": {"id": row["id"]}})
             return True
 
+        def times(updated_at: str, existing: dict) -> dict:
+            """When a pushed edit counts from, and the time a pull shows it with: later than the version's before it."""
+            if not cloud_times:
+                return {}
+            made = min(_instant(updated_at), _instant(self.now_iso()))
+            return {"editedAt": iso(made.timestamp()), "updatedAt": iso(max(made, _instant(existing["updatedAt"])).timestamp() + 0.001)}
+
         for row in rows("parts"):
             existing = known(self.parts, str(row["id"]))
             if overtaken("parts", row, existing):
@@ -635,8 +643,9 @@ class FakeSyncServer:
                                          "creator": FAKE_ACCOUNT, "role": "OWNER", "creatorName": None, "visibility": "private",
                                          "versions": [{"name": name, "text": snapshot["text"]}]}
                 self._record("parts", server_id)
-            elif after(updated_at, existing["updatedAt"]) and existing["versions"][-1] != {"name": name, "text": snapshot["text"]}:
-                self.put_part(id=existing["id"], name=name, text=snapshot["text"], updated_at=self.now_iso())
+            elif after(updated_at, existing.get("editedAt") or existing["updatedAt"]) and existing["versions"][-1] != {"name": name, "text": snapshot["text"]}:
+                taken = times(updated_at, existing)
+                self.put_part(id=existing["id"], name=name, text=snapshot["text"], updated_at=self.now_iso()).update(taken)
             if server_id != row["id"]:
                 part_ids[str(row["id"])] = server_id
         for row in rows("instructions"):
@@ -686,7 +695,8 @@ class FakeSyncServer:
                 if not existing:
                     self.instructions[server_id] = {"id": server_id, "clientId": str(row["id"]), "updatedAt": "", "deletedAt": None, "name": name,
                                                     "creator": FAKE_ACCOUNT, "role": "OWNER", "creatorName": None, "versions": []}
-                self.put_instruction(id=server_id, name=name, blocks=blocks, updated_at=self.now_iso())
+                taken = times(updated_at, existing) if existing and not pinned_past else {}
+                self.put_instruction(id=server_id, name=name, blocks=blocks, updated_at=self.now_iso()).update(taken)
             if server_id != row["id"]:
                 instruction_ids[str(row["id"])] = server_id
             if pinned_past:

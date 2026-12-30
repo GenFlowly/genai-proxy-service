@@ -78,6 +78,17 @@ describe.each(['agents', 'instructions', 'parts'])("the numbers of a draft's sav
   });
   afterEach(() => t.cleanup());
 
+  it('a number that is none is refused as one that can\'t be read, and the draft stays', async () => {
+    const [rev] = await write(typed, 1);
+    const before = await draft();
+    for (const said of ['latest', '1.5', '0x1', '1e3']) {
+      expect([said, await versioning('draftDelete', { method: 'DELETE', query: { rev: said } })]).toMatchObject([said, { status: 400, body: { code: 'INVALID_REQUEST_FORMAT' } }]);
+    }
+    expect(await versioning('draftDelete', { method: 'DELETE', query: { rev: ' ' } })).toMatchObject({ status: 409 });
+    expect(await draft()).toEqual(before);
+    expect(await discard(rev)).toMatchObject({ status: 200 });
+  });
+
   it.each([
     ['typed', 'published', typed, commit],
     ['typed', 'discarded', typed, discard],
@@ -106,6 +117,17 @@ describe.each(['agents', 'instructions', 'parts'])("the numbers of a draft's sav
     await write(typed, 1);
     numberAsBefore(2);
     expect(await discard(2)).toMatchObject({ status: 200, body: { draft: null } });
+  });
+
+  it('a discard that names no draft leaves the one there is, and is fine when there is none (UA-876)', async () => {
+    const unnamed = (query?: Record<string, string>) => versioning('draftDelete', { method: 'DELETE', ...(query && { query }) });
+    expect(await unnamed()).toMatchObject({ status: 200, body: { draft: null } });
+    await write(typed, 1);
+    const before = await draft();
+    for (const query of [undefined, { rev: '' }]) {
+      expect(await unnamed(query)).toMatchObject({ status: 409, body: { code: 'VERSION_DRAFT_CHANGED' } });
+      expect(await draft()).toEqual(before);
+    }
   });
 
   it('every save has a number of its own, one the page reads exactly', async () => {

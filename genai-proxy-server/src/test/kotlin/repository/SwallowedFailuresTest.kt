@@ -142,6 +142,7 @@ class SwallowedFailuresTest {
             "ConversationRepository.getConversationsByProject" to Kept("a page mark nobody can read starts from the beginning; no database call"),
             "ConversationRepository.awaitListed" to Kept("the messages are stored; only waiting for the index ends"),
             "ConversationRepository.writeMessages" to Kept("only a throttled batch, whose messages are written again"),
+            "ConversationRepository.recordBuildMessages" to Kept("only a transaction refused as invalid, whose messages are numbered again in halves; one message's failure goes through"),
             "ConversationRepository.countUsage" to Kept("the reply is stored; its cost must not take it back"),
             "ConversationRepository.stampChatRow" to Kept("the change is stored; the Macs hear of it with the chat's next one"),
             "CustomerCredentialsRepository.initCustomerApiKey" to Kept("a sign-up goes on; the row is made with the first key"),

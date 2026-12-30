@@ -43,6 +43,9 @@ import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 
 private val logger = KotlinLogging.logger {}
 
+/** Tries to store a vendor's model among the others' when these change at the same time. */
+private const val MODEL_SAVE_ATTEMPTS = 5
+
 /**
  * Customer-owned secret configuration: AI vendor API keys, external tool
  * credentials and vector-DB configs. All values are KMS-encrypted
@@ -276,6 +279,8 @@ class CustomerCredentialsService(
         thinkingLevel: String? = null
     ) {
         val normalizedThinking = thinkingLevel?.takeIf { it.isNotBlank() }
+        // Read before anything is stored: a request that can't read them leaves all as it was.
+        var stored = customerProfileRepository.storedModels(customerId)
         customerCredentialsRepository.updateCustomerVendorConfig(
             customerId = customerId,
             aiVendor = vendor.name,
@@ -283,19 +288,12 @@ class CustomerCredentialsService(
             priority = priority,
             thinkingLevel = normalizedThinking
         )
-        val current = runCatching { customerProfileRepository.getAIConfigPreferences(customerId) }
-            .getOrNull()?.preferredModels.orEmpty()
-        val existing = current.firstOrNull { it.aiVendor == vendor }
-        val updated = current.filterNot { it.aiVendor == vendor } +
-            com.genflowly.models.AIConfig(
-                aiVendor = vendor, model = model, maxTokens = existing?.maxTokens,
-                thinkingLevel = normalizedThinking
-            )
-        customerProfileRepository.savePreferences(
-            customerId = customerId,
-            preferredModels = updated,
-            otherPreferences = null
-        )
+        val config = com.genflowly.models.AIConfig(aiVendor = vendor, model = model, thinkingLevel = normalizedThinking)
+        repeat(MODEL_SAVE_ATTEMPTS) {
+            if (customerProfileRepository.saveVendorModel(customerId, stored, config)) return
+            stored = customerProfileRepository.storedModels(customerId)
+        }
+        error("The models of $customerId kept changing")
     }
 
     /**

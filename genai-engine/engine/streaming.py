@@ -1,3 +1,4 @@
+import ast
 import json
 import logging
 import re
@@ -18,6 +19,7 @@ from graph.image_normalize import ImageNormalizationError
 from graph import approvals, for_each, parallel
 from graph.other_keys import OtherKeyUsage
 from graph.output_contract import StepOutputError
+from graph.persisted_errors import PersistedError
 from graph.knowledge_references import ReferenceTail
 from graph.reply_text import StreamedReplies
 from graph.state import RetrievalState, merge_by_model
@@ -109,14 +111,14 @@ def _extract_provider_detail(raw: str) -> str:
     return redact(" ".join(detail.split()), strict=True, max_length=300) or ""
 
 
-def log_stream_failure(e: BaseException, kind: str) -> None:
+def log_stream_failure(e: BaseException, kind: str, what: str = "Stream") -> None:
     """The failure in the log. A vendor's text quotes what it was sent (the prompt, a key it
     refused), so outside development (content_logging) the line keeps the error's class, its kind
     and the frames, never its text."""
     if LOG_USER_CONTENT:
-        logger.error("Stream: unhandled exception — %s", e, exc_info=True)
+        logger.error("%s: unhandled exception — %s", what, e, exc_info=True)
         return
-    logger.error("Stream: unhandled exception — %s (%s)\n%s", type(e).__name__, kind,
+    logger.error("%s: unhandled exception — %s (%s)\n%s", what, type(e).__name__, kind,
                  "".join(traceback.format_tb(e.__traceback__)).rstrip())
 
 
@@ -171,6 +173,63 @@ def _http_status(e: BaseException) -> int | None:
                 return int(status)
     written = re.search(r"\bError code: (\d{3})\b", str(e))
     return int(written.group(1)) if written else None
+
+
+KEY_REJECTED, KEY_RATE_LIMITED = "rejected", "rate_limited"
+_KEY_CODES = {
+    **dict.fromkeys(("invalid_api_key", "api_key_invalid", "authentication_error", "unauthenticated"), KEY_REJECTED),
+    **dict.fromkeys(("rate_limit_exceeded", "rate_limit_error", "insufficient_quota", "resource_exhausted"), KEY_RATE_LIMITED),
+}
+_KEY_SENTENCES = (
+    (KEY_RATE_LIMITED, re.compile(r"(?:429 )?(?:rate limit (?:reached|exceeded)|too many requests|you exceeded your current quota|resource_exhausted)\b", re.IGNORECASE)),
+    (KEY_REJECTED, re.compile(r"(?:400 )?(?:(?:incorrect|invalid) (?:x-)?api[- ]key\b(?! for)|api key not valid\b)", re.IGNORECASE)),
+)
+
+
+def _vendor_answer(e: BaseException) -> dict:
+    """The error object of a vendor's answer, from where its SDK keeps it, else from where the SDK writes it into the text."""
+    for name in ("body", "details"):
+        if isinstance(body := getattr(e, name, None), dict):
+            break
+    else:
+        try:
+            body = ast.literal_eval(text[at:]) if (at := (text := str(e)).find("{")) >= 0 else {}
+        except (ValueError, SyntaxError, MemoryError, RecursionError):
+            body = {}
+    inner = body.get("error") if isinstance(body, dict) else None
+    return inner if isinstance(inner, dict) else body if isinstance(body, dict) else {}
+
+
+def _key_word(e: BaseException) -> str | None:
+    """What a vendor's answer says about the key: by its error code, else by one of the vendors' own sentences at the start
+    of its message. Anywhere else the message can quote the request, a tool's name for one."""
+    answer = _vendor_answer(e)
+    reasons = [d.get("reason") for d in answer.get("details") or () if isinstance(d, dict)] if isinstance(answer.get("details"), list) else []
+    for code in (answer.get("code"), answer.get("type"), answer.get("status"), *reasons):
+        if isinstance(code, str) and (word := _KEY_CODES.get(code.lower())):
+            return word
+    message = answer.get("message")
+    text = message if isinstance(message, str) else e.message if isinstance(e, PersistedError) else str(e)
+    return next((word for word, sentence in _KEY_SENTENCES if sentence.match(text)), None)
+
+
+def key_failure(e: BaseException) -> str | None:
+    """What a failed run says about the key of the call that failed: KEY_REJECTED (the vendor doesn't take it),
+    KEY_RATE_LIMITED, or None. Only the vendor's status or its word about the key (_key_word) say it: a 403 is about what
+    was asked for, and a database or a tool can refuse a sign-in too. The call needn't have run on the run's own key: a
+    step can be another vendor's."""
+    if isinstance(e, DBOSMaxStepRetriesExceeded) and e.errors:
+        e = e.errors[-1]
+    if isinstance(e, (messages.CodedMessage, PaygoRefusal, ImageNormalizationError)):
+        return None
+    status = _http_status(e)
+    if status in (402, 429):
+        return KEY_RATE_LIMITED
+    if status == 401:
+        return KEY_REJECTED
+    if status not in (None, 400):
+        return None
+    return next((word for error in (e, e.__cause__) if error is not None and (word := _key_word(error))), None)
 
 
 def model_is_gone(e: BaseException, model: str | None) -> bool:

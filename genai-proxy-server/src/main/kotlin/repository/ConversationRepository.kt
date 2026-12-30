@@ -2306,7 +2306,7 @@ class ConversationRepository(
                 ).item()
             }
             if (row.isNullOrEmpty() || spaceOf(row) != Space.BUILD) return@numberStored
-            messageIds.chunked(BuildSyncSequenceRepository.MAX_ITEMS - 1).forEach { chunk ->
+            suspend fun number(chunk: List<String>): Unit = try {
                 sequence.allocate(customerId) { seq ->
                     chunk.map { messageId ->
                         Update.builder()
@@ -2320,7 +2320,13 @@ class ConversationRepository(
                             .asItem()
                     } + stampUpdate(customerId, conversationId, seq).asItem()
                 }
+                Unit
+            } catch (e: DynamoDbException) {
+                // A transaction has a limit in bytes too, which counts the messages it only stamps.
+                if (chunk.size == 1 || !e.isRefusedAsInvalid()) throw e
+                chunk.chunked((chunk.size + 1) / 2).forEach { number(it) }
             }
+            messageIds.chunked(BuildSyncSequenceRepository.MAX_ITEMS - 1).forEach { number(it) }
         }
     }
 

@@ -1,5 +1,9 @@
 package com.genflowly.config
 
+import com.genflowly.repository.batchGetWithRetry
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import com.genflowly.di.appModule
 import com.genflowly.messages.DatabaseBusyException
 import com.genflowly.messages.refusal
@@ -213,6 +217,24 @@ class DatabaseTimeLimitsTest {
                 withContext(Dispatchers.IO) { dynamo.getItem(read) }
                 call.respondText("read")
             }
+            get("/batch") {
+                dynamo.batchGetWithRetry("Rows", listOf(key))
+                call.respondText("read")
+            }
+            get("/store-then-batch") {
+                withContext(Dispatchers.IO) { dynamo.putItem(put) }
+                dynamo.batchGetWithRetry("Rows", listOf(key))
+                call.respondText("read")
+            }
+            get("/store-while-reading") {
+                coroutineScope {
+                    val reading = async(Dispatchers.IO) { dynamo.getItem(read) }
+                    while (database.sent("GetItem").isEmpty()) delay(5)
+                    withContext(Dispatchers.IO) { dynamo.putItem(put) }
+                    reading.await()
+                }
+                call.respondText("read")
+            }
             get("/look-then-read") {
                 withContext(Dispatchers.IO) { dynamo.describeTable { it.tableName("Rows") } }
                 withContext(Dispatchers.IO) { dynamo.getItem(read) }
@@ -250,6 +272,22 @@ class DatabaseTimeLimitsTest {
         // The next request starts anew.
         database.answers = { null }
         assertEquals(HttpStatusCode.ServiceUnavailable, client.get("/read").status)
+    }
+
+    /** The apps send again by themselves what is SERVER_BUSY (UA-872). */
+    @Test
+    fun `only a request that stored nothing is told that the database is busy`() = testApplication {
+        setUp()
+        val unread = 200 to """{"UnprocessedKeys":{"Rows":{"Keys":[{"id":{"S":"row-1"}}]}}}"""
+        database.answers = { if (it.operation == "BatchGetItem") unread else 200 to "{}" }
+        suspend fun code(path: String) = client.get(path).let { it.status to Json.parseToJsonElement(it.bodyAsText()).jsonObject["code"]?.jsonPrimitive?.content }
+
+        assertEquals(HttpStatusCode.ServiceUnavailable to "SERVER_BUSY", code("/batch"))
+        assertEquals(HttpStatusCode.InternalServerError to "INTERNAL_ERROR", code("/store-then-batch"))
+        assertEquals(HttpStatusCode.ServiceUnavailable to "SERVER_BUSY", code("/batch"), "the next request starts anew")
+
+        database.answers = { if (it.operation == "GetItem") null else 200 to "{}" }
+        assertEquals(HttpStatusCode.InternalServerError to "INTERNAL_ERROR", code("/store-while-reading"))
     }
 
     @Test
