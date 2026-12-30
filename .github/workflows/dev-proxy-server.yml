@@ -390,7 +390,7 @@ jobs:
       # back before one that stops (INDEX_SAVES = "off").
       - name: Switch the unified index on, if it is set up
         id: index
-        timeout-minutes: 10
+        timeout-minutes: 15
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
           RAG_POSTGRES_DSN: ${{ secrets.RAG_POSTGRES_DSN }}
@@ -463,7 +463,7 @@ jobs:
 
       - name: Let the engine follow the proxy to the unified index, or back
         if: ${{ always() && steps.index.outcome == 'success' }}
-        timeout-minutes: 10
+        timeout-minutes: 15
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
           FEEDS: ${{ steps.index.outputs.feeds }}

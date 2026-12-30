@@ -48,8 +48,12 @@ README = "encoding-server/postgres/README.md"
 # A worker signs in every few minutes, and the indexer every half an hour. More than this and they don't run.
 LATELY_SECONDS = 2 * 60 * 60
 CONNECT_SECONDS, ANSWER_SECONDS = 10, 30
-# A call of flyctl that takes longer hangs. `secrets deploy` waits for a rolling restart.
-FLY_SECONDS, FLY_RESTART_SECONDS = 45, 300
+# A call of flyctl that takes longer hangs. `secrets deploy` waits for a rolling restart: two machines, each with the engine's
+# kill_timeout and its start.
+FLY_SECONDS, FLY_RESTART_SECONDS = 45, 8 * 60
+# The workflows give the step 15 minutes. Whatever still runs a minute before that ends with an error that names it.
+STEP_SECONDS = 14 * 60
+STARTED = time.monotonic()
 # One answer of /health is one machine's.
 IN_A_ROW = 5
 # What a release says that does not feed the index.
@@ -103,13 +107,19 @@ def setting(config: str, name: str) -> str:
 
 # --- Fly ------------------------------------------------------------------------
 def flyctl(*arguments: str, given: str = "", tries_left: int = 3) -> str:
-    """Tried again: whatever is asked of it here may be done twice. A call that hangs is not, so that the step ends within its
-    time and the proxy is deployed."""
+    """Tried again: whatever is asked of it here may be done twice. After a call that hung only a list is, and once."""
     seconds = FLY_RESTART_SECONDS if arguments[:2] == ("secrets", "deploy") else float(os.environ.get("FLY_SECONDS", FLY_SECONDS))
+    may_hang = arguments[1] == "list"
     while True:
+        left = float(os.environ.get("STEP_SECONDS", STEP_SECONDS)) - (time.monotonic() - STARTED)
+        if left <= 0:
+            raise Failed(f"The step's time was over before flyctl {arguments[0]} {arguments[1]}")
         try:
-            done = subprocess.run(["flyctl", *arguments], input=given, stdout=subprocess.PIPE, text=True, timeout=seconds)
+            done = subprocess.run(["flyctl", *arguments], input=given, stdout=subprocess.PIPE, text=True, timeout=min(seconds, left))
         except subprocess.TimeoutExpired:
+            if may_hang:
+                may_hang = False
+                continue
             raise Failed(f"flyctl {arguments[0]} {arguments[1]} did not end in time") from None
         if not done.returncode:
             return done.stdout
@@ -169,8 +179,8 @@ def tries() -> int:
     return int(os.environ.get("WAIT_ATTEMPTS", "24"))
 
 
-def pause() -> None:
-    time.sleep(float(os.environ.get("WAIT_SECONDS", "5")))
+def pause(at_most: float = 60) -> None:
+    time.sleep(min(at_most, float(os.environ.get("WAIT_SECONDS", "5"))))
 
 
 # --- whether the set-up is done ----------------------------------------------------
@@ -275,10 +285,23 @@ def hold_engine_back() -> None:
     not feed it. A proxy that doesn't answer says nothing."""
     if not has_secret(engine_app(), FED):
         return
-    if has_secret(engine_app(), BEHIND) or any(proxy_says() in NOT_FED for _ in range(IN_A_ROW)):
-        take_engine_back()
-        say(f"The unified index of {stage()} has missed what was saved while the live proxy did not feed it: the engine answers as "
-            f"before it. genai-proxy-server/development.md says what comes before {BEHIND} is removed.", "warning")
+    cause, answers = f"{BEHIND} was already there", []
+    if not has_secret(engine_app(), BEHIND):
+        for question in range(IN_A_ROW):
+            if question:
+                pause(at_most=2)
+            answers.append(proxy_says())
+            if answers[-1] in NOT_FED:
+                break
+        else:
+            if set(answers) == {None}:
+                say(f"The live proxy of {stage()} did not answer /health, so whether it has fed the unified index until now is not known. "
+                    "The engine goes on answering from it. After a rollback by hand, see genai-proxy-server/development.md, \"By hand\".", "warning")
+            return
+        cause = seen(answers)
+    take_engine_back()
+    say(f"The unified index of {stage()} has missed what was saved while the live proxy did not feed it: the engine answers as "
+        f"before it. Cause: {cause}. genai-proxy-server/development.md says what comes before {BEHIND} is removed.", "warning")
 
 
 def before() -> None:
@@ -326,17 +349,35 @@ def before() -> None:
 
 
 def proxy_says() -> str | None:
-    """on, off, nothing when the live proxy has no index, or None when it doesn't answer."""
-    done = subprocess.run(["curl", "--silent", "--max-time", "10", "--dump-header", "-", "--output", os.devnull,
-                           f"https://{proxy_app()}.fly.dev/health"], capture_output=True, text=True)
-    lines = done.stdout.splitlines()
+    """on, off, nothing when the live proxy has no index, or None when it doesn't answer. A 200 with anything but the proxy's
+    healthy status is another's answer."""
+    done = subprocess.run(["curl", "--silent", "--max-time", "10", "--dump-header", "-", "--output", "-",
+                           f"https://{proxy_app()}.fly.dev/health"], capture_output=True, text=True, errors="replace")
+    head, _, body = done.stdout.partition("\n\n")
+    lines = head.splitlines()
     if done.returncode or not lines or lines[0].split()[1:2] != ["200"]:
+        return None
+    try:
+        status = json.loads(body)
+    except ValueError:
+        return None
+    if not isinstance(status, dict) or status.get("status") != "healthy":
         return None
     for line in lines[1:]:
         name, _, value = line.partition(":")
         if name.strip().lower() == "x-index-saves":
             return value.strip().lower()
     return ""
+
+
+def seen(answers: list) -> str:
+    """What the last answer of the live proxy says against the index."""
+    last = next((said for said in reversed(answers) if said is not None), None)
+    if last == "off":
+        return "the live proxy answered X-Index-Saves: off"
+    if last == "":
+        return "the live proxy answered without X-Index-Saves, as a release from before the index does"
+    return "not every machine of the proxy is known to have the new release"
 
 
 def one_release() -> bool:
@@ -348,15 +389,15 @@ def one_release() -> bool:
     return len(set(images)) == 1
 
 
-def ask_proxy(expected: str, fed: bool) -> tuple[bool, set]:
+def ask_proxy(expected: str, fed: bool) -> tuple[bool, list]:
     """Whether every machine of the live proxy says so, as far as answers in a row can tell, and all that was said (None: no
     answer). For an engine that is fed, one answer that the index is not is enough."""
-    in_a_row, answers = 0, set()
+    in_a_row, answers = 0, []
     for attempt in range(tries()):
         if attempt and not in_a_row:
             pause()
         said = proxy_says()
-        answers.add(said)
+        answers.append(said)
         if fed and said in NOT_FED:
             break
         in_a_row = in_a_row + 1 if said == expected else 0
@@ -374,21 +415,24 @@ def after() -> None:
     fed = has_secret(engine_app(), FED)
     if not deployed:
         # The release before is live, in part or as a whole. It may take the engine back, and never brings it on.
-        if fed and proxy_says() in NOT_FED:
+        said = proxy_says() if fed else None
+        if said in NOT_FED:
             take_engine_back()
+            say(f"The proxy's deploy did not succeed, and the engine of {stage()} answers as before the unified index. Cause: {seen([said])}.", "warning")
+            return
         say(f"The proxy's deploy did not succeed: the engine of {stage()} is not switched to the unified index by this run.", "warning")
         return
     settled, answers = ask_proxy(expected, fed)
-    if answers == {None}:
+    if set(answers) == {None}:
         raise Failed(f"The live proxy does not answer /health: whether the engine answers from the unified index stays as it was, {'on' if fed else 'off'}.")
-    if fed and expected == "on" and not settled and not answers & set(NOT_FED):
+    if fed and expected == "on" and not settled and not set(answers) & set(NOT_FED):
         say(f"Not every machine of the proxy of {stage()} is known to feed the unified index, and none said that it does not: the engine "
             "goes on answering from it. Look at the proxy's machines (flyctl machines list) and its /health.", "warning")
     elif not settled and expected == "on":
         if fed:
             take_engine_back()
         say(f"The live proxy does not feed the unified index of {stage()}, or not every machine of it: the engine answers as before it. "
-            "Look at the proxy's deploy and its /health.", "warning")
+            f"Cause: {seen(answers)}. Look at the proxy's deploy and its /health.", "warning")
     elif expected == "off":
         if fed:
             take_engine_back()
