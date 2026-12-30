@@ -1,4 +1,4 @@
-"""Shared observability util: metrics (EMF / Prometheus) + JSON logging.
+"""Shared observability util: metrics (JSON log lines / Prometheus) + JSON logging.
 
 Usage (see the "Observability" section of genai-proxy-server/development.md
 for naming and dimension conventions):

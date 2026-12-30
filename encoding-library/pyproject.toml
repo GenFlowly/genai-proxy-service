@@ -52,7 +52,7 @@ legacy = [
     "boto3",
     "cryptography"
 ]
-# Prometheus metric backend for long-running services (the Lambda EMF backend
+# Prometheus metric backend for long-running services (the Lambda json_log backend
 # needs no extra dependency).
 prometheus = [
     "prometheus-client"
