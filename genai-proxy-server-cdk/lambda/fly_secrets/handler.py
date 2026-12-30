@@ -10,7 +10,8 @@ import json
 import secrets
 import string
 import time
-import urllib.request
+from http.client import HTTPSConnection
+from urllib.parse import urlsplit
 
 ACCESS_KEY = "Custom::FlyAccessKey"
 SHARED_KEY = "Custom::FlySharedKey"
@@ -97,9 +98,16 @@ def respond(event, status, physical_id, reason=""):
         "Status": status, "Reason": reason, "PhysicalResourceId": physical_id, "StackId": event["StackId"],
         "RequestId": event["RequestId"], "LogicalResourceId": event["LogicalResourceId"],
     }).encode()
-    # The address is signed for a request without a content type.
-    request = urllib.request.Request(event["ResponseURL"], data=body, method="PUT", headers={"Content-Type": ""})
-    urllib.request.urlopen(request, timeout=20).close()
+    address = urlsplit(event["ResponseURL"])
+    connection = HTTPSConnection(address.netloc, timeout=20)
+    try:
+        # The address is signed for a request without a content type.
+        connection.request("PUT", f"{address.path}?{address.query}", body=body, headers={"Content-Type": ""})
+        status_code = connection.getresponse().status
+    finally:
+        connection.close()
+    if status_code >= 300:
+        raise RuntimeError(f"CloudFormation's answer address said {status_code}")
 
 
 def handler(event, _context, iam=None, ssm=None, sleep=time.sleep):

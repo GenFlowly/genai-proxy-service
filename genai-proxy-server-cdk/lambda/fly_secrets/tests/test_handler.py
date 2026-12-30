@@ -58,14 +58,18 @@ class FlySecretsTest(unittest.TestCase):
 
     def run_event(self, request, kind, properties, physical_id=None):
         event = {"RequestType": request, "ResourceType": kind, "ResourceProperties": properties, "StackId": "s",
-                 "RequestId": "r", "LogicalResourceId": "L", "ResponseURL": "https://example.com/answer"}
+                 "RequestId": "r", "LogicalResourceId": "L", "ResponseURL": "https://example.com/answer?signature=x%2Fy"}
         if physical_id:
             event["PhysicalResourceId"] = physical_id
         printed = io.StringIO()
-        with mock.patch.object(handler.urllib.request, "urlopen") as put, contextlib.redirect_stdout(printed):
+        with mock.patch.object(handler, "HTTPSConnection") as https, contextlib.redirect_stdout(printed):
+            https.return_value.getresponse.return_value.status = 200
             handler.handler(event, None, self.iam, self.ssm, sleep=lambda _: None)
         self.printed = printed.getvalue()
-        self.sent = put.call_args.args[0].data.decode()
+        https.assert_called_once_with("example.com", timeout=20)
+        put = https.return_value.request.call_args
+        self.assertEqual(put.args, ("PUT", "/answer?signature=x%2Fy"))
+        self.sent = put.kwargs["body"].decode()
         return json.loads(self.sent)
 
     def access_key(self, request="Create", physical_id=None):
@@ -138,12 +142,14 @@ class FlySecretsTest(unittest.TestCase):
 
     def test_a_key_whose_answer_is_lost_is_deleted(self):
         event = {"RequestType": "Create", "ResourceType": handler.ACCESS_KEY, "StackId": "s", "RequestId": "r",
-                 "LogicalResourceId": "L", "ResponseURL": "https://example.com/answer",
+                 "LogicalResourceId": "L", "ResponseURL": "https://example.com/answer?signature=x%2Fy",
                  "ResourceProperties": {"UserName": "proxy", "ParameterName": "p", "KeyId": "k"}}
-        with mock.patch.object(handler.urllib.request, "urlopen", side_effect=OSError), \
-                contextlib.redirect_stdout(io.StringIO()), self.assertRaises(OSError):
-            handler.handler(event, None, self.iam, self.ssm, sleep=lambda _: None)
-        self.assertEqual(self.iam.keys, [])
+        for lost in ({"side_effect": OSError}, {"return_value": mock.Mock(status=403)}):
+            with self.subTest(lost), mock.patch.object(handler, "HTTPSConnection") as https, \
+                    contextlib.redirect_stdout(io.StringIO()), self.assertRaises((OSError, RuntimeError)):
+                https.return_value.getresponse.configure_mock(**lost)
+                handler.handler(event, None, self.iam, self.ssm, sleep=lambda _: None)
+            self.assertEqual(self.iam.keys, [])
 
     def test_an_unknown_resource_is_refused(self):
         self.assertEqual(self.run_event("Create", "Custom::Other", {})["Status"], "FAILED")
