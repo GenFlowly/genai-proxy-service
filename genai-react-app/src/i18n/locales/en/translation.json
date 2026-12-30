@@ -2748,6 +2748,7 @@
             "removeConfirm": "Remove",
             "removing": "Removing…",
             "cancel": "Cancel",
+            "removedLaterToast": "Removed. What the engine keeps is deleted as soon as it starts again.",
             "removedToast": "Removed from this Mac.",
             "keysRemovedToast": "Your keys for {{account}} were removed from this Mac.",
             "updateRequiredTo": "Update Unbiase Code to {{version}} or later to sync.",

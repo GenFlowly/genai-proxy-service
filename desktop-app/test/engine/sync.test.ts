@@ -129,6 +129,7 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
         return { rows: 5 };
       }),
       remove: jest.fn(async (partition: string) => { calls.push(`engine remove ${partition}`); if (refuse) throw new SyncError(refuse); }),
+      removeLater: jest.fn((partition: string) => { if (refuse === 'ENGINE_FAILED') calls.push(`engine notes ${partition}`); return refuse === 'ENGINE_FAILED'; }),
       counts: jest.fn(async (_partition: string, _withinMs?: number) => counts),
       erased: jest.fn(async () => { calls.push('erased'); }),
       keysQuiet: jest.fn(async () => undefined),
@@ -525,7 +526,7 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
     const listed = await h.client.partitions();
     expect(listed.map((p) => [p.id, p.current, p.counts?.conversations, p.counts?.projects, p.counts?.jobs, p.counts?.connectors])).toEqual([['cus_1', true, 2, 4, 3, 1], ['cus_2', false, 2, 4, 3, 1]]);
 
-    await h.client.removeAccountData('cus_2');
+    expect(await h.client.removeAccountData('cus_2')).toEqual({ later: false });
     expect(h.calls).toEqual(['engine remove cus_2', 'store remove cus_2']);
     expect(h.signOut).not.toHaveBeenCalled();
     await h.client.removeAccountData('cus_1');
@@ -538,6 +539,17 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
     h.store.upsertAccount({ id: 'cus_3', kind: 'customer' });
     await expect(h.client.removeAccountData('cus_3')).rejects.toMatchObject({ code: 'PARTITION_BUSY' });
     expect(h.store.removePartition).not.toHaveBeenCalledWith('cus_3');
+  });
+
+  it("with a sidecar that can't run, the account in use goes all the same: noted for its next start, off the store before the sign-out (UA-833)", async () => {
+    const h = fakes({ mode: 'signedIn', user: USER });
+    await h.client.identityChanged();
+    h.calls.length = 0;
+    h.refuseWith('ENGINE_FAILED');
+    expect(await h.client.removeAccountData('cus_1')).toEqual({ later: true });
+    expect(h.calls.slice(0, 3)).toEqual(['engine notes cus_1', 'store remove cus_1', 'signed out']);
+    expect(h.partitions.remove).not.toHaveBeenCalled();
+    expect(h.store.account('cus_1')).toBeNull();
   });
 
   it('how much exists only on this Mac is what the sidecar counted, of any account; with no answer neither that nor what the account has here is known (UA-829)', async () => {

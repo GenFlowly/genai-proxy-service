@@ -114,7 +114,7 @@ describe('the Mac app asks before every destructive bridge call (UA-719)', () =>
     };
     const sync = {
       partitions: jest.fn(async () => [{ id: 'cus_1', displayName: 'Neel K', attachedAt: null, current: true, counts: { conversations: 12, projects: 7, messages: 80, agents: 2, localAgents: 1, jobs: 4, instructions: 3, parts: 0, connectors: 5 }, unsynced: 0 }]),
-      removeAccountData: jest.fn(async () => undefined),
+      removeAccountData: jest.fn(async (): Promise<{ later: boolean } | undefined> => undefined),
     };
     const deps = {
       localServers: async () => [SERVER],
@@ -169,6 +169,24 @@ describe('the Mac app asks before every destructive bridge call (UA-719)', () =>
     }
   });
 
+  it("says that the engine's part goes later while the engine can't start, and tells the page (UA-833)", async () => {
+    const t = setup(true);
+    try {
+      let kind = 'ready';
+      Object.assign(t.deps, { engine: { state: () => ({ kind }) } });
+      const bridge = settingsBridge(t.deps);
+      const LATER = "The engine can't start right now, so what it keeps is deleted as soon as it starts again.";
+      await bridge.removeAccountData('cus_1');
+      expect(t.asked[0].message).not.toContain(LATER);
+      kind = 'failed';
+      t.sync.removeAccountData.mockResolvedValue({ later: true });
+      expect(await bridge.removeAccountData('cus_1')).toEqual({ later: true });
+      expect(t.asked[1].message).toContain(`stays. ${LATER} You are signed out.`);
+    } finally {
+      t.cleanup();
+    }
+  });
+
   it('removing an account counts its keys again after the yes, with no "Sync this Mac" in between, and asks about one that came since', async () => {
     const t = setup(true);
     try {
@@ -179,7 +197,7 @@ describe('the Mac app asks before every destructive bridge call (UA-719)', () =>
         confirm: jest.fn(async (request: ConfirmRequest) => { t.asked.push(request); if (t.asked.length === 1) leaving.push({ id: 'b', name: 'LINEAR', inCloud: false }); return true; }),
         apart: async (step: () => Promise<unknown>) => { order.push('apart'); await step(); order.push('over'); },
       });
-      t.sync.removeAccountData.mockImplementation(async () => { order.push('removed'); });
+      t.sync.removeAccountData.mockImplementation(async () => { order.push('removed'); return undefined; });
       await t.bridge.removeAccountData('cus_1');
       expect([t.asked.map((request) => request.details), order]).toEqual([[['GITHUB'], ['GITHUB', 'LINEAR']], ['apart', 'removed', 'over']]);
     } finally {

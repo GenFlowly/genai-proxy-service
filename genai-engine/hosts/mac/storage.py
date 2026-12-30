@@ -410,12 +410,12 @@ class SqliteStorage:
             logger.warning("Files left by an attach or a removal that was cut off: %s finished", done)
         return done
 
-    def remove_partition(self, account_id: str, delete_workflows=None) -> dict:
+    def remove_partition(self, account_id: str, delete_workflows=None, files: bool = True) -> dict:
         """Every row and file of one account: our tables, its runs' DBOS rows
         (through DBOS, children included), their checkpoints, and its blob folder.
         They can be read in the file until it is written anew, which is due from
         then on (hosts/mac/cleanup.py erase).
-        delete_workflows(ids) defaults to DBOS.delete_workflows."""
+        delete_workflows(ids) defaults to DBOS.delete_workflows. Without `files`, they are finish_files' to delete."""
         from hosts.mac.db import ERASE_DUE
         from hosts.mac.sync.keys import META_AGAIN, META_SINCE
         from hosts.mac.sync.settings import META_CONNECTOR_KEYS
@@ -446,10 +446,11 @@ class SqliteStorage:
             return out
 
         due = []
-        self.finish_files()
+        if files:
+            self.finish_files()
         out = self.db.write(remove)
         out["workflows"] = len(ids)
-        if self.blobs is not None:
+        if files and self.blobs is not None:
             out["blobs"] = self.blobs.remove_prefix(account_id) + self.blobs.remove_prefix(f"customers/{account_id}")
             self._files_done(due[-1])
         self._partition_changed(account_id)

@@ -3,7 +3,9 @@ import http from 'http';
 import os from 'os';
 import path from 'path';
 import { newToken } from '../../src/engine/auth';
+import { BUILD_IMPORT_DIR, BUILD_IMPORT_FILE } from '../../src/engine/buildImport';
 import { enginePartitions, PARTITION_READY_MS, vendorKeysInCloud } from '../../src/engine/partitions';
+import { REMOVALS_FILE } from '../../src/engine/removals';
 import { authedServer, closeServer, engineRequest, listenOn, requestPartition } from '../../src/engine/unixHttp';
 import { SyncError, UnsureError } from '../../src/sync/syncError';
 
@@ -61,6 +63,40 @@ describe("the sidecar's partition routes as the sync engine calls them (UA-630)"
     link: { ready: async () => ready, gate: () => gate },
     request: (request) => engineRequest(socket, token, request),
     log,
+    dataDir: path.join(dir, 'engine-data'),
+  });
+  const note = () => path.join(dir, 'engine-data', REMOVALS_FILE);
+  const copy = () => path.join(dir, 'engine-data', BUILD_IMPORT_DIR, BUILD_IMPORT_FILE);
+  const unread = () => { fs.mkdirSync(path.dirname(copy()), { recursive: true }); fs.writeFileSync(copy(), 'rows'); };
+
+  it('leaves a removal to the next start of a sidecar that cannot run, each account once, and at no other time (UA-833)', async () => {
+    const engine = partitions();
+    for (const other of [null, { code: 'ENGINE_STARTING' as const, retryAfterMs: 1_000 }]) {
+      gate = other;
+      unread();
+      expect([engine.removeLater('cus_1'), fs.existsSync(note()), fs.existsSync(copy())]).toEqual([false, false, true]);
+    }
+    gate = { code: 'ENGINE_FAILED', retryAfterMs: null };
+    for (const account of ['cus_1', 'cus_2', 'cus_1']) expect(engine.removeLater(account)).toBe(true);
+    expect(JSON.parse(fs.readFileSync(note(), 'utf8'))).toEqual(['cus_1', 'cus_2']);
+    expect(fs.statSync(note()).mode & 0o777).toBe(0o600);
+    expect(fs.readdirSync(path.dirname(note()))).toEqual([REMOVALS_FILE]);
+    expect(seen).toEqual([]);
+  });
+
+  it("a removed account does not come back with the Build store's copy: one the sidecar has not read yet goes, and a refused removal keeps it (UA-833)", async () => {
+    const engine = partitions();
+    unread();
+    answer = () => ({ status: 409, body: { code: 'PARTITION_BUSY' } });
+    await expect(engine.remove('cus_1')).rejects.toBeInstanceOf(SyncError);
+    expect(fs.existsSync(copy())).toBe(true);
+    answer = () => ({ status: 200, body: {} });
+    await engine.remove('cus_1');
+    expect(fs.existsSync(path.dirname(copy()))).toBe(false);
+    // One that was read stays read: without its folder the next launch would make another.
+    fs.mkdirSync(path.dirname(copy()));
+    await engine.remove('cus_2');
+    expect(fs.existsSync(path.dirname(copy()))).toBe(true);
   });
 
   it('attaches with {from, to}, removes by id, and reads the counts, each as the sidecar expects', async () => {
@@ -130,6 +166,7 @@ describe("the sidecar's partition routes as the sync engine calls them (UA-630)"
       link: { ready: async (ms) => { waited = ms; return true; }, gate: () => null },
       request: () => new Promise(() => undefined),
       log,
+      dataDir: dir,
     });
     const started = Date.now();
     expect(await frozen.counts('cus_1', 200).catch((e: SyncError) => e)).toMatchObject({ code: 'ENGINE_STARTING' });
