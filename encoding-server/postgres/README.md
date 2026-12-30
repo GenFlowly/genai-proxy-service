@@ -12,16 +12,28 @@ stage. Until they are, the stage has no search and embeds nothing ([below](#unti
 
 ## Once per stage, by hand
 
+It needs `psql`, `jq` and the AWS CLI (`brew install libpq jq awscli`; `libpq` is not on the path by itself:
+`export PATH="$(brew --prefix libpq)/bin:$PATH"`). Do the development stage first. Its AWS account is not
+production's: set `AWS_PROFILE` to the stage's profile, and look at `aws sts get-caller-identity` before step 4.
+
 1. **The roles, the schema, the extension.** Run `setup.sql` in the stage's Supabase project as
    `postgres` (the SQL editor, or psql). It may be run again.
-2. **The passwords.** With psql, signed in as `postgres`: `\password rag_owner`, `\password rag_writer`
-   and `\password rag_reader`, a long random one each. `\password` sends a hash, so no log holds the
-   password; a statement `ALTER ROLE ... PASSWORD` would. Use letters and digits only: they go into an
-   address.
-3. **The CA.** Download the project's certificate (Database settings, SSL configuration). Also turn on
+2. **The CA.** Download the project's certificate (Database settings, SSL configuration): the steps below call the
+   file `ca.crt`. Also turn on
    "Enforce SSL on incoming connections" there. That cuts the connections open at that moment and refuses
    clients without TLS from then on, so check first that everything else that uses this project connects
    with TLS, and choose a quiet time.
+3. **The passwords.** Sign in with psql as `postgres`. The project's own host has an IPv6 address only, so take the
+   *session pooler's* address ("Connect" at the top of the project's page): port 5432, user `postgres.<project ref>`.
+
+   ```sh
+   psql "postgresql://postgres.<project ref>@<pooler host>:5432/postgres?sslmode=verify-full&sslrootcert=ca.crt"
+   ```
+
+   There: `\password rag_owner`, `\password rag_writer` and `\password rag_reader`, a long random one each
+   (`openssl rand -hex 24`). `\password` sends a hash, so no log holds the
+   password; a statement `ALTER ROLE ... PASSWORD` would. Use letters and digits only: they go into an
+   address.
 4. **The secrets.** The deploy made two secrets without a
    value. Each gets one from a file that you delete afterwards, never on a command line. Fill the
    owner's now and the writer's in step 5: the scheduled Lambdas start with the writer's, and fail with
@@ -32,16 +44,20 @@ stage. Until they are, the stage has no search and embeds nothing ([below](#unti
    | `encoding-service-<stage>-index-postgres-owner` | `rag_owner` |
    | `encoding-service-<stage>-index-postgres-writer` | `rag_writer` |
 
-   ```json
-   {
-     "dsn": "postgresql://<role>.<project ref>:<password>@<pooler host>:6543/postgres?sslmode=verify-full",
-     "sslRootCert": "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----\n"
-   }
+   Write the address into a file with an editor, on one line, with port **6543** (the transaction pooler):
+
+   ```
+   postgresql://<role>.<project ref>:<password>@<pooler host>:6543/postgres?sslmode=verify-full
    ```
 
+   Then make the secret of it and of the certificate, whose line breaks `jq` keeps:
+
    ```sh
+   jq -n --rawfile dsn owner.txt --rawfile ca ca.crt \
+     '{dsn: ($dsn | rtrimstr("\n")), sslRootCert: $ca}' > owner.json
    aws secretsmanager put-secret-value --secret-id encoding-service-<stage>-index-postgres-owner \
      --secret-string file://owner.json
+   rm owner.txt owner.json
    ```
 
    The address is the transaction pooler's: the project's own host has an IPv6 address only, which a
@@ -62,7 +78,7 @@ stage. Until they are, the stage has no search and embeds nothing ([below](#unti
    | Secret | Value |
    | -- | -- |
    | `RAG_POSTGRES_DSN` | an address as in step 4, with the role `rag_reader`: the transaction pooler, port 6543, `sslmode=verify-full` |
-   | `RAG_POSTGRES_SSL_ROOT_CERT` | the certificate of step 3, as PEM text with its line breaks |
+   | `RAG_POSTGRES_SSL_ROOT_CERT` | the certificate of step 2, as PEM text with its line breaks |
 
    Then run the stage's proxy workflow (Actions, "Development Proxy Server" or "Production Proxy Server", Run workflow).
    Saving a secret starts no deploy. Without that, the next change that is deployed does the same.
@@ -79,9 +95,10 @@ Everything deploys, and people go on saving and chatting:
 - The runs of both workflows have a warning, "No search on <stage>". The encoding server's asks the schema Lambda as of its last
   image, so it may still say so when step 5 was done since.
 - `index_schema_total{result="not_configured"}` is counted. The scheduled Lambdas log `index_worker_skipped` and end, and the
-  alarms `index-<worker>-not-through` are on until the first run that gets through.
+  alarms `index-<worker>-not-through` are on until each has run once.
 - Events fail, wait in the dead letter queue with an alarm, and are sent again once the database answers
-  (`development.md`, "Failed events come back"). What was saved more than 14 days before that is not indexed until it is
+  (`development.md`, "Failed events come back"): the first time six hours after they came there. So what was saved shortly
+  before the set-up is found some hours after it, and what is saved from then on within seconds. What was saved more than 14 days before that is not indexed until it is
   saved again or its customer is reindexed.
 
 ## Is it on?

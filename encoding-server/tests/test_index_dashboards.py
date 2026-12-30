@@ -10,9 +10,12 @@ from unittest import mock
 
 SERVER = Path(__file__).resolve().parent.parent
 LIBRARY = SERVER.parent / "encoding-library" / "src" / "encoding_library"
+ENGINE = SERVER.parent / "genai-engine"
 GRAFANA = SERVER.parent / "observability" / "grafana"
 SOURCES = [*SERVER.glob("handlers/index_*.py"), *SERVER.glob("services/index_*.py"),
-           *(LIBRARY / "core").rglob("*.py"), *(LIBRARY / "adapters").rglob("*.py")]
+           *(LIBRARY / "core").rglob("*.py"), *(LIBRARY / "adapters").rglob("*.py"),
+           ENGINE / "ports" / "cloud" / "rag.py", ENGINE / "engine" / "graph" / "nodes" / "retrieval.py",
+           ENGINE / "hosts" / "cloud" / "routes" / "search.py"]
 QUERY = re.compile(r"""SELECT (?:SUM|MAX|AVG)\("(\w+)"\) FROM "GenFlowly"(?: WHERE "(\w+)" = '\w+')?(?: GROUP BY (.+))?""")
 
 
@@ -28,7 +31,7 @@ def counted() -> dict[str, set]:
             does, first = getattr(call.func, "attr", getattr(call.func, "id", None)), call.args[0]
             name = first.value if isinstance(first, ast.Constant) else getattr(metrics, getattr(first, "attr", ""), None)
             if does == "track":
-                found[f"{name}_total"] = found[f"{name}_duration_seconds"] = {"status"}
+                found[f"{name}_total"] = found[f"{name}_duration_seconds"] = {"status", *(word.arg for word in call.keywords)}
             elif does in ("count", "observe", "timed") and isinstance(name, str):
                 labels = found.setdefault(name, set())
                 for keyword in call.keywords:
@@ -63,11 +66,42 @@ class IndexDashboardsTest(unittest.TestCase):
                     asked.add(metric)
         self.assertGreater(len(asked), 15)
 
-    def test_the_files_are_what_their_script_writes(self):
+    def test_every_chart_of_the_searches_asks_for_what_is_counted(self):
+        known, asked = counted(), set()
+        for stage in ("development", "production"):
+            dashboard = json.loads((GRAFANA / f"index-search-{stage}.json").read_text())
+            for query in (target["expr"] for panel in dashboard["panels"] for target in panel.get("targets", ())):
+                with self.subTest(query):
+                    self.assertIn(f'app="genai-retrieval-server-{stage}"', query)
+                    labels = {*re.findall(r"(\w+)!?=", query), *re.findall(r"\w+", " ".join(re.findall(r"sum by \(([^)]*)\)", query)))}
+                    for name in re.findall(r"(\w+)\{", query):
+                        metric = name if name in known else re.sub("_(bucket|sum|count)$", "", name)
+                        self.assertIn(metric, known)
+                        self.assertLessEqual(labels - {"app", "le"}, known[metric])
+                        asked.add(metric)
+        self.assertGreater(len(asked), 9)
+
+    def script(self, name):
         with mock.patch.object(sys, "path", [str(GRAFANA), *sys.path]), mock.patch.object(sys, "dont_write_bytecode", True):
-            script = importlib.import_module("generate_index_dashboards")
-        for stage, dashboard in self.dashboards():
-            self.assertEqual(script.dashboard(stage), dashboard, "run observability/grafana/generate_index_dashboards.py")
+            return importlib.import_module(name)
+
+    def test_the_script_of_the_api_dashboards_finds_both_servers_and_never_empties_a_file(self):
+        script = self.script("generate_api_dashboards")
+        found = script.discovered()
+        self.assertIn("/api/v1/search", found["proxy"])
+        self.assertLessEqual({"/search", "/turns/generate-text", "/delete-customer-vectors"}, set(found["retrieval"]))
+        gone = {"retrieval": {**script.SERVICES["retrieval"], "discover": lambda: []}}
+        with mock.patch.dict(script.SERVICES, gone), mock.patch.object(Path, "write_text") as written:
+            self.assertRaises(SystemExit, script.main)
+        written.assert_not_called()
+
+    def test_the_files_are_what_their_script_writes(self):
+        script = self.script("generate_index_dashboards")
+        for name in script.DASHBOARDS:
+            for stage in script.DATASOURCES:
+                with self.subTest(name, stage=stage):
+                    self.assertEqual(script.dashboard(name, stage), json.loads((GRAFANA / f"{name}-{stage}.json").read_text()),
+                                     "run observability/grafana/generate_index_dashboards.py")
 
 
 if __name__ == "__main__":

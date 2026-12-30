@@ -14,7 +14,7 @@ from encoding_library.adapters.openai import OpenAIVendor
 from encoding_library.adapters.openai_batch import OpenAIBatch
 from encoding_library.adapters.voyage import VoyageVendor
 from encoding_library.adapters.voyage_batch import VoyageBatch
-from encoding_library.core.embed.protocol import BatchState, EmbeddingError
+from encoding_library.core.embed.protocol import INPUT_QUERY, BatchState, EmbeddingError
 from encoding_library.core.net.time_limit import LEAST_SECONDS, OutOfTime, seconds_left, time_limit
 from encoding_library.core.registry import ModelSpec
 
@@ -69,6 +69,9 @@ class HostedTimeLimitCases:
 
     def embed(self):
         return self.vendor.embed(["a text"], spec=self.spec, key=KEY)
+
+    def query(self):
+        return self.vendor.embed(["a question"], spec=self.spec, key=KEY, input_type=INPUT_QUERY)
 
     def finished(self):
         job = self.submit()
@@ -136,6 +139,17 @@ class HostedTimeLimitCases:
         # The results themselves: what the job is is asked for before them.
         self.out_of_time(lambda: list(self.batch.results(job, key=KEY)), LEAST_SECONDS_LONG, cut=False)
         self.assertEqual(len(self.line.asked), 1)
+
+    def test_a_query_is_asked_in_the_time_a_chat_waits_for_its_memories(self):
+        for seconds in (LEAST_SECONDS + 0.5, 8.0, LEAST_SECONDS_LONG - 0.5):
+            with self.subTest(seconds=seconds):
+                self.line.asked.clear()
+                with self.within(seconds):
+                    self.assertEqual(len(self.query().vectors), 1)
+                self.assertEqual([timeout for _, _, timeout in self.line.asked], [seconds])
+        self.line.asked.clear()
+        self.out_of_time(self.query, LEAST_SECONDS - 0.5, cut=False)
+        self.assertEqual(self.line.asked, [])
 
     def test_no_wait_for_another_try_outlasts_it(self):
         self.vendor, _ = self.adapters(backoff=4.0)

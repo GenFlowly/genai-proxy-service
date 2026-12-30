@@ -428,6 +428,9 @@ assert rag.poll(targets=targets).stored == 1
 - **A customer who has to be asked first** gets targets with `EmbedTarget(..., older_stay=True)` after a move to a model
   of another family, until they say yes. `queue_missing` queues nothing for such a target (`not_allowed`), and a pass that
   ends an item for the former model does not queue it again. Items saved from then on are embedded with the new model.
+  A host that goes through items nobody has saved now says so, `rag.ingest(doc, ..., looked_at=True)`: one with vectors
+  of the former model alone keeps them then (`report.older`), and so does one whose vectors cannot be asked for. Only its
+  words are written.
 - **After a change of model, one call is enough**, made when `targets` answers with the new model. An item whose vectors
   are being made for the old one at that moment is queued again: `sweep`, `poll` and `embed_pending` ask `targets` once
   more after they have stored something. A save that embeds the item itself does the same when it gets them too:
@@ -648,7 +651,7 @@ metrics.set_sink(metrics.NullSink())  # the default: metrics go nowhere
 | -- | -- |
 | `rag_items_parked_total` (`kind`, `code`) | an item is not tried any more. Alarm on it. `code="interrupted"`: it ended the process that worked on it. `code="cut_short"`: it takes more calls than its key may make in a while. Any other code is the vendor's or the store's refusal |
 | `rag_pending_items` (`mode`, `state`) | the size of the queue, counted up to `RAG_SWEEP_MAX_ITEMS`. `state="failed"` is the parked items |
-| `rag_adapter_errors_total{adapter="pipeline"}` | `operation="batch_off"`: no more batch jobs are sent for a model. **Alarm on it.** `operation="hold"`: a customer is on hold. `code="unknown_model"`: the registry does not have a customer's model; with `operation="ingest"` once a save. **Alarm on it.** `operation="ingest"`: a sync save has succeeded and its item is not embedded yet, because the customer is on hold (`code="on_hold"`) or the vector store failed (any other code). `operation="is_embedded"`: the vector store could not say whether a repeated save has its vectors. `operation="results"`: a finished job could not be read. `operation="store_group"`: a write of several items was refused and was made again one item at a time. `operation="may_embed"`: the consent setting could not be read |
+| `rag_adapter_errors_total{adapter="pipeline"}` | `operation="batch_off"`: no more batch jobs are sent for a model. **Alarm on it.** `operation="hold"`: a customer is on hold. `code="unknown_model"`: the registry does not have a customer's model; with `operation="ingest"` once a save. **Alarm on it.** `operation="ingest"`: a sync save has succeeded and its item is not embedded yet, because the customer is on hold (`code="on_hold"`) or the vector store failed (any other code). `operation="is_embedded"`: the vector store could not say whether a repeated save has its vectors. `operation="is_older"`: it could not say whether an item the host only looks at has older vectors, so none were bought. `operation="results"`: a finished job could not be read. `operation="store_group"`: a write of several items was refused and was made again one item at a time. `operation="may_embed"`: the consent setting could not be read |
 | `rag_adapter_errors_total{adapter="postgres_text"}` | `code="connection_lost"`: a call was made again on a new connection. A few after a failover or a deploy of the pooler are normal |
 | `rag_batch_jobs_total{state="not_discarded"}` | a vendor still has a copy after it was asked three times to delete it, or could not be asked. Counted once a job. `rag_adapter_errors_total{operation="discard"}` has the reason. `code="key_missing"`: a deletion had no key for the job |
 | `rag_batch_jobs_total{state="abandoned"}` | a job was given up: its vendor's time was over, or the process that sent it had ended |
@@ -1012,8 +1015,8 @@ assert rag.end_jobs("customer-1", target=old_target).undiscarded == 0
 ### In a Lambda
 
 **The deadline.** No request to a vendor goes on past the `deadline` of `sweep`, `poll` and `embed_pending`, whatever
-the vendor's own time limits are. The library gives each request only the time that is left, and begins none that is
-paid for or moves a file with less than 15 seconds left. What the deadline cuts is not counted as a failure of the
+the vendor's own time limits are. The library gives each request only the time that is left, and begins none that
+embeds documents or moves a file with less than 15 seconds left. A search's query, one short text, needs one second. What the deadline cuts is not counted as a failure of the
 item, the key or the vendor. It is there for the next call. `rag.until` does the same for a call that takes no
 `deadline`: a save whose vectors do not come in time is queued.
 

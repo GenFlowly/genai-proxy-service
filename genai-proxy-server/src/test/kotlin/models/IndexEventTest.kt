@@ -36,10 +36,8 @@ class IndexEventTest {
         "an admin asks for a reindex: one kind" to IndexEvent(IndexEventType.REINDEX, customer, IndexKind.CONVERSATION, occurredAt = at),
     )
 
-    /** What the proxy may send and has no reason to: single exchanges are never deleted, and a chat never leaves the archive. */
-    private val notSent = setOf(
-        "one exchange of a conversation was deleted", "a chat is taken out of the archive: a reindex of its exchanges",
-    )
+    /** What the proxy may send and has no reason to: single exchanges are never deleted. */
+    private val notSent = setOf("one exchange of a conversation was deleted")
 
     @Test
     fun `every message the proxy sends is one the indexer takes`() {

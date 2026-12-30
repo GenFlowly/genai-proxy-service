@@ -624,7 +624,7 @@ Every proxy API automatically emits success/failure and latency metrics — the 
 python3 observability/grafana/generate_api_dashboards.py
 ```
 
-and commit the regenerated dashboard JSONs. The script discovers proxy routes from `Routing.kt`/`activity/` and retrieval routes from `routes/*.py` decorators, and re-applies the color scheme, so the new API's charts show up automatically. CI deploys the JSONs to Grafana on push (`*-development.json` from `development`, `*-production.json` from `main`).
+and commit the regenerated dashboard JSONs. The script discovers proxy routes from `Routing.kt`/`activity/` and the engine's from the decorators in `genai-engine/hosts/cloud/routes/`, and re-applies the color scheme, so the new API's charts show up automatically. CI deploys the JSONs to Grafana on push (`*-development.json` from `development`, `*-production.json` from `main`).
 
 ### Metric naming
 

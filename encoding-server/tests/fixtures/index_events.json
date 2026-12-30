@@ -57,6 +57,11 @@
       "message": {"v": 1, "event": "queue-missing", "customerId": "CU-1a2b3c", "kind": "conversation", "occurredAt": "2026-12-27T17:00:00Z"}
     },
     {
+      "name": "a reindex looks at a memory that nobody saved now",
+      "sender": "indexer",
+      "message": {"v": 1, "event": "upsert", "customerId": "CU-1a2b3c", "kind": "memory", "itemKey": "MEM#0001", "again": true, "occurredAt": "2026-12-27T17:00:00+00:00"}
+    },
+    {
       "name": "the second pass of an item's deletion",
       "sender": "indexer",
       "message": {"v": 1, "event": "delete", "customerId": "CU-1a2b3c", "kind": "memory", "itemKey": "MEM#0001", "pass": 2, "occurredAt": "2026-12-27T17:00:00+00:00"}
@@ -112,8 +117,8 @@
       "message": {"v": 1, "event": "reindex", "customerId": "CU-1a2b3c", "kind": "conversation", "occurredAt": "2026-12-27T17:00:00Z"}
     },
     {
-      "name": "a chat is taken out of the archive: a reindex of its exchanges",
-      "sender": "proxy",
+      "name": "a deleted chat is still there: a reindex of its exchanges",
+      "sender": "indexer",
       "message": {"v": 1, "event": "reindex", "customerId": "CU-1a2b3c", "kind": "conversation", "parentKey": "conv-0001", "occurredAt": "2026-12-27T17:00:00Z"}
     },
     {
@@ -154,6 +159,8 @@
     {"code": "bad_after", "message": {"v": 1, "event": "queue-missing", "customerId": "CU-1a2b3c", "kind": "memory", "after": "MEM#\ud83d", "occurredAt": "2026-12-27T17:00:00Z"}},
     {"code": "bad_left", "message": {"v": 1, "event": "delete-customer", "customerId": "CU-1a2b3c", "kind": "memory", "pass": 2, "left": true, "occurredAt": "2026-12-27T17:00:00Z"}},
     {"code": "bad_left", "message": {"v": 1, "event": "delete-customer", "customerId": "CU-1a2b3c", "kind": "memory", "pass": 2, "after": "text:MEM#0001", "left": 1, "occurredAt": "2026-12-27T17:00:00Z"}},
+    {"code": "bad_again", "message": {"v": 1, "event": "upsert", "customerId": "CU-1a2b3c", "kind": "memory", "itemKey": "MEM#0001", "again": 1, "occurredAt": "2026-12-27T17:00:00Z"}},
+    {"code": "unknown_field", "message": {"v": 1, "event": "reindex", "customerId": "CU-1a2b3c", "again": true, "occurredAt": "2026-12-27T17:00:00Z"}},
     {"code": "bad_parentKey", "message": {"v": 1, "event": "reindex", "customerId": "CU-1a2b3c", "parentKey": "conv-0001", "occurredAt": "2026-12-27T17:00:00Z"}},
     {"code": "bad_parentKey", "message": {"v": 1, "event": "reindex", "customerId": "CU-1a2b3c", "kind": "memory", "parentKey": "conv-0001", "occurredAt": "2026-12-27T17:00:00Z"}},
     {"code": "unknown_kind", "message": {"v": 1, "event": "reindex", "customerId": "CU-1a2b3c", "kind": "email", "occurredAt": "2026-12-27T17:00:00Z"}},

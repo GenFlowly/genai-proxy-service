@@ -3,6 +3,7 @@ the version it has, and the customer's model. The vectors that stay are always
 the ones of what the text index holds, and of the model the customer has."""
 import itertools
 import unittest
+from unittest import mock
 
 from pipeline_case import HOUR, KIND, LARGE, LATE, POLL, SMALL, ScheduleCase, once
 
@@ -226,6 +227,28 @@ class NewModelTest(MeanwhileCase):
                 self.change()
                 self.run_for(2)
                 self.assert_embedded("n1", "n2", spec=LARGE)
+
+    def look_at(self, key, text=TEXT):
+        return self.rag.ingest(Doc("A", KIND, key, text, 1), target=self.targets["A"], mode=MODE_SYNC, targets=self.target_of,
+                               looked_at=True, now=self.clock())
+
+    def test_an_item_the_host_only_looks_at_keeps_its_older_vectors_until_the_customer_says_yes(self):
+        self.ingest("n1", TEXT, mode=MODE_SYNC)
+        self.targets["A"] = EmbedTarget(LARGE.id, "key-a", older_stay=True)
+        self.assertTrue(self.look_at("n1").older)
+        self.assertEqual((self.times_paid("alpha beta"), self.queue()), (1, {}))
+        self.assert_embedded("n1", spec=SMALL)
+
+        self.assertTrue(self.look_at("n2", another_text(self)).embedded, "one without any vectors gets them")
+        self.assertTrue(self.look_at("n2", another_text(self)).unchanged)
+
+        with mock.patch.object(self.vectors, "models", side_effect=RuntimeError):
+            self.assertTrue(self.look_at("n1").older, "nothing is bought on a guess")
+        self.targets["A"] = EmbedTarget("nobody/knows", "key-a", older_stay=True)
+        self.assertTrue(self.look_at("n1").older)
+
+        self.targets["A"] = EmbedTarget(LARGE.id, "key-a")
+        self.assertTrue(self.look_at("n1").embedded)
 
     def test_the_cutoff_and_an_item_no_job_holds_too(self):
         def cutoff():
