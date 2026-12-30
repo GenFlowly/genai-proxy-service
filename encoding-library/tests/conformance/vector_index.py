@@ -8,9 +8,11 @@ plain, PARENT_KIND keeps a parent. Cosines are compared to COSINE_PLACES
 import math
 from dataclasses import replace
 from typing import Optional
+from unittest import mock
 
 from conformance.named import OverAnAdapter
 from encoding_library.core import metrics
+from encoding_library.core.index.vectors import CurrentText
 from encoding_library.core.registry import ModelSpec
 from encoding_library.core.types import ChunkRef, CollectionInfo, VectorRow
 
@@ -503,6 +505,31 @@ class VectorIndexConformance(OverAnAdapter):
                                                        for key in keys for n in (0, 1)])
         expected = {self.ref(key, n): f"{key} {n}" for key in keys for n in (0, 1)}
         self.assertEqual(dict(self.index.texts(self.P1, list(expected), self.a)), expected if self.KEEPS_TEXT else {})
+
+    # --- rows of an earlier text -------------------------------------------------
+    def test_only_rows_of_an_earlier_text_go_and_only_the_items_own_in_other_models(self):
+        b = self.spec("b")
+        kinds = [(self.P1, self.KIND), (self.P2, self.KIND), (self.P1, self.PARENT_KIND)]
+        for spec in (self.a, b):
+            for partition, kind in kinds:
+                self.index.upsert(partition, kind, spec, [VectorRow(key, n, vec(1), version=1, text=f"old {n}")
+                                                          for key in ("edited", "same", "unnamed", 'q"d_1') for n in (0, 1)])
+        items = {"edited": CurrentText(2, ["new"]), "same": CurrentText(1, ["old 0", "old 1"]), 'q"d_1': CurrentText(2, ["new"])}
+        self.assertEqual(self.index.delete_outdated(self.P1, self.KIND, items, besides=b.id, sure=lambda: False), 0)
+        self.assertEqual(self.index.count(self.P1, self.a, self.KIND), 8)
+        self.assertEqual(self.index.delete_outdated(self.P1, self.KIND, items, besides=b.id, sure=lambda: True), 4)
+        self.assertEqual(set(self.index.keys(self.P1, self.KIND)), {"edited", "same", "unnamed", 'q"d_1'})
+        self.assertEqual([self.index.count(partition, spec, kind) for spec in (self.a, b) for partition, kind in kinds],
+                         [4, 8, 8, 8, 8, 8])
+
+    def test_nobody_is_asked_when_nothing_would_go(self):
+        self.seed()
+        sure = mock.Mock(return_value=True)
+        for items in ({}, {"k-none": CurrentText(1, ["x"])}):
+            self.assertEqual(self.index.delete_outdated(self.P1, self.KIND, items, besides=self.spec("b").id, sure=sure), 0)
+        self.assertEqual(self.index.delete_outdated(self.P1, self.KIND, {"k-one": CurrentText(1, ["x"])}, besides=self.a.id,
+                                                    sure=sure), 0)
+        sure.assert_not_called()
 
     # --- models ------------------------------------------------------------------
     def test_models_are_those_the_partition_has_vectors_of(self):

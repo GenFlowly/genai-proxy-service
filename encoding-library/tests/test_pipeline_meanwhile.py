@@ -204,6 +204,29 @@ class NewModelTest(MeanwhileCase):
                 self.assert_embedded("n1", spec=LARGE)
                 self.assertEqual(self.times_paid("alpha beta"), 2)
 
+    def test_without_the_customers_yes_older_items_are_not_bought_again(self):
+        def undecided():
+            self.targets["A"] = EmbedTarget(LARGE.id, "key-a", older_stay=True)
+            self.assertTrue(self.rag.queue_missing("A", KIND, self.targets["A"], now=self.clock()).not_allowed)
+
+        for way in ("in_the_save", "by_the_worker", "by_a_job"):
+            with self.subTest(way=way):
+                self.afresh()
+                run = getattr(self, way)()
+                once(self.vectors, "upsert", undecided, before=False)
+                run()
+                self.run_for(2)
+                self.assert_embedded("n1", spec=SMALL)
+                self.assertEqual(self.times_paid("alpha beta"), 1)
+
+                self.rag.ingest(Doc("A", KIND, "n2", another_text(self), 1), target=self.targets["A"], mode=MODE_SYNC,
+                                targets=self.target_of, now=self.clock())
+                self.assertEqual(self.times_paid("epsilon zeta"), 1, "a save is embedded as always")
+
+                self.change()
+                self.run_for(2)
+                self.assert_embedded("n1", "n2", spec=LARGE)
+
     def test_the_cutoff_and_an_item_no_job_holds_too(self):
         def cutoff():
             self.ingest("n1", TEXT, mode=MODE_BATCH)

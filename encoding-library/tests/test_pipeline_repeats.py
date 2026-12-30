@@ -100,11 +100,11 @@ class RepeatedSaveCases:
         self.assertEqual((self.paid, self.stored(kind)), ([], 2))
         self.assertNotIn("upsert", self.cluster.calls)
 
-    def test_a_first_save_asks_the_vector_store_nothing_more(self):
+    def test_a_first_save_asks_the_vector_store_for_rows_of_an_earlier_text_and_nothing_more(self):
         self.ingest("n1", TEXT, mode=MODE_SYNC, kind=KINDS[0])
-        self.assertEqual(self.cluster.calls, ["upsert"])
+        self.assertEqual(self.cluster.calls, ["upsert", "delete_outdated"])
         self.ingest("n1", TEXT + " new", 2, mode=MODE_BATCH, kind=KINDS[0])
-        self.assertEqual(self.cluster.calls, ["upsert"])
+        self.assertEqual(self.cluster.calls, ["upsert", "delete_outdated"])
 
     def test_what_would_make_other_vectors_is_embedded(self):
         def model(self):
@@ -344,7 +344,9 @@ class QueuedWithVectorsCases:
             self.rag.pending.put_back(self.rag.pending.get("A", kind, "new"), attempts=0, retry_at=0.0, mode=mode)
         report = self.work(mode)
         self.assertEqual((report.dropped, len(self.paid)), (self.ITEMS, 1))
-        self.assertEqual([call for call in self.cluster.calls if call != "upsert"], ["versions"] + ["holds"] * self.ITEMS)
+        stored = ["delete_outdated"] if mode == MODE_SYNC else []
+        self.assertEqual([call for call in self.cluster.calls if call != "upsert"],
+                         ["versions"] + ["holds"] * self.ITEMS + stored)
         self.assertEqual(sum(self.queue().values()), 1 if mode == MODE_BATCH else 0)
 
     @every

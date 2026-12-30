@@ -33,9 +33,7 @@ class PurgeEscalation(
             VECTORS_UNREACHABLE,
             "Deletion waiting on an unreachable vector DB",
             "can't delete the customer's vectors: their vector DB has not been reachable",
-            "The job keeps retrying every 6 hours and keeps the vector DB credentials until the vectors are gone. " +
-                "If the cluster is gone for good, an admin can waive the vectors: " +
-                "POST /api/v1/admin/customers/{customerId}/purge-jobs/{type}/waive-vectors (?itemId= for one conversation or note) with a reason.",
+            "The job keeps retrying every 6 hours and keeps the vector DB credentials until the vectors are gone. $HOW_TO_WAIVE",
         ),
         LOGIN(
             LOGIN_NOT_DELETED,
@@ -43,6 +41,13 @@ class PurgeEscalation(
             "can't delete the customer's Auth0 login: the Auth0 Management API has refused it",
             "The rest of the deletion goes on without it; the job keeps retrying the login every 6 hours. " +
                 "Check the AUTH0_MGMT_* client's secret and its delete:users scope.",
+        ),
+        INDEX(
+            INDEX_NOT_DONE,
+            "Deletion waiting on the search index",
+            "is waiting for the search index, which hasn't finished deleting the customer",
+            "The job sends it the deletion again every day and keeps the vector DB credentials until it is done. " +
+                "The indexer's alarms and log say what it waits for (encoding-server/development.md). $HOW_TO_WAIVE",
         ),
     }
 
@@ -94,6 +99,12 @@ class PurgeEscalation(
     }
 
     companion object {
+        private const val HOW_TO_WAIVE = "If the cluster is gone for good, an admin can waive the vectors: " +
+            "POST /api/v1/admin/customers/{customerId}/purge-jobs/{type}/waive-vectors (?itemId= for one conversation or note) with a reason."
+        const val INDEX_NOT_DONE = "index_not_done: the search index has not finished deleting the customer; the job keeps asking and keeps the vector DB credentials"
+
+        /** The warnings after which an admin may waive the vectors. */
+        val WAIVABLE = listOf(VECTORS_UNREACHABLE, INDEX_NOT_DONE)
         const val VECTORS_UNREACHABLE =
             "vectors_unreachable: the customer's vector DB could not be reached; the job keeps retrying and keeps its credentials"
         const val LOGIN_NOT_DELETED =

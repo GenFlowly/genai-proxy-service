@@ -115,7 +115,8 @@ def ingest(rag: "Rag", doc: Doc, *, target: Optional[EmbedTarget] = None, mode: 
     with its partition until the model is known.
 
     `targets` is asked once the vectors are stored: an item whose partition
-    has changed its model since `target` was read is queued for the new one."""
+    has changed its model since `target` was read is queued for the new one.
+    Without it nothing of an earlier text is deleted in the other models."""
     rag.kind(doc.kind)
     if mode is not None and mode not in MODES:
         raise ValueError(f"mode is one of {', '.join(MODES)}")
@@ -124,7 +125,8 @@ def ingest(rag: "Rag", doc: Doc, *, target: Optional[EmbedTarget] = None, mode: 
         raise DocumentTooLarge()
     if not _recorded(rag, doc):
         # Gone, or not under the parent that `doc` names: what is there under another one stays.
-        rag.remove_leftovers(doc.partition, doc.kind, key=doc.key, parent=doc.parent, target=target, now=now)
+        rag.remove_leftovers(doc.partition, doc.kind, key=doc.key, parent=doc.parent, target=target, targets=targets,
+                             now=now)
         return IngestReport(deleted=True)
     clock = time.time() if now is None else now
     spec, params = None, ChunkParams()
@@ -214,6 +216,7 @@ def ingest(rag: "Rag", doc: Doc, *, target: Optional[EmbedTarget] = None, mode: 
         return IngestReport(chunks=len(chunks), superseded=True)
     if hold is not None:
         _let_go(rag, doc.partition)
+    batch.drop_outdated(rag, targets, model.spec, [(row, stored, ())])
     if targets is not None and batch.has_left(rag, targets, doc.partition, model.spec):
         batch.queue_item(rag, row)
         return IngestReport(chunks=len(chunks), queued=True)
@@ -413,7 +416,8 @@ def queue_missing(rag: "Rag", partition: str, kind: str, target: EmbedTarget, *,
     holds. Safe to repeat: an item that waits already is not queued twice, and
     a parked one starts afresh.
 
-    An error of the permission is raised: nothing was queued on a guess."""
+    An error of the permission is raised: nothing was queued on a guess.
+    With the target's `older_stay` nothing is queued either."""
     if limit < 1:
         raise ValueError("limit is at least 1")
     mode = mode or rag.mode_for(kind)
@@ -425,7 +429,7 @@ def queue_missing(rag: "Rag", partition: str, kind: str, target: EmbedTarget, *,
     allowed = batch.may_embed(rag, partition, kind)
     if allowed is None:
         raise PermissionUnknown(batch.CONSENT_UNKNOWN)
-    if not allowed:
+    if not allowed or target.older_stay:
         return MissingReport(not_allowed=True)
     items = rag.text.items(partition, kind, after=after, limit=limit)
     # The text index is asked again at the end, once for the page: see `batch.queue_item`.

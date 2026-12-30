@@ -14,6 +14,6 @@ data class CustomerEntitlements(
     /** A web search key is stored. */
     val isWebSearchEnabled: Boolean = false,
 ) {
-    /** Indexing and semantic search need both; without either, no text is sent to be indexed. */
+    /** The customer's collections need both; without either, no text is sent to be embedded into them. */
     val canIndex: Boolean get() = isVectorDbStoringEnabled && isEmbeddingCreationEnabled
 }

@@ -3011,6 +3011,8 @@
 "serverMessages.SEARCH_INDEXED_CHATS_DELETE_FAILED" = "Failed to delete indexed chats";
 "serverMessages.SEARCH_USAGE_DATE_INVALID" = "from/to must be YYYY-MM-DD";
 "serverMessages.SEARCH_KEYWORD_ONLY" = "Results by keyword. Add an embedding key for meaning-based search.";
+"serverMessages.SEARCH_OLDER_ITEMS_UP_TO_DATE" = "Your older items don't need to be processed again.";
+"serverMessages.SEARCH_OLDER_ITEMS_FAILED" = "Your older items couldn't be sent. Try again.";
 "serverMessages.USAGE_RANGE_INVALID" = "from and to must be dates (YYYY-MM-DD), from no later than to, at most {{max}} days apart";
 "serverMessages.TOOL_DRY_RUN_RUNNER_FAILED" = "The tool runner could not complete the test call ({{status}}).";
 "serverMessages.TOOL_DRY_RUN_RUNNER_UNREACHABLE" = "The tool runner is unreachable right now. Please try again.";

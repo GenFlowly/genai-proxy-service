@@ -29,7 +29,7 @@ class CustomerEntitlementServiceTest {
     private val profiles = mockk<CustomerProfileRepository>(relaxed = true)
     private val credentials = mockk<CustomerCredentialsRepository>()
     private val catalog = mockk<EmbeddingModelCatalogRepository>()
-    private val service = CustomerEntitlementService(profiles, credentials, catalog)
+    private val service = CustomerEntitlementService(profiles, credentials, catalog, path = EmbeddingPath(byTheIndex = false))
 
     private fun s(value: String) = AttributeValue.builder().s(value).build()
 
@@ -104,7 +104,7 @@ class CustomerEntitlementServiceTest {
     @Test
     fun `a PAYGO customer indexes on the platform whatever they stored, and is not asked for a key`() = runTest {
         val accounts = mockk<CustomerAccountCache> { every { paygoEnabled } returns true }
-        val withAccounts = CustomerEntitlementService(profiles, credentials, catalog, accounts)
+        val withAccounts = CustomerEntitlementService(profiles, credentials, catalog, accounts, EmbeddingPath(byTheIndex = false))
         coEvery { profiles.getEntitlements("CU1") } returns CustomerEntitlements()
 
         coEvery { accounts.accountOf("CU1") } returns CustomerAccount(AccountClass.PAYGO, AccountTier.FREE)
@@ -123,7 +123,7 @@ class CustomerEntitlementServiceTest {
     @Test
     fun `with PAYGO off a PAYGO customer gets their stored flags, with no class read`() = runTest {
         val accounts = mockk<CustomerAccountCache> { every { paygoEnabled } returns false }
-        val off = CustomerEntitlementService(profiles, credentials, catalog, accounts)
+        val off = CustomerEntitlementService(profiles, credentials, catalog, accounts, EmbeddingPath(byTheIndex = false))
         val stored = CustomerEntitlements(isVectorDbStoringEnabled = true)
         coEvery { profiles.getEntitlements("CU1") } returns stored
 

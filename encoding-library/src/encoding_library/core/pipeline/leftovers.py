@@ -55,12 +55,13 @@ class LeftoverReport:
 
 
 def remove_leftovers(rag: "Rag", partition: str, kind: str, *, key: Optional[str] = None, parent: Optional[str] = None,
-                     target: Optional[EmbedTarget] = None, after: Optional[str] = None, limit: int = 500,
-                     now: Optional[float] = None) -> LeftoverReport:
+                     target: Optional[EmbedTarget] = None, targets: Optional[batch.TargetResolver] = None,
+                     after: Optional[str] = None, limit: int = 500, now: Optional[float] = None) -> LeftoverReport:
     """Removes what is left of the partition's items of a kind that are gone:
     of all, a page at a time, of those under `parent`, or of the one with
     `key`, whose record is looked for under `parent`. `target` is the
-    partition's: what is put back is embedded with it."""
+    partition's: what is put back is embedded with it, and
+    `targets` is asked as in `ingest`."""
     rag.kind(kind)
     if limit < 1:
         raise ValueError("limit is at least 1")
@@ -84,7 +85,7 @@ def remove_leftovers(rag: "Rag", partition: str, kind: str, *, key: Optional[str
         removed += bool(report.text or report.vectors or report.pending)
         text += report.text
         vectors += report.vectors
-        again += _put_back(rag, partition, kind, one, under, target, now)
+        again += _put_back(rag, partition, kind, one, under, target, targets, now)
     if unknown:
         logger.warning("Items whose record cannot be looked up without its parent were left alone: items=%d", unknown)
     whole = key is None and parent is None and following is None
@@ -148,7 +149,7 @@ def _close_bare_rows(rag: "Rag", partition: str, kind: str, at_once: int) -> set
 
 
 def _put_back(rag: "Rag", partition: str, kind: str, key: str, parent: Optional[str], target: Optional[EmbedTarget],
-              now: Optional[float]) -> bool:
+              targets: Optional[batch.TargetResolver], now: Optional[float]) -> bool:
     """Undoes the removal of an item that was saved again before it was done.
     One saved after this question has written nothing yet that is gone now.
     Its queue row goes first: a process that has stored its vectors before the
@@ -159,7 +160,7 @@ def _put_back(rag: "Rag", partition: str, kind: str, key: str, parent: Optional[
             return False
         if target is not None and rag.pending is not None:
             rag.pending.cancel(partition, kind, key)
-        return not ingest.ingest(rag, doc, target=target, now=now).deleted
+        return not ingest.ingest(rag, doc, target=target, targets=targets, now=now).deleted
     version = rag.text.version(partition, kind, key)
     if version is None:
         return False

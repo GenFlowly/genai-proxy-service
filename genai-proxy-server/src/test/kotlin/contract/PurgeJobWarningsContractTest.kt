@@ -60,14 +60,14 @@ class PurgeJobWarningsContractTest {
         jobs.recordStep(job, "login")
         assertEquals(setOf("files", "login"), jobs.get(job.type, job.customerId)!!.steps)
 
-        assertFalse(jobs.waiveVectors(job.jobKey, unreachable, "ADMIN-1", "cluster deleted", Instant.now()))
+        assertFalse(jobs.waiveVectors(job.jobKey, listOf(unreachable), "ADMIN-1", "cluster deleted", Instant.now()))
         jobs.addWarningOnce(job, unreachable)
-        assertTrue(jobs.waiveVectors(job.jobKey, unreachable, "ADMIN-1", "cluster deleted", Instant.now()))
-        assertFalse(jobs.waiveVectors(job.jobKey, unreachable, "ADMIN-1", "again", Instant.now()))
+        assertTrue(jobs.waiveVectors(job.jobKey, listOf(unreachable), "ADMIN-1", "cluster deleted", Instant.now()))
+        assertFalse(jobs.waiveVectors(job.jobKey, listOf(unreachable), "ADMIN-1", "again", Instant.now()))
         assertTrue(jobs.get(job.type, job.customerId)!!.vectorsWaived)
 
         jobs.complete(job, Instant.now())
-        assertFalse(jobs.waiveVectors(job.jobKey, unreachable, "ADMIN-1", "done already", Instant.now()))
+        assertFalse(jobs.waiveVectors(job.jobKey, listOf(unreachable), "ADMIN-1", "done already", Instant.now()))
     }
 
     @Test

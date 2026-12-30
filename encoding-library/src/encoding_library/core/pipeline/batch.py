@@ -67,6 +67,7 @@ from encoding_library.core.embed.protocol import (
     EXTRA_ACCOUNT, INPUT_DOCUMENT, BatchEmbedder, BatchInput, BatchJob, BatchLimits, BatchResult, BatchState,
     EmbedderUnavailable, EmbeddingError, EmbedResult, Vendor,
 )
+from encoding_library.core.index.vectors import CurrentText
 from encoding_library.core.net.time_limit import LEAST_SECONDS, OutOfTime, time_limit
 from encoding_library.core.pipeline.ids import custom_id, group_id, key_mark, made_from, new_job_id
 from encoding_library.core.pipeline.stores import (
@@ -910,10 +911,11 @@ def has_left(rag: "Rag", targets: TargetResolver, partition: str, spec: ModelSpe
     come by before that, when a row was still there, and nothing else would
     embed the items with the new model. Without an answer it has not: items
     queued on a guess are bought again in every pass for as long as the
-    answers fail."""
+    answers fail. Nor has a partition whose `older_stay`: these are older
+    items as soon as they are stored."""
     try:
         target = targets(partition)
-        if target is None or target.model_id in (spec.id, spec.name):
+        if target is None or target.older_stay or target.model_id in (spec.id, spec.name):
             return False
         try:
             return rag.spec(target.model_id).id != spec.id
@@ -1191,6 +1193,31 @@ def _write(rag: "Rag", spec: ModelSpec, group: Sequence[Made]) -> None:
     rag.vectors.upsert(group[0][0].partition, group[0][0].kind, spec, rows)
 
 
+def drop_outdated(rag: "Rag", targets: Optional[TargetResolver], spec: ModelSpec, stored: Sequence[Made]) -> None:
+    """Deletes the vectors these items, of one partition and kind, have in
+    other models of a text that is no longer theirs: a search that asks the
+    earlier models too would find them by it. For items whose vectors of
+    `spec` are stored, and only while the partition is known to embed with
+    `spec`: another model's may be the newer ones otherwise. The host asks
+    has_left after it, since that can change meanwhile. A failure costs
+    nothing that was stored; the item's next vectors try again."""
+    if targets is None:
+        return
+    partition, kind, _ = stored[0][0].item
+
+    def sure() -> bool:
+        target = targets(partition)
+        return target is not None and rag.spec(target.model_id).id == spec.id
+
+    try:
+        now = {item.key: CurrentText(item.version, [chunk.text for chunk in chunks]) for item, chunks, _ in stored}
+        gone = rag.vectors.delete_outdated(partition, kind, now, besides=spec.id, sure=sure)
+        metrics.count(metrics.CHUNKS_DELETED, gone, store=STORE_VECTORS, kind=kind)
+    except Exception as e:
+        logger.warning("Vectors of an earlier text could not be deleted: code=%s items=%d", error_code(e), len(stored))
+        _count_error("drop_outdated", error_code(e))
+
+
 def store_item(rag: "Rag", item: PendingItem, spec: ModelSpec, chunks: Sequence[StoredChunk],
                vectors: Sequence[Sequence[float]], now: float) -> bool:
     """Writes one item's vectors and closes its row. False when it changed
@@ -1275,6 +1302,8 @@ def _store(run: _Run, spec: ModelSpec, group: Sequence[Made], refused: Callable[
         except Exception as e:
             outcomes.append((one[0], False, e))
     stored = [item for item, kept, _ in outcomes if kept]
+    if stored and not run.patience.gone(partition):
+        drop_outdated(run.rag, run.targets, spec, [one for one, (_, kept, _) in zip(ready, outcomes) if kept])
     if stored and has_left(run.rag, run.targets, partition, spec):
         run.patience.give_up(partition)
         for item in stored:

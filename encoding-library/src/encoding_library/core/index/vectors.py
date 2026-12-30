@@ -1,6 +1,6 @@
 """The semantic leg's store: chunk vectors, one collection per kind and model."""
 import math
-from typing import Mapping, Optional, Protocol, Sequence
+from typing import Callable, Mapping, Optional, Protocol, Sequence
 
 from encoding_library.core.registry import ModelSpec
 from encoding_library.core.types import ChunkRef, CollectionInfo, VectorHit, VectorRow
@@ -17,6 +17,48 @@ def nearness(hit: VectorHit) -> tuple:
     return -steps, hit.ref.key, hit.ref.n, hit.ref.kind
 
 
+def _bare(text: str) -> str:
+    """Without its white space, which the splitters keep or drop as they like."""
+    return "".join(text.split())
+
+
+def _joined(parts: Sequence[str]) -> str:
+    """The text that was cut into `parts`, each of which may begin with the end of the one before."""
+    whole = ""
+    for part in parts:
+        # How much of the part the text ends with: the prefix function of `part`, a mark, the text's end.
+        both = f"{part}\0{whole[-len(part):] if part else ''}"
+        reach = [0] * len(both)
+        for at in range(1, len(both)):
+            length = reach[at - 1]
+            while length and both[at] != both[length]:
+                length = reach[length - 1]
+            reach[at] = length + (both[at] == both[length])
+        whole += part[min(reach[-1], len(part)) if whole and part else 0:]
+    return whole
+
+
+class CurrentText:
+    """What an item says now, by its chunks: tells the stored rows made from it from those of a text it had before."""
+
+    def __init__(self, version: int, chunks: Sequence[str]):
+        self.version = version
+        self._chunks = chunks
+        self._whole: Optional[str] = None
+
+    def has(self, version: Optional[int], text: Optional[str]) -> bool:
+        """Whether a row says nothing the item does not. By the row's text
+        where the store keeps it, however it was cut, else by its version; of
+        a row with neither nobody can tell. One of a later version is not judged."""
+        if version is not None and version > self.version:
+            return True
+        if not text:
+            return version == self.version
+        if self._whole is None:
+            self._whole = _joined([_bare(chunk) for chunk in self._chunks])
+        return _bare(text) in self._whole
+
+
 class VectorIndex(Protocol):
     def upsert(self, partition: str, kind: str, spec: ModelSpec, rows: Sequence[VectorRow]) -> int:
         """Stores the rows; every earlier chunk of the items they carry is
@@ -27,6 +69,14 @@ class VectorIndex(Protocol):
                model: Optional[str] = None) -> int:
         """Deletes a partition's rows: all, one kind's, or those of `keys`
         (which needs `kind`), in every model's collection or one."""
+
+    def delete_outdated(self, partition: str, kind: str, items: Mapping[str, CurrentText], *, besides: str,
+                        sure: Callable[[], bool]) -> int:
+        """Deletes the vectors that the items named have in other models than
+        `besides`, where a row of theirs there is not of the text they have
+        now. The count deleted. `sure` is asked once, when there is something
+        to delete, right before: nothing goes when it says no. A row that
+        cannot be deleted without a danger to another partition's stays."""
 
     def search(self, partition: str, spec: ModelSpec, vector: Sequence[float], *,
                kinds: Optional[Sequence[str]] = None, scopes: Optional[Sequence[str]] = None,

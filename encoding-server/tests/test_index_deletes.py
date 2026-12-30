@@ -2,9 +2,11 @@ import itertools
 import json
 import math
 import time
+import unittest
 from datetime import datetime, timezone
 from unittest import mock
 
+from tests.index_env import needs_index_packages
 from tests.index_stack import IndexCase, PLATFORM_HOST, Slow, sealed
 
 LATER = 15 * 60
@@ -107,6 +109,21 @@ class DeletesCase(IndexCase):
         return ZillizVectors(lambda _: client)
 
 
+@needs_index_packages
+class PutBackTest(unittest.TestCase):
+    def test_what_is_saved_again_meanwhile_can_ask_for_the_customers_model_of_then(self):
+        from services import index_customers, index_deletes
+        from services.index_events import IndexEvent
+
+        rag = mock.Mock()
+        rag.remove_leftovers.return_value = mock.Mock(next=None, unknown=0)
+        with mock.patch.object(index_customers, "target_to_save", return_value=None):
+            for item, run in (("n", 1), (None, 2)):
+                index_deletes.delete(rag, IndexEvent("delete", "CU-1", datetime.now(timezone.utc), "memory", item_key=item, run=run),
+                                     mock.Mock(), time.time() + 100)
+        self.assertEqual([index_customers.target] * 2, [call.kwargs["targets"] for call in rag.remove_leftovers.call_args_list])
+
+
 class ItemTest(DeletesCase):
     def test_an_item_leaves_the_words_the_vectors_and_the_queue(self):
         for kind, key in (("memory", "MEM#1"), ("instruction", "instruction"), ("part", "part")):
@@ -196,6 +213,23 @@ class ItemTest(DeletesCase):
         self.assertEqual([], self.second_pass())
         self.assertIn("instruction", self.words(self.ann))
         self.assertIn("instruction", self.keys(self.ann))
+
+    def test_a_save_that_is_told_of_after_the_deletion_brings_nothing_back(self):
+        """The proxy may send a stored event of a save long after the item is gone (its IndexEvents)."""
+        for entry in self.items(self.ann):
+            with self.subTest(kind=entry.kind, key=entry.key):
+                self.forget_records(self.ann, entry.key)
+                late = self.upsert(entry)
+                delete = self.event("delete", self.ann, entry.kind, entry.key, entry.parent)
+                # In either order, twice, and with the deletion's own event not there yet.
+                for order in ([late], [delete, late], [late, delete], [late, late]):
+                    self.sent.clear()
+                    self.assertEqual([], self.deliver(*order))
+                    self.assertEqual([], self.second_pass())
+                    self.assertNotIn(entry.key, self.words(self.ann))
+                    self.assertNotIn(entry.key, self.keys(self.ann))
+                    self.assertNotIn(entry.key, [key for _, key, _ in self.queued(self.ann)])
+        self.assertEqual(self.bens, self.state(self.ben))
 
     def test_a_read_or_a_store_that_fails_deletes_nothing_and_comes_again(self):
         before = self.state(self.ann)
@@ -456,6 +490,23 @@ class CustomerTest(DeletesCase):
             account.settle(cancelled[0])
         self.assertEqual((0, {}), (minutes, account.files))
         self.assertNotIn("jobs", self.progress(self.ann)["open"])
+
+    def test_a_key_held_for_the_deletion_deletes_at_the_vendor_and_embeds_nothing(self):
+        from conformance import library
+
+        self.work("sweep")
+        self.dynamodb.update_item(
+            TableName="CustomerVendorApiKeys", Key={"customerId": {"S": self.ann}, "aiVendor": {"S": "VOYAGE"}},
+            UpdateExpression="SET heldForDeletion = :yes", ExpressionAttributeValues={":yes": {"BOOL": True}})
+        account = self.vendors.accounts[self.key_of(self.ann)]
+        asked = len(account.requests)
+        self.save(library.versioned(self.ann, "instruction", "late", "Shopping", "Compare the kettles."))
+        self.assertIn("late", self.words(self.ann))
+        self.assertNotIn("late", self.keys(self.ann))
+        self.assertEqual(asked, len(account.requests))
+
+        self.assertEqual([], self.deliver(self.deleted_now(self.ann)))
+        self.assertTrue([job_id for job_id, batch in account.batches.items() if batch["status"] == "cancelling"])
 
     def test_without_the_key_nobody_can_ask_the_vendor(self):
         self.work("sweep")

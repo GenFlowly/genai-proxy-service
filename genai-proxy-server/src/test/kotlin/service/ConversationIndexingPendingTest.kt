@@ -42,7 +42,7 @@ class ConversationIndexingPendingTest {
     private val encoding = mockk<EncodingServerClient>(relaxed = true)
     private val retrieval = mockk<RetrievalServerClient>(relaxed = true)
     private val service = ConversationIndexingService(
-        conversations, profiles, CustomerEntitlementService(profiles, mockk(), mockk()),
+        conversations, profiles, CustomerEntitlementService(profiles, mockk(), mockk(), path = EmbeddingPath(byTheIndex = false)),
         pending, encoding, retrieval, AppScope()
     )
 

@@ -427,6 +427,40 @@ class QueueMissingTest(IndexCase):
         self.work("embed")
         self.assertEqual([], self.vectors(customer), "the refused key's wait goes on")
 
+    def moved(self, family="voyage-4"):
+        """A customer with items embedded by Voyage who embeds with OpenAI now, and `family` noted."""
+        customer = self.customer()
+        self.save(*one_of_each(customer))
+        self.work("embed")
+        self.give_key(customer, "openai")
+        self.preferences(customer, indexChats=True, embeddingModel="text-embedding-3-small", embeddedFamily=family)
+        return customer, self.vendors.accounts[self.key_of(customer, "openai")]
+
+    def test_another_family_embeds_older_items_only_after_the_customer_asked(self):
+        customer, openai = self.moved()
+        before = self.queued(customer)
+        for run in (1, 2):
+            self.assertEqual([], self.deliver(self.event("queue-missing", customer, **({"pass": run} if run == 2 else {}))))
+            self.assertEqual([], self.deliver(*(message for message, _ in self.sent)))
+        self.work("embed")
+        self.assertEqual((before, []), (self.queued(customer), openai.requests))
+
+        # The proxy notes the new family as the customer asks.
+        self.preferences(customer, indexChats=True, embeddingModel="text-embedding-3-small",
+                         embeddedFamily="openai/text-embedding-3-small")
+        self.sent.clear()
+        self.assertEqual([], self.deliver(self.event("queue-missing", customer, "instruction")))
+        self.work("embed")
+        self.assertTrue(openai.requests)
+
+    def test_a_family_that_is_the_models_own_or_not_noted_holds_nothing_back(self):
+        for family in (None, "openai/text-embedding-3-small"):
+            with self.subTest(family=family):
+                customer, openai = self.moved(family)
+                self.assertEqual([], self.deliver(self.event("queue-missing", customer, "instruction")))
+                self.work("embed")
+                self.assertTrue(openai.requests)
+
     def test_a_replaced_key_is_tried_at_once(self):
         customer = self.customer()
         entry = one_of_each(customer)[2]

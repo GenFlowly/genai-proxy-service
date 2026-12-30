@@ -30,6 +30,8 @@ object DynamoDBConstants {
     // Where a key row was last set (UA-634): "website", or the name of the Mac whose push set it.
     // On CustomerVendorApiKeys, CustomerVectorDBConfig and CustomerToolCredentials rows.
     const val KEY_SET_ON = "setOn"
+    /** On a vendor key of an account being deleted: it is there for the deletion alone, and for everything else there is none. */
+    const val HELD_FOR_DELETION_KEY = "heldForDeletion"
     const val KEY_SET_ON_WEBSITE = "website"
     // When the row's key was saved, on the same three tables: written by StoredKeys alone, and read
     // through KeyPlace.savedAt.
@@ -67,6 +69,7 @@ object DynamoDBConstants {
 
     const val MESSAGE_TABLE = "Message"
     const val MESSAGE_ID_SORT_KEY = "messageId"
+    const val CONTEXT_SNAPSHOT_FLAG = "contextSnapshot"
     // Lists a conversation's messages by number, without their content. Built
     // after the deploy that adds it, so only MessageSequenceIndex queries it.
     const val MESSAGE_SEQUENCE_GSI_KEY = "conversationSequenceIndex"
@@ -552,6 +555,12 @@ object EmbeddingConstants {
         modelName.startsWith("text-embedding") -> "openai"
         else -> MODEL_TYPE
     }
+
+    /** The models whose vectors can be compared with each other: FAMILIES of encoding_library/adapters/dynamo_registry.py. */
+    private val VOYAGE_4 = setOf("voyage-4-large", "voyage-4", "voyage-4-lite", "voyage-4-nano")
+
+    /** The name of a model's vector space: its family's, else its own. */
+    fun familyOf(modelType: String, modelName: String): String = if (modelName in VOYAGE_4) "voyage-4" else "$modelType/$modelName"
 }
 
 // Node type of a locally-executed single-LLM-call graph node whose config

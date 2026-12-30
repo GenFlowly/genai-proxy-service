@@ -340,7 +340,7 @@ class DeletedConversationContractTest {
     @Test
     fun `a fork deleted between two of its batches is refused and leaves none of its copies, whether its row stays or goes`() = runBlocking<Unit> {
         conversation("long")
-        conversations.createCopies((0 until 60).map { message("long", role = if (it % 2 == 0) "user" else "assistant", id = "m$it").copy(sequence = it) })
+        conversations.createCopies("CU-owner", (0 until 60).map { message("long", role = if (it % 2 == 0) "user" else "assistant", id = "m$it").copy(sequence = it) })
         for (deletion in listOf<suspend (String) -> Unit>(::delete, { purge.deleteConversation(ada, it) })) {
             var fork: String? = null
             val deletedMeanwhile = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(DynamoDbClient::class.java)) { _, method, args ->
@@ -449,7 +449,7 @@ class DeletedConversationContractTest {
             assertTrue(jobs.createOrRestart(job, at))
             jobs.addWarning(job, "unreachable")
             jobs.recordStep(job, "files")
-            if (waives) assertTrue(jobs.waiveVectors(job.jobKey, "unreachable", "CU-admin", "The vector DB is gone", at))
+            if (waives) assertTrue(jobs.waiveVectors(job.jobKey, listOf("unreachable"), "CU-admin", "The vector DB is gone", at))
             jobs.complete(job, at)
             assertTrue(jobs.createOrRestart(job, at.plusSeconds(60)))
             val again = jobs.get(type, ada, item)!!

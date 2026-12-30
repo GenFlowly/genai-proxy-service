@@ -67,6 +67,13 @@ class AccountDeletionRefusedException(
  * so content, credentials and files are swept once more
  * [FINAL_SWEEP_DELAY] after the request.
  *
+ * Where there is an index ([CustomerIndexDeletion]), it is told once the
+ * content is gone and again after the final sweep. Until it is done, the
+ * account's embedding keys and vector DB row stay, for its deletion alone:
+ * [PurgeRepository.holdEmbeddingKeys] marks the keys, and whatever embeds,
+ * searches or chats takes a marked key for none. The keys go within a day
+ * even when the index isn't done.
+ *
  * Everything the account owns is deleted, shared conversations included:
  * their links stop working and recipients lose access. Reports filed about
  * what it owned lose their excerpt, title, the admin's note and its
@@ -104,6 +111,8 @@ class AccountDeletionService(
     private val escalation: PurgeEscalation? = null,
     /** Tells the people its instructions and parts were shared with, and their Macs, that they are gone; without it nobody hears. */
     private val readers: ItemReaders? = null,
+    /** Null where the stage has no index. */
+    private val index: CustomerIndexDeletion? = null,
     private val clock: () -> Instant = Instant::now,
 ) : PurgeJobHandler {
     private val logger = LoggerFactory.getLogger(AccountDeletionService::class.java)
@@ -179,6 +188,10 @@ class AccountDeletionService(
 
         if (stage < STAGE_DISCONNECTED) { disconnect(job); completed(STAGE_DISCONNECTED) }
         if (stage < STAGE_CONTENT) { deleteContent(job); completed(STAGE_CONTENT) }
+        if (index != null && STEP_INDEX !in steps) {
+            if (index.keysAreOverdue(job) && STEP_KEYS !in steps) { deleteKeys(customerId); did(STEP_KEYS) }
+            index.tell(job, steps)
+        }
         // What needs no vector DB, before the vectors. These are steps, not
         // stages: the recorded stage stays CONTENT until the vectors are gone
         // ([resume] says why).
@@ -192,7 +205,7 @@ class AccountDeletionService(
         if (stage < STAGE_VECTORS) { deleteVectors(job); completed(STAGE_VECTORS) }
         if (stage < STAGE_CREDENTIALS) {
             deleteCredentials(customerId)
-            deleteVectorCredentials(customerId)
+            if (index == null) deleteVectorCredentials(customerId)
             completed(STAGE_CREDENTIALS)
         }
         if (stage < STAGE_FILES) {
@@ -204,20 +217,39 @@ class AccountDeletionService(
         if (stage < STAGE_LOGIN) {
             if (loginFailure != null) {
                 // Everything else is gone; a late write still goes at its time while the login waits.
-                if (!clock().isBefore(finalSweepAt)) finalSweep(job)
+                if (!clock().isBefore(finalSweepAt)) lastLook(job, steps, ::did)
                 throw loginFailure
             }
             completed(STAGE_LOGIN)
         }
         if (clock().isBefore(finalSweepAt)) return PurgeOutcome.WaitUntil(finalSweepAt)
-        finalSweep(job)
-        return PurgeOutcome.Done
+        return lastLook(job, steps, ::did)?.let { PurgeOutcome.WaitUntil(it) } ?: PurgeOutcome.Done
+    }
+
+    /** The final sweep, once, and then the index until it is done: null, or when to look at it again. */
+    private suspend fun lastLook(job: PurgeJob, steps: MutableSet<String>, did: suspend (String) -> Unit): Instant? {
+        if (index == null) {
+            finalSweep(job)
+            deleteVectorCredentials(job.customerId)
+            return null
+        }
+        if (STEP_INDEX in steps) return null
+        if (!index.isAskedAgain(steps)) finalSweep(job)
+        if (job.vectorsWaived) index.leaveVectorDb(job, steps)
+        index.askAgain(job, steps)
+        index.lookAgainAt(job, steps)?.let {
+            escalation?.overdue(job, PurgeEscalation.Kind.INDEX)
+            return it
+        }
+        deleteKeys(job.customerId)
+        deleteVectorCredentials(job.customerId)
+        did(STEP_INDEX)
+        return null
     }
 
     private suspend fun finalSweep(job: PurgeJob) {
         deleteContent(job)
         deleteCredentials(job.customerId)
-        deleteVectorCredentials(job.customerId)
         deleteFiles(job)
     }
 
@@ -244,6 +276,8 @@ class AccountDeletionService(
             authCache?.invalidate(job.sub, job.client)
         }
         job.username?.let { purge.deleteUsername(it, job.customerId) }
+        // Before anything is told that the account is going: from here on its keys serve nothing but the deletion.
+        if (index != null) purge.holdEmbeddingKeys(job.customerId)
     }
 
     private suspend fun deleteContent(job: PurgeJob) {
@@ -310,9 +344,14 @@ class AccountDeletionService(
         }
     }
 
-    /** Every key and connection setting but the vector DB's. */
+    /** Every key and connection setting but the vector DB's; where there is an index, its embedding keys are held for it. */
     private suspend fun deleteCredentials(customerId: String) {
+        if (index == null) deleteKeys(customerId) else purge.holdEmbeddingKeys(customerId)
         for ((table, sortKey) in CREDENTIAL_PARTITIONS) purge.deleteCustomerPartition(customerId, table, sortKey)
+    }
+
+    private suspend fun deleteKeys(customerId: String) {
+        purge.deleteCustomerPartition(customerId, DynamoDBConstants.CUSTOMER_API_KEY_TABLE, DynamoDBConstants.AI_VENDOR_KEY)
     }
 
     /** The vector DB's connection: the platform cluster assignment, then the customer's row. */
@@ -426,6 +465,9 @@ class AccountDeletionService(
         const val STEP_FILES = "files"
         const val STEP_LOGIN = "login"
         const val STEP_CREDENTIALS = "credentials"
+        /** The embedding keys held for the index are gone, whether or not it is done. */
+        const val STEP_KEYS = "keys"
+        const val STEP_INDEX = "index"
 
         /**
          * The stage to resume [job] from and the steps it has done. A job a
@@ -477,10 +519,10 @@ class AccountDeletionService(
         /**
          * Keys and settings deleted before the vectors: deleting the vectors
          * reads only the vector DB row (CUSTOMER_VECTOR_DB_CONFIG_TABLE) and
-         * the platform cluster assignment, which go after them.
+         * the platform cluster assignment, which go after them. The vendor
+         * keys go with these too ([deleteKeys]) where there is no index.
          */
         private val CREDENTIAL_PARTITIONS = listOf(
-            DynamoDBConstants.CUSTOMER_API_KEY_TABLE to DynamoDBConstants.AI_VENDOR_KEY,
             DynamoDBConstants.CUSTOMER_TOOL_CREDENTIALS_TABLE to DynamoDBConstants.TOOL_TYPE_KEY,
             DynamoDBConstants.CUSTOMER_EMBEDDING_MODELS_TABLE to DynamoDBConstants.VENDOR_KEY,
         )

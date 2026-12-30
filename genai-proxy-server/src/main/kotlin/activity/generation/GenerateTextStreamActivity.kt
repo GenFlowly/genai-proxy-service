@@ -147,7 +147,9 @@ fun Route.registerGenerateTextStreamRoutes(
                     ) {
                         conversationTitles?.launchTitleGenerationAsync(engineTurn.conversationId, customerId, request.prompt.prompt)
                     }
-                    call.relayFrames(engineTurn.frames)
+                    val expected = if (request.testRun) null else exchangeSideEffects.expectReply(customerId, engineTurn.conversationId, engineTurn.responseMessageId)
+                    // A client that left early leaves the reply in the making: the index looks for it by itself.
+                    if (call.relayFrames(engineTurn.frames)) expected?.let(exchangeSideEffects::replySaved)
                     // The engine wrote both messages; learning and indexing read them as the Kotlin path's.
                     if (!request.testRun && engineTurn.conversationId.isNotBlank()) exchangeSideEffects.launchAsync(
                         customerId = customerId,
@@ -262,9 +264,11 @@ fun Route.registerGenerateTextStreamRoutes(
 /**
  * Writes [frames] as the stream body: the heartbeat space first, then every
  * frame flushed as it comes. A client that goes away ends only the relay.
+ * Answers whether the frames were relayed to their end.
  */
-internal suspend fun ApplicationCall.relayFrames(frames: Flow<String>) {
+internal suspend fun ApplicationCall.relayFrames(frames: Flow<String>): Boolean {
     var clientDisconnected = false
+    var ended = false
     try {
         respondTextWriter(contentType = ContentType.Text.Plain) {
             try {
@@ -274,6 +278,7 @@ internal suspend fun ApplicationCall.relayFrames(frames: Flow<String>) {
                     write(frame)
                     flush()
                 }
+                ended = true
             } catch (e: java.io.IOException) {
                 clientDisconnected = true
                 logger.warn("Stream closed by client: {}", e.message)
@@ -286,4 +291,5 @@ internal suspend fun ApplicationCall.relayFrames(frames: Flow<String>) {
         clientDisconnected = true
     }
     if (clientDisconnected) respond(CLIENT_CLOSED_REQUEST, "")
+    return ended
 }

@@ -1,4 +1,6 @@
 import base64
+import unittest
+from unittest import mock
 
 import pytest
 
@@ -85,3 +87,30 @@ def test_embedding_key_vendor_mapping(monkeypatch):
     assert vendor_keys.get_customer_embedding_key("CU1", "voyage") == "decrypted:pa-raw"
     assert table.requested_keys == [{"customerId": "CU1", "aiVendor": "VOYAGE"}]
     assert vendor_keys.get_customer_embedding_key("CU1", "sentence-transformer") is None
+
+
+class HeldKeyTest(unittest.TestCase):
+    """The key of an account being deleted (the proxy's AccountDeletionService marks it)."""
+
+    def setUp(self):
+        secrets_cache.cache.clear()
+        table = FakeTable({
+            ("CU1", "VOYAGE"): {"apiKey": _encrypted("raw"), vendor_keys.HELD_FOR_DELETION: True},
+            ("CU2", "VOYAGE"): {"apiKey": _encrypted("raw")},
+        })
+        table.get_item = lambda Key, ProjectionExpression=None, get=table.get_item: get(Key)
+        patch = mock.patch.object(vendor_keys, "_clients", lambda: (FakeDynamo(table), FakeKMS()))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_it_is_none_to_whatever_embeds(self):
+        self.assertIsNone(vendor_keys.get_customer_embedding_key("CU1", "voyage"))
+        self.assertFalse(vendor_keys._has_own_key("CU1", "VOYAGE"))
+        with mock.patch.object(vendor_keys.paygo, "account_of", return_value=mock.Mock(platform_tier=None)), \
+                mock.patch.object(vendor_keys.paygo, "check_caps", return_value=None):
+            self.assertIsNone(vendor_keys.resolve_embedding_key("CU1", "voyage", "voyage-4"))
+            self.assertEqual("decrypted:raw", vendor_keys.resolve_embedding_key("CU2", "voyage", "voyage-4").api_key)
+
+    def test_the_deletion_gets_it(self):
+        self.assertEqual("decrypted:raw", vendor_keys.get_customer_embedding_key("CU1", "voyage", for_deletion=True))
+        self.assertTrue(vendor_keys._has_own_key("CU2", "VOYAGE"))

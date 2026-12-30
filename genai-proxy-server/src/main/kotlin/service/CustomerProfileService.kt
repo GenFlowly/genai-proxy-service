@@ -52,7 +52,8 @@ class CustomerProfileService(
     private val accounts: CustomerAccountCache =
         CustomerAccountCache(customerProfileRepository, paygoEnabled = appConfig.paygoEnabled),
     /** A FREE customer's usage against the caps, for /onboard. */
-    private val paygoCaps: PaygoCapService? = null
+    private val paygoCaps: PaygoCapService? = null,
+    private val olderItems: OlderItems? = null,
 ) {
 
     suspend fun savePreferences(
@@ -69,6 +70,7 @@ class CustomerProfileService(
         preferredCodeAgentId: String? = null,
         context: com.genflowly.models.ContextPreferences? = null
     ) {
+        if (!embeddingModel.isNullOrBlank()) olderItems?.noteFamily(customerId)
         customerProfileRepository.savePreferences(
             customerId,
             preferredModels,
@@ -89,8 +91,10 @@ class CustomerProfileService(
     suspend fun getContextSettings(customerId: String): com.genflowly.models.ContextSettings =
         customerProfileRepository.getContextSettings(customerId)
 
-    suspend fun replaceUnusableEmbeddingModel(customerId: String, from: String, to: String) =
+    suspend fun replaceUnusableEmbeddingModel(customerId: String, from: String, to: String) {
+        olderItems?.noteFamily(customerId)
         customerProfileRepository.replaceUnusableEmbeddingModel(customerId, from, to)
+    }
 
     /** Whether the customer's chats may go to their vector database, as stored now; throws when it can't be read. */
     suspend fun indexesChats(customerId: String): Boolean = customerProfileRepository.indexesChats(customerId)

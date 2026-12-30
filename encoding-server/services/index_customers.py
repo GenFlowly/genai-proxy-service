@@ -12,6 +12,7 @@ import logging
 import os
 from typing import Any, Callable, Mapping, Optional
 
+from encoding_library.adapters.dynamo_registry import FAMILIES
 from encoding_library.adapters.zilliz import ZillizVectors
 from encoding_library.core.account_model import MODEL_SETTINGS, VENDORS, account_models, default_model
 from encoding_library.core.config import MODE_BATCH
@@ -21,7 +22,7 @@ from encoding_library.utils import platform_vector_db, vector_db
 from encoding_library.utils.embedding_pricing import get_embedding_cost_per_mtok
 from encoding_library.utils.sealed_keys import SealedValueError
 from encoding_library.utils.usage_tracking import record_embedding_usage
-from encoding_library.utils.vector_db import VectorDBNotConfigured, get_milvus_client, get_zilliz_credentials
+from encoding_library.utils.vector_db import VectorDBNotConfigured, get_zilliz_credentials
 from encoding_library.utils.vendor_keys import get_customer_embedding_key
 
 from services import vector_db_endpoints
@@ -33,6 +34,9 @@ logger = logging.getLogger(__name__)
 vector_db_endpoints.install()
 
 INDEX_CHATS = "indexChats"
+# The family whose vectors all of the customer's items have. The proxy notes it before their model changes, and moves it on
+# when they ask for their older items to be embedded again (OlderItems.kt).
+EMBEDDED_FAMILY = "embeddedFamily"
 # What a vendor asks for tokens embedded in a batch job, of its normal price: "33% discount"
 # (docs.voyageai.com/docs/batch-inference), "50% cost discount" (developers.openai.com/api/docs/guides/batch).
 BATCH_PRICE = {"voyage": 0.67, "openai": 0.5}
@@ -130,24 +134,31 @@ def _default_model(vendor: str) -> str:
     return default_model(vendor, os.environ.get("EMBEDDING_DEFAULT_MODELS"))
 
 
-def _models(customer_id: str) -> list[tuple[str, str]]:
-    """(vendor, model) the customer may embed with, the first one they have a key for being theirs."""
-    stored = _preferences(customer_id, *MODEL_SETTINGS)
-    return account_models({name: value.get("S") for name, value in stored.items()}, os.environ.get("EMBEDDING_DEFAULT_MODELS"))
+def _models(customer_id: str) -> tuple[list[tuple[str, str]], Optional[str]]:
+    """(vendor, model) the customer may embed with, the first one they have a
+    key for being theirs; and the family their older items are embedded with,
+    None when their model never changed."""
+    stored = {name: value.get("S") for name, value in
+              _preferences(customer_id, *MODEL_SETTINGS, EMBEDDED_FAMILY).items()}
+    family = stored.pop(EMBEDDED_FAMILY, None)
+    return account_models(stored, os.environ.get("EMBEDDING_DEFAULT_MODELS")), family
 
 
 def target(customer_id: str) -> Optional[EmbedTarget]:
     """The model and the key the customer embeds with, by the rule the search
     asks by too (core.account_model). None without a key, or without a cluster
-    to keep the vectors in."""
+    to keep the vectors in. After a move to another family the older items stay
+    as they are until the customer asks."""
     model_id = f"{VENDORS[0]}/{_default_model(VENDORS[0])}"
     try:
-        for vendor, model in _models(customer_id):
+        models, family = _models(customer_id)
+        for vendor, model in models:
             model_id = f"{vendor}/{model}"
             key = get_customer_embedding_key(customer_id, vendor)
             if key:
                 get_zilliz_credentials(customer_id)
-                return EmbedTarget(model_id, key)
+                undecided = family is not None and family != FAMILIES.get(model_id, model_id)
+                return EmbedTarget(model_id, key, older_stay=undecided)
         return None
     except VectorDBNotConfigured:
         return None
@@ -159,11 +170,12 @@ def target(customer_id: str) -> Optional[EmbedTarget]:
 
 def target_to_save(customer_id: str) -> Optional[EmbedTarget]:
     """target() for a save. When the key cannot be read now, a target without
-    one: the words are written and the item waits for its vectors."""
+    one: the words are written and the item waits for its vectors. Whether the
+    older items stay is not known then, so nothing queues them."""
     try:
         return target(customer_id)
     except TargetUnreadable as unreadable:
-        return EmbedTarget(unreadable.model_id)
+        return EmbedTarget(unreadable.model_id, older_stay=True)
 
 
 def stored_targets(customer_id: str) -> tuple[list[EmbedTarget], Optional[Exception]]:
@@ -174,7 +186,7 @@ def stored_targets(customer_id: str) -> tuple[list[EmbedTarget], Optional[Except
     targets, failure = [], None
     for vendor in VENDORS:
         try:
-            key = get_customer_embedding_key(customer_id, vendor)
+            key = get_customer_embedding_key(customer_id, vendor, for_deletion=True)
             if key:
                 targets.append(EmbedTarget(f"{vendor}/{_default_model(vendor)}", key))
         except Exception as e:
@@ -195,14 +207,15 @@ class CustomerVectors(ZillizVectors):
     platform cluster they were assigned to before they connected their own."""
 
     def __init__(self, timeout_seconds: float):
-        super().__init__(self._own_client, timeout_seconds=timeout_seconds)
+        super().__init__(self._own_client, timeout_seconds=timeout_seconds, own_cluster=True)
         self._seconds = timeout_seconds
 
     @staticmethod
     def _own_client(customer_id: str):
-        # get_milvus_client() alone would go on to a platform cluster.
-        get_zilliz_credentials(customer_id)
-        return get_milvus_client(customer_id, assign=False)
+        # Connected with what one read said. get_milvus_client() reads again and may answer with a platform cluster:
+        # the one still cached for them, or theirs when their connection was removed in between.
+        endpoint, token = get_zilliz_credentials(customer_id)
+        return vector_db._own_client(customer_id, endpoint, token, record_usage=True)
 
     @classmethod
     def _clusters(cls, customer_id: str) -> list[tuple[Callable[[], Any], type]]:

@@ -40,7 +40,8 @@ class ConversationIndexingService(
     private val vectorSyncPendingRepository: VectorSyncPendingRepository,
     private val encodingServerClient: EncodingServerClient,
     private val retrievalServerClient: RetrievalServerClient,
-    private val appScope: AppScope
+    private val appScope: AppScope,
+    private val index: IndexEvents? = null,
 ) {
     private val logger = LoggerFactory.getLogger(ConversationIndexingService::class.java)
 
@@ -72,6 +73,7 @@ class ConversationIndexingService(
     fun indexCopiesAsync(customerId: String, conversationId: String, client: String, exchanges: List<Pair<String, String>>, bearerToken: String?) {
         if (bearerToken == null || exchanges.isEmpty()) return
         appScope.launch {
+            if (!customerEntitlementService.embedsIntoCollections(customerId)) return@launch
             if (runCatching { customerProfileRepository.getAIConfigPreferences(customerId) }.getOrNull()?.indexChats != true) return@launch
             repeat(minOf(COPIES_AT_ONCE, exchanges.size)) { first ->
                 launch {
@@ -103,7 +105,7 @@ class ConversationIndexingService(
             }
             // Sent only when it can be both embedded and stored. Flags that
             // can't be read must not drop the exchange.
-            if (customerEntitlementService.getOrNull(customerId)?.canIndex == false) {
+            if (!customerEntitlementService.embedsIntoCollections(customerId)) {
                 return
             }
 
@@ -185,7 +187,7 @@ class ConversationIndexingService(
         if (prefs?.indexChats != true) {
             throw VectorEncodeException(409, "Customer $customerId has chat indexing off")
         }
-        if (customerEntitlementService.getOrNull(customerId)?.canIndex == false) {
+        if (!customerEntitlementService.embedsIntoCollections(customerId)) {
             throw VectorEncodeException(409, "Customer $customerId has no vector DB or embedding key")
         }
         val response = conversationRepository.getMessage(conversationId, responseMessageId) ?: return false
@@ -209,9 +211,11 @@ class ConversationIndexingService(
     /**
      * "Delete indexed chats": removes every chat vector the customer has in
      * their vector DB, after the exchanges still waiting to be embedded, so a
-     * retry can't put one back. Returns how many vectors were deleted.
+     * retry can't put one back. The index is asked first: it does it even when
+     * the vector DB can't be reached here. Returns how many vectors were deleted.
      */
     suspend fun deleteIndexedChats(customerId: String): Int {
+        index?.run { request(deletedChatVectors(customerId)) }
         for (page in 1..MAX_PENDING_PAGES) {
             val pending = vectorSyncPendingRepository.listPending(customerId, PendingVectorType.CONVERSATION, PENDING_PAGE_SIZE)
             if (pending.isEmpty()) break

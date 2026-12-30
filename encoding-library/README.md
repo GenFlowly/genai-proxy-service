@@ -428,6 +428,9 @@ assert rag.poll(targets=targets).stored == 1
 ```
 
 - It is safe to repeat. An item that waits already is not queued twice. A parked item starts afresh.
+- **A customer who has to be asked first** gets targets with `EmbedTarget(..., older_stay=True)` after a move to a model
+  of another family, until they say yes. `queue_missing` queues nothing for such a target (`not_allowed`), and a pass that
+  ends an item for the former model does not queue it again. Items saved from then on are embedded with the new model.
 - **After a change of model, one call is enough**, made when `targets` answers with the new model. An item whose vectors
   are being made for the old one at that moment is queued again: `sweep`, `poll` and `embed_pending` ask `targets` once
   more after they have stored something. A save that embeds the item itself does the same when it gets them too:
@@ -501,6 +504,21 @@ result = rag.search(["customer-1"], "dentist", targets=mine, earlier=lambda part
 assert result.items
 ```
 
+- Once an item's vectors are stored, those it has in other models **of a text it no longer has** are deleted, so that no
+  search finds it by them. Only that item's, and only while `targets` says that the partition embeds with the model just
+  stored; without `targets` nothing is deleted. Vectors of the same text stay, where the store can tell: they do no
+  harm, and a customer who goes back to that model has them.
+  - Zilliz compares the rows' texts with the item's, put together again from its chunks. That is only reliable when both
+    models cut a text alike: with other chunk sizes an unchanged text can be taken for a changed one, and its other
+    vectors go too. Going back to that model then embeds the item again; the vectors just stored are never at risk. SQLite and S3 keep none and go by the version, so an item saved again unchanged
+    under a new version loses its other vectors too, and a text changed under the same version keeps them.
+  - It costs a save one list of the collections, and one query for each other model that has a collection of the kind.
+    A collection with a name like these but other fields is left alone. One that is not loaded keeps its rows, counted as
+    `rag_adapter_errors_total{operation="delete_outdated", code="not_loaded"}`, and the other collections are cleaned.
+  - **What stays:** when the deletion fails (`rag_adapter_errors_total{operation="drop_outdated"}` counts it), or the
+    process ends between the two steps, the old rows stay until the item is saved with another text. On a cluster that
+    several customers share, rows whose ids do not name their customer stay too: deleting one can take another
+    customer's. `ZillizVectors(own_cluster=True)` says that a cluster is one customer's alone, and there they go.
 - It is called only for a model the partition has vectors of (`VectorIndex.models`), and gives the target for it, or
   `None` without a key. Those items are then found by words, and `rag_search_models_skipped_total` counts it.
 - Models of one `family` (Voyage's 4 series) share a vector space: the query is embedded once for all of them. Every
@@ -1261,6 +1279,8 @@ here, in the same commit.
 | `SearchPolicy`, `RAG_FLOORS` | `granularity="parent"` gives one result under each parent. `RAG_FLOORS` sets the floor of each policy. |
 | `VectorIndex.search`, `VectorIndex.texts` | They take one `partition`, the searcher's, and no list of them. Shared items are found by words only (§4). |
 | `VectorIndex.models` | It is new, and every adapter of a host's own needs it for `earlier`. |
+| `VectorIndex.delete_outdated` | It is new, and every adapter of a host's own needs it: a save deletes an item's vectors of an earlier text in other models (§4). |
+| `rag.remove_leftovers` | It takes `targets`, as `rag.ingest` does. |
 | `observability` | `ErrorWithoutText` stands in a log record for an exception whose text must reach no handler. `describe_error` and `JsonFormatter` then tell the class and code of the exception it stands for. |
 | the token chunker | A text that quotes a special token, such as `<\|endoftext\|>`, is cut like any other text. Before, it was refused. |
 | `utils/usage_tracking.py`, `utils/voyage_batch.py` | Log lines and errors name a code or a status, and no longer the customer, the row or the vendor's answer. |

@@ -1,0 +1,51 @@
+name: Web App Tests
+
+# The web app's unit tests, on every push to development that touches the web app or a file its tests
+# read from another component. main isn't tested again: it only gets development's tree.
+on:
+  push:
+    branches: [development]
+    paths:
+      - 'genai-react-app/**'
+      # genai-react-app/src/config/endpointsOnTheMac.test.ts holds the web app's paths against this folder's table.
+      - 'desktop-app/src/facade/**'
+      # The iPhone app's texts for the server's message codes, held against the web app's.
+      - 'IOS App/AI Wrapper/en.lproj/Localizable.strings'
+      - '.github/actions/github-packages-token/**'
+      - '.github/workflows/web-app-tests.yml'
+
+permissions: {}
+
+jobs:
+  test:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      # @genflowly packages from GitHub Packages.
+      packages: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 20
+
+      - name: GitHub Packages token
+        uses: ./.github/actions/github-packages-token
+        with:
+          directory: genai-react-app
+          fallback-token: ${{ secrets.GH_PAT_TOKEN_FOR_FREE_ACCOUNT }}
+
+      - name: Install
+        working-directory: genai-react-app
+        run: npm ci
+
+      - name: Unit tests
+        working-directory: genai-react-app
+        run: npm test

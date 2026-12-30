@@ -56,7 +56,10 @@ describe('EmbeddingModelDefaults', () => {
     };
 
     beforeEach(() => {
-        answerCalls({ 'GET /api/v1/providers': { providers: [] } });
+        answerCalls({
+            'GET /api/v1/providers': { providers: [] },
+            'GET /api/v1/embedding-models/older-items': { canEmbedAgain: false },
+        });
         jest.clearAllMocks();
         localStorage.clear();
         testSeq += 1;

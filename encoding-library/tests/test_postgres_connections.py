@@ -195,23 +195,35 @@ class KeptConnectionsTest(unittest.TestCase):
         with kept.one():
             self.assertTrue(first.closed)
 
+    def clock(self) -> list[float]:
+        """The seconds that have passed, for the test to set."""
+        passed = [0.0]
+        patched = mock.patch.object(connections, "_now", lambda: (passed[0], passed[0]))
+        patched.start()
+        self.addCleanup(patched.stop)
+        return passed
+
     def test_a_connection_in_use_is_not_idle(self):
-        kept = self.make(idle_seconds=0.05)
+        passed = self.clock()
+        kept = self.make(idle_seconds=60)
         with kept.one():
             pass
+        passed[0] = 59
         with kept.one() as conn:
-            time.sleep(0.15)
+            passed[0] = 200
+            kept._sweep()
             self.assertFalse(conn.closed)
-        self.assertEqual(len(self.opened), 1)
+        with kept.one() as after:
+            self.assertIs(after, conn)
 
     def test_a_connection_is_closed_at_its_greatest_age_however_busy_it_is(self):
-        kept = self.make(max_age_seconds=0.1)
-        ends = time.monotonic() + 0.35
-        while time.monotonic() < ends:
+        passed = self.clock()
+        kept = self.make(max_age_seconds=100, idle_seconds=60)
+        for second in range(0, 350, 5):
+            passed[0] = second
             with kept.one():
-                time.sleep(0.005)
-        self.assertGreaterEqual(len(self.opened), 3)
-        self.assertTrue(all(conn.closed for conn in self.opened[:-1]))
+                pass
+        self.assertEqual([conn.closed for conn in self.opened], [True, True, True, False])
 
     def test_a_frozen_process_s_clock_does_not_keep_a_connection(self):
         kept = self.make(idle_seconds=60)

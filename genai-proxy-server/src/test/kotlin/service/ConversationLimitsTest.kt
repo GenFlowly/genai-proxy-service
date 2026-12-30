@@ -274,7 +274,7 @@ class ConversationLimitsTest {
         val ids = conversation("long", 9, size = 1_000)
         val instance = Instance(limits, watched = true)
         var held = 0L
-        coEvery { instance.conversations.createCopies(any()) } coAnswers { held = instance.reads.inUse; unlimited.conversations.createCopies(firstArg()) }
+        coEvery { instance.conversations.createCopies(any(), any()) } coAnswers { held = instance.reads.inUse; unlimited.conversations.createCopies(firstArg(), secondArg()) }
         assertEquals("forked", instance.forks(ids[2], ada))
         val listed = unlimited.conversations.messageHeads("long", usageOf = "").toList()
         assertEquals(9, listed.size)
@@ -348,7 +348,7 @@ class ConversationLimitsTest {
             val instance = Instance(limits.copy(messages = 100, forkBytesPerHour = quota), watched = true)
             var written = 0
             coEvery { instance.conversations.getMessages("long", any()) } coAnswers { unlimited.conversations.getMessages("long", secondArg()).filter { it.messageId != ids[25] } }
-            coEvery { instance.conversations.createCopies(any()) } coAnswers { written += firstArg<List<Message>>().size }
+            coEvery { instance.conversations.createCopies(any(), any()) } coAnswers { written += secondArg<List<Message>>().size }
             assertEquals(List(2) { "SERVER_BUSY" } + List(4) { "CONVERSATION_FORK_LIMIT" }, List(6) { instance.forks(ids.last(), reader) }, "$quota")
             assertEquals(2 * 25, written)
         }
@@ -359,7 +359,7 @@ class ConversationLimitsTest {
         val ids = conversation("long", 5)
         shares.shareConversationWithCustomer("long", "PUBLIC", ada, ShareRole.VIEW)
         val instance = Instance(limits.copy(forkBytesPerHour = 2 * mib), watched = true)
-        coEvery { instance.conversations.createCopies(any()) } throws IllegalStateException("the table is gone")
+        coEvery { instance.conversations.createCopies(any(), any()) } throws IllegalStateException("the table is gone")
         assertFailsWith<IllegalStateException> { instance.forks(ids.last(), reader) }
         assertEquals("CONVERSATION_FORK_LIMIT", instance.forks(ids.last(), reader))
     }

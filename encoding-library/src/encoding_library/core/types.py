@@ -166,9 +166,14 @@ class SearchResult:
 class EmbedTarget:
     """What a partition embeds with, resolved by the host per call: the model
     id and, where the host holds it, the vendor key (None on the Mac, whose
-    gateway adds it, and for local models)."""
+    gateway adds it, and for local models).
+
+    `older_stay`: the partition came to this model from one of another space
+    and has not said that its older items are embedded again. Nothing queues
+    them then; an item that is saved is embedded as always."""
     model_id: str
     key: Optional[str] = None
+    older_stay: bool = False
 
     def __repr__(self) -> str:
         return f"EmbedTarget(model_id={self.model_id!r}, key={'***' if self.key else None})"

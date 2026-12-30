@@ -375,7 +375,7 @@ class ConversationManagementService(
                 // One that is gone was deleted since it was listed: a copy without it would be another chat, and the next try lists what there is.
                 val found = ids.map { byId[it] ?: throw ConversationRefusedException.busy(FORK_RETRY_SECONDS) }
                 batch.isWritten = true
-                conversationRepository.createCopies(found.map { message ->
+                conversationRepository.createCopies(callerCustomerId, found.map { message ->
                     val visible = if (message.customerId == callerCustomerId) message else SharedMessageView.forkCopy(message)
                     val hasSnapshot = message.contextSnapshot && message.messageId in withinReach
                     if (hasSnapshot) snapshotReplies += message.messageId

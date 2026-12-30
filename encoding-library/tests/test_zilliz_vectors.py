@@ -18,6 +18,7 @@ import unittest
 import uuid
 from dataclasses import replace
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -25,7 +26,7 @@ from conformance.fake_milvus import FakeMilvus  # noqa: E402
 from encoding_library.adapters import zilliz  # noqa: E402
 from encoding_library.adapters.zilliz import DEFAULT_KINDS, ZillizKind, ZillizVectors  # noqa: E402
 from encoding_library.core import metrics  # noqa: E402
-from encoding_library.core.index.vectors import nearness  # noqa: E402
+from encoding_library.core.index.vectors import CurrentText, nearness  # noqa: E402
 from encoding_library.core.registry import ModelSpec  # noqa: E402
 from encoding_library.core.types import ChunkRef, VectorRow  # noqa: E402
 
@@ -563,6 +564,66 @@ class _OneKeyOfManyCustomers:
                                filter=zilliz.customer_filter(customer, zilliz.in_filter("id", ["one-key_0"])))
         self.assertGreater(len(self.without_vectors()), 8)
 
+    def drop_outdated(self, customer, index=None) -> int:
+        """As after the item was stored with another text in another model."""
+        return (index or self.index).delete_outdated(customer, "memory", {"one-key": CurrentText(2, ["another"])},
+                                                     besides="voyage/another-model", sure=lambda: True)
+
+    def test_rows_of_an_earlier_text_go_only_where_no_other_customer_can_lose_theirs(self):
+        for customer in self.CUSTOMERS:
+            self.save_as_a_lambda(customer)
+        for customer in self.CUSTOMERS[:8]:
+            self.assertEqual(self.drop_outdated(customer), 0)
+        self.assertEqual(self.without_vectors(), set())
+        for customer in self.CUSTOMERS:
+            self.save(customer)
+        for customer in self.CUSTOMERS[:8]:
+            self.assertEqual(self.drop_outdated(customer), 1)
+        self.assertEqual(self.without_vectors(), set(self.CUSTOMERS[:8]))
+
+    def test_on_a_customers_own_cluster_the_old_rows_go_too(self):
+        customer = self.CUSTOMERS[0]
+        self.save_as_a_lambda(customer)
+        own = ZillizVectors(lambda partition: self.client, consistency_level="Strong", own_cluster=True)
+        self.assertEqual(self.drop_outdated(customer, own), 1)
+        self.assertEqual(self.index.count(customer, self.spec, "memory"), 0)
+
+    def test_a_collection_of_others_or_one_not_loaded_keeps_no_other_from_being_cleaned(self):
+        from pymilvus import DataType
+
+        customer, own = self.CUSTOMERS[0], uuid.uuid4().hex[:10]
+        away, not_loaded = replace(self.spec, id=f"voyage/away-{own}", name=f"away-{own}"), f"memory_away_{own}"
+        sink = metrics.MemorySink()
+        metrics.set_sink(sink)
+        self.addCleanup(metrics.set_sink, metrics.NullSink())
+        self.save(customer)
+        self.addCleanup(self.client.drop_collection, not_loaded)
+        self.index.upsert(customer, "memory", away, [_row("memory", "one-key", 0, "t", [1.0, 0.0, 0.0, 0.0])])
+        self.client.release_collection(not_loaded)
+        for name, key_type in ((f"memory_a_{own}", None), (f"memory_z_{own}", DataType.INT64)):
+            schema = self.client.create_schema(auto_id=False, enable_dynamic_field=False)
+            schema.add_field("id", DataType.VARCHAR, is_primary=True, max_length=64)
+            schema.add_field("vector", DataType.FLOAT_VECTOR, dim=4)
+            if key_type is not None:
+                for field in ("customer_id", "note_value"):
+                    schema.add_field(field, DataType.VARCHAR, max_length=64)
+                schema.add_field("memory_key", key_type)
+            index_params = self.client.prepare_index_params()
+            index_params.add_index("vector", index_type="AUTOINDEX", metric_type="COSINE")
+            self.client.create_collection(collection_name=name, schema=schema, index_params=index_params)
+            self.addCleanup(self.client.drop_collection, name)
+        self.assertEqual(self.drop_outdated(customer), 1)
+        self.assertEqual(self.without_vectors() & {customer}, {customer})
+        self.assertEqual(sink.total(metrics.ADAPTER_ERRORS), 1)
+        self.assertEqual(sink.total(metrics.ADAPTER_ERRORS, operation="delete_outdated", code="not_loaded"), 1)
+
+    def test_any_other_failure_of_a_query_is_one_of_the_clean_up(self):
+        customer = self.CUSTOMERS[0]
+        self.save(customer)
+        with mock.patch.object(self.client, "query", side_effect=ConnectionError("away")), self.assertRaises(ConnectionError):
+            self.drop_outdated(customer)
+        self.assertNotIn(customer, self.without_vectors())
+
     def test_once_every_customer_has_saved_again_no_old_row_is_left_to_lose(self):
         for customer in self.CUSTOMERS:
             self.save_as_a_lambda(customer)
@@ -679,6 +740,9 @@ class RequestTest(unittest.TestCase):
         index.search(P1, self.spec, [1.0, 0.0, 0.0, 0.0], parents=AWKWARD)
         index.count(P1, self.spec)
         index.models(P1)
+        for kind in DEFAULT_KINDS:
+            index.delete_outdated(P1, kind, {key: CurrentText(9, ["x"]) for key in AWKWARD if key},
+                                  besides=self.EARLIER.id, sure=lambda: True)
         index.texts(P1, [ChunkRef(P1, kind, key, n) for kind in DEFAULT_KINDS for key in AWKWARD if key for n in (0, 1)],
                     self.spec)
         index.delete(P1, "memory", keys=AWKWARD)
@@ -695,6 +759,8 @@ class RequestTest(unittest.TestCase):
         index = ZillizVectors(lambda partition: TenantGuardedClient(self.client, P2, "cluster-test"))
         for call in (lambda: index.search(P1, self.spec, [1.0, 0.0, 0.0, 0.0]), lambda: index.count(P1, self.spec),
                      lambda: index.models(P1),
+                     lambda: index.delete_outdated(P1, "memory", {"a": CurrentText(2, ["x"])}, besides=self.EARLIER.id,
+                                                   sure=lambda: True),
                      lambda: index.texts(P1, [ChunkRef(P1, "memory", "a", 0)], self.spec),
                      lambda: index.delete(P1), lambda: index.delete(P1, "memory", keys=["a"]),
                      lambda: index.upsert(P1, "memory", self.spec, [_row("memory", "a", 0, "t", [1.0, 0.0, 0.0, 0.0])])):
@@ -744,6 +810,16 @@ class RequestTest(unittest.TestCase):
         self.assertEqual([name for name, _ in self.client.calls], ["list_collections", "query", "describe_collection"])
         (_, sent), = self._calls("query")
         self.assertEqual((sent["limit"], sent["output_fields"]), (1, ["id"]))
+
+    def test_a_save_costs_one_list_and_one_question_for_each_other_model(self):
+        self._write()
+        items = {"a": CurrentText(1, ["text"])}
+        for earlier, expected in ((False, ["list_collections"]), (True, ["list_collections", "query"])):
+            if earlier:
+                self._write(spec=self.EARLIER)
+            self.client.calls.clear()
+            self.index.delete_outdated(P1, "memory", items, besides=self.spec.id, sure=lambda: False)
+            self.assertEqual([name for name, _ in self.client.calls], expected)
 
     def test_a_collection_that_names_no_model_has_the_hosts_only_when_it_is_named_by_it(self):
         self._write(kind="memory")

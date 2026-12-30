@@ -1,5 +1,8 @@
 package com.genflowly.repository
 
+import com.genflowly.config.IndexWrite
+import com.genflowly.config.indexed
+import software.amazon.awssdk.services.dynamodb.model.ReturnValue
 import com.genflowly.DynamoDBConstants
 import com.genflowly.DynamoDBConstants.CUSTOMER_ID_KEY
 import com.genflowly.DynamoDBConstants.INSTRUCTION_CONTENT_KEY
@@ -233,6 +236,8 @@ class InstructionRepository(
                     ))
                     .updateExpression("SET " + names.keys.joinToString(", ") { "$it = :${it.drop(1)}" })
                     .conditionExpression("attribute_exists(#id)")
+                    // Whose it is: the index is told of its new category and tags (IndexedWrites).
+                    .returnValues(ReturnValue.ALL_NEW)
                     .expressionAttributeNames(names + ("#id" to INSTRUCTION_ID_KEY))
                     .expressionAttributeValues(names.entries.associate { (alias, key) -> ":${alias.drop(1)}" to values.getValue(key) })
                     .build()
@@ -299,7 +304,7 @@ class InstructionRepository(
             dynamoDbClient.transactWriteItems(
                 TransactWriteItemsRequest.builder().transactItems(
                     TransactWriteItem.builder().delete(first).build(), TransactWriteItem.builder().conditionCheck(noSecond).build(),
-                ).build()
+                ).overrideConfiguration { it.indexed(IndexWrite.DeletedByJob) }.build()
             )
             instructionCache.removeAll("$instructionId#")
             true
@@ -309,7 +314,7 @@ class InstructionRepository(
         }
     }
 
-    /** Deletes every version of the instruction, read by a Query on the table key (PK instructionId) before the first delete. */
+    /** Deletes every version of the instruction, for a caller whose job tells the index, read by a Query on the table key (PK instructionId) before the first delete. */
     suspend fun deleteInstruction(instructionId: String) = withContext(Dispatchers.IO) {
         try {
             // Get all versions of this instruction to delete them
@@ -333,6 +338,7 @@ class InstructionRepository(
                         INSTRUCTION_ID_KEY to AttributeValue.builder().s(instructionId).build(),
                         INSTRUCTION_VERSION_KEY to AttributeValue.builder().n(version).build()
                     ))
+                    .overrideConfiguration { it.indexed(IndexWrite.DeletedByJob) }
                     .build()
                 dynamoDbClient.deleteItem(deleteReq)
             }

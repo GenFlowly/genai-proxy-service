@@ -9,6 +9,7 @@ import os
 import sys
 import unittest
 import uuid
+from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -23,6 +24,7 @@ from encoding_library.core import (  # noqa: E402
     Doc, EmbedTarget, ModelSpec, Rag, RagConfig, StaticRegistry, VectorRow, embed_everything,
 )
 from encoding_library.core import metrics  # noqa: E402
+from encoding_library.core.config import MODE_SYNC  # noqa: E402
 from encoding_library.core.search.policy import recall_policy, search_policy, tool_policy  # noqa: E402
 from encoding_library.core.types import (  # noqa: E402
     MATCH_BOTH, MATCH_KEYWORD, MATCH_SEMANTIC, MODE_HYBRID, Chunk, ChunkRef,
@@ -71,7 +73,7 @@ class _Older:
         self.rows = fx.SqliteSandbox()
         self.addCleanup(self.rows.close)
         self.text = MemoryText()
-        self.vectors = ZillizVectors(lambda partition: self.client, consistency_level="Strong")
+        self.vectors = ZillizVectors(lambda partition: self.client, consistency_level="Strong", own_cluster=True)
         self.calls = []
         self.vendor = HashVendor()
         self.rag = self.make(self.rows.records())
@@ -140,6 +142,23 @@ class _Older:
 
 
 class _OlderItems(_Older):
+    def test_an_edit_after_a_change_of_model_leaves_nothing_of_the_old_text(self):
+        newer = replace(self.spec, id=f"{self.spec.id}-b", name=f"{self.spec.name}-b")
+        self.addCleanup(lambda: [self.client.drop_collection(name) for name in self.client.list_collections()
+                                 if name.endswith(newer.name.replace("-", "_"))])
+        self.rag.registry = StaticRegistry([self.spec, newer])
+        self.instruction("mine", QUERY, "blood pressure")
+        self.instruction("mine-too", f"{QUERY} tram")
+        self.instruction("mine", QUERY, customer=OTHER)
+        self.rows.put("instruction", fx.instruction_row(ME, "mine", 2, "A title", "marble lantern"))
+        target = EmbedTarget(newer.id)
+        self.assertTrue(self.rag.ingest(self.rag.records.load(ME, "instruction", "mine"), target=target, mode=MODE_SYNC,
+                                        targets=lambda partition: target).embedded)
+        found = self.rag.search([ME], QUERY, targets={ME: target}, earlier=lambda partition, spec: EmbedTarget(spec.id))
+        self.assertEqual([item.key for item in found.items], ["mine-too"])
+        self.assertEqual((self.vectors.count(ME, self.spec, "instruction"), self.vectors.count(ME, newer, "instruction"),
+                          self.vectors.count(OTHER, self.spec, "instruction")), (1, 1, 1))
+
     def test_every_kind_is_found_by_its_meaning_under_every_policy(self):
         chunk = "the pressure plan for next week, in full"
         self.exchanges(("m1", "c1", None, [chunk]))
