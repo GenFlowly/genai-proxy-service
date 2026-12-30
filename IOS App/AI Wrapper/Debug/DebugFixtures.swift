@@ -189,7 +189,8 @@ extension DebugFixtures {
                 last = at
                 writing = writing || event.type == .stepWriting
                 conversation.blocks[0].responseMessages[0].activity.append(event)
-                if writing { conversation.blocks[0].responseMessages[0].text = String(answer.prefix(400)) }
+                // Longer than any phone's page: a shorter one stops the page before the reply's top
+                if writing { conversation.blocks[0].responseMessages[0].text = String(answer.prefix(1400)) }
             }
             try? await Task.sleep(for: .milliseconds(500))
             conversation.blocks[0].responseMessages[0].text = answer
