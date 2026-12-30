@@ -1,0 +1,4 @@
+{
+  "genflowly-production": { "intervalSeconds": 60 },
+  "genflowly-production-index": { "intervalSeconds": 900 }
+}

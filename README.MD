@@ -181,7 +181,7 @@ To connect your AWS API Gateway URLs to your custom domain DNS in Cloudflare, fo
 All backends emit metrics and structured JSON logs (conventions: `genai-proxy-server/development.md` → "Observability"; per-service guides in `genai-engine/development.md` and `encoding-server/development.md`). Two datasources in Grafana Cloud cover everything:
 
 - **Fly Prometheus** — proxy + retrieval-server. Fly's org Prometheus scrapes each app's private `/metrics` endpoint (the `[metrics]` block in their `fly.toml`s); nothing is exposed publicly.
-- **CloudWatch** — the index Lambdas. Handlers print EMF JSON lines; CloudWatch turns them into metrics under the custom namespace **`GenFlowly`**.
+- **CloudWatch** — the index Lambdas. What they count are plain JSON log lines, which the dashboards add up with Logs Insights; AWS's own metrics (`AWS/Lambda`, `AWS/SQS`) cost nothing to write. There are no custom metrics and no CloudWatch alarms, because AWS bills both.
 
 **1. Create the Grafana Cloud stack** (free tier) at grafana.com — you get `https://<name>.grafana.net`. Dashboards, datasources and alert rules all live there.
 
@@ -224,14 +224,14 @@ aws iam attach-role-policy --role-name GrafanaCloudWatchReadOnly \
 Back in the datasource config:
 - **Assume Role ARN**: `arn:aws:iam::<account-id>:role/GrafanaCloudWatchReadOnly`
 - Default region: `us-east-1`
-- **Namespaces of Custom Metrics**: `GenFlowly` — the namespace the shared library's EMF emitter publishes under (`encoding_library/observability/metrics.py`). AWS's own namespaces autocomplete automatically; custom ones must be listed here (comma-separated if more are added later). Only affects autocomplete — namespaces can always be typed manually in a query.
+- **Namespaces of Custom Metrics**: leave empty, we write none.
 - **Query Result Timeout**: `5m` — applies to CloudWatch Logs Insights queries only (Grafana polls until the async query completes). Our log groups are small, so queries finish in seconds; a short cap makes stuck queries fail fast. Raise it if a legitimate query ever hits the limit.
 - **Application Signals trace link**: leave blank/disabled — we don't run X-Ray/Application Signals; cross-service correlation is done via the `request_id` log field instead.
-- Test in Explore: namespace `GenFlowly` → e.g. `index_events_total`. AWS built-ins (`AWS/Lambda` Errors/Duration, `AWS/SQS` queue depth/DLQ) work immediately; custom metrics only exist once a lambda has run since the instrumented deploy.
+- Test in Explore: `AWS/Lambda` Errors or Duration, or `AWS/SQS` queue depth. For what the lambdas count: Logs Insights over an index lambda's log group, `filter metric = "index_worker_runs_total"`.
 
 Add one CloudWatch datasource per AWS account (dev `571600870493`, prod `189979486945`), each pointing at that account's role ARN. Revoke access at any time by deleting the role.
 
-**4. Alerting**: **Alerting → Contact points** — the default email contact point works out of the box; add Slack via webhook if desired. Alert rules can target either datasource (free tier includes alerting).
+**4. Alerting**: the alert rules are deployed from the repository, but they reach nobody until you add a contact point in Grafana: `observability/grafana/README.md` → "Alerts" has the steps.
 
 Both datasources are read-only: the Fly token can't deploy, and the AWS side uses short-lived STS credentials via the assume-role trust (no static secret exists). Request-id correlation: every log line in every service carries a `request_id` field propagated from the proxy's `X-Request-Id` — search it in Logs Insights (lambdas) or Fly logs to trace one user request end-to-end.
 

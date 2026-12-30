@@ -130,6 +130,52 @@ class IndexDashboardsTest(unittest.TestCase):
                         asked.add(metric)
         self.assertGreater(len(asked), 9)
 
+    def rules(self):
+        return json.loads((GRAFANA / "alerts" / "alerts-production.json").read_text())
+
+    def test_every_alert_rule_names_the_datasource_that_has_its_metrics(self):
+        """Grafana's default Prometheus is empty: a rule on it never fires, and nothing says so."""
+        cloudwatch = json.loads((GRAFANA / "datasources" / "lambdas-production.json").read_text())["uid"]
+        for rule in self.rules():
+            for query in rule["data"]:
+                with self.subTest(rule["uid"], query=query["refId"]):
+                    kind = "__expr__" if "type" in query["model"] else PROMETHEUS if "expr" in query["model"] else cloudwatch
+                    self.assertEqual(query["datasourceUid"], kind)
+
+    def test_the_deploy_takes_a_rules_datasource_as_it_is_written_and_ends_without_it(self):
+        workflow = (SERVER.parent / ".github" / "workflows" / "prod-grafana-dashboards.yml").read_text()
+        self.assertNotIn("isDefault", workflow)
+        self.assertNotIn("DS_UID", workflow)
+        check = workflow.index('if [[ "$code" != "200" ]]; then\n              echo "Datasource $uid of the alert rules')
+        self.assertIn("exit 1", workflow[check:workflow.index("fi", check + 40)])
+        self.assertLess(check, workflow.index("/api/v1/provisioning/alert-rules/"))
+
+    def test_a_rule_that_reads_cloudwatch_is_evaluated_seldom(self):
+        groups = json.loads((GRAFANA / "alerts" / "groups-production.json").read_text())
+        rules = self.rules()
+        self.assertEqual({rule["ruleGroup"] for rule in rules}, set(groups))
+        for rule in rules:
+            if any("queryMode" in query["model"] for query in rule["data"]):
+                with self.subTest(rule["uid"]):
+                    self.assertGreaterEqual(groups[rule["ruleGroup"]]["intervalSeconds"], 900)
+
+    def test_the_rules_on_waiting_and_failed_items_are_quiet_while_there_is_no_database(self):
+        rules = {rule["uid"]: {query["refId"]: query["model"] for query in rule["data"]} for rule in self.rules()}
+        workers = (SERVER / "handlers" / "index_workers_lambda.py").read_text()
+        self.assertIn('_ended(operation, "not_configured")', workers)
+        for uid in ("index-events-stuck-prod", "index-events-failed-prod"):
+            with self.subTest(uid):
+                self.assertIn("&& $IDLE == 0", rules[uid]["C"]["expression"])
+                self.assertIn("""strcontains(@message, '"not_configured"')""", rules[uid]["IDLE"]["expression"])
+        engine = (ENGINE / "ports" / "cloud" / "rag.py").read_text()
+        name = re.search(r"max\((\w+)\{", rules["search-database-unreachable-prod"]["A"]["expr"])[1]
+        self.assertIn(f'DATABASE_UNREACHABLE = "{name}"', engine)
+
+    def test_no_rule_asks_the_proxy_for_buckets_it_does_not_write(self):
+        for rule in self.rules():
+            for query in rule["data"]:
+                self.assertNotIn("ktor_http_server_requests_seconds_bucket", query["model"].get("expr", ""), rule["uid"])
+
     def script(self, name):
         with mock.patch.object(sys, "path", [str(GRAFANA), *sys.path]), mock.patch.object(sys, "dont_write_bytecode", True):
             return importlib.import_module(name)
