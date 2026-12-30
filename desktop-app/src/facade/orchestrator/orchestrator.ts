@@ -11,7 +11,7 @@ import type { ServerGet } from '../forward';
 import { bodyOf, isString, refuse } from '../handlers/replies';
 import type { FacadeRequest, HostIdentity } from '../types';
 import { ActivityEvent, CodingStepPlan, CodingTurnLog, persistedActivity } from './activity';
-import { RUNNER_CODES, turnError, type TurnError } from './messages';
+import { REPLY_NOT_SAVED, RUNNER_CODES, turnError, type TurnError } from './messages';
 import { DoneStatus, errFrame, StreamTimers, TurnStream } from './stream';
 import { renderTemplate, type TemplateState } from './template';
 import { describeError } from '../../runner/log';
@@ -512,7 +512,10 @@ export class LocalOrchestrator {
         // The stream had already ended.
       }
     }
-    this.persist(turn, input, answer, error);
+    if (!this.persist(turn, input, answer, error) && !error) {
+      error = turnError(REPLY_NOT_SAVED);
+      status = 'error';
+    }
     turn.stream.end(status, error);
     this.forget(turn);
   }
@@ -605,10 +608,10 @@ export class LocalOrchestrator {
 
   /**
    * The assistant message, with the activity log as the proxy keeps it and, for a failed turn, the
-   * error the stream's error frame carried, once the turn ended however it did. A test run saves nothing.
+   * error the stream's error frame carried, once the turn ended however it did. False when it couldn't be saved; a test run has nothing to save.
    */
-  private persist(turn: Turn, input: { vendor: string; model: string | null; previousMessageId: string | null }, answer: string, error: TurnError | null): void {
-    if (!turn.conversationId) return;
+  private persist(turn: Turn, input: { vendor: string; model: string | null; previousMessageId: string | null }, answer: string, error: TurnError | null): boolean {
+    if (!turn.conversationId) return true;
     try {
       this.options.store.appendMessage(turn.partition, {
         id: turn.responseMessageId,
@@ -621,8 +624,10 @@ export class LocalOrchestrator {
         aiVendor: input.vendor,
         model: input.model,
       });
+      return true;
     } catch (failure) {
       this.log('reply not saved', { runId: turn.runId, error: describeError(failure) });
+      return false;
     }
   }
 

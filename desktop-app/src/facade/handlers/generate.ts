@@ -1,3 +1,4 @@
+import { REPLY_NOT_SAVED } from '../orchestrator/messages';
 import type { LocalOrchestrator } from '../orchestrator/orchestrator';
 import type { Handler } from '../types';
 import { isForward } from './agentNeeds';
@@ -18,7 +19,8 @@ export function generateHandlers(orchestrator: LocalOrchestrator): Record<string
       const streamed = await orchestrator.generate(request);
       if (isForward(streamed) || !streamed.ok || !streamed.body) return streamed;
       const { text, done } = await readTurn(streamed);
-      if (done && done.status !== 'ok') {
+      const notSaved = done?.c === REPLY_NOT_SAVED;
+      if (done && done.status !== 'ok' && !notSaved) {
         return json({ error: done.m ?? 'The turn failed.', code: done.c ?? 'TURN_FAILED', params: done.p ?? null }, done.status === 'cancelled' ? 409 : 500);
       }
       return json({
@@ -39,6 +41,7 @@ export function generateHandlers(orchestrator: LocalOrchestrator): Record<string
         usageByModel: null,
         stopReason: null,
         error: null,
+        ...(notSaved && { code: REPLY_NOT_SAVED }),
       });
     },
 
