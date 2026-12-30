@@ -7,6 +7,7 @@ from pydantic import BaseModel
 
 from encoding_library.observability import count
 from encoding_library.utils.vector_db import (
+    VECTORS_BY_SIZE,
     VectorDBNotConfigured,
     collection_data_type,
     customer_filter,
@@ -63,38 +64,36 @@ class DeleteCustomerVectorsRequest(BaseModel):
     data_type: Optional[str] = None
 
 
-def _escape_filter_value(value: str) -> str:
-    """Escape a string for safe interpolation into a Milvus filter expression."""
-    return value.replace("\\", "\\\\").replace('"', '\\"')
-
-
-def _tenant_scoped_collections(client, customer_id: str, type_token: str, legacy_prefix: str):
-    """Yield (collection_name, filter_scope) pairs a tenant's delete must sweep:
-    shared '{type}_{model}' collections that can hold the type (rows scoped by
-    the customer_id partition key) plus, on the customer's own cluster, any legacy
-    per-customer '{legacy_prefix}*' collections (single-tenant by naming, no
-    customer_id field — remove this branch once they are migrated and
-    dropped). A platform cluster never holds legacy collections."""
+def _scoped_deletes(client, customer_id: str, type_token: str, key_field: str, key: str):
+    """Yields (collection_name, filter) for one item, in the order a delete
+    must take them: the shared '{type}_{model}' collections that can hold the
+    type (rows scoped by the customer_id partition key); on the customer's own
+    cluster any legacy per-customer '{customer_id}_{type}*' collections
+    (single-tenant by naming, no customer_id field); then the collections by
+    size, which rows of the first ones are copied to. A platform cluster never
+    holds legacy collections."""
     platform = is_platform_client(client)
-    for collection_name in client.list_collections():
-        if type_token in cloud_vectors.data_types_in(collection_data_type(collection_name)):
-            yield collection_name, True
-        elif not platform and collection_name.startswith(legacy_prefix):
-            yield collection_name, False
+    of_item = f'{key_field} == "{cloud_vectors.escaped(key)}"'
+    names = client.list_collections()
+    for name in names:
+        if type_token in cloud_vectors.data_types_in(collection_data_type(name)):
+            yield name, customer_filter(customer_id, of_item)
+        elif not platform and name.startswith(f"{customer_id}_{type_token}"):
+            yield name, of_item
+    entries = cloud_vectors.entries_of(type_token, key)
+    if entries is not None:
+        for name in cloud_vectors.by_size(client, names):
+            yield name, customer_filter(customer_id, entries)
 
 
-def _delete_item_vectors(customer_id: str, type_token: str, item_filter: str) -> dict:
-    """Deletes the rows matching `item_filter`, which names one item of the
-    type by its key, from every collection that can hold the type on every
-    cluster that may hold the customer's vectors (their own and the platform
-    cluster they're assigned to), scoped to their rows in shared collections.
-    Returns the deleted count per collection."""
+def _delete_item_vectors(customer_id: str, type_token: str, key_field: str, key: str) -> dict:
+    """Deletes one item's rows from every collection that can hold its type on
+    every cluster that may hold the customer's vectors (their own and the
+    platform cluster they're assigned to). Returns the deleted count per
+    collection."""
     deleted_counts: dict[str, int] = {}
     for client in get_milvus_clients_for_delete(customer_id):
-        for collection_name, shared in _tenant_scoped_collections(
-            client, customer_id, type_token, f"{customer_id}_{type_token}"
-        ):
-            scoped = customer_filter(customer_id, item_filter) if shared else item_filter
+        for collection_name, scoped in _scoped_deletes(client, customer_id, type_token, key_field, key):
             result = client.delete(collection_name=collection_name, filter=scoped)
             # MilvusClient.delete returns {'delete_count': n} (dict-like)
             delete_count = result.get("delete_count", 0) if hasattr(result, "get") else 0
@@ -118,8 +117,7 @@ def delete_note_vectors(req: DeleteNoteVectorsRequest, request: Request):
     logger.info("Deleting note vectors — customer=%s note_key=%s", req.customer_id, req.note_key)
 
     try:
-        note_filter = f'note_key == "{_escape_filter_value(req.note_key)}"'
-        deleted_counts = _delete_item_vectors(req.customer_id, "notes", note_filter)
+        deleted_counts = _delete_item_vectors(req.customer_id, "notes", "note_key", req.note_key)
         for collection_name, delete_count in deleted_counts.items():
             logger.info(
                 "Deleted %s vectors for note_key=%s from collection '%s'",
@@ -144,8 +142,8 @@ def delete_note_vectors(req: DeleteNoteVectorsRequest, request: Request):
 def delete_memory_vectors(req: DeleteMemoryVectorsRequest, request: Request):
     """
     Hard-delete every vector chunk of a user memory from the vector DB: the
-    shared 'memory_{model}' collections (scoped to the customer's rows) plus
-    any not-yet-migrated legacy '{customer_id}_memory*' collections, on the
+    shared 'memory_{model}' and 'rag_vectors_{size}' collections (scoped to the
+    customer's rows) plus any not-yet-migrated legacy '{customer_id}_memory*' collections, on the
     customer's own cluster and on their platform cluster.
     """
     req.customer_id = service_auth.require_customer(request, req.customer_id)
@@ -155,8 +153,7 @@ def delete_memory_vectors(req: DeleteMemoryVectorsRequest, request: Request):
     logger.info("Deleting memory vectors — customer=%s memory_key=%s", req.customer_id, req.memory_key)
 
     try:
-        memory_filter = f'memory_key == "{_escape_filter_value(req.memory_key)}"'
-        deleted_counts = _delete_item_vectors(req.customer_id, "memory", memory_filter)
+        deleted_counts = _delete_item_vectors(req.customer_id, "memory", "memory_key", req.memory_key)
         for collection_name, delete_count in deleted_counts.items():
             logger.info(
                 "Deleted %s vectors for memory_key=%s from collection '%s'",
@@ -180,7 +177,7 @@ def delete_memory_vectors(req: DeleteMemoryVectorsRequest, request: Request):
 def delete_instruction_vectors(req: DeleteInstructionVectorsRequest, request: Request):
     """
     Hard-delete every vector chunk of an instruction from the vector DB: the
-    shared 'instructions_{model}' collections (scoped to the customer's rows)
+    shared 'instructions_{model}' and 'rag_vectors_{size}' collections (scoped to the customer's rows)
     plus any not-yet-migrated legacy '{customer_id}_instructions*' collections,
     on the customer's own cluster and on their platform cluster.
     """
@@ -192,8 +189,7 @@ def delete_instruction_vectors(req: DeleteInstructionVectorsRequest, request: Re
                 req.customer_id, req.instruction_key)
 
     try:
-        instruction_filter = f'instruction_key == "{_escape_filter_value(req.instruction_key)}"'
-        deleted_counts = _delete_item_vectors(req.customer_id, "instructions", instruction_filter)
+        deleted_counts = _delete_item_vectors(req.customer_id, "instructions", "instruction_key", req.instruction_key)
         for collection_name, delete_count in deleted_counts.items():
             logger.info(
                 "Deleted %s vectors for instruction_key=%s from collection '%s'",
@@ -218,7 +214,7 @@ def delete_part_vectors(req: DeletePartVectorsRequest, request: Request):
     """
     Hard-delete every vector chunk of a part from the shared
     'instructions_{model}' collections, where the parts' rows live, and any
-    earlier 'parts_{model}' ones, scoped to the customer's rows, on the
+    earlier 'parts_{model}' ones, and the 'rag_vectors_{size}' ones, scoped to the customer's rows, on the
     customer's own cluster and on their platform cluster.
     """
     req.customer_id = service_auth.require_customer(request, req.customer_id)
@@ -228,8 +224,7 @@ def delete_part_vectors(req: DeletePartVectorsRequest, request: Request):
     logger.info("Deleting part vectors — customer=%s part_key=%s", req.customer_id, req.part_key)
 
     try:
-        part_filter = f'part_key == "{_escape_filter_value(req.part_key)}"'
-        deleted_counts = _delete_item_vectors(req.customer_id, "parts", part_filter)
+        deleted_counts = _delete_item_vectors(req.customer_id, "parts", "part_key", req.part_key)
         for collection_name, delete_count in deleted_counts.items():
             logger.info(
                 "Deleted %s vectors for part_key=%s from collection '%s'",
@@ -253,7 +248,7 @@ def delete_part_vectors(req: DeletePartVectorsRequest, request: Request):
 def delete_conversation_vectors(req: DeleteConversationVectorsRequest, request: Request):
     """
     Hard-delete every vector chunk of one conversation from the vector DB: the
-    shared 'conversation_{model}' collections (scoped to the customer's rows)
+    shared 'conversation_{model}' and 'rag_vectors_{size}' collections (scoped to the customer's rows)
     plus any not-yet-migrated legacy '{customer_id}_conversation*' collections,
     on the customer's own cluster and on their platform cluster. Raises on
     failure so the caller retries.
@@ -265,8 +260,7 @@ def delete_conversation_vectors(req: DeleteConversationVectorsRequest, request: 
     logger.info("Deleting conversation vectors — customer=%s conversation_key=%s", req.customer_id, req.conversation_key)
 
     try:
-        conversation_filter = f'conversation_key == "{_escape_filter_value(req.conversation_key)}"'
-        deleted_counts = _delete_item_vectors(req.customer_id, "conversation", conversation_filter)
+        deleted_counts = _delete_item_vectors(req.customer_id, "conversation", "conversation_key", req.conversation_key)
 
         logger.info(
             "Deleted %s vectors of conversation_key=%s from %s collection(s)",
@@ -286,8 +280,8 @@ def delete_conversation_vectors(req: DeleteConversationVectorsRequest, request: 
 def delete_customer_vectors(req: DeleteCustomerVectorsRequest, request: Request):
     """
     Hard-delete every vector a customer owns, for account deletion: their
-    rows in each shared '{type}_{model}' collection on their own cluster and
-    on the platform cluster they're assigned to, and the legacy per-customer
+    rows in each shared '{type}_{model}' and then each 'rag_vectors_{size}'
+    collection on their own cluster and on the platform cluster they're assigned to, and the legacy per-customer
     '{customer_id}_*' collections on their own cluster, which hold nobody
     else's rows and are dropped. data_type narrows both to one type's rows. Raises
     on any failure so the caller retries; a customer with no vector DB has
@@ -305,18 +299,27 @@ def delete_customer_vectors(req: DeleteCustomerVectorsRequest, request: Request)
         dropped: list[str] = []
         for client in get_milvus_clients_for_delete(req.customer_id):
             platform = is_platform_client(client)
-            for collection_name in client.list_collections():
+            names = client.list_collections()
+            scoped: list[tuple[str, Optional[str]]] = []
+            for collection_name in names:
                 collection_type = collection_data_type(collection_name)
+                if collection_type == VECTORS_BY_SIZE:
+                    continue
                 if collection_type is not None:
                     if req.data_type and req.data_type not in cloud_vectors.data_types_in(collection_type):
                         continue
                     rows = cloud_vectors.rows_of(collection_type, req.data_type) if req.data_type else None
-                    result = client.delete(collection_name=collection_name, filter=customer_filter(req.customer_id, rows))
-                    count_deleted = result.get("delete_count", 0) if hasattr(result, "get") else 0
-                    deleted[collection_name] = deleted.get(collection_name, 0) + count_deleted
+                    scoped.append((collection_name, rows))
                 elif not platform and collection_name.startswith(legacy_prefix):
                     client.drop_collection(collection_name=collection_name)
                     dropped.append(collection_name)
+            entries = cloud_vectors.entries_of(req.data_type) if req.data_type else None
+            if entries is not None or not req.data_type:
+                scoped += [(collection_name, entries) for collection_name in cloud_vectors.by_size(client, names)]
+            for collection_name, rows in scoped:
+                result = client.delete(collection_name=collection_name, filter=customer_filter(req.customer_id, rows))
+                count_deleted = result.get("delete_count", 0) if hasattr(result, "get") else 0
+                deleted[collection_name] = deleted.get(collection_name, 0) + count_deleted
 
         logger.info(
             "Deleted %s vectors from %s shared collections and dropped %s legacy collections for customer %s",

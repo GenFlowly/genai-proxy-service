@@ -207,7 +207,7 @@ class CustomerVectors(ZillizVectors):
     platform cluster they were assigned to before they connected their own."""
 
     def __init__(self, timeout_seconds: float):
-        super().__init__(self._own_client, timeout_seconds=timeout_seconds, own_cluster=True)
+        super().__init__(self._own_client, timeout_seconds=timeout_seconds)
         self._seconds = timeout_seconds
 
     @staticmethod

@@ -1,7 +1,6 @@
-"""The hybrid search over production's cloud collections, which record no
-scope: the text index says which conversations are chats, and a search with
-too few of them in front asks once more, wider. A store that filters exactly
-is never asked twice.
+"""The hybrid search over the Zilliz collections: every filter holds in the
+store, so one search answers, however many nearer items of another
+conversation space, conversation or kind there are.
 
 Over the fake client, and over the Milvus server RAG_TEST_MILVUS_URI names.
 """
@@ -11,34 +10,29 @@ import shutil
 import sys
 import tempfile
 import unittest
-import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from conformance import milvus_database  # noqa: E402
 from conformance.fake_milvus import FakeMilvus  # noqa: E402
 from conformance.fake_s3vectors import FakeS3Vectors  # noqa: E402
 from encoding_library.adapters.memory import HashVendor, MemoryText, MemoryVectors  # noqa: E402
 from encoding_library.adapters.s3vectors import S3Vectors  # noqa: E402
 from encoding_library.adapters.sqlite_db import Database  # noqa: E402
 from encoding_library.adapters.sqlite_vectors import SqliteVectors  # noqa: E402
-from encoding_library.adapters.zilliz import DEFAULT_KINDS, ZillizVectors, collection_name  # noqa: E402
+from encoding_library.adapters.zilliz import ZillizVectors  # noqa: E402
 from encoding_library.core import (  # noqa: E402
     Doc, EmbedTarget, ModelSpec, Rag, RagConfig, StaticRegistry, VectorRow, embed_everything,
 )
-from encoding_library.core import metrics  # noqa: E402
-from encoding_library.core.search.hybrid import WIDER_TIMES  # noqa: E402
 from encoding_library.core.types import MATCH_BOTH, MATCH_KEYWORD, MATCH_SEMANTIC, MODE_HYBRID, Chunk  # noqa: E402
 
 HAS_PYMILVUS = importlib.util.find_spec("pymilvus") is not None
-MILVUS_URI = os.environ.get("RAG_TEST_MILVUS_URI")
 
 ME, OTHER = "CU-SEARCH-ME", "CU-SEARCH-OTHER"
 QUERY = "blood pressure plan"
 # Shares one word of three with the query: found by meaning, never by words (the search policy wants every word).
 CHAT_TEXT = "pressure cooker"
-# Under the floor: these words share no bucket of HashVendor's with the query's.
-UNRELATED = "marble lantern"
 
 
 class _ScopedSearch:
@@ -48,19 +42,13 @@ class _ScopedSearch:
     def setUp(self):
         super().setUp()
         self.client = self.connect()
-        self.spec = ModelSpec(id="hash/small", vendor="hash", name=f"scoped-{uuid.uuid4().hex[:10]}", dims=64, max_tokens=512,
+        self.spec = ModelSpec(id="hash/small", vendor="hash", name="small", dims=64, max_tokens=512,
                               floor=0.1)
-        self.addCleanup(self._drop)
         self.text = MemoryText()
         self.vectors = ZillizVectors(lambda partition: self.client, consistency_level="Strong")
         self.vendor = HashVendor()
         self.rag = Rag(RagConfig(), text=self.text, vectors=self.vectors, vendors={"hash": self.vendor},
                        registry=StaticRegistry([self.spec]), may_embed=embed_everything)
-
-    def _drop(self):
-        for name in self.client.list_collections():
-            if name.endswith(self.spec.name.replace("-", "_")):
-                self.client.drop_collection(name)
 
     def write(self, *docs):
         by_target = {}
@@ -89,17 +77,6 @@ class _ScopedSearch:
         self.assertEqual((item.key, item.match), ("chat", MATCH_SEMANTIC))
         self.assertEqual([i.key for i in self.search(scopes=["build"]).items], ["build"])
         self.assertEqual({i.key for i in self.search().items}, {"chat", "build"})
-        rows = self.client.query(collection_name=collection_name(DEFAULT_KINDS["conversation"], self.spec.name),
-                                 filter=f'customer_id == "{ME}"', output_fields=["*"], consistency_level="Strong", limit=10)
-        self.assertEqual([("scope" in row) for row in rows], [False, False])
-
-    def test_a_chat_behind_sixty_nearer_builds_is_still_found(self):
-        self.write(self.exchange("chat", CHAT_TEXT, "chat"), *self.builds(60))
-        query = HashVendor().embed([QUERY], spec=self.spec, key=None).vectors[0]
-        nearest = self.vectors.search(ME, self.spec, query, top_k=61)
-        self.assertEqual(nearest[-1].ref.key, "chat")
-        result = self.search(scopes=["chat"])
-        self.assertEqual([(i.key, i.match) for i in result.items], [("chat", MATCH_SEMANTIC)])
 
     def asked(self):
         """The (top_k, kinds, keys) of every search of the store from here on."""
@@ -113,12 +90,12 @@ class _ScopedSearch:
         self.rag.vectors = type("Counting", (), {"search": staticmethod(search)})()
         return asked
 
-    def test_a_chat_behind_a_thousand_nearer_builds_is_found_by_one_wider_search(self):
+    def test_a_chat_behind_a_thousand_nearer_builds_is_found_by_the_one_search(self):
         self.write(self.exchange("chat", CHAT_TEXT, "chat"), *self.builds(1000))
         asked = self.asked()
         result = self.search(scopes=["chat"])
         self.assertEqual([(i.key, i.match) for i in result.items], [("chat", MATCH_SEMANTIC)])
-        self.assertEqual(asked, [(50, None, None), (50 * WIDER_TIMES, ["conversation"], None)])
+        self.assertEqual(asked, [(50, None, None)])
         self.assertEqual(len(self.vendor.calls), 1)
 
     def test_a_scoped_search_keeps_out_other_customers_and_items_not_granted(self):
@@ -141,72 +118,28 @@ class ScopedSearchFakeTest(_ScopedSearch, unittest.TestCase):
     def connect(self):
         return FakeMilvus()
 
-    def test_the_text_index_is_read_until_there_are_enough_candidates_and_no_further(self):
+    def test_the_text_index_is_read_for_the_candidates_and_no_further(self):
         self.write(*self.builds(140), self.exchange("chat", CHAT_TEXT, "chat"))
         asked = []
         real = self.text.get
         self.text.get = lambda refs: asked.append(len(refs)) or real(refs)
         targets = {ME: EmbedTarget(self.spec.id)}
-        for scopes, reads, found in ((["build"], [50], 50), (["chat"], [50, 91], 1), (None, [50], 50)):
+        for scopes, reads, found in ((["build"], [50], 50), (["chat"], [1], 1), (None, [50], 50)):
             asked.clear()
             # No chunk holds every word, so the vector leg alone answers.
             result = self.rag.search([ME], QUERY + " zebra", scopes=scopes, targets=targets, top_n=500)
             self.assertEqual((asked, len(result.items)), (reads, found), scopes)
-        self.write(*self.builds(1000))
-        asked.clear()
-        self.rag.search([ME], QUERY + " zebra", scopes=["chat"], targets=targets, top_n=500)
-        self.assertEqual(asked, [50, 100, 50, 400, 401])
-        self.write(*[self.exchange(f"near-{n:02d}", QUERY, "chat") for n in range(20)])
-        asked.clear()
-        result = self.rag.search([ME], QUERY + " zebra", scopes=["build"], targets=targets, top_n=500)
-        self.assertEqual((asked, len(result.items)), ([50, 100], 50))
 
-    def test_it_is_asked_once_more_only_when_there_may_be_more(self):
-        self.write(self.exchange("chat", CHAT_TEXT, "chat"), *self.builds(120))
-        once = [(50, None, None)]
-        for options, expected in (({}, once), ({"parents": ["conv-chat"]}, once), ({"scopes": ["build"]}, once),
-                                  ({"scopes": ["chat"]}, [*once, (1000, ["conversation"], None)])):
+    def test_the_store_is_asked_once_whatever_is_filtered_on(self):
+        self.write(self.exchange("chat", CHAT_TEXT, "chat"), *self.builds(120),
+                   *[Doc(ME, "memory", f"MEM#{n}", f"blood pressure plan {n}") for n in range(60)])
+        for options in ({}, {"parents": ["conv-chat"]}, {"scopes": ["build"]}, {"scopes": ["chat"]},
+                        {"scopes": ["chat"], "kinds": ["memory"]}):
             asked = self.asked()
             self.search(**options)
-            self.assertEqual(asked, expected, options)
+            self.assertEqual(asked, [(50, options.get("kinds"), None)], options)
 
-    def test_a_store_that_gave_all_it_has_is_not_asked_again(self):
-        self.write(self.exchange("chat", CHAT_TEXT, "chat"), *self.builds(30))
-        asked = self.asked()
-        self.assertEqual([i.key for i in self.search(scopes=["chat"]).items], ["chat"])
-        self.assertEqual(len(asked), 1)
-
-    def test_the_wider_answer_joins_the_first_and_is_held_to_the_floor_and_the_grants(self):
-        self.write(self.exchange("near", QUERY, "chat"), self.exchange("chat", CHAT_TEXT, "chat"), *self.builds(300),
-                   self.exchange("under-the-floor", UNRELATED, "chat"), self.exchange("private", CHAT_TEXT, "chat", OTHER))
-        real = self.vectors.search
-
-        def leaky(partition, spec, vector, *, top_k, **filters):
-            """Answers the wider search with another customer's chunk too."""
-            found = real(partition, spec, vector, top_k=top_k, **filters)
-            return found + (real(OTHER, spec, vector, top_k=5) if top_k > 50 else [])
-
-        self.vectors.search = leaky
-        self.assertEqual([(i.partition, i.key, i.match) for i in self.search(scopes=["chat"]).items],
-                         [(ME, "near", MATCH_BOTH), (ME, "chat", MATCH_SEMANTIC)])
-
-    def test_it_is_not_asked_again_past_the_floor(self):
-        far = [self.exchange(f"far-{n:03d}", f"{UNRELATED} {n}", "build") for n in range(200)]
-        self.write(self.exchange("chat", CHAT_TEXT, "chat"), *self.builds(60), *far)
-        asked = self.asked()
-        self.assertEqual([i.key for i in self.search(scopes=["chat"]).items], ["chat"])
-        self.assertEqual(len(asked), 1)
-
-    def test_each_kind_is_judged_on_its_own(self):
-        """A few parts that end under the floor say nothing of the conversations; memories have no scope to look for."""
-        self.write(self.exchange("chat", CHAT_TEXT, "chat"), *self.builds(400),
-                   *[Doc(ME, "part", f"part-{n}", f"{UNRELATED} {n}") for n in range(5)],
-                   *[Doc(ME, "memory", f"MEM#{n}", f"blood pressure plan {n}") for n in range(300)])
-        asked = self.asked()
-        self.assertEqual([i.key for i in self.search(scopes=["chat"]).items], ["chat"])
-        self.assertEqual(asked, [(50, None, None), (1000, ["conversation"], None)])
-
-    def test_the_wider_search_stays_within_what_was_granted(self):
+    def test_a_search_stays_within_what_was_granted(self):
         """The searcher's own items, of which only some were asked for."""
         mine = [self.exchange(f"build-{n:03d}", f"blood pressure plan {n}", "build") for n in range(300)]
         self.write(self.exchange("chat", CHAT_TEXT, "chat"), self.exchange("not-asked-for", QUERY, "chat"), *mine)
@@ -215,26 +148,7 @@ class ScopedSearchFakeTest(_ScopedSearch, unittest.TestCase):
         found = self.rag.search([], QUERY, grants={ME: [("conversation", key) for key in named]}, scopes=["chat"],
                                 targets={ME: EmbedTarget(self.spec.id)}, searcher=ME)
         self.assertEqual([(i.partition, i.key) for i in found.items], [(ME, "chat")])
-        self.assertEqual(asked, [(50, ["conversation"], sorted(named)), (1000, ["conversation"], sorted(named))])
-
-    def test_a_wider_search_that_fails_leaves_what_was_found(self):
-        self.write(self.exchange("near", QUERY, "chat"), self.exchange("chat", CHAT_TEXT, "chat"), *self.builds(300))
-        sink = metrics.MemorySink()
-        metrics.set_sink(sink, strict=True)
-        self.addCleanup(metrics.set_sink, metrics.NullSink())
-        real = self.vectors.search
-
-        def search(partition, spec, vector, *, top_k, **filters):
-            if top_k > 50:
-                raise RuntimeError("private words")
-            return real(partition, spec, vector, top_k=top_k, **filters)
-
-        self.vectors.search = search
-        with self.assertLogs("encoding_library.core.search.hybrid", level="WARNING") as logs:
-            result = self.search(scopes=["chat"])
-        self.assertEqual(([i.key for i in result.items], result.part_failed), (["near"], True))
-        self.assertNotIn("private", "".join(logs.output))
-        self.assertEqual(sink.total(metrics.ADAPTER_ERRORS, adapter="search", operation="vector_search_wider"), 1)
+        self.assertEqual(asked, [(50, ["conversation"], sorted(named))])
 
 
 class OthersClustersTest(unittest.TestCase):
@@ -296,6 +210,9 @@ class ExactStoreTest(unittest.TestCase):
             self.addCleanup(db.close)
             yield SqliteVectors(db)
         yield S3Vectors("test-bucket", client=FakeS3Vectors(page_size=1000))
+        if HAS_PYMILVUS:
+            client = FakeMilvus()
+            yield ZillizVectors(lambda partition: client)
 
     def test_it_is_never_asked_twice(self):
         spec = ModelSpec(id="hash/small", vendor="hash", name="small", dims=64, max_tokens=512, floor=0.1)
@@ -321,14 +238,12 @@ class ExactStoreTest(unittest.TestCase):
                     self.assertEqual((result.mode, asked), (MODE_HYBRID, [50]))
 
 
-@unittest.skipUnless(HAS_PYMILVUS and MILVUS_URI, "RAG_TEST_MILVUS_URI names no Milvus server")
+@unittest.skipUnless(HAS_PYMILVUS and milvus_database.URI, milvus_database.SKIP_REASON)
 class ScopedSearchMilvusServerTest(_ScopedSearch, unittest.TestCase):
     def connect(self):
-        from pymilvus import MilvusClient
-
-        client = MilvusClient(uri=MILVUS_URI, token=os.environ.get("RAG_TEST_MILVUS_TOKEN", ""))
-        self.addCleanup(client.close)
-        return client
+        database = milvus_database.MilvusDatabase()
+        self.addCleanup(database.close)
+        return database.client
 
 
 if __name__ == "__main__":

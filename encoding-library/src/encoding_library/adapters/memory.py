@@ -131,6 +131,9 @@ class MemoryVectors:
             self._rows[(spec.id, partition, kind, key)] = sorted(item_rows, key=lambda r: r.n)
         return len(rows)
 
+    def ready(self, partition, spec: ModelSpec) -> None:
+        """A dict takes everything."""
+
     def delete(self, partition, kind=None, *, keys=None, model=None) -> int:
         if keys is not None and kind is None:
             raise ValueError("deleting by keys needs the kind")
@@ -139,7 +142,7 @@ class MemoryVectors:
         return sum(len(self._rows.pop(k)) for k in gone)
 
     def delete_outdated(self, partition, kind, items, *, besides, sure) -> int:
-        gone = [k for k, rows in self._rows.items() if k[0] != besides and k[1:3] == (partition, kind) and k[3] in items
+        gone = [k for k, rows in self._rows.items() if k[0] != besides.id and k[1:3] == (partition, kind) and k[3] in items
                 and not all(items[k[3]].has(row.version, row.text) for row in rows)]
         return sum(len(self._rows.pop(k)) for k in gone) if gone and sure() else 0
 
@@ -185,7 +188,8 @@ class MemoryVectors:
                 if p == partition and k == kind and (parent is None or rows[0].parent == parent)}
 
     def models(self, partition, *, kinds=None, besides=()) -> list[str]:
-        return sorted({m for m, p, k, _ in self._rows if p == partition and _allowed(k, kinds) and m not in besides})
+        return sorted({m for m, p, k, _ in self._rows if p == partition and _allowed(k, kinds)
+                       and m not in {spec.id for spec in besides}})
 
     def describe(self, kind, spec: ModelSpec, *, partition: Optional[str] = None) -> Optional[CollectionInfo]:
         return self._collections.get((kind, spec.id))

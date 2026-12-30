@@ -12,31 +12,26 @@ import shutil
 import sys
 import tempfile
 import unittest
-import uuid
-from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from conformance import milvus_database  # noqa: E402
 from conformance.fake_milvus import FakeMilvus  # noqa: E402
 from conformance.fake_s3vectors import FakeS3Vectors  # noqa: E402
 from conformance.vector_index import VectorIndexConformance, random_unit_vectors  # noqa: E402
-from encoding_library.adapters import zilliz  # noqa: E402
+from encoding_library.adapters import zilliz, zilliz_requests  # noqa: E402
 from encoding_library.adapters.memory import MemoryVectors  # noqa: E402
 from encoding_library.adapters.s3vectors import S3Vectors  # noqa: E402
 from encoding_library.adapters.sqlite_db import Database  # noqa: E402
 from encoding_library.adapters.sqlite_vectors import SqliteVectors  # noqa: E402
-from encoding_library.adapters.zilliz import DEFAULT_KINDS, ZillizVectors  # noqa: E402
+from encoding_library.adapters.zilliz import ZillizVectors  # noqa: E402
 from encoding_library.core.registry import ModelSpec  # noqa: E402
 from encoding_library.core.types import VectorRow  # noqa: E402
 
 HAS_NUMPY = importlib.util.find_spec("numpy") is not None
 HAS_PYMILVUS = importlib.util.find_spec("pymilvus") is not None
-MILVUS_URI = os.environ.get("RAG_TEST_MILVUS_URI")
-
-# Production's kinds, each given a scope field so the suite's scope filters have something to match.
-SCOPED_KINDS = {name: replace(kind, scope_field="scope") for name, kind in DEFAULT_KINDS.items()}
 
 
 class MemoryVectorsConformanceTest(VectorIndexConformance, unittest.TestCase):
@@ -65,11 +60,10 @@ class ZillizFakeConformanceTest(VectorIndexConformance, unittest.TestCase):
     """Every partition on one cluster, as on a platform cluster."""
     ADAPTER = "zilliz"
     adapter, stand_in = ZillizVectors, "a fake Milvus client"
-    RECORDS_KINDS_PARENT = False
 
     def make(self):
         self.client = FakeMilvus()
-        return ZillizVectors(lambda partition: self.client, SCOPED_KINDS)
+        return ZillizVectors(lambda partition: self.client)
 
 
 @unittest.skipUnless(HAS_PYMILVUS, "pymilvus is not installed")
@@ -81,24 +75,25 @@ class ZillizFullAnswerTest(unittest.TestCase):
         for limit in (2, 3, 4, 7, 119, 120, 121):
             with self.subTest(limit=limit):
                 client = FakeMilvus()
-                index = ZillizVectors(lambda partition: client, DEFAULT_KINDS)
+                index = ZillizVectors(lambda partition: client)
                 index.upsert("P", "conversation", spec, rows)
                 index.upsert("Q", "conversation", spec, [VectorRow("another", 0, [1.0, 0.0], parent="p1")])
-                rng.shuffle(client.collections["conversation_m"].rows)
-                with mock.patch.object(zilliz, "MAX_TOP_K", limit):
+                rng.shuffle(client.collections["rag_vectors_2"].rows)
+                client.calls.clear()
+                with mock.patch.object(zilliz_requests, "MAX_ROWS", limit):
                     self.assertEqual(index.keys("P", "conversation"), {row.key: row.parent for row in rows})
                     self.assertEqual(index.keys("P", "conversation", parent="p1"),
                                      {row.key: "p1" for row in rows if row.parent == "p1"})
-                self.assertTrue(all(call["filter"].startswith('customer_id == "P"')
-                                    for name, call in client.calls if name == "query"))
+                read = [call["filter"] for name, call in client.calls if name == "query"]
+                self.assertTrue(read and all(sent.startswith('customer_id == "P"') for sent in read))
 
     def test_versions_go_on_past_an_answer_cut_at_the_servers_limit(self):
-        index = ZillizVectors(lambda partition: client, DEFAULT_KINDS)
+        index = ZillizVectors(lambda partition: client)
         client = FakeMilvus()
         spec = ModelSpec(id="test/m", vendor="test", name="m", dims=2, max_tokens=512)
         rows = [VectorRow(f"k{key}", n, [1.0, 0.0], version=key) for key in range(9) for n in range(3)]
         index.upsert("P", "part", spec, rows)
-        with mock.patch.object(zilliz, "MAX_TOP_K", 4):
+        with mock.patch.object(zilliz, "MAX_ROWS", 4):
             found = index.versions("P", spec, "part", [f"k{key}" for key in range(12)])
         self.assertEqual(found, {f"k{key}": key for key in range(9)})
 
@@ -108,11 +103,10 @@ class ZillizOwnClustersConformanceTest(VectorIndexConformance, unittest.TestCase
     """Every partition on its own cluster, as with a customer's own Zilliz."""
     ADAPTER = "zilliz"
     adapter, stand_in = ZillizVectors, "a fake Milvus client"
-    RECORDS_KINDS_PARENT = False
 
     def make(self):
         self.clients: dict[str, FakeMilvus] = {}
-        return ZillizVectors(lambda partition: self.clients.setdefault(partition, FakeMilvus()), SCOPED_KINDS)
+        return ZillizVectors(lambda partition: self.clients.setdefault(partition, FakeMilvus()))
 
 
 @unittest.skipUnless(HAS_PYMILVUS, "pymilvus is not installed")
@@ -120,57 +114,28 @@ class ZillizTenantGuardConformanceTest(VectorIndexConformance, unittest.TestCase
     """Through the platform cluster's tenant guard: it refuses any call the adapter does not scope to the partition."""
     ADAPTER = "zilliz"
     adapter, stand_in = ZillizVectors, "a fake Milvus client"
-    RECORDS_KINDS_PARENT = False
 
     def make(self):
         from encoding_library.utils.vector_db import TenantGuardedClient
 
         self.client = FakeMilvus()
-        return ZillizVectors(lambda partition: TenantGuardedClient(self.client, partition, "cluster-test"), SCOPED_KINDS)
+        return ZillizVectors(lambda partition: TenantGuardedClient(self.client, partition, "cluster-test"))
 
 
-class _RealMilvus(VectorIndexConformance):
+@unittest.skipUnless(HAS_PYMILVUS and milvus_database.URI, milvus_database.SKIP_REASON)
+class ZillizMilvusServerConformanceTest(VectorIndexConformance, unittest.TestCase):
     ADAPTER = "zilliz"
     adapter = ZillizVectors
-    RECORDS_KINDS_PARENT = False
-    client = None
-
-    @classmethod
-    def connect(cls):
-        raise NotImplementedError
 
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        cls.client = cls.connect()
-
-    @classmethod
-    def tearDownClass(cls):
-        if cls.client is not None:
-            cls.client.close()
-        super().tearDownClass()
-
-    def model_name(self, name: str) -> str:
-        return f"conf-{name}-{self._run}"
+        cls.database = milvus_database.MilvusDatabase()
+        cls.addClassCleanup(cls.database.close)
 
     def make(self):
-        self._run = uuid.uuid4().hex[:10]
-        self.addCleanup(self._drop)
-        return ZillizVectors(lambda partition: self.client, SCOPED_KINDS, consistency_level="Strong")
-
-    def _drop(self):
-        for name in self.client.list_collections():
-            if name.endswith(self._run):
-                self.client.drop_collection(name)
-
-
-@unittest.skipUnless(HAS_PYMILVUS and MILVUS_URI, "RAG_TEST_MILVUS_URI names no Milvus server")
-class ZillizMilvusServerConformanceTest(_RealMilvus, unittest.TestCase):
-    @classmethod
-    def connect(cls):
-        from pymilvus import MilvusClient
-
-        return MilvusClient(uri=MILVUS_URI, token=os.environ.get("RAG_TEST_MILVUS_TOKEN", ""))
+        self.addCleanup(self.database.empty)
+        return ZillizVectors(lambda partition: self.database.client, consistency_level="Strong")
 
 
 class S3VectorsConformanceTest(VectorIndexConformance, unittest.TestCase):
@@ -246,18 +211,16 @@ class CrossAdapterTest(unittest.TestCase):
                     self.assertLess(abs(hit.cosine - exact[hit.ref]), 1e-3)
 
     def _milvus(self, client, consistency):
-        run = uuid.uuid4().hex[:10]
-        spec = _cross_spec(f"cross-{run}")
-        self.addCleanup(lambda: [client.drop_collection(n) for n in client.list_collections() if n.endswith(run)])
-        zilliz = ZillizVectors(lambda partition: client, consistency_level=consistency)
+        spec = _cross_spec("cross")
+        index_there = ZillizVectors(lambda partition: client, consistency_level=consistency)
         memory = MemoryVectors()
-        for index in (memory, zilliz):
+        for index in (memory, index_there):
             self.assertEqual(index.upsert("CU-CROSS", "memory", spec, self._rows(self.raw)), CROSS_COUNT)
-        self.assertEqual(zilliz.count("CU-CROSS", spec), CROSS_COUNT)
+        self.assertEqual(index_there.count("CU-CROSS", spec), CROSS_COUNT)
         overlaps = []
         for query in self.queries:
             expected = memory.search("CU-CROSS", spec, query, top_k=10)
-            found = zilliz.search("CU-CROSS", spec, query, top_k=10)
+            found = index_there.search("CU-CROSS", spec, query, top_k=10)
             overlaps.append(len({h.ref for h in found} & {h.ref for h in expected}))
             cosines = {h.ref: h.cosine for h in expected}
             for hit in found:
@@ -269,13 +232,11 @@ class CrossAdapterTest(unittest.TestCase):
     def test_the_fake_milvus_answers_memorys_top_ten(self):
         self._milvus(FakeMilvus(), None)
 
-    @unittest.skipUnless(HAS_PYMILVUS and MILVUS_URI, "RAG_TEST_MILVUS_URI names no Milvus server")
+    @unittest.skipUnless(HAS_PYMILVUS and milvus_database.URI, milvus_database.SKIP_REASON)
     def test_a_milvus_server_answers_at_least_nine_of_memorys_top_ten(self):
-        from pymilvus import MilvusClient
-
-        client = MilvusClient(uri=MILVUS_URI, token=os.environ.get("RAG_TEST_MILVUS_TOKEN", ""))
-        self.addCleanup(client.close)
-        self._milvus(client, "Strong")
+        database = milvus_database.MilvusDatabase()
+        self.addCleanup(database.close)
+        self._milvus(database.client, "Strong")
 
 
 if __name__ == "__main__":

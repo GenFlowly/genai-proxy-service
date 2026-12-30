@@ -544,14 +544,13 @@ class OwnKeysOnlyTest(unittest.TestCase):
 
 
 class _Cluster:
-    """A cluster with the collections of the items and no rows; it keeps whose it is and what it was asked."""
+    """A cluster without collections; it keeps whose it is and what it was asked."""
 
     def __init__(self, customer, asked):
         self._customer, self._asked = customer, asked
 
     def __getattr__(self, name):
-        answers = {"list_collections": ["parts_voyage_4_large", "instructions_voyage_4_large"], "search": [[]], "query": [],
-                   "describe_collection": {"description": ""}, "has_collection": True}
+        answers = {"list_collections": [], "has_collection": False}
 
         def call(*args, **kwargs):
             self._asked.append((self._customer, name))
@@ -567,7 +566,7 @@ class SharersClustersTest(unittest.TestCase):
     def setUp(self):
         self.index, self.opened, self.asked = Index(), [], []
         self.index.key_for(ME)
-        self.index.rag.vectors = ZillizVectors(self.cluster_of, undescribed_model=unified_search.UNDESCRIBED_MODEL)
+        self.index.rag.vectors = ZillizVectors(self.cluster_of)
         self.shared = {customer: [("part", f"PRT-{customer}")] for customer in self.SHARERS}
         for customer in (ME, *self.SHARERS):
             self.index.add(customer, "part", f"PRT-{customer}", "blood pressure plan")

@@ -263,13 +263,17 @@ class SqliteVectors:
                 self._forget(name, partition)
             return removed
 
-    def delete_outdated(self, partition: str, kind: str, items: Mapping[str, CurrentText], *, besides: str,
+    def ready(self, partition: str, spec: ModelSpec) -> None:
+        with metrics.adapter_call(ADAPTER, "ready"):
+            self._db.conn().execute("SELECT 1").fetchone()
+
+    def delete_outdated(self, partition: str, kind: str, items: Mapping[str, CurrentText], *, besides: ModelSpec,
                         sure: Callable[[], bool]) -> int:
         """By their version: this store keeps no text."""
         with metrics.adapter_call(ADAPTER, "delete_outdated"):
             asked, gone = (partition, kind, json.dumps(list(items))), {}
             for model, table in self._tables(None).items():
-                if model != besides:
+                if model != besides.id:
                     rows = self._db.conn().execute(self._sql(table)["versions"], asked).fetchall()
                     if old := [key for key, version in rows if not items[key].has(int(version), None)]:
                         gone[model] = old
@@ -358,10 +362,11 @@ class SqliteVectors:
                 found.update(self._db.conn().execute(self._sql(table)["keys"], asked).fetchall())
             return found
 
-    def models(self, partition: str, *, kinds: Optional[Sequence[str]] = None, besides: Sequence[str] = ()) -> list[str]:
+    def models(self, partition: str, *, kinds: Optional[Sequence[str]] = None, besides: Sequence[ModelSpec] = ()) -> list[str]:
         with metrics.adapter_call(ADAPTER, "models"):
             name, asked = ("any", (partition,)) if kinds is None else ("any_of", (partition, json.dumps(list(kinds))))
-            return sorted(model for model, table in self._tables(None).items() if model not in besides
+            left_out = {spec.id for spec in besides}
+            return sorted(model for model, table in self._tables(None).items() if model not in left_out
                           and self._db.conn().execute(self._sql(table)[name], asked).fetchone() is not None)
 
     def describe(self, kind: str, spec: ModelSpec, *, partition: Optional[str] = None) -> Optional[CollectionInfo]:

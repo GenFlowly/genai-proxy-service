@@ -191,7 +191,7 @@ class OutageCases:
         self.assertEqual({self.times_paid(f"sync{n} words") for n in range(4)}, {1})
 
     def test_a_vector_store_that_is_away(self):
-        asked = {name: getattr(self.vectors, name) for name in ("count", "versions")}
+        asked = {name: getattr(self.vectors, name) for name in ("ready", "versions")}
 
         def begin():
             self.store_error = StoreDown("no route")

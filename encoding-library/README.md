@@ -97,6 +97,30 @@ encoding_library/
 - A vendor without a batch endpoint still works in batch mode: the sweep embeds the rows itself, with
   normal calls.
 
+### Where the vectors are
+
+In the cloud a customer has a Zilliz cluster of their own, and a free one takes five collections. So there is one
+collection for each vector *size*, `rag_vectors_1024`, `rag_vectors_1536` and `rag_vectors_3072` for the hosted models,
+and every kind, model and customer shares it.
+
+- **Each entry is labelled** with its customer, its kind and its model's *family*: the models that share a vector space
+  (`ModelSpec.space`). A model without a family is its own. The exact model stands beside it, for information.
+- **`ZillizVectors` sets the filter on customer, kind and family itself**, from the arguments every call must have
+  (`partition`, `kinds`, `spec`). No caller passes a filter, so none can leave one out: two models of one size, two
+  customers and two kinds never see each other's entries. `kinds=None` means every kind of that customer and family.
+- **An entry's id names the same three**, the item and the chunk: Milvus deletes by id, so entries that differ in a label
+  must not share one.
+- **A collection of that name that is not ours** (another shape, or another description) is never read, written or
+  cleared. A write raises `NameTaken`, and the customer is on hold with that code.
+- **A cluster without room** for the collection raises `VectorStoreFull`. The customer is on hold with that code: their
+  items are found by their words and wait, and nothing is bought meanwhile.
+
+The Mac keeps its vectors in SQLite, where a row has the same labels.
+
+**The collections of before** are one for each type and model (`conversation_voyage_4_large`). Nothing writes to them,
+and no search reads them. A deletion clears them, and the host
+[copies their vectors once](#older-vectors-in-zilliz). The library never drops one.
+
 ### The cloud write path
 
 The Lambdas around it, their queue and their alarms: `encoding-server/development.md`.
@@ -162,7 +186,9 @@ both lists ─▶ fuse by rank ─▶ record store: add titles, drop hidden item
 | The text index is Postgres in the cloud and SQLite on the Mac | The cloud already has a Postgres (Supabase) covered by a BAA, the contract HIPAA asks for. SQLite needs no server. The library cuts the words itself, so both stores find and rank the same. |
 | Old items are not copied into the text index (owner, 2026-12-26) | The vectors the customer already has find them. An item enters the text index when it is saved again. Until then only its owner finds it: for whoever it is shared with, words are all there is. |
 | A shared item is found by its words only (2026-12-29) | Its vectors are in its owner's cluster. Asking there would send one customer's question to another's server, and let a slow or missing cluster of theirs fail the search. |
-| In Zilliz a part's vectors lie among the instructions', and the row says which of the two it is (UA-881) | A customer's free cluster holds five collections, and none was left for parts. The earlier `parts_{model}` collections are still read and emptied. |
+| In Zilliz one collection for each vector size, and labels on each entry (UA-879) | A customer's free cluster holds five collections, and the hosted models need three sizes. One collection for each type and model filled it with a second model. The library sets the labels' filter itself, so that sharing a collection mixes nothing. |
+| The label is the model's family, not the model | A family's models share a vector space, so a switch within one embeds nothing again. Vectors of two families of one size say nothing about each other. |
+| Older vectors are copied, never made again, and no search reads the collections of before | A vector stays valid wherever it is kept, and a second place to search would stay for good. Until its copy, an older item is found by its words only, if the text index has it. |
 | No stemming: `run` does not find `running` | Stemming follows one language's rules and damages names and codes. Search by meaning covers other forms of a word. |
 | Hybrid search everywhere: words and meaning | Words find names, codes and rare terms. Meaning finds the same idea in other words. |
 | The similarity floor is applied before the two lists are fused | The floor judges a cosine. A fused score is only a rank, so a floor on it means nothing. |
@@ -505,17 +531,13 @@ assert result.items
   search finds it by them. Only that item's, and only while `targets` says that the partition embeds with the model just
   stored; without `targets` nothing is deleted. Vectors of the same text stay, where the store can tell: they do no
   harm, and a customer who goes back to that model has them.
-  - Zilliz compares the rows' texts with the item's, put together again from its chunks. That is only reliable when both
+  - Zilliz compares the entries' texts with the item's, put together again from its chunks. That is only reliable when both
     models cut a text alike: with other chunk sizes an unchanged text can be taken for a changed one, and its other
     vectors go too. Going back to that model then embeds the item again; the vectors just stored are never at risk. SQLite and S3 keep none and go by the version, so an item saved again unchanged
     under a new version loses its other vectors too, and a text changed under the same version keeps them.
-  - It costs a save one list of the collections, and one query for each other model that has a collection of the kind.
-    A collection with a name like these but other fields is left alone. One that is not loaded keeps its rows, counted as
-    `rag_adapter_errors_total{operation="delete_outdated", code="not_loaded"}`, and the other collections are cleaned.
+  - It costs a save one list of the collections, and one query for each vector size.
   - **What stays:** when the deletion fails (`rag_adapter_errors_total{operation="drop_outdated"}` counts it), or the
-    process ends between the two steps, the old rows stay until the item is saved with another text. On a cluster that
-    several customers share, rows whose ids do not name their customer stay too: deleting one can take another
-    customer's. `ZillizVectors(own_cluster=True)` says that a cluster is one customer's alone, and there they go.
+    process ends between the two steps, the old rows stay until the item is saved with another text.
 - It is called only for a model the partition has vectors of (`VectorIndex.models`), and gives the target for it, or
   `None` without a key. Those items are then found by words, and `rag_search_models_skipped_total` counts it.
 - Models of one `family` (Voyage's 4 series) share a vector space: the query is embedded once for all of them. Every
@@ -570,7 +592,7 @@ assert rag.text.erase_deleted(vacuum=True)  # SQLite only: nothing deleted is le
 - Delete the item's record first, then call `rag.delete`. A save that runs at the same time then finds the item
   gone and takes back what it wrote.
 - `delete_parent` needs no list of the items: it asks the text index, and the vector store where that records the
-  parent (Zilliz does it for conversations). It works when the host's rows are gone already.
+  parent (Zilliz does). It works when the host's rows are gone already.
 - **Neither `delete` nor `delete_parent` asks the record store.** They remove what they are told to, also when it is there
   again. So a host that can restore a conversation looks whether it is there before it calls `delete_parent`, and
   looks again afterwards. When it is there, the host ingests its exchanges again. A deletion that was cut short may have
@@ -657,7 +679,7 @@ metrics.set_sink(metrics.NullSink())  # the default: metrics go nowhere
 | `rag_vector_index_lag_seconds` | the time from being queued to having vectors |
 | `rag_search_requests_total` (`policy`, `mode`) | how many searches ran without meaning (`mode="keyword_only"`) |
 | `rag_search_models_skipped_total` (`model`, `code`) | a search left out vectors of an earlier model. `code="no_key"`: the account has no key for it any more. `code="not_installed"`: it is a local model that was removed. `code="unknown_model"`: the registry does not have it |
-| `rag_collection_param_mismatch_total` | a collection holds chunks cut in two ways |
+| `rag_collection_param_mismatch_total` | a customer has vectors of one model from chunks cut in two ways, or of two revisions of it |
 
 ### The adapters of the cloud and of the Mac
 
@@ -866,8 +888,7 @@ class MyTextIndexTest(TextIndexConformance, unittest.TestCase):
 3. If the record stores should load it, say in `adapters/_documents.py` what its text and title are. Then
    read its rows in `dynamo_records.py` and `sqlite_records.py`. Else name it in their
    `passthrough_kinds`.
-4. Give `ZillizVectors` a `ZillizKind` for it: the collection's name and its fields. A kind with few items can go `among`
-   another one's rows, as parts do.
+4. The vector stores need nothing: a kind is a label on an entry.
 
 ### Add a model, or change its chunk sizes
 
@@ -948,9 +969,8 @@ The library does none of this for you:
   checks the address first: https only, never a private address
   (`encoding-server/services/vector_db_endpoints.py`). For a cluster that customers share, it returns the
   `TenantGuardedClient` of `utils/vector_db.py`. On such a cluster two customers may hold the same item key: the
-  id of a row carries its customer. The rows the earlier API wrote do not have such ids. Until each is saved again,
-  saving or deleting one customer's item can delete another's vectors under the same key (`adapters/zilliz.py`
-  says why). Never call Milvus's own `upsert` on these collections: it does the same to every customer at once.
+  id of an entry carries its customer. Some rows in the collections of before do not have such ids. There, deleting one
+  customer's item can delete another's vectors under the same key (`adapters/zilliz_by_type.py` says why). Never call Milvus's own `upsert` on these collections: it does the same to every customer at once.
   Every request to a client carries a `timeout`, and the clients of `utils/vector_db.py` connect within it.
 - **A failed connection is not a wrong value.** What the host raises when it has no client to give must not be a
   `ValueError`, `TypeError`, `LookupError` or `ArithmeticError`, nor a subclass of one, as `KeyError` is. The library
@@ -963,6 +983,7 @@ The library does none of this for you:
   one after the other. Their own is then opened by the first call on it. When it cannot be used, that call raises, and
   ours is cleared by then: make the deletion again later. A cluster of their own that is the only one is opened at once,
   and `get_milvus_clients_for_delete` raises. Only `VectorDBNotConfigured` says that there is nothing to delete.
+- **Older vectors in Zilliz.** Copy them once for each customer, [as below](#older-vectors-in-zilliz).
 - **Schedules.** Run `sweep` every `RAG_SWEEP_INTERVAL_MIN`, `poll` every `RAG_POLL_INTERVAL_MIN`, and
   `embed_pending` every few minutes. Without `embed_pending`, a sync item whose first call failed waits
   for the 12-hour cutoff.
@@ -1009,6 +1030,28 @@ assert rag.end_jobs("customer-1", target=old_target).undiscarded == 0
 - **Logs.** Set the `httpx` logger to WARNING. At INFO it logs each URL, which holds the vendor's file and
   batch ids.
 
+### Older vectors in Zilliz
+
+`adapters.zilliz_copy.copy_older(rag, vectors, partition, stored=, keep=, undescribed_model=, limit=, deadline=)` copies a
+customer's vectors from the collections of before to those by size. No model is asked and no text is sent. The Lambdas do
+it in the time their `sweep` has left (`encoding-server/services/index_copy.py`).
+
+- **The stored item decides.** Copied is what has a record, vectors of all of that record's present text, the customer's
+  permission, no row in the queue and no vectors of the model's family yet. Everything else stays as it is, so nothing
+  newer is replaced and nothing deleted comes back. The text index is not filled.
+- **It can be stopped at any point and called again.** `keep` is given how far it is, as a text, before each group of items
+  is written; give the last one back as `stored`. `limit` and `deadline` end a call early, and `report.done` says whether
+  anything is left. Run one copy of a customer at a time.
+- **Saves and deletions may run beside it.** It looks at each item again after it has written it, and takes its own entry
+  back when the item has changed. So `keep` must fail once the customer's deletion has begun: the host takes the stored
+  progress away *before* it calls `delete_partition`, and stores none for a customer who is being deleted.
+- `vectors` is the customer's own cluster, and only that. `undescribed_model` is the model of collections that do not say
+  which one they were made with.
+- `report.code` is `VectorStoreFull` or `NameTaken` when a size could not be copied. The other sizes were. A store that
+  fails raises. Try again later in both cases.
+- `report.items` counts the items by what became of them, and `report.skipped` the collections nothing will be copied from:
+  `not_ours`, `unknown_model` (the registry does not have it), `wrong_dims`.
+
 ### In a Lambda
 
 **The deadline.** No request to a vendor goes on past the `deadline` of `sweep`, `poll` and `embed_pending`, whatever
@@ -1035,7 +1078,7 @@ seconds in the example:
   kind of the last vendor call, and with a contextual model one for every `RAG_STORE_ROWS` chunks of it: 5 at most.
 - All that these writes ask of the cluster ends `RAG_VECTOR_TIMEOUT_SECONDS` (10) after the deadline at the latest.
   For what is not stored by then, the vector store has failed: the results of a job are downloaded again, the vectors of
-  a normal call are paid for again. Only the first write of a kind and model can take longer. It makes the collection in
+  a normal call are paid for again. Only the first write of a vector size can take longer. It makes the collection in
   three steps. Together they take a second or two, and each is given up after 30.
 - The library sets no time limit on the DynamoDB client of the queue and the records. Give it a short one, about 10
   seconds. `PostgresText` stops a statement after 15 seconds.
@@ -1091,10 +1134,6 @@ or images. Only the earlier API has code for email.
   words of the query go first, then the newest. For a very common word in a large partition, an older chunk
   that would score better can be left out.
 - Each of the two searches gives 50 hits at most (`RAG_CANDIDATES`), whatever `top_n` asks for.
-- The Zilliz rows do not say which scope a conversation has. A search with `scopes` asks Zilliz for more hits
-  than it needs and checks them in the text index, or in the record store for an old item. If too few are in
-  scope, it asks once more, for up to 4,000 hits. A chat behind more nearer Build hits than that is missed by
-  meaning.
 - **A very long query is cut.** Its meaning is taken from the start: the model's own limit at a vendor,
   `RAG_LOCAL_MAX_INPUT_TOKENS` for a local model.
 
@@ -1112,9 +1151,7 @@ or images. Only the earlier API has code for email.
   redirects. The client never follows a redirect, so a redirect would turn batch mode off for the model
   (`operation="batch_off"`), and everything would be embedded with normal calls. Check this before batch mode
   goes live.
-- **`queue_missing` cannot see that vectors are out of date in Zilliz**, except for instructions and parts. For
-  the other kinds a row there holds no version. A chat edited while consent was off keeps the vector of its old
-  text until it is saved again. In no store does it see that a text or its cutting changed under the version it had. A
+- **`queue_missing` goes by the version.** It does not see that a text or its cutting changed under the version it had. A
   repeated save sees both.
 - **`queue_missing` and the workers embed the chunks as they were cut.** An item saved without a target, or while the
   registry did not have the model, has the default chunks (1,000 tokens). A model with smaller chunks needs those items
@@ -1123,7 +1160,7 @@ or images. Only the earlier API has code for email.
   was cut short.
 - **A sync item whose words the text index has lost is embedded once more when it is saved again**, also when its
   vectors are there: such a save does not look for them. A batch item goes through the queue, where they are looked for.
-- **Vectors that the earlier API stored do not say what they were made from.** A repeated save of such an item embeds
+- **Vectors that the earlier API stored do not say what they were made from**, copied or not. A repeated save of such an item embeds
   it once more. From then on it is known.
 - **Without a record store, a late or repeated save brings a deleted item back.** Nothing else remembers that it was
   deleted. The same happens with a record store when the host calls `rag.delete` before it removes the record, or
@@ -1139,7 +1176,7 @@ or images. Only the earlier API has code for email.
   process has stored the newer text's vectors before this write, it is embedded again. If the process dies right there,
   or its request arrives after it was given up, the older text's vectors stay. The words found and the text shown are
   the new ones. A repeated save of the item finds it. So does `queue_missing`, when the two texts have different
-  versions and the store keeps the version: SQLite does, and Zilliz for instructions and parts. The library cannot
+  versions. The library cannot
   refuse such a write, because Zilliz has no write with a condition.
 - **A change of model can miss an item once in a while.** An item whose vectors for the old model are being stored at
   that moment is queued for the new one right after. That does not happen when the process dies in between, when the
@@ -1167,7 +1204,11 @@ or images. Only the earlier API has code for email.
 
 **Stores**
 
-- Zilliz: a partition is 64 bytes at most, an item key and its chunk number 256. The copy of the text in a
+- **An older item that the text index does not hold is not found until its vectors are copied**, and one whose copy is
+  refused ([why](#older-vectors-in-zilliz)) not until it is saved again.
+- **A Zilliz cluster that is full takes no new size.** The library drops nothing to make room. Whoever drops a collection
+  of before that is not copied yet loses its vectors: those items are embedded again, or found by their words only.
+- Zilliz: a partition is 64 bytes at most, an item key 256. The copy of the text in a
   vector row is cut at 65,535 bytes. An upsert deletes and then inserts, so a failure between the two leaves
   the item without vectors until the retry.
 - DynamoDB queue: a kind and a key together stay under 1,024 bytes.
@@ -1277,6 +1318,9 @@ here, in the same commit.
 | `VectorIndex.search`, `VectorIndex.texts` | They take one `partition`, the searcher's, and no list of them. Shared items are found by words only (§4). |
 | `VectorIndex.models` | It is new, and every adapter of a host's own needs it for `earlier`. |
 | `VectorIndex.delete_outdated` | It is new, and every adapter of a host's own needs it: a save deletes an item's vectors of an earlier text in other models (§4). |
+| `ZillizVectors` | It keeps vectors in one collection for each size, and searches no other (§2). `kinds=`, `own_cluster=` and `undescribed_model=` are gone. A host copies the older vectors once (§7). `VectorStoreFull` and `NameTaken` are new codes of a hold. |
+| `VectorIndex.ready` | It is new, and every adapter of a host's own needs it: it makes room for a model's vectors before any are bought. |
+| `VectorIndex.models`, `VectorIndex.delete_outdated` | They take `besides` as `ModelSpec`s, not as ids of models. |
 | `rag.remove_leftovers` | It takes `targets`, as `rag.ingest` does. |
 | `observability` | `ErrorWithoutText` stands in a log record for an exception whose text must reach no handler. `describe_error` and `JsonFormatter` then tell the class and code of the exception it stands for. |
 | the token chunker | A text that quotes a special token, such as `<\|endoftext\|>`, is cut like any other text. Before, it was refused. |
