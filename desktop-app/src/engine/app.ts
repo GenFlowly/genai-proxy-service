@@ -23,7 +23,7 @@ import { VendorKeyUploader } from '../sync/vendorKeyUpload';
 import { wrappedKeysPort } from './deviceKeys';
 import { EngineHost } from './hostServer';
 import { EnginePartitions, enginePartitions, vendorKeysInCloud, type VendorKeysInCloudOf } from './partitions';
-import { ENGINE_EMBEDDING_MODEL } from './search';
+import { ENGINE_EMBEDDING_MODEL, searchCounters } from './search';
 import { EnginePackages, EnginePin, readPin } from './package';
 import { AfterLoad, EngineItems, type ListedConnector } from './items';
 import { localCodingPort, localMcpPort, vaultKeysPort } from './ports';
@@ -339,6 +339,7 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
         macOS: deps.macOS, arch: deps.arch,
       },
       secrets: [...deps.otherSecrets(), ...secrets()],
+      counters: await searchCounters(supervisor),
     }),
     stop: async () => {
       await supervisor.stop();
