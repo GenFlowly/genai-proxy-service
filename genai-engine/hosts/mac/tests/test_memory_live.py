@@ -84,7 +84,9 @@ class MemoryLiveTest(unittest.TestCase):
         self.script.answers["Where should I eat tonight"] = "Try a francesinha."
         self.script.answers[EXTRACTION] = json.dumps({"operations": []})
         later, _ = self.turn("Where should I eat tonight?")
-        call = [c for c in self.script.calls if "Where should I eat tonight" in c["prompt"]][-1]
+        # The title and the extraction quote the question too, and may come before or after the answer's call.
+        call = next(c for c in self.script.calls if "Where should I eat tonight" in c["prompt"]
+                    and not c["prompt"].startswith((EXTRACTION, "Title for this conversation")))
         self.assertIn("Lives in Porto.", _system_of(call) + json.dumps(call["messages"]))
         deadline = time.time() + 30
         while time.time() < deadline and not self.get(f"/api/v1/memories/{quote(porto['memoryId'], safe='')}/usage")["items"]:
