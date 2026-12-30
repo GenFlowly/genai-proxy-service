@@ -70,8 +70,6 @@ UNHASHED = [
     (re.compile(r"^\.github/workflows/component-library-bump\.yml$"),
      re.compile(r'\bnpm install "\$PACKAGE@\$latest" --ignore-scripts\b'),
      "the bump that writes the lock; the workflow policy holds it to @genflowly/ names"),
-    (re.compile(r"^encoding-server/Dockerfile\.\w+$"), re.compile(r"^FROM milvus-base:latest$"),
-     "the image the step before built from Dockerfile.milvus_base"),
 ]
 
 # (path pattern, pattern of the offence's text, pattern of its line or None, what ends it): installs that
