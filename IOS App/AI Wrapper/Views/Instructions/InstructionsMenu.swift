@@ -22,7 +22,7 @@ struct InstructionsMenuContent: View {
     @State private var searchTask: Task<Void, Never>?
 
     private var trimmed: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var serverSearch: Bool { trimmed.count >= Self.serverSearchMinChars }
+    private var serverSearch: Bool { auth.isAuthenticated && trimmed.count >= Self.serverSearchMinChars }
     private var agentCounts: [String: Int] { InstructionLabels.agentCounts(ai.agents) }
 
     /// The route's instruction, the row marked as open.
@@ -196,8 +196,9 @@ struct InstructionsMenuContent: View {
         guard value.count >= Self.serverSearchMinChars, auth.isAuthenticated else { return }
         searchTask = Task {
             try? await Task.sleep(for: .milliseconds(300))
-            guard !Task.isCancelled, let token = try? await auth.getAccessTokenSilently() else { return }
+            guard !Task.isCancelled else { return }
             do {
+                let token = try await auth.getAccessTokenSilently()
                 let results = try await InstructionService.searchInstructions(token: token, query: value)
                 if !Task.isCancelled {
                     found = results.instructions

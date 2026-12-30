@@ -6,8 +6,6 @@ import com.genflowly.models.PartScope
 import com.genflowly.models.ShareRole
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.SearchAnswer
-import com.genflowly.providers.SearchNotConfiguredException
-import com.genflowly.providers.SearchSetupReason
 import com.genflowly.providers.SearchUnavailableException
 import com.genflowly.providers.SearchVectorHit
 import com.genflowly.repository.EntityVersionRepository
@@ -213,10 +211,6 @@ class PartSearchTest {
     @Test
     fun `a search that couldn't run is passed on, never answered as no parts`() = runTest {
         part("PRT-1", me, "Visa rules", "h1b visa", "2026-12-22T00:00:00Z", synced = false)
-
-        coEvery { retrieval.search(any(), any(), any(), any(), any()) } throws
-            SearchNotConfiguredException(SearchSetupReason.EMBEDDING_KEY, "No key")
-        assertEquals(SearchSetupReason.EMBEDDING_KEY, assertThrows<SearchNotConfiguredException> { ids(PartScope.MINE, "visa") }.reason)
 
         coEvery { retrieval.search(any(), any(), any(), any(), any()) } throws SearchUnavailableException(500, "Search failed: 500")
         assertThrows<SearchUnavailableException> { ids(PartScope.MINE, "visa") }

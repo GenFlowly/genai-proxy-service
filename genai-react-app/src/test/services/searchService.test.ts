@@ -42,17 +42,8 @@ describe('searchContent', () => {
         await expect(searchContent('token', 'a', ['memory'])).rejects.toThrow('Search failed: 500')
     })
 
-    test('a search that is not set up says which setting is missing', async () => {
-        mockFetch.mockResolvedValue({
-            ok: false,
-            status: 409,
-            statusText: 'Conflict',
-            json: async () => ({ code: 'SEARCH_NOT_CONFIGURED', reason: 'EMBEDDING_KEY_MISSING' }),
-        })
-        await expect(searchContent('token', 'a', ['memory'])).rejects.toMatchObject({
-            status: 409,
-            code: 'SEARCH_NOT_CONFIGURED',
-            reason: 'EMBEDDING_KEY_MISSING',
-        })
+    test('an unavailable search fails with its code', async () => {
+        mockFetch.mockResolvedValue({ ok: false, status: 502, statusText: 'Bad Gateway', json: async () => ({ code: 'SEARCH_UNAVAILABLE' }) })
+        await expect(searchContent('token', 'a', ['memory'])).rejects.toMatchObject({ status: 502, code: 'SEARCH_UNAVAILABLE' })
     })
 })

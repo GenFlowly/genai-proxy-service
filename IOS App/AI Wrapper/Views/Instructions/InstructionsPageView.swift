@@ -148,16 +148,16 @@ struct EmojiIcon: View {
 struct InstructionPickerModal: View {
     @Environment(\.windowHeight) private var windowHeight
     @EnvironmentObject var auth: AuthStore
-    @EnvironmentObject var router: AppRouter
     var onClose: () -> Void = {}
     let onSelect: (InstructionResponse) -> Void
 
     @State private var query = ""
     @State private var recent: [InstructionResponse] = []
     @State private var results: [InstructionResponse] = []
-    @State private var isLoading = false
-    @State private var hasError = false
-    @State private var setupError: SearchSetupReason?
+    @State private var recentLoading = false
+    @State private var recentFailed = false
+    @State private var searchLoading = false
+    @State private var searchFailed = false
     @State private var notice: String?
     @State private var searchTask: Task<Void, Never>?
     @State private var tilesHeight: CGFloat = 0
@@ -183,11 +183,9 @@ struct InstructionPickerModal: View {
             if isSearching && !auth.isAuthenticated {
                 stateText(L("conversation.instructionPicker.signInToSearch"))
                     .accessibilityIdentifier("instruction-picker-sign-in")
-            } else if isSearching, let setupError {
-                notSetUp(setupError)
-            } else if hasError {
-                stateText(L("conversation.instructionPicker.error"))
-            } else if isLoading && shown.isEmpty {
+            } else if isSearching ? searchFailed : recentFailed {
+                stateText(L(isSearching ? "layout.mobileMenu.searchFailed" : "conversation.instructionPicker.error"))
+            } else if (isSearching ? searchLoading : recentLoading) && shown.isEmpty {
                 stateText(L("conversation.instructionPicker.loading"))
             } else if shown.isEmpty {
                 stateText(isSearching ? L("conversation.instructionPicker.noResults") : L("conversation.instructionPicker.noRecent"))
@@ -214,35 +212,20 @@ struct InstructionPickerModal: View {
         Text(text).webText(14.4).foregroundStyle(AppTheme.textMuted)
     }
 
-    private func notSetUp(_ reason: SearchSetupReason) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 5) {
-            stateText(reason.message)
-            Button {
-                onClose()
-                router.navigate(.settings(reason.settingsSection))
-            } label: {
-                Text(L("common.search.openSettings")).webText(14.4).foregroundStyle(AppTheme.primary)
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("instruction-picker-open-settings")
-        }
-        .accessibilityIdentifier("instruction-picker-not-set-up")
-    }
-
     /// Stale-while-revalidate: the last known list paints first, then refreshes.
     private func loadRecent() async {
         let key = auth.customerId.map { StorageSuffix.customerKey($0, StorageSuffix.recentInstructions) }
         let cached = key.flatMap { CacheStore.shared.read([InstructionResponse].self, key: $0) }
         if let cached { recent = cached }
-        isLoading = true
-        defer { isLoading = false }
+        recentLoading = true
+        defer { recentLoading = false }
         guard let answer = await auth.ask({ try await InstructionService.recentInstructions(token: $0, limit: 3) }) else { return }
         do {
             let response = try answer.get()
             recent = response
             if let key { CacheStore.shared.write(response, key: key) }
         } catch {
-            if cached == nil { hasError = true }
+            if cached == nil { recentFailed = true }
         }
     }
 
@@ -251,26 +234,26 @@ struct InstructionPickerModal: View {
         notice = nil
         let term = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !term.isEmpty else {
-            hasError = false
-            setupError = nil
+            searchLoading = false
+            searchFailed = false
             return
         }
         guard auth.isAuthenticated else { return }
         searchTask = Task {
             try? await Task.sleep(nanoseconds: 300_000_000)
-            guard !Task.isCancelled, let token = try? await auth.getAccessTokenSilently() else { return }
-            isLoading = true
-            hasError = false
-            setupError = nil
-            defer { isLoading = false }
+            guard !Task.isCancelled else { return }
+            searchLoading = true
+            searchFailed = false
+            defer { if !Task.isCancelled { searchLoading = false } }
             do {
+                let token = try await auth.getAccessTokenSilently()
                 let found = try await InstructionService.searchInstructions(token: token, query: term)
                 guard !Task.isCancelled else { return }
                 results = found.instructions
                 notice = found.notice
             } catch {
                 guard !Task.isCancelled else { return }
-                if let reason = SearchSetupReason(error) { setupError = reason } else { hasError = true }
+                searchFailed = true
             }
         }
     }

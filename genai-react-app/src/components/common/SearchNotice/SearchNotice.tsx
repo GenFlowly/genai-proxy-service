@@ -1,7 +1,6 @@
 import React from 'react'
 import { Link } from 'react-router'
 import { useTranslation } from 'react-i18next'
-import { searchSetupPath } from '../../../services/searchError'
 import { serverMessageText } from '../../../utils/serverMessage'
 import styles from './SearchNotice.module.scss'
 
@@ -21,7 +20,7 @@ export default function SearchNotice({ notice, onLeave }: SearchNoticeProps): Re
         <p className={styles.notice} role="status" data-testid="search-notice">
             {text}
             {notice === 'SEARCH_KEYWORD_ONLY' && (
-                <Link to={searchSetupPath('EMBEDDING_KEY_MISSING')} onClick={onLeave} className={styles.link}>
+                <Link to="/settings/byok/embedding-keys" onClick={onLeave} className={styles.link}>
                     {t('common.search.openSettings')}
                 </Link>
             )}

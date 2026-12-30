@@ -166,6 +166,39 @@ struct RepeatedChangesTests {
         }
     }
 
+    /// An index that isn't there, or a search that failed at its vendor: seconds later it is the same.
+    @Test func aSearchThatIsntAvailableIsAskedForOnceAndSignsNobodyOut() async {
+        await onServer({ _ in .status(502, #"{"code":"SEARCH_UNAVAILABLE","error":"Search is unavailable"}"#) }) {
+            let error = await failure { _ = try await SearchService.search(token: "t", query: "plants", types: ["conversation"]) } as? APIError
+            #expect(StubServer.asked.count == 1)
+            #expect(error?.message == "Search didn't work this time. Try again.")
+            #expect(error?.isAuthError == false)
+        }
+    }
+
+    /// The picker says so beside what it filters by itself, and the next query starts afresh.
+    @Test func aPartSearchThatFailedIsNotNoMatch() async {
+        let unavailable = StubServer.Answer.status(502, #"{"code":"SEARCH_UNAVAILABLE","error":"Search is unavailable"}"#)
+        let search = PartPickerSearch()
+        // One group's search is enough to not know.
+        await onServer({ $0.url?.query?.contains("library") == true ? unavailable : .status(200, #"{"parts":[]}"#) }) {
+            search.ask("plants") { "t" }
+            await search.task?.value
+            #expect(search.hasFailed && search.found == nil)
+        }
+        await onServer({ _ in .status(200, #"{"parts":[]}"#) }) {
+            search.ask("trees") { "t" }
+            #expect(!search.hasFailed)
+            await search.task?.value
+            #expect(!search.hasFailed && search.found == [.mine: [], .shared: [], .library: []])
+            search.ask("trees again") { throw TestSession.offline }
+            await search.task?.value
+            #expect(search.hasFailed)
+            search.ask("") { "t" }
+            #expect(!search.hasFailed && search.found == nil)
+        }
+    }
+
     @Test(arguments: [429, 500, 502, 503, 504]) func aReadIsSentAgain(status: Int) async {
         await onServer({ _ in .status(status) }) {
             let error = await call(.get)

@@ -20,8 +20,6 @@ import com.genflowly.models.api.PartFollowersResponse
 import com.genflowly.models.api.PartListResponse
 import com.genflowly.models.api.PartResponse
 import com.genflowly.models.api.PartSearchResponse
-import com.genflowly.providers.SearchNotConfiguredException
-import com.genflowly.providers.SearchSetupReason
 import com.genflowly.providers.SearchUnavailableException
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.InstructionService
@@ -166,18 +164,10 @@ class PartRoutesTest {
     }
 
     @Test
-    fun `a search that can't run answers 409 naming the missing setting, or 502`() = testApplication {
+    fun `a search that can't run answers 502, never no parts`() = testApplication {
         setUp()
-        coEvery { parts.searchParts("CU-1", any(), "db", any()) } throws SearchNotConfiguredException(SearchSetupReason.VECTOR_DB, "No vector DB")
-        coEvery { parts.searchParts("CU-1", any(), "key", any()) } throws SearchNotConfiguredException(SearchSetupReason.EMBEDDING_KEY, "No key")
-        coEvery { parts.searchParts("CU-1", any(), "down", any()) } throws SearchUnavailableException(500, "Search failed: 500")
+        coEvery { parts.searchParts("CU-1", any(), "down", any()) } throws SearchUnavailableException(503, "Search failed: 503")
 
-        for ((q, reason) in listOf("db" to "VECTOR_DB_NOT_CONFIGURED", "key" to "EMBEDDING_KEY_MISSING")) {
-            val response = client.get("/api/v1/parts/search?q=$q") { bearerAuth("t") }
-            val body = Json.parseToJsonElement(response.bodyAsText()).jsonObject
-            assertEquals(HttpStatusCode.Conflict, response.status)
-            assertEquals("SEARCH_NOT_CONFIGURED" to reason, body["code"]?.jsonPrimitive?.content to body["reason"]?.jsonPrimitive?.content)
-        }
         val down = client.get("/api/v1/parts/search?q=down") { bearerAuth("t") }
         assertEquals(HttpStatusCode.BadGateway to "SEARCH_UNAVAILABLE", code(down, down.bodyAsText()))
     }

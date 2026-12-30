@@ -1,29 +1,34 @@
 package com.genflowly.providers
 
-import com.genflowly.messages.PaygoMessage
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
+import io.ktor.client.plugins.HttpRequestRetry
+import io.ktor.client.plugins.HttpRequestTimeoutException
 import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.HttpTimeoutCapability
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
-import java.time.Instant
-import java.time.temporal.ChronoUnit
+import java.io.IOException
+import java.net.ConnectException
+import java.nio.channels.UnresolvedAddressException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import mu.KotlinLogging
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 
 /**
  * Unified /search: a failed search is never reported as an empty one (L2-001).
- * A 409 names the missing customer setting; a PAYGO refusal (a FREE cap, no
- * platform key) is relayed with its code; any other error status is a
- * generic failure.
+ * Any error status, and no answer at all, is a search that isn't available.
  */
 class RetrievalServerClientSearchErrorTest {
 
@@ -41,74 +46,70 @@ class RetrievalServerClientSearchErrorTest {
     private suspend fun RetrievalServerClient.search() = search("CU-1", "tests", topN = 10, types = listOf("conversation"))
 
     @Test
-    fun `a 409 for a missing vector DB names that setting`() = runTest {
-        val error = assertThrows<SearchNotConfiguredException> {
-            client(
-                HttpStatusCode.Conflict,
-                """{"detail":{"error_type":"vector_db_not_configured","message":"No vector DB configured for customer 'CU-1'."}}"""
-            ).search()
+    fun `a search is asked for once, as an engine without an index answers at once`() = runTest {
+        for (status in listOf(HttpStatusCode.ServiceUnavailable, HttpStatusCode.InternalServerError)) {
+            var asked = 0
+            val http = HttpClient(MockEngine {
+                asked++
+                respond("""{"detail":{"code":"SEARCH_UNAVAILABLE"}}""", status, headersOf(HttpHeaders.ContentType, "application/json"))
+            }) {
+                install(HttpRequestRetry) {
+                    retryServerErrorsButEngineRefusals(maxRetries = 3)
+                    constantDelay(millis = 1)
+                }
+            }
+            val client = RetrievalServerClient(KotlinLogging.logger("RetrievalServerClientSearchErrorTest"), json, http, "http://retrieval-server:5001")
+            assertEquals(status.value, assertThrows<SearchUnavailableException> { client.search() }.status)
+            assertEquals(1, asked)
         }
-        assertEquals(SearchSetupReason.VECTOR_DB, error.reason)
-        assertEquals("No vector DB configured for customer 'CU-1'.", error.message)
+    }
+
+    private fun failing(timeoutMillis: Long? = null, fail: suspend () -> Unit): Pair<RetrievalServerClient, () -> Int> {
+        var asked = 0
+        val http = HttpClient(MockEngine {
+            asked++
+            timeoutMillis?.let { limit -> assertEquals(limit, it.getCapabilityOrNull(HttpTimeoutCapability)?.requestTimeoutMillis) }
+            fail()
+            respond("{}")
+        }) {
+            install(HttpRequestRetry) {
+                retryServerErrorsButEngineRefusals(maxRetries = 3)
+                constantDelay(millis = 1)
+            }
+            install(HttpTimeout) { requestTimeoutMillis = 60_000 }
+        }
+        return RetrievalServerClient(KotlinLogging.logger("RetrievalServerClientSearchErrorTest"), json, http, "http://retrieval-server:5001") to { asked }
     }
 
     @Test
-    fun `a 409 for a missing embedding key names that setting`() = runTest {
-        val error = assertThrows<SearchNotConfiguredException> {
-            client(
-                HttpStatusCode.Conflict,
-                """{"detail":{"error_type":"embedding_key_missing","message":"No API key available for embedding provider 'voyage'"}}"""
-            ).search()
-        }
-        assertEquals(SearchSetupReason.EMBEDDING_KEY, error.reason)
-    }
-
-    @Test
-    fun `a 409 with the older plain-string detail is still read`() = runTest {
-        val vectorDb = assertThrows<SearchNotConfiguredException> {
-            client(HttpStatusCode.Conflict, """{"detail":"No vector DB configured for customer 'CU-1'."}""").search()
-        }
-        assertEquals(SearchSetupReason.VECTOR_DB, vectorDb.reason)
-        assertEquals("No vector DB configured for customer 'CU-1'.", vectorDb.message)
-
-        val embeddingKey = assertThrows<SearchNotConfiguredException> {
-            client(
-                HttpStatusCode.Conflict,
-                """{"detail":"No API key available for embedding provider 'voyage' — the customer has not stored one."}"""
-            ).search()
-        }
-        assertEquals(SearchSetupReason.EMBEDDING_KEY, embeddingKey.reason)
-    }
-
-    @Test
-    fun `a FREE cap refusal is relayed with its checked params and the wait until the reset`() = runTest {
-        val resetsAt = Instant.now().plusSeconds(7200).truncatedTo(ChronoUnit.SECONDS)
-        for ((status, body) in listOf(
-            HttpStatusCode.TooManyRequests to
-                """{"error":"limit","code":"LIMIT_REACHED","params":{"cap":"daily_usd","resetsAt":"$resetsAt","extra":"x"}}""",
-            HttpStatusCode.Conflict to
-                """{"detail":{"error_type":"embedding_key_missing","message":"limit","code":"LIMIT_REACHED","params":{"cap":"daily_usd","resetsAt":"$resetsAt"}}}""",
-        )) {
-            val refusal = assertThrows<SearchRefusedException>(body) { client(status, body).search() }
-            assertEquals(HttpStatusCode.TooManyRequests, refusal.status)
-            assertEquals(PaygoMessage.LIMIT_REACHED, refusal.serverMessage)
-            assertEquals(mapOf("cap" to "daily_usd", "resetsAt" to resetsAt.toString()), refusal.params)
-            assertTrue(refusal.retryAfterSeconds!! in 7100..7200, refusal.retryAfterSeconds.toString())
+    fun `an engine that can't be reached is a search that isn't available, asked for once`() = runTest {
+        for (failure in listOf(ConnectException("refused"), IOException("reset"), UnresolvedAddressException())) {
+            val (client, asked) = failing { throw failure }
+            assertEquals(502, assertThrows<SearchUnavailableException>(failure.toString()) { client.search() }.status)
+            assertEquals(1, asked())
         }
     }
 
     @Test
-    fun `no platform key is relayed as a 503, and a refusal with bad params is not relayed`() = runTest {
-        val noKey = assertThrows<SearchRefusedException> {
-            client(HttpStatusCode.ServiceUnavailable, """{"error":"none","code":"NO_PLATFORM_KEY"}""").search()
-        }
-        assertEquals(HttpStatusCode.ServiceUnavailable, noKey.status)
-        assertEquals(PaygoMessage.NO_PLATFORM_KEY, noKey.serverMessage)
-        assertEquals(emptyMap<String, String>(), noKey.params)
+    fun `a search without an answer ends soon after the engine's own limit of 20 s`() = runTest {
+        val (client, asked) = failing(timeoutMillis = 25_000) { throw HttpRequestTimeoutException("http://retrieval-server:5001/search", 25_000) }
+        assertEquals(504, assertThrows<SearchUnavailableException> { client.search() }.status)
+        assertEquals(1, asked())
+    }
 
-        assertNull(searchRefusalOf("""{"code":"LIMIT_REACHED","params":{"cap":"<script>","resetsAt":"2026-12-17T00:00:00Z"}}""", null))
-        assertNull(searchRefusalOf("""{"code":"LIMIT_REACHED","params":{"cap":"daily_usd","resetsAt":"soon"}}""", null))
-        assertEquals(1L, searchRefusalOf("""{"code":"LIMIT_REACHED","params":{"cap":"daily_usd","resetsAt":"2020-01-01T00:00:00Z"}}""", null)?.retryAfterSeconds)
+    @Test
+    fun `a search whose caller is gone is cancelled, not failed`() = runTest {
+        // Ktor hands over the cause of a cancellation in its place.
+        for (cause in listOf(CancellationException("gone"), CancellationException("gone", IOException("connection closed")))) {
+            val begun = CompletableDeferred<Unit>()
+            val (client, _) = failing { begun.complete(Unit); awaitCancellation() }
+            var outcome: Throwable? = null
+            val search = launch(Dispatchers.Default) { outcome = runCatching { client.search() }.exceptionOrNull() }
+            begun.await()
+            search.cancel(cause)
+            search.join()
+            assertTrue(outcome is CancellationException, outcome.toString())
+        }
     }
 
     @Test
@@ -116,6 +117,8 @@ class RetrievalServerClientSearchErrorTest {
         for ((status, body) in listOf(
             HttpStatusCode.InternalServerError to """{"detail":"Search failed"}""",
             HttpStatusCode.BadRequest to """{"detail":"customer_id and query are required"}""",
+            HttpStatusCode.Conflict to """{"detail":"Conflict"}""",
+            HttpStatusCode.ServiceUnavailable to """{"detail":{"code":"SEARCH_UNAVAILABLE"}}""",
             HttpStatusCode.BadGateway to "not json"
         )) {
             val error = assertThrows<SearchUnavailableException>(body) { client(status, body).search() }

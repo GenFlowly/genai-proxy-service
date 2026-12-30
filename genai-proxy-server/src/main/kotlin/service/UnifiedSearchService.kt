@@ -81,8 +81,8 @@ class UnifiedSearchService(
         mapNotNull { hit -> shown(hit)?.let { hit.key to it } }.toMap()
 
     /**
-     * Throws [com.genflowly.providers.SearchNotConfiguredException] when the
-     * engine lacks what it searches with. Conversation hits are those of
+     * Throws [com.genflowly.providers.SearchUnavailableException] when the
+     * engine can't search. Conversation hits are those of
      * [space]; other types have no space. Asking only for [types] there is no
      * rule for finds nothing.
      */

@@ -130,15 +130,14 @@ describe('the Library', () => {
         expect(within(list).getByTestId('part-row-PRT-LIB')).toBeInTheDocument()
     })
 
-    test('an account whose search isn\'t set up filters the Library on the page', async () => {
-        ;(partService.searchParts as jest.Mock).mockRejectedValue(new ServerMessageError('Not set up', 409, 'SEARCH_NOT_CONFIGURED'))
+    test('a Library search that failed says so, and not that no part matches', async () => {
+        ;(partService.searchParts as jest.Mock).mockRejectedValue(new ServerMessageError('Unavailable', 502, 'SEARCH_UNAVAILABLE'))
         renderAt('/instructions/parts/library')
         const list = await screen.findByTestId('parts-library')
         await within(list).findByTestId('part-row-PRT-LIB')
         await userEvent.type(screen.getByTestId('library-search'), 'clarifying')
-        await waitFor(() => expect(within(list).queryByTestId('part-row-PRT-LIB')).not.toBeInTheDocument())
-        expect(within(list).getByTestId('part-row-PRT-ASK')).toBeInTheDocument()
-        expect(list).not.toHaveTextContent("Couldn't load the parts.")
+        expect(await within(list).findByText('Search failed. Try again.')).toBeInTheDocument()
+        expect(within(list).queryByTestId('parts-empty')).not.toBeInTheDocument()
     })
 
     test('Use in an instruction lands the part pinned to the version shown', async () => {
