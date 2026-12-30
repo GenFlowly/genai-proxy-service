@@ -12,6 +12,7 @@ CATALOG: dict[str, str] = {
     'INVALID_REQUEST_FORMAT': 'Invalid request format',
     'INVALID_REQUEST_BODY': 'Invalid request body',
     'REQUEST_TOO_LARGE': 'The request is too large.',
+    'ITEM_TOO_LARGE': 'This is too long to save. Make it shorter and try again.',
     'RATE_LIMITED': 'Too many requests. Try again shortly.',
     'SERVER_BUSY': 'The server is busy. Try again shortly.',
     'REQUEST_TIMEOUT': 'The request arrived too slowly. Try again.',
