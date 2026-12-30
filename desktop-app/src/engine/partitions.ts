@@ -30,7 +30,7 @@ export interface EnginePartitions {
   attach(from: Partition, to: Partition): Promise<{ rows: number }>;
   /** The rows go; from then on the sidecar takes nobody as signed in to the partition's account until the app was signed out of it. */
   remove(partition: Partition): Promise<void>;
-  /** While the sidecar can't run (ENGINE_FAILED), its next start is left to delete the rows, before anything else. False, and nothing noted, at any other time. */
+  /** While the sidecar can't run (ENGINE_FAILED), its next start is left to delete the rows, before anything else. False, and nothing noted, at any other time. @throws REMOVALS_UNREADABLE, with nothing changed. */
   removeLater(partition: Partition): boolean;
   /** Waits until removed rows can't be read in the sidecar's file any more, for a while at most: what is left then goes later. */
   erased(): Promise<void>;

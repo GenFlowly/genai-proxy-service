@@ -2757,7 +2757,8 @@
                 "SYNC_SERVER_ERROR": "Unbiase AI had a problem. Trying again later.",
                 "SYNC_UNAUTHORIZED": "The sign-in was refused. Signing in again.",
                 "SYNC_REFUSED": "Unbiase AI refused the sync.",
-                "DESKTOP_UPDATE_REQUIRED": "Update Unbiase Code to sync."
+                "DESKTOP_UPDATE_REQUIRED": "Update Unbiase Code to sync.",
+                "REMOVALS_UNREADABLE": "This account can't be removed until the engine has started. Try again then."
             },
             "attachDialog": {
                 "title": "Sync this Mac?",
@@ -4481,6 +4482,8 @@
             "starting": "Starting the engine…",
             "failed": "The engine couldn't start.",
             "tooNew": "This Mac's data is from a newer Unbiase Code. Update the app to open it.",
+            "removalFailed": "The engine couldn't start: the data of an account you removed couldn't be deleted yet. The disk may be full. Free up some space, then try again.",
+            "removalOpen": "The data of an account you removed is still on this Mac. Sign in to that account, then remove it again in Settings.",
             "exportDiagnostics": "Export diagnostics",
             "retry": "Try again",
             "diagnosticsSaved": "Diagnostics saved. Finder shows the file."

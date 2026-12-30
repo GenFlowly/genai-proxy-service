@@ -755,7 +755,8 @@ export type MacEngineState =
     | { kind: 'off' }
     | { kind: 'installing'; received: number; total: number | null }
     | { kind: 'starting' }
-    | { kind: 'ready'; version: string }
+    /** `removalOpen`: a removed account's data couldn't be deleted when the engine started. */
+    | { kind: 'ready'; version: string; removalOpen?: true }
     | { kind: 'degraded'; restarts: number }
     | { kind: 'failed'; code: string }
 

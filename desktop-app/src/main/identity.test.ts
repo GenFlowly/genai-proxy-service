@@ -28,6 +28,7 @@ function setup(options: { record?: Partial<IdentityRecord>; refreshToken?: strin
   const signedIn = jest.fn();
   const signedOut = jest.fn(async () => ({ keysRemoved: 2 }));
   const accountGone = jest.fn(async () => ({ keysRemoved: 3 }));
+  const finishRemoval = jest.fn(async () => undefined);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'identity-'));
   const file = new JsonFile<IdentityRecord>(path.join(dir, 'identity.json'), () => EMPTY_IDENTITY_RECORD);
   if (options.record) file.write({ ...EMPTY_IDENTITY_RECORD, ...options.record });
@@ -44,14 +45,14 @@ function setup(options: { record?: Partial<IdentityRecord>; refreshToken?: strin
   const browser = jest.fn(async () => ({ code: 'the-code', state: 'st' }));
   const onboard = jest.fn(async (): Promise<{ status: number; body: unknown }> => ({ status: 200, body: { customerId: 'cus_1', customerName: 'Neel K' } }));
   const log = jest.fn();
-  const deps: IdentityDeps = { auth0, secrets, record: file, redirectUri: REDIRECT, browser, onboard, log, signedIn, signedOut, accountGone, now: () => NOW };
+  const deps: IdentityDeps = { auth0, secrets, record: file, redirectUri: REDIRECT, browser, onboard, log, signedIn, signedOut, accountGone, finishRemoval, now: () => NOW };
   const service = new IdentityService(deps);
   const states: HostIdentity['mode'][] = [];
   service.onChange((identity) => states.push(identity.mode));
   const tokenEvents = jest.fn();
   service.onToken(tokenEvents);
   return {
-    service, auth0, browser, onboard, log, secrets, file, states, tokenEvents, dir, signedIn, signedOut, accountGone,
+    service, deps, auth0, browser, onboard, log, secrets, file, states, tokenEvents, dir, signedIn, signedOut, accountGone, finishRemoval,
     recordText: () => fs.readFileSync(path.join(dir, 'identity.json'), 'utf8'),
     cleanup: () => fs.rmSync(dir, { recursive: true, force: true }),
   };
@@ -103,6 +104,45 @@ describe('IdentityService', () => {
       expect(record).toEqual({ version: 1, user: { id: 'cus_1', name: 'Neel K', email: 'n@example.com', picture: 'https://img.example/n.png' }, detached: false, signedInAt: new Date(NOW).toISOString() });
       expect(t.recordText()).not.toMatch(/secret|at_|rt_/);
       expect(JSON.stringify(t.log.mock.calls)).not.toMatch(/at_secret|rt_secret/);
+    } finally {
+      t.cleanup();
+    }
+  });
+
+  it("a sign-out the app's end cut off after a removal ends at the next start, never signed in to the account (UA-833)", async () => {
+    const before = setup({ record: { user: { id: 'cus_1', name: 'Neel K' } }, refreshToken: 'rt_kept' });
+    try {
+      await before.service.start();
+      expect([before.service.state.mode, before.service.leaving]).toEqual(['signedIn', false]);
+      before.service.leave('cus_2');
+      expect(before.service.leaving).toBe(false);
+      before.service.leave('cus_1');
+      // A new token meanwhile keeps the mark.
+      await before.service.tokenRejected(before.service.token());
+      expect((JSON.parse(before.recordText()) as IdentityRecord).leaving).toBe(true);
+      expect(before.finishRemoval).not.toHaveBeenCalled();
+    } finally {
+      before.service.stop();
+      before.cleanup();
+    }
+
+    const t = setup({ record: JSON.parse(JSON.stringify({ user: { id: 'cus_1', name: 'Neel K' }, leaving: true })), refreshToken: 'rt_kept' });
+    try {
+      t.finishRemoval.mockRejectedValueOnce(new Error('locked'));
+      await t.service.start();
+      expect([t.states, t.service.token(), (JSON.parse(t.recordText()) as IdentityRecord).leaving]).toEqual([['local'], null, true]);
+      const again = new IdentityService(t.deps);
+      const states: string[] = [];
+      again.onChange((who) => states.push(who.mode));
+      t.auth0.revoke.mockRejectedValueOnce(new Error('offline'));
+      await again.start();
+      expect(states).toEqual(['local']);
+      expect(t.finishRemoval).toHaveBeenLastCalledWith({ id: 'cus_1', name: 'Neel K' });
+      expect([t.auth0.refresh.mock.calls.length, t.auth0.revoke.mock.calls, t.secrets.values.size]).toEqual([0, [['rt_kept']], 0]);
+      expect(JSON.parse(t.recordText())).toEqual(EMPTY_IDENTITY_RECORD);
+      await again.signIn();
+      expect([again.state.mode, again.leaving]).toEqual(['signedIn', false]);
+      again.stop();
     } finally {
       t.cleanup();
     }

@@ -587,7 +587,7 @@ function parseArgs(argv) {
   return options;
 }
 
-/** The version the Mac host says it is (hosts/mac/VERSION), which the package must carry: the host refuses a launch under another (exit 65). */
+/** The version the Mac host says it is (hosts/mac/VERSION), which the package must carry: the host refuses a launch under another. */
 function hostVersion(source) {
   try {
     const version = fs.readFileSync(path.join(source, 'hosts', 'mac', 'VERSION'), 'utf8').trim();

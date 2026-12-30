@@ -77,11 +77,33 @@ describe("the sidecar's partition routes as the sync engine calls them (UA-630)"
       expect([engine.removeLater('cus_1'), fs.existsSync(note()), fs.existsSync(copy())]).toEqual([false, false, true]);
     }
     gate = { code: 'ENGINE_FAILED', retryAfterMs: null };
-    for (const account of ['cus_1', 'cus_2', 'cus_1']) expect(engine.removeLater(account)).toBe(true);
-    expect(JSON.parse(fs.readFileSync(note(), 'utf8'))).toEqual(['cus_1', 'cus_2']);
+    const now = jest.spyOn(Date, 'now');
+    try {
+      for (const [at, account] of [[1_000, 'cus_1'], [2_000, 'cus_2'], [3_000, 'cus_1']] as const) {
+        now.mockReturnValue(at);
+        expect(engine.removeLater(account)).toBe(true);
+      }
+    } finally {
+      now.mockRestore();
+    }
+    // What the account has here by its last removal goes.
+    expect(JSON.parse(fs.readFileSync(note(), 'utf8'))).toEqual([{ account: 'cus_2', at: 2_000 }, { account: 'cus_1', at: 3_000 }]);
     expect(fs.statSync(note()).mode & 0o777).toBe(0o600);
     expect(fs.readdirSync(path.dirname(note()))).toEqual([REMOVALS_FILE]);
     expect(seen).toEqual([]);
+  });
+
+  it("refuses a removal while the note can't be read, and leaves the note and the copy as they are (UA-833)", () => {
+    gate = { code: 'ENGINE_FAILED', retryAfterMs: null };
+    unread();
+    for (const damaged of ['', '[{"account": "cus_1"', '{"cus_1": 1}']) {
+      fs.writeFileSync(note(), damaged);
+      expect(() => partitions().removeLater('cus_2')).toThrow(new SyncError('REMOVALS_UNREADABLE'));
+      expect([fs.readFileSync(note(), 'utf8'), fs.existsSync(copy())]).toEqual([damaged, true]);
+    }
+    fs.rmSync(note());
+    fs.mkdirSync(note());
+    expect(() => partitions().removeLater('cus_2')).toThrow(new SyncError('REMOVALS_UNREADABLE'));
   });
 
   it("a removed account does not come back with the Build store's copy: one the sidecar has not read yet goes, and a refused removal keeps it (UA-833)", async () => {

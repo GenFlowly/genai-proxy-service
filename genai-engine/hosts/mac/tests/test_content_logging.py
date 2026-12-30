@@ -15,6 +15,7 @@ from unittest import mock
 
 import content_logging
 import streaming
+from hosts.mac import exit_codes
 from hosts.mac.__main__ import LOG_MARK
 from hosts.mac.tests.harness import Sidecar, cleanup, short_dir
 
@@ -189,7 +190,7 @@ main()
 
     def test_why_the_engine_cannot_start_is_a_line_of_the_log(self):
         ran = subprocess.run([sys.executable, "-B", "-m", "hosts.mac"], cwd=ENGINE, input="no launch line\n", capture_output=True, text=True, timeout=60)
-        self.assertEqual(ran.returncode, 64)
+        self.assertEqual(ran.returncode, exit_codes.BAD_LAUNCH)
         self.assertEqual(ran.stderr.split("\n")[-2], f"{LOG_MARK}engine: the launch line is not JSON")
 
 

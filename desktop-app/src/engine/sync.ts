@@ -22,6 +22,10 @@ export interface SyncAccountBody {
   runnerId: string;
   /** This Mac's name, for the server's `macKeys` (which Mac holds a Mac-run server's secrets). */
   deviceName: string;
+  /** The accounts the app has a line for. */
+  accounts?: string[];
+  /** The account's data was removed and the app isn't signed out of it yet: the sidecar does nothing for it. */
+  leaving?: true;
 }
 
 /** What a sync run leaves for the vault (`POST /host/sync-keys`): the account, the keys and server secrets removed there, and whether a settings snapshot came. */
@@ -45,6 +49,9 @@ export interface EngineSyncDeps {
   store?: Pick<import('../store/buildStore').BuildStore, 'upsertAccount' | 'account' | 'accounts' | 'attachPartition' | 'removePartition'>;
   /** Signs the account in use out before its data goes. */
   signOut?(): Promise<unknown>;
+  /** The data of the account in use was removed: until the app is signed out of it, `leaving` is true, also after a restart, since a sync would bring everything back. */
+  leave?(account: Partition): void;
+  leaving?(): boolean;
   /** The keys an attach takes along, and what its connectors are allowed here. */
   attachable?: Attachable;
   /** An attach to the account ended, one way or the other: the keys that waited for that can go up. */
@@ -155,7 +162,7 @@ export class EngineSync {
     this.registerFrom = 0;
     if (identity.mode !== 'signedIn' && identity.mode !== 'cached') this.offer = null;
     if (identity.mode === 'signedIn') this.deps.store?.upsertAccount({ id: identity.user.id, kind: 'customer', displayName: identity.user.name });
-    const body = accountBody(identity, this.deps);
+    const body: SyncAccountBody = { ...accountBody(identity, this.deps), ...(this.deps.store && { accounts: this.accounts().map((account) => account.id) }), ...(this.accountPartition() && this.deps.leaving?.() && { leaving: true }) };
     const reply = await this.call('POST', SYNC_ACCOUNT_PATH, body);
     if (reply === null) return;
     if (reply.status !== 200) {
@@ -282,8 +289,7 @@ export class EngineSync {
    */
   async partitions(withinMs?: number): Promise<PartitionInfo[]> {
     const current = this.accountPartition();
-    const accounts = (this.deps.store?.accounts() ?? []).filter((account: Account) => account.kind === 'customer');
-    return Promise.all(accounts.map(async (account) => {
+    return Promise.all(this.accounts().map(async (account) => {
       const counts = await this.counts(account.id, withinMs);
       return {
         id: account.id,
@@ -297,14 +303,20 @@ export class EngineSync {
   }
 
   /** Removes an account's data from this Mac (design rule 3): the sidecar's rows first (it ends the account's sync before), then the account in use is signed out, then the store's go.
-   * With a sidecar that can't run, its rows go at its next start (`later`), and the store's at once: no start in between may copy them for the sidecar again. */
+   * With a sidecar that can't run, its rows go at its next start (`later`), and the store's at once: no start in between may copy them for the sidecar again.
+   * The account in use stays on the list until it is signed out: where that fails, it can be removed again. */
   async removeAccountData(accountId: string): Promise<{ later: boolean }> {
     const account = this.deps.store?.account(accountId);
     if (!account || account.kind !== 'customer' || !this.deps.partitions) throw new Error('Not an account on this Mac.');
     const later = this.deps.partitions.removeLater(accountId);
-    if (later) this.deps.store?.removePartition(accountId);
-    else await this.deps.partitions.remove(accountId);
-    if (accountId === this.accountPartition()) await this.deps.signOut?.();
+    if (later) {
+      this.deps.store?.removePartition(accountId);
+      if (accountId === this.accountPartition()) this.deps.store?.upsertAccount({ id: accountId, kind: 'customer', displayName: account.displayName });
+    } else await this.deps.partitions.remove(accountId);
+    if (accountId === this.accountPartition()) {
+      this.deps.leave?.(accountId);
+      await this.deps.signOut?.();
+    }
     this.deps.store?.removePartition(accountId);
     this.deps.log('account data removed', { account: accountId, later });
     this.emit();
@@ -314,6 +326,10 @@ export class EngineSync {
   /** After removeAccountData: what went can't be read in the sidecar's file any more, or goes later. */
   async erased(): Promise<void> {
     await this.deps.partitions?.erased();
+  }
+
+  private accounts(): Account[] {
+    return (this.deps.store?.accounts() ?? []).filter((account: Account) => account.kind === 'customer');
   }
 
   private accountPartition(): Partition | null {

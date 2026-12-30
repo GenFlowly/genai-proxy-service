@@ -9,12 +9,17 @@ import { engineBridge, MacEngineBridge, MacEngineState } from '../utils/macBridg
 /** Failures only an update mends: Retry would fail the same way. */
 const NEEDS_UPDATE: ReadonlySet<string> = new Set(['ENGINE_VERSION_MISMATCH', 'ENGINE_SCHEMA_TOO_NEW'])
 
+const FAILURE_TEXT: Partial<Record<string, string>> = {
+    ENGINE_SCHEMA_TOO_NEW: 'macApp.engine.tooNew',
+    ENGINE_REMOVAL_FAILED: 'macApp.engine.removalFailed',
+}
+
 interface EngineToast {
     message: string
     options: ToastOptions
 }
 
-/** The toast for the engine's state: getting it ready with the download's progress, starting, or failed with Export diagnostics. */
+/** The toast for the engine's state: getting it ready with the download's progress, starting, failed with Export diagnostics, or ready with a removal left open. */
 export function engineToast(state: MacEngineState, t: TFunction, bridge: MacEngineBridge, saved: () => void): EngineToast | null {
     switch (state.kind) {
         case 'installing': {
@@ -26,9 +31,11 @@ export function engineToast(state: MacEngineState, t: TFunction, bridge: MacEngi
         case 'starting':
         case 'degraded':
             return { message: t('macApp.engine.starting'), options: { sticky: true } }
+        case 'ready':
+            return state.removalOpen ? { message: t('macApp.engine.removalOpen'), options: { duration: 20_000 } } : null
         case 'failed':
             return {
-                message: t(state.code === 'ENGINE_SCHEMA_TOO_NEW' ? 'macApp.engine.tooNew' : 'macApp.engine.failed'),
+                message: t(FAILURE_TEXT[state.code] ?? 'macApp.engine.failed'),
                 options: {
                     sticky: true,
                     actions: [...(bridge.retryEngine && !NEEDS_UPDATE.has(state.code) ? [{
