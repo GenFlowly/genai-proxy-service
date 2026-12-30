@@ -18,6 +18,7 @@ import unittest
 import uuid
 from dataclasses import replace
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -586,6 +587,42 @@ class _OneKeyOfManyCustomers:
         own = ZillizVectors(lambda partition: self.client, consistency_level="Strong", own_cluster=True)
         self.assertEqual(self.drop_outdated(customer, own), 1)
         self.assertEqual(self.index.count(customer, self.spec, "memory"), 0)
+
+    def test_a_collection_of_others_or_one_not_loaded_keeps_no_other_from_being_cleaned(self):
+        from pymilvus import DataType
+
+        customer, own = self.CUSTOMERS[0], uuid.uuid4().hex[:10]
+        away, not_loaded = replace(self.spec, id=f"voyage/away-{own}", name=f"away-{own}"), f"memory_away_{own}"
+        sink = metrics.MemorySink()
+        metrics.set_sink(sink)
+        self.addCleanup(metrics.set_sink, metrics.NullSink())
+        self.save(customer)
+        self.addCleanup(self.client.drop_collection, not_loaded)
+        self.index.upsert(customer, "memory", away, [_row("memory", "one-key", 0, "t", [1.0, 0.0, 0.0, 0.0])])
+        self.client.release_collection(not_loaded)
+        for name, key_type in ((f"memory_a_{own}", None), (f"memory_z_{own}", DataType.INT64)):
+            schema = self.client.create_schema(auto_id=False, enable_dynamic_field=False)
+            schema.add_field("id", DataType.VARCHAR, is_primary=True, max_length=64)
+            schema.add_field("vector", DataType.FLOAT_VECTOR, dim=4)
+            if key_type is not None:
+                for field in ("customer_id", "note_value"):
+                    schema.add_field(field, DataType.VARCHAR, max_length=64)
+                schema.add_field("memory_key", key_type)
+            index_params = self.client.prepare_index_params()
+            index_params.add_index("vector", index_type="AUTOINDEX", metric_type="COSINE")
+            self.client.create_collection(collection_name=name, schema=schema, index_params=index_params)
+            self.addCleanup(self.client.drop_collection, name)
+        self.assertEqual(self.drop_outdated(customer), 1)
+        self.assertEqual(self.without_vectors() & {customer}, {customer})
+        self.assertEqual(sink.total(metrics.ADAPTER_ERRORS), 1)
+        self.assertEqual(sink.total(metrics.ADAPTER_ERRORS, operation="delete_outdated", code="not_loaded"), 1)
+
+    def test_any_other_failure_of_a_query_is_one_of_the_clean_up(self):
+        customer = self.CUSTOMERS[0]
+        self.save(customer)
+        with mock.patch.object(self.client, "query", side_effect=ConnectionError("away")), self.assertRaises(ConnectionError):
+            self.drop_outdated(customer)
+        self.assertNotIn(customer, self.without_vectors())
 
     def test_once_every_customer_has_saved_again_no_old_row_is_left_to_lose(self):
         for customer in self.CUSTOMERS:

@@ -556,6 +556,14 @@ class ZillizVectors:
             dims = meta.get("dim")
         return (int(dims) if dims is not None else None), meta
 
+    def _has_fields(self, client, name: str, fields: Sequence[str]) -> bool:
+        """Whether a collection has these fields of ours. On a customer's own
+        cluster one that others made may have a name like ours."""
+        from pymilvus import DataType
+
+        types = {f.get("name"): f.get("type") for f in (client.describe_collection(name) or {}).get("fields") or ()}
+        return all(types.get(f) == (DataType.INT64 if f == VERSION_FIELD else DataType.VARCHAR) for f in fields)
+
     def _mismatch(self, client, name: str, spec: ModelSpec) -> Optional[str]:
         dims, meta = self._recorded(client, name)
         if dims is not None and dims != spec.dims:
@@ -678,9 +686,18 @@ class ZillizVectors:
             for name, theirs in self._collections(client, {kind: shape}, None):
                 if name in ours:
                     continue
-                rows = [row for group in _groups(list(items), self._max_filter_chars // 2)
-                        for row in self._every_row(client, name, partition, " and ".join(
-                            [*([theirs] if theirs else []), in_filter(shape.key_field, group)]), fields)]
+                try:
+                    rows = [row for group in _groups(list(items), self._max_filter_chars // 2)
+                            for row in self._every_row(client, name, partition, " and ".join(
+                                [*([theirs] if theirs else []), in_filter(shape.key_field, group)]), fields)]
+                except Exception as e:
+                    # What says nothing about the others keeps none of them from being cleaned.
+                    if not self._has_fields(client, name, [ID_FIELD, CUSTOMER_ID_FIELD, *fields]):
+                        continue
+                    if getattr(e, "code", None) != NOT_LOADED:
+                        raise
+                    metrics.count(metrics.ADAPTER_ERRORS, adapter=ADAPTER, operation="delete_outdated", code="not_loaded")
+                    continue
                 old = {row[shape.key_field] for row in rows
                        if not items[row[shape.key_field]].has(row.get(VERSION_FIELD), row.get(TEXT_FIELD))}
                 ids = [str(row[ID_FIELD]) for row in rows if row[shape.key_field] in old

@@ -162,7 +162,8 @@ class VectorsTest(CustomerCase):
 
         self.reached, self.away = [], {}
         for target, name, value in (
-                (self.module, "get_milvus_client", lambda customer_id, assign: self.connect("own", customer_id)),
+                (self.module.vector_db, "_own_client",
+                 lambda customer_id, endpoint, token, record_usage: self.connect("own", customer_id)),
                 (self.module.platform_vector_db, "deletable_cluster", lambda customer_id, cluster: cluster),
                 (self.module.vector_db, "_platform_client",
                  lambda customer_id, cluster, record_usage: self.connect(cluster, customer_id)),
@@ -210,7 +211,7 @@ class VectorsTest(CustomerCase):
         cluster.delete.return_value = {"delete_count": 1}
         self.stored = self.BOTH
         platform = mock.Mock(side_effect=AssertionError("the platform's cluster"))
-        with mock.patch.object(self.module, "get_milvus_client", lambda customer_id, assign: cluster), \
+        with mock.patch.object(self.module.vector_db, "_own_client", lambda *_, **__: cluster), \
                 mock.patch.object(self.module.vector_db, "_platform_client", platform):
             self.assertEqual(1, self.module.CustomerVectors(10.0).delete_outdated(
                 CUSTOMER, "memory", {"n": CurrentText(2, ["now"])}, besides="voyage/voyage-4-large", sure=lambda: True))
@@ -245,6 +246,68 @@ class VectorsTest(CustomerCase):
     def test_a_row_that_cannot_be_read_raises(self):
         self.stored = OSError("down")
         self.assertRaises(OSError, self.delete)
+
+
+class OwnClusterTest(CustomerCase):
+    """With pay-as-you-go on, and a platform cluster that the customer is or was assigned to."""
+    PLATFORM = "SAKfree00000001"
+
+    def setUp(self):
+        super().setUp()
+        from encoding_library.utils import paygo
+
+        platform, vector_db = self.module.platform_vector_db, self.module.vector_db
+        self.connected, self.row = [], {"customerId": CUSTOMER, "endpoint": "e", "token": "t", "platformClusterId": self.PLATFORM}
+        table = mock.Mock()
+        table.get_item.side_effect = self.config
+        for target, name, value in (
+                (self.module, "get_zilliz_credentials", vector_db.get_zilliz_credentials),
+                (paygo, "PAYGO_ENABLED", True), (paygo, "account_of", lambda _: mock.Mock(platform_tier="free")),
+                (platform, "cluster_target", lambda cluster, customer_id="": mock.Mock(endpoint="https://platform", token="p")),
+                (vector_db, "vector_db_table", table), (vector_db, "kms_decrypt", lambda cipher, client=None: f"https://own-{cipher}"),
+                (self.module.vector_db_endpoints, "check_endpoint", self.checked), (vector_db, "_cached_milvus_client", self.open)):
+            patch = mock.patch.object(target, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        platform.clear_cache()
+        self.addCleanup(platform.clear_cache)
+        self.checks = []
+
+    def checked(self, endpoint):
+        self.checks.append(endpoint)
+
+    def config(self, Key, **_):
+        self.assertEqual({"customerId": CUSTOMER}, Key)
+        row, self.row = self.row, self.after(self.row)
+        return {"Item": row}
+
+    after = staticmethod(lambda row: row)
+
+    def open(self, endpoint, token):
+        self.connected.append(endpoint)
+        return mock.Mock()
+
+    def client(self):
+        return self.module.CustomerVectors(10.0)._client_for(CUSTOMER)
+
+    def test_a_cached_assignment_is_not_the_customers_own_cluster(self):
+        self.module.platform_vector_db._assignments.put(CUSTOMER, self.PLATFORM)
+        self.assertFalse(self.module.vector_db.is_platform_client(self.client()))
+        self.assertEqual((["https://own-e:443"], ["https://own-e"]), (self.connected, self.checks))
+
+    def test_nor_is_the_platforms_when_the_connection_goes_after_it_was_read(self):
+        self.after = lambda row: {name: value for name, value in row.items() if name not in ("endpoint", "token")}
+        self.assertFalse(self.module.vector_db.is_platform_client(self.client()))
+        self.assertEqual(["https://own-e:443"], self.connected)
+
+    def test_without_a_connection_there_is_none_whatever_is_assigned_or_cached(self):
+        del self.row["endpoint"], self.row["token"]
+        for cached in (False, True):
+            with self.subTest(cached=cached):
+                if cached:
+                    self.module.platform_vector_db._assignments.put(CUSTOMER, self.PLATFORM)
+                self.assertRaises(self.module.VectorDBNotConfigured, self.client)
+        self.assertEqual([], self.connected)
 
 
 class UsageTest(CustomerCase):

@@ -22,7 +22,7 @@ from encoding_library.utils import platform_vector_db, vector_db
 from encoding_library.utils.embedding_pricing import get_embedding_cost_per_mtok
 from encoding_library.utils.sealed_keys import SealedValueError
 from encoding_library.utils.usage_tracking import record_embedding_usage
-from encoding_library.utils.vector_db import VectorDBNotConfigured, get_milvus_client, get_zilliz_credentials
+from encoding_library.utils.vector_db import VectorDBNotConfigured, get_zilliz_credentials
 from encoding_library.utils.vendor_keys import get_customer_embedding_key
 
 from services import vector_db_endpoints
@@ -212,9 +212,10 @@ class CustomerVectors(ZillizVectors):
 
     @staticmethod
     def _own_client(customer_id: str):
-        # get_milvus_client() alone would go on to a platform cluster.
-        get_zilliz_credentials(customer_id)
-        return get_milvus_client(customer_id, assign=False)
+        # Connected with what one read said. get_milvus_client() reads again and may answer with a platform cluster:
+        # the one still cached for them, or theirs when their connection was removed in between.
+        endpoint, token = get_zilliz_credentials(customer_id)
+        return vector_db._own_client(customer_id, endpoint, token, record_usage=True)
 
     @classmethod
     def _clusters(cls, customer_id: str) -> list[tuple[Callable[[], Any], type]]:
