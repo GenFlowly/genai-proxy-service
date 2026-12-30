@@ -6,6 +6,7 @@ resumes the run, and a stop goes to `POST /coding/jobs/{id}/stop`. The cloud's
 side of the same runner is the proxy's runner API (CompatibilityWindowTest);
 the Electron runner serves both, each reporting on the channel it came from
 (desktop-app/test/runner/jobSource.test.ts)."""
+import asyncio
 import datetime
 import json
 import unittest
@@ -121,6 +122,30 @@ class CodingOnTheMacTest(unittest.IsolatedAsyncioTestCase):
         for field in ("createdAt", "endedAt"):
             ahead = datetime.datetime.fromisoformat(view[field].replace("Z", "+00:00")) - here
             self.assertAlmostEqual(ahead.total_seconds(), 3600, delta=60, msg=field)
+
+    async def test_a_run_hears_at_the_next_start_of_a_job_that_ended_as_the_engine_stopped(self):
+        from ports import partition
+
+        result = {"finalAnswer": "Done.", "exitStatus": 0, "diff": "--- a\n+++ b\n"}
+        failure = {"code": "CODING_AGENT_CLI_MISSING", "params": {"agent": "codex"}}
+        ends = {"run-1": [("finish", None, {"result": result})], "run-2": [("fail", None, failure)], "run-3": [("finish", None, {"result": result})]}
+
+        async def stopped(_run_id, _message):
+            raise asyncio.CancelledError
+
+        with patch.object(coding, "_notify_run", stopped), partition.use(P):
+            for run_id, stream in ends.items():
+                job_id = f"job_{run_id}"
+                self.electron.streams[job_id] = stream
+                await coding.create_job(P, run_id, "code", "runner-1", {"agent": "codex"}, "Fix it", job_id=job_id)
+                await asyncio.wait([coding._watchers[job_id]])
+        conn = self.h.database.conn()
+        conn.execute("CREATE TABLE IF NOT EXISTS workflow_status (workflow_uuid TEXT PRIMARY KEY, status TEXT)")
+        conn.executemany("INSERT INTO workflow_status (workflow_uuid, status) VALUES (?, ?)",
+                         [("run-1", "PENDING"), ("run-2", "PENDING"), ("run-3", "SUCCESS")])
+        await coding.resume_watchers()
+        self.assertEqual(sorted(self.runs), [("run-1", {"coding_job": "job_run-1", "status": "finished", "result": result}),
+                                             ("run-2", {"coding_job": "job_run-2", "status": "failed", **failure})])
 
     async def test_a_stop_reaches_electron_and_a_failed_stream_fails_the_run_with_the_runners_code(self):
         self.electron.streams["job_local_2"] = [("fail", None, {"code": "CODING_AGENT_CLI_MISSING", "params": {"agent": "codex"}})]
