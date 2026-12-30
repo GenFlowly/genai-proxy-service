@@ -12,7 +12,7 @@ import unittest
 
 ENGINE = pathlib.Path(__file__).resolve().parents[1]
 # Where the index is, for the engine to read. No server answers there.
-ADDRESS = {"RAG_POSTGRES_DSN": "postgresql://rag_reader@127.0.0.1:1/rag", "RAG_POSTGRES_SSL_ROOT_CERT": "a CA's PEM"}
+ADDRESS = {"RAG_POSTGRES_DSN": "postgresql://rag_reader@127.0.0.1:1/rag", "DATABASE_SSL_ROOT_CERT": "a CA's PEM"}
 
 _STARTED = """
 import asyncio, json, sys, threading, time

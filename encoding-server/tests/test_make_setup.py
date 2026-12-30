@@ -62,8 +62,8 @@ class MakeSetupTest(unittest.TestCase):
                                    ("production", "development", guide[production:guide.index("\n## If a step fails")])):
             with self.subTest(stage):
                 self.assertNotIn(other, part.lower())
-                self.assertEqual([str(n) for n in range(1, 14)], re.findall(r"^\*\*(\d+)\. ", part, re.M))
-                for name in ("supabase.sql", "aws.json", "github-dsn.txt", "github-ca.txt"):
+                self.assertEqual([str(n) for n in range(1, 13)], re.findall(r"^\*\*(\d+)\. ", part, re.M))
+                for name in ("supabase.sql", "aws.json", "github-dsn.txt"):
                     self.assertIn(f"rag-setup-{stage}/{name}", part)
 
     def test_the_verifier_is_the_one_of_rfc_7677(self):
@@ -83,7 +83,7 @@ class MakeSetupTest(unittest.TestCase):
         self.assertEqual(0, self.run_it()[0])
         parameter = json.loads(self.made("aws.json"))
         self.assertEqual({"dsn", "sslRootCert"}, set(parameter))
-        self.assertEqual([CERTIFICATE] * 2, [parameter["sslRootCert"], self.made("github-ca.txt")])
+        self.assertEqual(CERTIFICATE, parameter["sslRootCert"])
         for role, address in (("rag_writer", parameter["dsn"]), ("rag_reader", self.made("github-dsn.txt"))):
             self.assertRegex(address, rf"^postgresql://{role}\.{PROJECT}:[0-9a-f]{{48}}@{POOLER}:6543/postgres"
                                       r"\?sslmode=verify-full$")

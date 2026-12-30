@@ -41,7 +41,7 @@ vector database it is found by its meaning, under every use; its words alone do 
 |---|---|---|
 | `RAG_TEXT_INDEX`, `RAG_VECTORS`, `RAG_RECORDS` | none | `postgres`, `zilliz`, `dynamo`. |
 | `RAG_POSTGRES_DSN` | none | The address of the text index. A secret. Its role may only read: `rag_reader`, in encoding-library's README. A server elsewhere needs `sslmode=verify-full`. On Supabase it must be the transaction pooler, port 6543: another port is refused at the start with `DATABASE_TRANSACTION_POOLER_REQUIRED` (see [the connection budget](#rag-connections)). |
-| `RAG_POSTGRES_SSL_ROOT_CERT` | none | The PEM of the CA that signed the server's certificate, unless the DSN has an `sslrootcert`. |
+| `DATABASE_SSL_ROOT_CERT` | none | The PEM of the CA that signed the server's certificate, unless the DSN has an `sslrootcert`. The durable runs' database is checked with the same one. |
 | `RAG_POSTGRES_MAX_CONNECTIONS` | 4 | How many connections the searches of a process may open. |
 | `RAG_FLOORS` | none | The least similarity by use (`search`, `tool`, `recall`): `search:0.5,recall:0.6`. |
 

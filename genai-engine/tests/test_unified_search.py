@@ -276,7 +276,7 @@ class ReadyTest(_Environment):
                 self.assertIn(taken.partition("@")[2].partition("?")[0], unified_search._dsn())
 
     def test_the_certificate_of_the_database_is_checked_against_the_ca_that_is_given(self):
-        os.environ.update({"RAG_POSTGRES_DSN": f"{REMOTE}?sslmode=verify-full", "RAG_POSTGRES_SSL_ROOT_CERT": "a CA's PEM"})
+        os.environ.update({"RAG_POSTGRES_DSN": f"{REMOTE}?sslmode=verify-full", "DATABASE_SSL_ROOT_CERT": "a CA's PEM"})
         path = unified_search._dsn().partition("sslrootcert=")[2].partition("&")[0].replace("%2F", "/")
         with open(path) as written:
             self.assertEqual(written.read(), "a CA's PEM")

@@ -352,7 +352,6 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_CA_CERT: ${{ secrets.SUPABASE_CA_CERT }}
           RAG_POSTGRES_DSN: ${{ secrets.RAG_POSTGRES_DSN }}
-          RAG_POSTGRES_SSL_ROOT_CERT: ${{ secrets.RAG_POSTGRES_SSL_ROOT_CERT }}
         run: |
           APP_NAME="genai-retrieval-server-${{ env.STAGE }}"
           
@@ -380,12 +379,12 @@ jobs:
             flyctl secrets set --app "$APP_NAME" --stage DATABASE_SSL_ROOT_CERT="$SUPABASE_CA_CERT"
           fi
 
-          # Where the index has its text (encoding-server/postgres/README.md). Without both, the deploy
+          # Where the index has its text (encoding-server/postgres/README.md); the CA above vouches for it too. Without both, the deploy
           # goes on, and the engine answers every search with "not available".
-          if [ -n "$RAG_POSTGRES_DSN" ] && [ -n "$RAG_POSTGRES_SSL_ROOT_CERT" ]; then
-            flyctl secrets set --app "$APP_NAME" --stage RAG_POSTGRES_DSN="$RAG_POSTGRES_DSN" RAG_POSTGRES_SSL_ROOT_CERT="$RAG_POSTGRES_SSL_ROOT_CERT"
+          if [ -n "$RAG_POSTGRES_DSN" ] && [ -n "$SUPABASE_CA_CERT" ]; then
+            flyctl secrets set --app "$APP_NAME" --stage RAG_POSTGRES_DSN="$RAG_POSTGRES_DSN"
           else
-            echo "::warning title=No search on development::The environment lacks RAG_POSTGRES_DSN or RAG_POSTGRES_SSL_ROOT_CERT. Nothing is searched or recalled until encoding-server/postgres/README.md is done for this stage."
+            echo "::warning title=No search on development::The environment lacks RAG_POSTGRES_DSN or SUPABASE_CA_CERT. Nothing is searched or recalled until encoding-server/postgres/README.md is done for this stage."
           fi
 
           # ENGINE_RELEASE pins DBOS's application_version to this commit, so

@@ -4,14 +4,13 @@
   python3 make_setup.py development
 
 It asks for the address of the stage's Supabase project, looks whether that is
-Supabase, and writes four files into a new folder that only you can read:
+Supabase, and writes three files into a new folder that only you can read:
 
   supabase.sql     for the SQL editor: setup.sql, and the two roles' passwords
                    as SCRAM verifiers, as psql's \\password sends them. Nobody
                    gets a password back from one, so the editor may keep it.
   aws.json         the value of the parameter in AWS
   github-dsn.txt   the value of the GitHub secret RAG_POSTGRES_DSN
-  github-ca.txt    the value of the GitHub secret RAG_POSTGRES_SSL_ROOT_CERT
 
 No password is printed, and none is asked for.
 """
@@ -94,7 +93,7 @@ def files(project: str, pooler: str, certificate: str) -> dict:
         raise Refused(f"The parameter would be {len(parameter)} characters long, and AWS takes {PARAMETER_SIZE}:"
                       f" {CERTIFICATE.name} may hold one certificate only.")
     return {"supabase.sql": f"{(HERE / 'setup.sql').read_text(encoding='utf-8')}\n{statements}\nSELECT 'done' AS setup;\n",
-            "aws.json": parameter, "github-dsn.txt": addresses[READER], "github-ca.txt": certificate}
+            "aws.json": parameter, "github-dsn.txt": addresses[READER]}
 
 
 def write(folder: Path, content: dict) -> None:

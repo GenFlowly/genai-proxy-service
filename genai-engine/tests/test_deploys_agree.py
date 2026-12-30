@@ -39,7 +39,7 @@ class DeploysAgreeTest(unittest.TestCase):
         self.assertEqual(development, production)
         engine = development["Deploy Retrieval Server to Fly.io"]
         self.assertLessEqual({"secret DATABASE_URL", "secret DATABASE_SSL_ROOT_CERT", "release ENGINE_RELEASE"}, engine)
-        self.assertEqual({name for name in engine if "RAG_" in name}, {"secret RAG_POSTGRES_DSN", "secret RAG_POSTGRES_SSL_ROOT_CERT"})
+        self.assertEqual({name for name in engine if "RAG_" in name}, {"secret RAG_POSTGRES_DSN"})
         self.assertIn("secret ENGINE_SERVICE_KEY", development["Set the Fly apps' AWS keys and service key"])
 
     def test_both_configurations_of_the_engine_name_the_same_settings(self):

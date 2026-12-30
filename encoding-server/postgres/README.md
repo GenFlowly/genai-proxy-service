@@ -2,7 +2,7 @@
 
 There are two lists: one for [development](#development) and one for [production](#production). Do each once, from its
 first step to its last. It takes about 15 minutes. You may stop halfway and go on later at the same step. Only do steps
-7 to 10 in one go.
+7 to 9 in one go.
 
 You need: the stage's Supabase project, its AWS account, and GitHub. If something looks different from what is written
 here, look under [If a step fails](#if-a-step-fails).
@@ -59,7 +59,7 @@ aws ssm put-parameter --region us-east-1 --name /encoding-service/development/in
 ✅ It prints `"Tier": "Standard"` and a `"Version"`. If it says `AccessDenied`, do it
 [in the browser](#step-7-in-the-browser-development).
 
-**8. Add the first GitHub secret.** Copy its value:
+**8. Add the GitHub secret.** Copy its value:
 
 ```sh
 pbcopy < "$TMPDIR/rag-setup-development/github-dsn.txt"
@@ -70,24 +70,16 @@ click **Add environment secret**. The name is `RAG_POSTGRES_DSN`. Paste the valu
 
 ✅ `RAG_POSTGRES_DSN` is in the list.
 
-**9. Add the second GitHub secret** in the same place. Its name is `RAG_POSTGRES_SSL_ROOT_CERT`. Copy its value:
-
-```sh
-pbcopy < "$TMPDIR/rag-setup-development/github-ca.txt"
-```
-
-✅ `RAG_POSTGRES_SSL_ROOT_CERT` is in the list.
-
-**10. Run the first workflow.** In GitHub, open **Actions** and choose **Development Encoding Server** on the left. Click
+**9. Run the first workflow.** In GitHub, open **Actions** and choose **Development Encoding Server** on the left. Click
 **Run workflow**, choose the branch `development`, and click the green button.
 
 ✅ The run is green, and its page has no warning "No search on …".
 
-**11. Run the second workflow** in the same way: **Development Proxy Server**, on the branch `development`.
+**10. Run the second workflow** in the same way: **Development Proxy Server**, on the branch `development`.
 
 ✅ The run is green, and its page has no warning "No search on …".
 
-**12. Delete the files.**
+**11. Delete the files.**
 
 ```sh
 rm -r "$TMPDIR/rag-setup-development"; pbcopy < /dev/null
@@ -95,7 +87,7 @@ rm -r "$TMPDIR/rag-setup-development"; pbcopy < /dev/null
 
 ✅ It prints nothing.
 
-**13. Try it.** Wait ten minutes. Save something new in the development app, and search for a word of it.
+**12. Try it.** Wait ten minutes. Save something new in the development app, and search for a word of it.
 
 ✅ The search finds it.
 
@@ -167,7 +159,7 @@ aws ssm put-parameter --region us-east-1 --name /encoding-service/production/ind
 ✅ It prints `"Tier": "Standard"` and a `"Version"`. If it says `AccessDenied`, do it
 [in the browser](#step-7-in-the-browser-production).
 
-**8. Add the first GitHub secret.** Copy its value:
+**8. Add the GitHub secret.** Copy its value:
 
 ```sh
 pbcopy < "$TMPDIR/rag-setup-production/github-dsn.txt"
@@ -178,24 +170,16 @@ click **Add environment secret**. The name is `RAG_POSTGRES_DSN`. Paste the valu
 
 ✅ `RAG_POSTGRES_DSN` is in the list.
 
-**9. Add the second GitHub secret** in the same place. Its name is `RAG_POSTGRES_SSL_ROOT_CERT`. Copy its value:
-
-```sh
-pbcopy < "$TMPDIR/rag-setup-production/github-ca.txt"
-```
-
-✅ `RAG_POSTGRES_SSL_ROOT_CERT` is in the list.
-
-**10. Run the first workflow.** In GitHub, open **Actions** and choose **Production Encoding Server** on the left. Click
+**9. Run the first workflow.** In GitHub, open **Actions** and choose **Production Encoding Server** on the left. Click
 **Run workflow**, choose the branch `main`, and click the green button.
 
 ✅ The run is green, and its page has no warning "No search on …".
 
-**11. Run the second workflow** in the same way: **Production Proxy Server**, on the branch `main`.
+**10. Run the second workflow** in the same way: **Production Proxy Server**, on the branch `main`.
 
 ✅ The run is green, and its page has no warning "No search on …".
 
-**12. Delete the files.**
+**11. Delete the files.**
 
 ```sh
 rm -r "$TMPDIR/rag-setup-production"; pbcopy < /dev/null
@@ -203,7 +187,7 @@ rm -r "$TMPDIR/rag-setup-production"; pbcopy < /dev/null
 
 ✅ It prints nothing.
 
-**13. Try it.** Wait ten minutes. Save something new in the production app, and search for a word of it.
+**12. Try it.** Wait ten minutes. Save something new in the production app, and search for a word of it.
 
 ✅ The search finds it.
 
@@ -237,14 +221,14 @@ You can do every step again. Nothing is lost by it.
 | 7 | `AccessDenied` | Do it in the browser: [development](#step-7-in-the-browser-development), [production](#step-7-in-the-browser-production). |
 | 7 | `NotFoundException` or `InvalidKeyId` | You are signed in to the other stage's AWS account. |
 | 7 | `Unable to load paramfile` | The files are gone. Start again at step 3, and do every step again. |
-| 10 | Red, with `postgres_failed_…` or `postgres_unavailable` | The password in AWS and the one in Supabase differ, or the SQL did not run. Do steps 4, 5, 7 and 10 again. |
-| 10 | The warning "No search on …" | AWS has no parameter with that name. Do steps 7 and 10 again. |
-| 11 | The warning "No search on …" | A GitHub secret is missing, or it is not in the stage's environment. Do steps 8, 9 and 11 again. |
-| 13 | The search isn't available | Wait ten more minutes. Then see [Is it on?](#is-it-on) |
+| 9 | Red, with `postgres_failed_…` or `postgres_unavailable` | The password in AWS and the one in Supabase differ, or the SQL did not run. Do steps 4, 5, 7 and 9 again. |
+| 9 | The warning "No search on …" | AWS has no parameter with that name. Do steps 7 and 9 again. |
+| 10 | The warning "No search on …" | The GitHub secret `RAG_POSTGRES_DSN` or `SUPABASE_CA_CERT` is not in the stage's environment. Do steps 8 and 10 again. `SUPABASE_CA_CERT` is the text of `supabase-ca.crt`. |
+| 12 | The search isn't available | Wait ten more minutes. Then see [Is it on?](#is-it-on) |
 
 ## A new password
 
-Do steps 1 to 5 and 7 to 12 again. The passwords of both users change. Until steps 10 and 11 are through, searches fail,
+Do steps 1 to 5 and 7 to 11 again. The passwords of both users change. Until steps 9 and 10 are through, searches fail,
 and what is saved meanwhile is found later.
 
 ## What this is
@@ -263,7 +247,7 @@ and what is saved meanwhile is found later.
 - **The project's own database password** is not needed. Don't reset it for this: the engine's durable runs sign in with
   it, and would stop.
 - **The certificate.** `supabase-ca.crt` is Supabase's public one, and no secret. With it the Lambdas and the engine check
-  that they talk to Supabase. The script checks that it is still the right one.
+  that they talk to Supabase. The engine has it from the GitHub secret `SUPABASE_CA_CERT`, as for its durable runs. The script checks that it is still the right one.
 - **"Enforce SSL"** refuses connections without encryption, from everything that uses the project, and cuts the open ones once.
 - **The parameter** is encrypted with the stage's own KMS key, and only the index's Lambdas may read it. A standard parameter
   costs nothing. CloudFormation can't make an encrypted one, which is why step 7 is yours.
@@ -278,7 +262,7 @@ Everything deploys, and people go on saving and chatting:
 - What is saved waits and is tried again once the database answers (`development.md`, "Failed events come back"): the first
   time after six hours. So what was saved shortly before the set-up is found some hours after it, and what is saved from
   then on within seconds. What was saved more than 14 days before is not in the index until it is saved again.
-- Between steps 7 and 10 the scheduled Lambdas find no tables yet, and their runs fail. That ends with step 10.
+- Between steps 7 and 9 the scheduled Lambdas find no tables yet, and their runs fail. That ends with step 9.
 
 ## Is it on?
 

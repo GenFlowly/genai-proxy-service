@@ -236,8 +236,8 @@ def _dsn() -> Optional[str]:
         local = False
     if not local:
         _require_transaction_pooler(dsn)
-    return tls_checked_url(dsn, required=not local, root_cert_pem=os.environ.get("RAG_POSTGRES_SSL_ROOT_CERT"),
-                           name="RAG_POSTGRES_DSN", cert_name="RAG_POSTGRES_SSL_ROOT_CERT")
+    return tls_checked_url(dsn, required=not local, root_cert_pem=os.environ.get("DATABASE_SSL_ROOT_CERT"),
+                           name="RAG_POSTGRES_DSN", cert_name="DATABASE_SSL_ROOT_CERT")
 
 
 class NotOurIndex(RuntimeError):
