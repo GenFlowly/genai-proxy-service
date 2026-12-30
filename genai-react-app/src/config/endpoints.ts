@@ -18,6 +18,8 @@ export const endpoints = {
     deleteEmbeddingKey: (vendor: string, known: KnownKey = {}) => `${BASE}${API_PREFIX}/embedding-keys/${encodeURIComponent(vendor)}${queryOf(known)}`,
     storeEmbeddingKey: `${BASE}${API_PREFIX}/store-embedding-key`,
     getEmbeddingModels: `${BASE}${API_PREFIX}/embedding-models`,
+    olderItems: `${BASE}${API_PREFIX}/embedding-models/older-items`,
+    embedOlderItemsAgain: `${BASE}${API_PREFIX}/embedding-models/older-items/embed-again`,
     storeCustomerVectorDBConfig: `${BASE}${API_PREFIX}/store-vector-db-config`,
     generateText: `${BASE}${API_PREFIX}/generate-text`,
     generateTextStream: `${BASE}${API_PREFIX}/generate-text-stream`,

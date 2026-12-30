@@ -1,6 +1,7 @@
 import React, { useMemo, useState, useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router'
+import { useQueryClient } from '@tanstack/react-query'
 import {
     InputSelectWithHint,
     InputTextWithHint,
@@ -13,12 +14,14 @@ import {
 import { useAuth } from '../../../context/AuthContext'
 import { useToast } from '../../../context/ToastContext'
 import { EmbeddingVendor } from '../../../services/embeddingKeysService'
+import { OLDER_ITEMS_QUERY_KEY } from '../../../hooks/queries/queryKeys'
 import { useEmbeddingModels } from '../../../hooks/queries/useEmbeddingModels'
 import { EmbeddingModelLockedError, saveAIConfigPreferences } from '../../../services/saveAIConfigService'
 import { getAiPreferences, mergeAiPreferences, subscribeAiPreferences } from '../../../stores/aiPreferencesStore'
 import { useEmbeddingVendorName } from '../../../hooks/useEmbeddingVendorName'
 import { useHasOwnKeys } from '../../../hooks/useHasOwnKeys'
 import { chosenEmbeddingModel, embeddingVendorFor, isEmbeddingModelUnusable } from '../../../utils/embeddingModel'
+import { OlderItemsRow } from './OlderItemsRow'
 import { SettingsFrame } from './SettingsFrame'
 import { useSettingsShell } from '../SettingsShellContext'
 import styles from './EmbeddingModelDefaults.module.scss'
@@ -41,6 +44,7 @@ export function EmbeddingModelDefaults(): React.ReactElement {
     const { isAuthenticated, getAccessTokenSilently, resyncAccount } = useAuth()
     const { showToast } = useToast()
     const { narrow } = useSettingsShell()
+    const queryClient = useQueryClient()
     const hasOwnKeys = useHasOwnKeys()
     const vendorLabel = useEmbeddingVendorName()
     const preferences = useSyncExternalStore(subscribeAiPreferences, getAiPreferences)
@@ -71,6 +75,7 @@ export function EmbeddingModelDefaults(): React.ReactElement {
             const token = await getAccessTokenSilently()
             await saveAIConfigPreferences(token, { aiConfigPreferences: { embeddingModel: model } })
             mergeAiPreferences({ embeddingModel: model })
+            void queryClient.invalidateQueries({ queryKey: [OLDER_ITEMS_QUERY_KEY] })
             resyncAccount()
             setConfirmOpen(false)
             showToast(t('settingsPage.embeddingModels.lockedToast', { model }))
@@ -194,6 +199,7 @@ export function EmbeddingModelDefaults(): React.ReactElement {
                         )}
                     </>
                 )}
+                <OlderItemsRow />
             </SettingsCard>
 
             <TypedConfirmDialog
