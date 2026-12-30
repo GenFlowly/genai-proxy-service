@@ -39,6 +39,34 @@ class ReindexTest(ReindexCase):
         self.assertEqual(["instruction", "part"], sorted(key for _, key in self.vectors(customer)))
         self.assertEqual(2, len(self.queued(customer)))
 
+    def test_a_model_of_another_family_chosen_meanwhile_waits_for_the_customer(self):
+        customer = self.customer()
+        entries = one_of_each(customer)
+        self.save(*entries)
+        self.work("sweep")
+        self.finish(customer)
+        self.work("poll")
+        before = self.vectors(customer)
+        self.assertEqual(4, len({key for _, key in before}))
+        self.assertEqual([], self.deliver(self.event("reindex", customer)))
+        upserts = [message for message, _ in self.sent if message["event"] == "upsert"]
+        self.assertEqual(4, len(upserts))
+
+        self.give_key(customer, "openai")
+        openai = self.vendors.accounts[self.key_of(customer, "openai")]
+        self.preferences(customer, indexChats=True, embeddingModel="text-embedding-3-small", embeddedFamily="voyage-4")
+        self.assertEqual([], self.deliver(*upserts))
+        self.assertEqual(([], [], before, KEYS),
+                         (openai.requests, self.queued(customer), self.vectors(customer), self.words(customer, "kettle")))
+
+        self.save(entries[2])
+        self.assertTrue(openai.requests, "what the customer saves is embedded with their model of now")
+        self.preferences(customer, indexChats=True, embeddingModel="text-embedding-3-small",
+                         embeddedFamily="openai/text-embedding-3-small")
+        self.assertEqual([], self.deliver(*upserts))
+        self.assertEqual(2, len(self.queued(customer)))
+        self.assertEqual({"instruction", "part"}, {key for _, key in set(self.vectors(customer)) - set(before)})
+
     def test_only_the_kind_that_was_asked_for(self):
         customer = self.customer()
         self.store(*one_of_each(customer))

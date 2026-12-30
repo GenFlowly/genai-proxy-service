@@ -34,7 +34,7 @@ for _env_local in (os.path.join(_HERE, ".env.local"), os.path.join(_HERE, "..", 
 
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from prometheus_fastapi_instrumentator import Instrumentator
 
 from encoding_library.observability import configure_observability, gauge, set_request_id, setup_logging
@@ -52,7 +52,7 @@ from routes.device_keys import router as device_keys_router
 from routes.embedding_providers import router as embedding_providers_router
 from routes.model_metadata import router as model_metadata_router
 from routes.models import router as models_router
-from routes.notes import router as notes_router
+from routes.vector_deletions import router as vector_deletions_router
 from routes.probe_models import router as probe_models_router
 from routes.providers import router as providers_router
 from routes.retrieve import router as retrieve_router
@@ -129,15 +129,14 @@ def _purge_expired_caches() -> int:
 
 
 def _warm_platform_keys() -> None:
-    """Loads the LLM and EMBEDDING platform keys once at boot, so the first
-    PAYGO call waits on no Query or Decrypt. A failure only logs: the pool
-    loads on first use instead."""
-    from encoding_library.utils.platform_keys import KIND_EMBEDDING, KIND_LLM, default_pool
-    for kind in (KIND_LLM, KIND_EMBEDDING):
-        try:
-            default_pool().entries(kind)
-        except Exception as e:
-            logger.warning("Platform key pool: %s not loaded at boot (%s)", kind, type(e).__name__)
+    """Loads the LLM platform keys once at boot, so the first PAYGO call waits
+    on no Query or Decrypt. A failure only logs: the pool loads on first use
+    instead."""
+    from encoding_library.utils.platform_keys import KIND_LLM, default_pool
+    try:
+        default_pool().entries(KIND_LLM)
+    except Exception as e:
+        logger.warning("Platform key pool: %s not loaded at boot (%s)", KIND_LLM, type(e).__name__)
 
 
 @asynccontextmanager
@@ -204,7 +203,7 @@ app.include_router(probe_models_router)
 app.include_router(providers_router)
 app.include_router(embedding_providers_router)
 app.include_router(model_metadata_router)
-app.include_router(notes_router)
+app.include_router(vector_deletions_router, dependencies=[Depends(service_auth.require_service_identity)])
 app.include_router(search_router)
 app.include_router(tools_router)
 app.include_router(connectors_router)

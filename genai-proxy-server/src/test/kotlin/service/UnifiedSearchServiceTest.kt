@@ -75,13 +75,12 @@ class UnifiedSearchServiceTest {
     }
 
     @Test
-    fun `every kind the engine can return has a rule, but for notes, which no app has, and emails, which no table has`() {
-        val named = Regex("KNOWN_TYPE_TOKENS = \\(([^)]*)\\)")
-        for (list in listOf("../genai-engine/ports/cloud/vectors.py", "../encoding-library/src/encoding_library/utils/vector_db.py")) {
-            val kinds = named.find(File(list).readText())!!.groupValues[1].split(',').map { it.trim().trim('"') }.filter { it.isNotEmpty() }
+    fun `every kind the engine can return has a rule`() {
+        val list = "../genai-engine/hosts/cloud/routes/search.py"
+        val named = Regex("(?m)^KINDS = \\{([^}]*)\\}").find(File(list).readText())!!.groupValues[1]
+        val kinds = Regex("\"(\\w+)\":").findAll(named).map { it.groupValues[1] }.toSet()
 
-            assertEquals(kinds.toSet() - "notes" - "email", service.kinds, "A kind in $list needs its rule in UnifiedSearchService")
-        }
+        assertEquals(kinds, service.kinds.toSet(), "A kind in $list needs its rule in UnifiedSearchService")
     }
 
     @Test

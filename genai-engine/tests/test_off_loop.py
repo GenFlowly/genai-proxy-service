@@ -9,6 +9,7 @@ Nothing a reply waits for stops the event loop, which writes everybody's replies
   * one customer's slow calls, and the slow names they chose, leave threads to the others
 """
 import asyncio
+import json
 import math
 import pathlib
 import threading
@@ -20,7 +21,7 @@ from unittest.mock import MagicMock, patch
 
 from fastapi import HTTPException
 
-from graph import off_loop, vector_db_endpoints
+from graph import memory_tool, off_loop, vector_db_endpoints
 from graph.fs_tools import FsListTool, FsReadTool, FsWriteTool
 from graph.knowledge_tool import SearchKnowledgeBaseTool
 from graph.memory_tool import SearchMemoriesTool
@@ -217,24 +218,10 @@ class TheLoopGoesOnTests(_Case):
                     await self.goes_on(slow, until_it_connects())
 
     async def test_the_grouping_of_texts(self):
-        vectors, seen = [{"vector": [1.0, 0.0]}], []
-        for where in ("the client", "the embedding"):
-            slow = _Slow(vectors)
-
-            def step(name):
-                def call(*args, **kwargs):
-                    seen.append(off_loop.check())
-                    return slow() if name == where else vectors
-                return call
-
-            with self.subTest(where), \
-                    patch("graph.similarity_tool.embedding_model_of", return_value=("voyage", "voyage-4")), \
-                    patch.object(retrieval, "customer_embedding_model", step("the client")), \
-                    patch("encoding_library.utils.embedding_utils.create_embeddings", step("the embedding")):
-                out = await self.goes_on(slow, SimilarityTool().run({"texts": [{"id": "a", "text": "t"}]}, _context()))
-                self.assertIn('"clusters"', out.content)
-        self.assertEqual(len(seen), 4)
-        self.assertNotIn(None, seen, "outside the threads and the time of a search")
+        slow = _Slow(("voyage-4", [[1.0, 0.0]]))
+        with patch.object(rag, "embed_texts", slow):
+            out = await self.goes_on(slow, SimilarityTool().run({"texts": [{"id": "a", "text": "t"}]}, _context()))
+        self.assertIn('"clusters"', out.content)
 
     async def test_the_scratch_files(self):
         for name, result, tool in (("put", None, FsWriteTool()), ("get", b"text", FsReadTool()), ("list", [], FsListTool())):
@@ -301,23 +288,39 @@ class InTimeTests(_Case):
             await _ask()
         self.assertEqual(refused.exception.status_code, 504)
 
-    async def test_an_embedding_vendor_has_what_the_search_has_left_and_another_call_no_limit(self):
+    async def test_the_grouping_of_texts_has_its_own_time_and_another_call_no_limit(self):
         from encoding_library.core.net.time_limit import seconds_left
 
         given = []
 
-        def create(*_, **__):
-            given.append(seconds_left())
-            return [{"vector": [0.1]}]
+        def embed(*_):
+            given.append((off_loop.check(), seconds_left()))
+            return "voyage-4", [[0.1]]
 
-        self.with_(retrieval, "get_embedding_model_for_customer", MagicMock())
-        with patch("encoding_library.utils.embedding_utils.create_embeddings", create), \
-                patch("graph.similarity_tool.embedding_model_of", MagicMock(return_value=("voyage", "voyage-4"))):
+        with patch.object(rag, "embed_texts", embed):
             await SimilarityTool().run({"texts": [{"id": "a", "text": "one"}]}, _context())
-        create()
+        embed()
         self.assertEqual(len(given), 2)
-        self.assertTrue(118 < given[0] < 120, given)
-        self.assertEqual(given[1], math.inf)
+        self.assertTrue(all(118 < left < 120 for left in given[0]), given)
+        self.assertEqual(given[1], (None, math.inf))
+
+    async def test_each_search_has_the_time_to_ask_by_meaning(self):
+        # What asks an embedding vendor begins no request for which too little time is left.
+        from encoding_library.adapters.voyage import VoyageVendor
+        from encoding_library.core.embed.protocol import INPUT_QUERY
+        from encoding_library.core.net.transport import HttpResponse
+        from encoding_library.core.registry import ModelSpec
+
+        spec = ModelSpec("voyage/voyage-4-large", "voyage", "voyage-4-large", 2, 8000)
+        answer = HttpResponse(200, json.dumps({"data": [{"index": 0, "embedding": [1.0, 0.0]}],
+                                               "usage": {"total_tokens": 1}}).encode())
+        for seconds in (memory_mod._RECALL_SECONDS, memory_tool._SEARCH_SECONDS, retrieval._SEARCH_SECONDS,
+                        search_route._SEARCH_SECONDS):
+            with self.subTest(seconds=seconds):
+                line = MagicMock(**{"request.return_value": answer})
+                await off_loop.search("CU1", seconds, VoyageVendor(line).embed, ["q"], spec=spec, key="k",
+                                      input_type=INPUT_QUERY)
+                line.request.assert_called_once()
 
     async def test_a_host_whose_name_is_not_found_in_time_is_refused(self):
         with patch.object(safe_client.socket, "getaddrinfo", self.never), \

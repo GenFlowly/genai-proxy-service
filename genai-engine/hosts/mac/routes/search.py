@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 from encoding_library.core.search.terms import snippet
 from encoding_library.core.types import MODE_KEYWORD_ONLY
 
-from hosts.mac import at_work, keys, search, sync
+from hosts.mac import at_work, counters, keys, search, sync
 from hosts.mac.embed_gateway import ACCOUNT_VENDORS
 from hosts.mac.embedding import ModelRefused
 from hosts.mac.identity import NOT_SIGNED_IN, PARTITION, identity_of
@@ -338,7 +338,7 @@ async def agent_query(request: Request):
 
 @router.get("/engine/search/status")
 async def index_status():
-    return await in_thread(search.indexer().status)
+    return {**await in_thread(search.indexer().status), "counters": counters.read()}
 
 
 @router.post("/engine/search/pause")

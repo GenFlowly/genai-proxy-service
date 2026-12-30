@@ -73,11 +73,11 @@ proxy ── event (ids only) ──> index-events queue ──> indexer ──>
 | -- | -- |
 | `upsert` | reads the item, writes its words, makes or queues its vectors. No record: removes it |
 | `delete` with `itemKey` | removes the item if its record is gone |
-| `delete` with `parentKey` only | removes every exchange of the conversation. One that is there again was restored: nothing of it is removed, and its exchanges are indexed again |
+| `delete` with `parentKey` only | removes every exchange of the conversation. When the chat is still there, nothing of it is removed, and its exchanges are indexed again. The proxy has no way to restore a deleted chat |
 | `delete-vectors` | "Delete my indexed chats": the vectors go, the words stay. Chats that are newer than the event are indexed again, as far as the customer allows it |
 | `delete-customer` | removes everything of the customer, and has the vendor delete their batch jobs |
 | `queue-missing` | queues the items without vectors: after a first key, a new model, a first vector database, or a yes to "Index my chats". Also after a replaced key: it ends the wait the old one earned. The proxy sends it once, after the change is stored. Once it has worked, the indexer looks again by itself 15 minutes later, for what was being saved at that moment. While a move to another model family waits for the customer's answer (`embeddedFamily` of their preferences is another family than their model's) the proxy sends none, and one under way queues nothing: items with older vectors are embedded again only when they ask |
-| `reindex` | sent for a whole customer when they ask for their older items to be embedded with a model of another family, or when an admin asks. Looks at every item the customer has, or at those of one `kind`, as if each had just been saved. With `kind: conversation` and `parentKey` at the exchanges of one chat: **the proxy sends that when a chat is taken out of the archive**, after its row is stored, with the customer's id as `MessageGroupId`. No other event brings its words back |
+| `reindex` | sent for a whole customer when they ask for their older items to be embedded with a model of another family, or when an admin asks. Looks at every item the customer has, or at those of one `kind`, as if each had just been saved. While a move to another model family waits for the customer's answer, also one that comes in the middle, items with older vectors keep these and get their words only. With `kind: conversation` and `parentKey` at the exchanges of one chat: the indexer's own, after a `delete` that found the chat still there |
 
 - **Every deletion has a second pass** 15 minutes later, for what a Lambda that was killed while it wrote has left. It
   removes only what has no record any more (`services/index_deletes.py`).
@@ -162,8 +162,8 @@ Their tests run over a real Postgres and DynamoDB Local; the command is in `AGEN
 
 **Where to look**
 
-- **Numbers:** the Grafana dashboard "Unified RAG write path" of the stage (`observability/grafana/`). It charts the
-  metrics above.
+- **Numbers:** two Grafana dashboards of the stage (`observability/grafana/`): "Unified RAG write path" charts the
+  metrics above, "Unified RAG search" the engine's searches.
 - **Logs of the Lambdas:** CloudWatch, `/aws/lambda/encoding-service-<stage>-index-<lambda>-lambda`, where `<lambda>` is
   `events`, `sweep`, `poll`, `embed`, `status`, `schema` or `heartbeat`. Kept three months (`LOG_RETENTION_DAYS`).
 - **Logs of the proxy and the engine:** Fly (`fly logs -a <app>`). No server log is in Loki, so do not look there.

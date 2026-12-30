@@ -1,5 +1,5 @@
 """How the customers' items lie in the shared collections of a Zilliz cluster,
-for the deletions of hosts/cloud/routes/notes.py.
+for the deletions of hosts/cloud/routes/vector_deletions.py.
 
 `rag_vectors_{size}` collections hold every kind of item, and an entry names
 its kind, its key and the item it belongs to (encoding_library.adapters.zilliz).

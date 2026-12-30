@@ -328,6 +328,14 @@ for (const stage of [STAGES.BETA, STAGES.PROD]) {
     }
   });
 
+  test(`${stage}: the runbook says of every alarm what to do`, () => {
+    const runbook = [...readFileSync(join(SERVER, 'development.md'), 'utf8').matchAll(/^\| `(index-[^`]+)` \| .+ \| .+ \|$/gm)]
+      .map(([, name]) => new RegExp(`^${name.replace('<lambda>', `(${[...functions.keys()].join('|')})`).replace('<worker>', `(${Object.keys(WORKERS).join('|')})`)}$`));
+    const ofTheQueue = ['index-events-dlq-not-empty', 'index-events-too-old'];
+    for (const name of [...alarms.keys(), ...ofTheQueue]) assert.ok(runbook.some((row) => row.test(name)), name);
+    for (const row of runbook) assert.ok([...alarms.keys(), ...ofTheQueue].some((name) => row.test(name)), String(row));
+  });
+
   test(`${stage}: every log expires after 90 days`, () => {
     const kept = new Map(ofType('Custom::LogRetention').map(([, r]) =>
       [plain(r.Properties.LogGroupName), r.Properties.RetentionInDays]));

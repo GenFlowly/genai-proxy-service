@@ -25,7 +25,7 @@ _METHODS_OF = {
     "put": ("store",), "get": ("store",), "list": ("store",),  # generated files in S3
     "result": ("future", "submit"),  # a finished asyncio task answers at once
 }
-_FUNCTIONS = {"create_embeddings", "get_milvus_client", "get_embedding_model_for_customer", "urlopen"}
+_FUNCTIONS = {"get_milvus_client", "embed_texts", "urlopen"}
 _OF_MODULE = {("time", "sleep"), ("requests", "get"), ("requests", "post"), ("requests", "request"),
               ("httpx", "get"), ("httpx", "post"), ("httpx", "request"), ("httpx", "stream"),
               ("subprocess", "run"), ("subprocess", "check_output")}

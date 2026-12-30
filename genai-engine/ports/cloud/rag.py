@@ -2,7 +2,8 @@
 (the words), each customer's own cluster (the vectors) and DynamoDB (the
 records). Every search of the cloud is answered by it, and by nothing else:
 POST /search, search_knowledge_base and search_memories, and the MEMORY node's
-recall. The engine only reads it: it indexes nothing and embeds questions only.
+recall. The engine only reads it: it indexes nothing, and it embeds questions
+and the texts a step compares (embed_texts), never an item.
 
 Until its text table has answered once, and while its database is away, a
 search fails at once with NOT_READY: nobody who asks waits for a database that
@@ -14,6 +15,7 @@ found".
 Who may see what is the caller's to say: a customer's own partition, and the
 items it names by the customer who holds them (Shared).
 """
+import functools
 import logging
 import os
 import re
@@ -179,6 +181,8 @@ def reset() -> None:
     global _index
     before, _index = _index, _Index()
     before.close()
+    _vendors.cache_clear()
+    _registry.cache_clear()
 
 
 def _quiet_logs() -> None:
@@ -273,14 +277,29 @@ def _open_text(config):
                                  max_age_seconds=config.postgres_max_age_seconds)
 
 
-def _build():
+@functools.lru_cache(maxsize=1)
+def _vendors() -> Mapping[str, Any]:
     from encoding_library.adapters import openai, voyage
-    from encoding_library.adapters.dynamo_records import DynamoRecords
+    from encoding_library.core.net.safe_client import DirectTransport
+
+    transport = DirectTransport({voyage.NAME: voyage.BASE_URL, openai.NAME: openai.BASE_URL})
+    return {voyage.NAME: voyage.VoyageVendor(transport), openai.NAME: openai.OpenAIVendor(transport)}
+
+
+@functools.lru_cache(maxsize=1)
+def _registry():
     from encoding_library.adapters.dynamo_registry import DynamoRegistry
+    from encoding_library.core.config import RagConfig
+
+    return DynamoRegistry(os.environ.get("EMBEDDING_MODEL_REGISTRY_TABLE", "EmbeddingModelRegistry"),
+                          client=_dynamodb(RagConfig.aws_timeout_from_env()))
+
+
+def _build():
+    from encoding_library.adapters.dynamo_records import DynamoRecords
     from encoding_library.adapters.zilliz import ZillizVectors
     from encoding_library.core import metrics
     from encoding_library.core.config import ConfigError, RagConfig
-    from encoding_library.core.net.safe_client import DirectTransport
     from encoding_library.core.rag import Rag
 
     config = RagConfig.from_env({**os.environ, "RAG_POSTGRES_DSN": _dsn() or ""})
@@ -288,14 +307,11 @@ def _build():
         raise ConfigError("the engine's stores are RAG_TEXT_INDEX=postgres, RAG_VECTORS=zilliz and RAG_RECORDS=dynamo")
     _quiet_logs()
     metrics.set_sink(metrics.ObservabilitySink(), host=config.metrics_host or "engine")
-    dynamodb = _dynamodb(config.aws_timeout_seconds)
-    transport = DirectTransport({voyage.NAME: voyage.BASE_URL, openai.NAME: openai.BASE_URL})
     rag = Rag(
         config, text=_open_text(config),
         vectors=ZillizVectors(_client_for, timeout_seconds=config.vector_timeout_seconds),
-        records=DynamoRecords(_tables(), client=dynamodb, kinds=KINDS),
-        vendors={voyage.NAME: voyage.VoyageVendor(transport), openai.NAME: openai.OpenAIVendor(transport)},
-        registry=DynamoRegistry(os.environ.get("EMBEDDING_MODEL_REGISTRY_TABLE", "EmbeddingModelRegistry"), client=dynamodb),
+        records=DynamoRecords(_tables(), client=_dynamodb(config.aws_timeout_seconds), kinds=KINDS),
+        vendors=_vendors(), registry=_registry(),
         may_embed=lambda partition, kind: False, on_usage=_record_usage)
     for kind in KINDS:
         rag.register_kind(kind)
@@ -357,8 +373,11 @@ def _embed_target(customer_id: str, vendor: str, model: str):
 def _target(customer_id: str):
     """The model the customer's items are embedded with now, and their own key
     for it; None without a key or a cluster of their own."""
-    if not _has_cluster(customer_id):
-        return None
+    return _account_target(customer_id) if _has_cluster(customer_id) else None
+
+
+def _account_target(customer_id: str):
+    """The account's embedding model and their own key for it; None without a key."""
     for vendor, model in _models(customer_id):
         target = _embed_target(customer_id, vendor, model)
         if target is not None:
@@ -374,7 +393,7 @@ def _earlier(customer_id: str, spec):
 
 
 def _record_usage(customer_id: str, spec, tokens: Optional[int], calls: int, input_type: str) -> None:
-    """The question's tokens on the customer's usage, at the model's list price."""
+    """The tokens on the customer's usage, at the model's list price."""
     from encoding_library.utils import usage_tracking
     from encoding_library.utils.embedding_pricing import get_embedding_cost_per_mtok
 
@@ -389,6 +408,37 @@ def _record_usage(customer_id: str, spec, tokens: Optional[int], calls: int, inp
             logger.warning("rag_usage_not_recorded code=%s", code_of(e))
 
     usage_tracking.submit_usage_write(record)
+
+
+# --- texts outside the index --------------------------------------------------------
+class NoKey(Exception):
+    """The account has no embedding key of its own."""
+
+
+def embed_texts(customer_id: str, texts: Sequence[str]) -> tuple[str, Sequence[Sequence[float]]]:
+    """(the model's name, a unit vector for each text): texts to compare with
+    each other, embedded with the account's model and own key and kept
+    nowhere. One over the model's window is cut to it. Blocks: call it through
+    graph.off_loop.search. Raises NoKey, or the vendor's EmbeddingError."""
+    from encoding_library.core.embed.calls import cut_to
+    from encoding_library.core.embed.estimate import TokenEstimate
+    from encoding_library.core.embed.protocol import INPUT_DOCUMENT
+    from graph import off_loop
+
+    target = _account_target(customer_id)
+    if target is None:
+        raise NoKey()
+    spec, tokens = _registry().spec(target.model_id), TokenEstimate()
+    cut = [cut_to(text, spec.max_tokens, tokens=tokens) for text in texts]
+    off_loop.check()
+    try:
+        embedded = _vendors()[spec.vendor].embed(cut, spec=spec, key=target.key, input_type=INPUT_DOCUMENT)
+    except Exception as e:
+        if (answered := getattr(e, "answered", None)) is not None:
+            _record_usage(customer_id, spec, answered.tokens, answered.calls, INPUT_DOCUMENT)
+        raise
+    _record_usage(customer_id, spec, embedded.tokens, embedded.calls, INPUT_DOCUMENT)
+    return spec.name, embedded.vectors
 
 
 # --- the search --------------------------------------------------------------------

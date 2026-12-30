@@ -3,7 +3,9 @@ as if each had just been saved; or those of one kind, or of one conversation.
 
 It writes nothing itself. It sends an `upsert` for each record: what is as it
 was costs no embedding, what has no words or no vectors gets them, and what was
-given up is tried again. No wait of the customer ends by it, and an item
+given up is tried again. After a move to another model family the older items
+keep the vectors they have until the customer decides, also when the move comes
+while the upserts are still being worked off. No wait of the customer ends by it, and an item
 without a record is not found by it.
 
 A `delete-vectors` sends the upserts of what is newer than itself in the same
@@ -103,7 +105,7 @@ def reindex(rag: Rag, event: IndexEvent, send, deadline: float, *, since: Option
     """Sends the upserts of a page, and the event of the next one. With
     `since`, only those of what was created after it."""
     page, last = _page(rag, event, deadline, since)
-    # A conversation that was restored goes with its customer's saves.
+    # A conversation that a deletion found still there goes with its customer's saves.
     group = GROUP if event.parent_key is None else None
     now = datetime.now(timezone.utc)
     sent = 0
@@ -112,7 +114,8 @@ def reindex(rag: Rag, event: IndexEvent, send, deadline: float, *, since: Option
             break
         delay = sent // ITEMS_PER_SECOND
         # Its time is when it is due: how late its words are counts from there.
-        send(IndexEvent(UPSERT, event.customer_id, now + timedelta(seconds=delay), kind, key, parent or None), delay, group=group)
+        send(IndexEvent(UPSERT, event.customer_id, now + timedelta(seconds=delay), kind, key, parent or None, again=True), delay,
+             group=group)
         sent += 1
     if page and not sent:
         raise ListTooLong(ListTooLong.code)

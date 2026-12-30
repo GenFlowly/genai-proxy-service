@@ -454,6 +454,9 @@ assert rag.poll(targets=targets).stored == 1
 - **A customer who has to be asked first** gets targets with `EmbedTarget(..., older_stay=True)` after a move to a model
   of another family, until they say yes. `queue_missing` queues nothing for such a target (`not_allowed`), and a pass that
   ends an item for the former model does not queue it again. Items saved from then on are embedded with the new model.
+  A host that goes through items nobody has saved now says so, `rag.ingest(doc, ..., looked_at=True)`: one with vectors
+  of the former model alone keeps them then (`report.older`), and so does one whose vectors cannot be asked for. Only its
+  words are written.
 - **After a change of model, one call is enough**, made when `targets` answers with the new model. An item whose vectors
   are being made for the old one at that moment is queued again: `sweep`, `poll` and `embed_pending` ask `targets` once
   more after they have stored something. A save that embeds the item itself does the same when it gets them too:
@@ -670,7 +673,7 @@ metrics.set_sink(metrics.NullSink())  # the default: metrics go nowhere
 | -- | -- |
 | `rag_items_parked_total` (`kind`, `code`) | an item is not tried any more. Alarm on it. `code="interrupted"`: it ended the process that worked on it. `code="cut_short"`: it takes more calls than its key may make in a while. Any other code is the vendor's or the store's refusal |
 | `rag_pending_items` (`mode`, `state`) | the size of the queue, counted up to `RAG_SWEEP_MAX_ITEMS`. `state="failed"` is the parked items |
-| `rag_adapter_errors_total{adapter="pipeline"}` | `operation="batch_off"`: no more batch jobs are sent for a model. **Alarm on it.** `operation="hold"`: a customer is on hold. `code="unknown_model"`: the registry does not have a customer's model; with `operation="ingest"` once a save. **Alarm on it.** `operation="ingest"`: a sync save has succeeded and its item is not embedded yet, because the customer is on hold (`code="on_hold"`) or the vector store failed (any other code). `operation="is_embedded"`: the vector store could not say whether a repeated save has its vectors. `operation="results"`: a finished job could not be read. `operation="store_group"`: a write of several items was refused and was made again one item at a time. `operation="may_embed"`: the consent setting could not be read |
+| `rag_adapter_errors_total{adapter="pipeline"}` | `operation="batch_off"`: no more batch jobs are sent for a model. **Alarm on it.** `operation="hold"`: a customer is on hold. `code="unknown_model"`: the registry does not have a customer's model; with `operation="ingest"` once a save. **Alarm on it.** `operation="ingest"`: a sync save has succeeded and its item is not embedded yet, because the customer is on hold (`code="on_hold"`) or the vector store failed (any other code). `operation="is_embedded"`: the vector store could not say whether a repeated save has its vectors. `operation="is_older"`: it could not say whether an item the host only looks at has older vectors, so none were bought. `operation="results"`: a finished job could not be read. `operation="store_group"`: a write of several items was refused and was made again one item at a time. `operation="may_embed"`: the consent setting could not be read |
 | `rag_adapter_errors_total{adapter="postgres_text"}` | `code="connection_lost"`: a call was made again on a new connection. A few after a failover or a deploy of the pooler are normal |
 | `rag_batch_jobs_total{state="not_discarded"}` | a vendor still has a copy after it was asked three times to delete it, or could not be asked. Counted once a job. `rag_adapter_errors_total{operation="discard"}` has the reason. `code="key_missing"`: a deletion had no key for the job |
 | `rag_batch_jobs_total{state="abandoned"}` | a job was given up: its vendor's time was over, or the process that sent it had ended |
@@ -1055,8 +1058,8 @@ it in the time their `sweep` has left (`encoding-server/services/index_copy.py`)
 ### In a Lambda
 
 **The deadline.** No request to a vendor goes on past the `deadline` of `sweep`, `poll` and `embed_pending`, whatever
-the vendor's own time limits are. The library gives each request only the time that is left, and begins none that is
-paid for or moves a file with less than 15 seconds left. What the deadline cuts is not counted as a failure of the
+the vendor's own time limits are. The library gives each request only the time that is left, and begins none that
+embeds documents or moves a file with less than 15 seconds left. A search's query, one short text, needs one second. What the deadline cuts is not counted as a failure of the
 item, the key or the vendor. It is there for the next call. `rag.until` does the same for a call that takes no
 `deadline`: a save whose vectors do not come in time is queued.
 
@@ -1310,8 +1313,6 @@ here, in the same commit.
 | `get_milvus_clients_for_delete` | The platform's cluster comes first. The customer's own cluster behind it is opened by the first call made on it, so what is wrong with it is raised then. A row whose connection is not whole raises `VectorDBUnusable`, which is no `VectorDBNotConfigured`: nothing is deleted yet, so try again. |
 | `TenantGuardedClient.upsert` | It is refused. Use `delete` and `insert`. |
 | `utils/retry.py` | `retry` and `retry_call` take `time_left`, and begin no try that would come too late. Through `RetryingProxy`, a call's `timeout` is the time for all its tries together. Before, each try had it anew. |
-| `create_embeddings` | Within `core.net.time_limit` a request to a hosted model has what is left of the limit, with all its tries. Outside one nothing changes. |
-| `get_embedding_model`, `get_embedding_model_for_customer` | A Voyage client no longer loads the model's tokenizer when it is built. One is loaded for all clients of a model, by the first texts that may not fit one request, and never within a time limit. Where there is none, a text counts as its bytes: more requests, never one too large. |
 | `rag.search` | `SearchResult.part_failed` is new. Nothing found with it set is an error and not "nothing found" (§4). |
 | `rag.search` | It takes `earlier`, which has the vectors of an account's earlier models searched too, and `embedded`, a query's vectors the host has already. Without them nothing changes (§4). |
 | `SearchPolicy`, `RAG_FLOORS` | `granularity="parent"` gives one result under each parent. `RAG_FLOORS` sets the floor of each policy. |
@@ -1324,6 +1325,7 @@ here, in the same commit.
 | `rag.remove_leftovers` | It takes `targets`, as `rag.ingest` does. |
 | `observability` | `ErrorWithoutText` stands in a log record for an exception whose text must reach no handler. `describe_error` and `JsonFormatter` then tell the class and code of the exception it stands for. |
 | the token chunker | A text that quotes a special token, such as `<\|endoftext\|>`, is cut like any other text. Before, it was refused. |
-| `utils/usage_tracking.py`, `utils/voyage_batch.py` | Log lines and errors name a code or a status, and no longer the customer, the row or the vendor's answer. |
-| `import encoding_library` | It loads nothing else. The names it exports load when they are first used. `utils/embedding_utils.py` loads the text splitters with itself, no longer in the first request. |
-| the package | It needs Python 3.11. `httpx` is a dependency. The extra `legacy` names what the earlier API imports; without an extra the same packages are installed as before. `encoding_library/test.py` is gone. |
+| `utils/usage_tracking.py` | Log lines and errors name a code or a status, and no longer the customer, the row or the vendor's answer. |
+| `processors`, `chunkers`, `models`, `utils/embedding_utils.py`, `utils/voyage_batch.py`, `utils/text_preprocessor.py` | They are gone, with every name `import encoding_library` had: nothing embeds or writes but `core/` and its adapters. The rows they left in customers' clusters are described in `tests/engine_rows.py`. |
+| `utils` | `vendor_keys` gives a customer's own key or none: `resolve_embedding_key` and `effective_embedding_model` are gone. So are `platform_keys`' `exact_model`, `locked_model_for`, `has_key` and `secret_of`, `retry.is_retriable_vendor_error`, and what named collections and rows in `vector_db` and `model_registry`. |
+| the package | It needs Python 3.11, and `httpx` and `tiktoken` are all it depends on. A host names an extra for each driver it uses: `aws` for the keys, `zilliz`, `postgres`, and so on. `legacy`, which the cloud's engine names, holds what `aws` does. The extra `ml` and `encoding_library/test.py` are gone. |

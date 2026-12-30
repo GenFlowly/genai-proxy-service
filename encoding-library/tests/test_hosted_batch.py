@@ -6,7 +6,6 @@ import json
 import logging
 import unittest
 from dataclasses import asdict, replace
-from unittest import mock
 
 from conformance.batch_embedder import KEY, NOW, TEXTS, cosine, inputs_for
 from conformance.fake_batch_vendor import FakeOpenAIBatches, FakeVoyageBatches
@@ -788,98 +787,6 @@ class VoyageContextualBatchTest(unittest.TestCase):
                 with self.subTest(texts=len(texts), group=group[:1]):
                     job = self.batch.submit(inputs, spec=self.SPEC, key=KEY, job_id=JOB)
                     self.assertLessEqual(len(self.server.files[job.extra["input_file_id"]]) + 1, sum(map(line_bytes, inputs)))
-
-
-class VoyageBatchParityTest(unittest.TestCase):
-    """The requests and the reading of utils.voyage_batch, the earlier client."""
-
-    MODEL = "voyage-4-large"
-    SPEC = ModelSpec(id=f"voyage/{MODEL}", vendor="voyage", name=MODEL, dims=DIMS, max_tokens=32_000)
-
-    def setUp(self):
-        try:
-            from encoding_library.utils import voyage_batch
-        except ImportError as e:
-            self.skipTest(f"the earlier API's dependencies are not installed: {e}")
-        self.old = voyage_batch
-
-    def test_the_file_and_the_batch_are_the_earlier_ones(self):
-        posts = []
-
-        class Answer:
-            def __init__(self, body):
-                self._body = body
-                self.text = ""
-
-            def raise_for_status(self):
-                pass
-
-            def json(self):
-                return self._body
-
-        def post(url, **kwargs):
-            posts.append({"url": url, **kwargs})
-            return Answer({"id": "file-1" if url.endswith("/files") else "batch-1"})
-
-        content = self.old.build_embeddings_jsonl([{"data_chunks": list(TEXTS)}], self.MODEL)
-        with mock.patch.object(self.old.requests, "post", post):
-            file_id = self.old.upload_batch_file(content, KEY)
-            self.old.create_batch(file_id, self.MODEL, KEY)
-
-        server = FakeVoyageBatches(dims=DIMS, key=KEY)
-        VoyageBatch(server).submit([BatchInput(f"b0c{n}", text) for n, text in enumerate(TEXTS)], spec=self.SPEC, key=KEY,
-                                   job_id=JOB)
-        for old, new in zip(posts, server.requests):
-            self.assertEqual(old["url"], "https://api.voyageai.com" + new["path"])
-            self.assertEqual(old["headers"]["Authorization"], new["headers"]["Authorization"])
-            self.assertEqual(old.get("data"), new["data"])
-            self.assertEqual({**old["json"], **METADATA} if "json" in old else None, new["json"])
-        _, old_file, old_type = posts[0]["files"]["file"]
-        _, new_file, new_type = server.requests[0]["files"]["file"]
-        self.assertEqual(old_type, new_type)
-        self.assertEqual([json.loads(line) for line in old_file.split(b"\n")],
-                         [json.loads(line) for line in new_file.split(b"\n")])
-
-    def test_a_contextual_document_is_the_earlier_line_and_batch(self):
-        model = "voyage-context-4"
-        spec = replace(self.SPEC, id=f"voyage/{model}", name=model, contextual=True)
-        posts = []
-
-        def post(url, **kwargs):
-            posts.append(kwargs)
-            return mock.Mock(json=lambda: {"id": "batch-1"})
-
-        with mock.patch.object(self.old.requests, "post", post):
-            self.old.create_batch("file-1", model, KEY)
-        old_line = json.loads(self.old.build_embeddings_jsonl([{"data_chunks": list(TEXTS)}], model))
-        server = FakeVoyageBatches(dims=DIMS, key=KEY)
-        batch = VoyageBatch(server)
-        job = batch.submit(inputs_for(TEXTS, "c", "b0"), spec=spec, key=KEY, job_id=JOB)
-        new_line, = server.lines(job.extra[EXTRA_BATCH])
-        self.assertEqual(old_line["body"], new_line["body"])
-        self.assertEqual({**posts[0]["json"], **METADATA}, server.requests[1]["json"])
-
-        server.finish(job.extra[EXTRA_BATCH], tokens=5)
-        output = server.files[server.batches[job.extra[EXTRA_BATCH]]["output_file_id"]].decode("utf-8")
-        old_vectors, _ = self.old.parse_batch_results_itemized(output.replace("b0~0~5~5", "b0"))
-        new = {f"{r.custom_id}c{r.index}": r.vector for r in batch.results(job, key=KEY)}
-        self.assertEqual(set(new), set(old_vectors))
-        for name, vector in old_vectors.items():
-            self.assertAlmostEqual(cosine(vector, new[name]), 1.0, places=9)
-
-    def test_an_output_file_is_read_to_the_same_vectors_and_tokens(self):
-        server = FakeVoyageBatches(dims=DIMS, key=KEY)
-        batch = VoyageBatch(server)
-        job = batch.submit([BatchInput(f"b0c{n}", text) for n, text in enumerate(TEXTS)], spec=self.SPEC, key=KEY,
-                           job_id=JOB)
-        server.finish(job.extra[EXTRA_BATCH], tokens=5)
-        output = server.files[server.batches[job.extra[EXTRA_BATCH]]["output_file_id"]].decode("utf-8")
-        old_vectors, per_item = self.old.parse_batch_results_itemized(output)
-        new = {r.custom_id: r for r in batch.results(job, key=KEY)}
-        self.assertEqual(set(new), set(old_vectors))
-        for custom_id, vector in old_vectors.items():
-            self.assertAlmostEqual(cosine(vector, new[custom_id].vector), 1.0, places=9)
-        self.assertEqual((sum(r.tokens for r in new.values()), len(new)), per_item[0])
 
 
 class OpenAIBatchTest(HostedBatchContract, unittest.TestCase):

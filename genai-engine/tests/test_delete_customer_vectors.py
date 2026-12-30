@@ -6,9 +6,9 @@ from unittest.mock import patch
 
 from fastapi import HTTPException
 
-import routes.notes as notes_module
+import routes.vector_deletions as deletions
 from encoding_library.utils.vector_db import TenantGuardedClient, VectorDBNotConfigured
-from routes.notes import (
+from routes.vector_deletions import (
     DeleteCustomerVectorsRequest,
     DeletePartVectorsRequest,
     delete_customer_vectors,
@@ -39,7 +39,7 @@ class _FakeMilvus:
 
 class DeleteCustomerVectorsTests(unittest.TestCase):
     def _run(self, client, customer_id="CU1"):
-        with patch.object(notes_module, "get_milvus_clients_for_delete", return_value=[client]):
+        with patch.object(deletions, "get_milvus_clients_for_delete", return_value=[client]):
             return signed_call(delete_customer_vectors, DeleteCustomerVectorsRequest(customer_id=customer_id))
 
     def test_deletes_the_customers_rows_from_every_shared_collection(self):
@@ -62,7 +62,7 @@ class DeleteCustomerVectorsTests(unittest.TestCase):
             "conversation_voyage_4_large", "memory_voyage_4_large", "CU1_conversation_minilm", "CU1_notes_minilm",
         ])
 
-        with patch.object(notes_module, "get_milvus_clients_for_delete", return_value=[client]):
+        with patch.object(deletions, "get_milvus_clients_for_delete", return_value=[client]):
             result = signed_call(delete_customer_vectors,
                 DeleteCustomerVectorsRequest(customer_id="CU1", data_type="conversation")
             )
@@ -81,7 +81,7 @@ class DeleteCustomerVectorsTests(unittest.TestCase):
         self.assertEqual(client.deletes, [])
 
     def test_no_vector_db_means_nothing_to_delete(self):
-        with patch.object(notes_module, "get_milvus_clients_for_delete", side_effect=VectorDBNotConfigured("none")):
+        with patch.object(deletions, "get_milvus_clients_for_delete", side_effect=VectorDBNotConfigured("none")):
             result = signed_call(delete_customer_vectors, DeleteCustomerVectorsRequest(customer_id="CU1"))
 
         self.assertEqual(result, {"status": "success", "deleted": {}, "dropped": []})
@@ -112,7 +112,7 @@ class PlatformClusterDeleteTests(unittest.TestCase):
         platform = _FakeMilvus(["notes_voyage_4_large", "CU1_notes_minilm", "memory_voyage_4_large"])
         guarded = TenantGuardedClient(platform, "CU1", "SAKcluster000001")
 
-        with patch.object(notes_module, "get_milvus_clients_for_delete", return_value=[guarded]):
+        with patch.object(deletions, "get_milvus_clients_for_delete", return_value=[guarded]):
             result = signed_call(delete_customer_vectors, DeleteCustomerVectorsRequest(customer_id="CU1"))
 
         self.assertEqual(
@@ -127,7 +127,7 @@ class PlatformClusterDeleteTests(unittest.TestCase):
         platform = _FakeMilvus(["notes_voyage_4_large"])
         clients = [own, TenantGuardedClient(platform, "CU1", "SAKcluster000001")]
 
-        with patch.object(notes_module, "get_milvus_clients_for_delete", return_value=clients):
+        with patch.object(deletions, "get_milvus_clients_for_delete", return_value=clients):
             result = signed_call(delete_customer_vectors, DeleteCustomerVectorsRequest(customer_id="CU1"))
 
         self.assertEqual(own.deletes, [("notes_voyage_4_large", 'customer_id == "CU1"')])
@@ -138,7 +138,7 @@ class PlatformClusterDeleteTests(unittest.TestCase):
     def test_an_unreachable_platform_cluster_is_an_error_so_the_caller_retries(self):
         from encoding_library.utils.platform_vector_db import PlatformClusterUnavailable
 
-        with patch.object(notes_module, "get_milvus_clients_for_delete",
+        with patch.object(deletions, "get_milvus_clients_for_delete",
                           side_effect=PlatformClusterUnavailable("gone")), \
                 self.assertRaises(HTTPException) as raised:
             signed_call(delete_customer_vectors, DeleteCustomerVectorsRequest(customer_id="CU1"))
@@ -152,7 +152,7 @@ class DeletePartVectorsTests(unittest.TestCase):
     they may be on."""
 
     def _run(self, clients, part_key="PRT-1"):
-        with patch.object(notes_module, "get_milvus_clients_for_delete", return_value=clients):
+        with patch.object(deletions, "get_milvus_clients_for_delete", return_value=clients):
             return signed_call(delete_part_vectors, DeletePartVectorsRequest(customer_id="CU1", part_key=part_key))
 
     def test_only_the_collections_that_hold_parts_lose_the_parts_rows(self):
@@ -176,13 +176,13 @@ class DeletePartVectorsTests(unittest.TestCase):
         with self.assertRaises(HTTPException) as raised:
             signed_call(delete_part_vectors, DeletePartVectorsRequest(customer_id="CU1", part_key=""))
         self.assertEqual(raised.exception.status_code, 400)
-        with patch.object(notes_module, "get_milvus_clients_for_delete", side_effect=VectorDBNotConfigured("none")):
+        with patch.object(deletions, "get_milvus_clients_for_delete", side_effect=VectorDBNotConfigured("none")):
             result = signed_call(delete_part_vectors, DeletePartVectorsRequest(customer_id="CU1", part_key="PRT-1"))
         self.assertEqual(result, {"status": "success", "deleted": {}})
 
     def test_the_account_purge_takes_the_parts_collections_too(self):
         own = _FakeMilvus(["parts_voyage_4_large"])
-        with patch.object(notes_module, "get_milvus_clients_for_delete", return_value=[own]):
+        with patch.object(deletions, "get_milvus_clients_for_delete", return_value=[own]):
             signed_call(delete_customer_vectors, DeleteCustomerVectorsRequest(customer_id="CU1"))
         self.assertEqual(own.deletes, [("parts_voyage_4_large", 'customer_id == "CU1"')])
 

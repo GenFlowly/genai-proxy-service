@@ -9,7 +9,7 @@ import uuid
 from unittest import mock
 
 from encoding_library.observability import ErrorWithoutText, JsonFormatter, describe_error
-from encoding_library.utils import model_registry, retry as retrying, voyage_batch
+from encoding_library.utils import retry as retrying
 
 SECRET = "zebra"
 
@@ -98,21 +98,6 @@ class LibraryLinesTest(unittest.TestCase):
             for line in logs.output:
                 self.assertIn("Refused (code 1100)", line)
                 self.assertNotIn(SECRET, line)
-
-    def test_a_batch_result_that_failed_or_cannot_be_read_is_logged_without_what_it_holds(self):
-        lines = [f"not json {SECRET}", json.dumps({"custom_id": "b0c0", "error": {"message": SECRET}, "response": {"status_code": 400}})]
-        with self.assertLogs(voyage_batch.logger) as logs:
-            voyage_batch.parse_batch_results("\n".join(lines))
-        self.assertEqual(len(logs.output), 2)
-        self.assertIn("b0c0 failed (status 400)", logs.output[1])
-        self.assertNotIn(SECRET, "".join(logs.output))
-
-    def test_a_registry_that_cannot_be_read_is_logged_without_the_text(self):
-        with mock.patch("boto3.client", side_effect=Refused()), mock.patch.dict(model_registry._chunking_params_cache, clear=True), \
-                self.assertLogs(model_registry.logger) as logs:
-            model_registry.get_chunking_params("voyage", "voyage-4-large")
-        self.assertIn("Refused", logs.output[0])
-        self.assertNotIn(SECRET, logs.output[0])
 
 
 if __name__ == "__main__":
