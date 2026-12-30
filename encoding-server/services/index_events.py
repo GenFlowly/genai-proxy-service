@@ -3,7 +3,7 @@ item, and what the indexer sends itself for a second run.
 
 Ids and times only: a message never carries text, a title or a question, and
 names no version, since the indexer takes the item as it finds it. Only the
-proxy's identity and the roles of the indexer and the embedding worker may send to the queue
+proxy's identity, the indexer's role and the sweeper's may send to the queue
 (encoding-server-cdk/lib/index-data-stack.ts); that is what makes `customerId`
 trustworthy.
 
@@ -26,9 +26,6 @@ DELETE_VECTORS = "delete-vectors"
 DELETE_CUSTOMER = "delete-customer"
 QUEUE_MISSING = "queue-missing"
 REINDEX = "reindex"
-# Of no customer and no item: the indexer notes that it takes events and reaches the database. One of the workers sends it
-# (handlers/index_workers_lambda.py), so that a deploy knows of the indexer before the proxy sends anything.
-SIGN_IN = "sign-in"
 
 CONVERSATION = "conversation"
 KINDS = (CONVERSATION, "memory", "instruction", "part")
@@ -52,7 +49,6 @@ _FIELDS = {
     DELETE_CUSTOMER: {"kind", "pass", "after", "left"},
     QUEUE_MISSING: {"kind", "pass", "after"},
     REINDEX: {"kind", "parentKey", "after"},
-    SIGN_IN: set(),
 }
 
 
@@ -83,7 +79,7 @@ class IndexEvent:
 
     def body(self) -> str:
         """The message that parse() reads as this event."""
-        message = {"v": VERSION, "event": self.event, "customerId": self.customer_id or None, "kind": self.kind,
+        message = {"v": VERSION, "event": self.event, "customerId": self.customer_id, "kind": self.kind,
                    "itemKey": self.item_key, "parentKey": self.parent_key, "after": self.after,
                    "occurredAt": self.occurred_at.isoformat()}
         if self.run != FIRST_PASS:
@@ -133,10 +129,6 @@ def parse(body: Any) -> IndexEvent:
     if set(message) - _ALWAYS - _FIELDS[event]:
         raise BadEvent("unknown_field")
 
-    if event == SIGN_IN:
-        if "customerId" in message:
-            raise BadEvent("unknown_field")
-        return IndexEvent(SIGN_IN, "", _time(message.get("occurredAt")))
     customer_id = message.get("customerId")
     if not isinstance(customer_id, str) or not CUSTOMER_ID_PATTERN.fullmatch(customer_id):
         raise BadEvent("bad_customerId")

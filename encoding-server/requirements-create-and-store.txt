@@ -1,6 +1,0 @@
-# Create-and-store Lambda requirements: the embedding stack plus the vector
-# store client — this step embeds AND inserts so vectors never cross a Step
-# Functions state boundary (256KB payload cap).
--r requirements.txt
-../encoding-library[ml,zilliz]
-pymilvus>=3.0.5

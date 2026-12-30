@@ -56,6 +56,9 @@
       },
       "secretsmanager": {
         "-": ["GetSecretValue"]
+      },
+      "sqs": {
+        "-": ["DeleteMessage", "ReceiveMessage", "SendMessage"]
       }
     },
     "poll": {
@@ -108,9 +111,6 @@
       },
       "secretsmanager": {
         "-": ["GetSecretValue"]
-      },
-      "sqs": {
-        "-": ["SendMessage"]
       }
     },
     "status": {

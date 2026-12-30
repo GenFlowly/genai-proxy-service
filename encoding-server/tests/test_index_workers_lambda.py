@@ -5,10 +5,11 @@ import socket
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
-from tests.index_stack import IndexCase, sealed
+from tests.index_stack import WRITER_SECRET, IndexCase, sealed
 from tests.test_index_events_lambda import one_of_each
 
 HOUR = 3600.0
@@ -230,6 +231,89 @@ class EmbedTest(WorkersCase):
         self.assertEqual([], self.queued(customer))
 
 
+class ReturnsTest(WorkersCase):
+    """The sweep sends dead letters to the queue again."""
+
+    def died(self, occurred, sent, customer="CU-dead", **more) -> dict:
+        """An event that occurred and was last sent so many hours ago."""
+        now = time.time()
+        message = self.event("upsert", customer, "memory", f"MEM#{len(self.dead)}",
+                             occurredAt=datetime.fromtimestamp(now - occurred * HOUR, timezone.utc).isoformat(), **more)
+        self.dies(message, sent=now - sent * HOUR)
+        return message
+
+    def test_an_event_returns_after_six_hours_and_then_after_twice_the_wait_each_time(self):
+        due = [self.died(6.1, 6.1), self.died(15, 7.6), self.died(13 * 24, 13 * 24)]
+        early = [self.died(5, 5), self.died(15, 7.4), self.died(100, 49)]
+        self.assertEqual("done", self.work("sweep")["result"])
+        self.assertEqual([(message, 0) for message in due], self.sent)
+        self.assertEqual(["CU-dead"] * 3, self.groups)
+        self.assertEqual(early, [json.loads(letter["body"]) for letter in self.dead.values()])
+        self.assertEqual(3, self.counted("index_events_returned_total"))
+
+    def test_one_that_goes_on_failing_returns_seven_times_at_most(self):
+        from services import index_returns
+
+        returns, sent, now = 0, 0.0, 0.0
+        while now < 60 * 24 * HOUR:
+            now += HOUR / 2
+            if index_returns.due(0.0, sent, now):
+                returns, sent = returns + 1, now
+        self.assertIn(returns, (5, 6, 7))
+        self.assertLess(sent, index_returns.OLDEST)
+
+    def test_what_is_too_old_or_not_readable_stays_for_a_person(self):
+        self.died(15 * 24, 30)
+        self.dies("not json", sent=time.time() - 30 * HOUR)
+        self.dies({"v": 2, "event": "upsert"}, sent=time.time() - 30 * HOUR)
+        self.work("sweep")
+        self.assertEqual(([], 3), (self.sent, len(self.dead)))
+
+    def test_many_return_in_one_run(self):
+        for _ in range(25):
+            self.died(7, 7)
+        self.work("sweep")
+        self.assertEqual((25, {}), (len(self.sent), self.dead))
+
+    def test_nothing_returns_while_the_index_does_not_answer(self):
+        from handlers.index_workers_lambda import WorkerFailed
+
+        self.died(7, 7)
+        value = self.secrets.pop(WRITER_SECRET)
+        self.new_process()
+        self.assertEqual("not_configured", self.work("sweep")["result"])
+        self.secrets[WRITER_SECRET] = json.dumps({"dsn": self.postgres.dsn("rag_writer") + " port=9"})
+        self.new_process()
+        with self.assertRaises(WorkerFailed):
+            self.work("sweep")
+        self.assertEqual(([], 1), (self.sent, len(self.dead)))
+        self.secrets[WRITER_SECRET] = value
+        self.new_process()
+        self.work("sweep")
+        self.assertEqual((1, {}), (len(self.sent), self.dead))
+
+    def test_only_the_sweep_returns_them(self):
+        self.died(7, 7)
+        self.work("poll")
+        self.work("embed")
+        self.assertEqual(([], 1), (self.sent, len(self.dead)))
+
+    def test_a_queue_that_fails_stops_no_sweep_and_loses_nothing(self):
+        customer = self.customer()
+        self.memories(customer, 1)
+        self.died(7, 7)
+        for operation in ("ReceiveMessage", "SendMessage"):
+            with self.subTest(operation):
+                broken = self.breaks(operation, service="sqs")
+                for letter in self.dead.values():
+                    letter["hidden_until"] = 0.0
+                self.assertEqual("done", self.work("sweep")["result"])
+                self.assertEqual(([], 1), (self.sent, len(self.dead)))
+                del self.broken[broken]
+        self.assertEqual({"submitted": 1}, self.states(customer))
+        self.assertEqual(2, self.counted("index_events_return_failed_total"))
+
+
 class RunTest(WorkersCase):
     """One run of a worker, and what the next one finds."""
 
@@ -241,39 +325,12 @@ class RunTest(WorkersCase):
         self.work("sweep")
         self.assertEqual({"submitted": 2}, self.states(customer))
 
-    def no_sign_ins(self):
-        self.postgres.run("rag_owner", "DELETE FROM rag.rag_sign_ins")
-        self.addCleanup(self.postgres.run, "rag_writer",
-                        "INSERT INTO rag.rag_sign_ins VALUES ('development', 'indexer', now()) ON CONFLICT (stage, who) DO UPDATE SET at = now()")
-
-    def signed_in(self) -> list:
-        return sorted(who for who, in self.postgres.run("rag_reader", "SELECT who FROM rag.rag_sign_ins WHERE stage = 'development'"))
-
-    def test_every_run_tells_the_deploy_that_the_workers_reach_the_index(self):
+    def test_every_run_notes_that_the_stage_writes_to_this_database(self):
         for name in ("sweep", "poll", "embed"):
-            self.no_sign_ins()
-            self.sent.clear()
+            self.postgres.run("rag_owner", "DELETE FROM rag.rag_sign_ins")
             self.work(name)
-            self.assertEqual(["worker"], self.signed_in())
-            self.assertEqual(["sign-in"] if name == "embed" else [], [message["event"] for message, _ in self.sent])
-
-    def test_the_indexer_signs_in_for_the_event_a_worker_sends_and_touches_nothing_else(self):
-        self.no_sign_ins()
-        self.sent.clear()
-        self.work("embed")
-        (message, delay), = self.sent
-        self.assertEqual(({"v", "event", "occurredAt"}, 0), (set(message), delay))
-        self.asked.clear()
-        self.assertEqual([], self.deliver(message))
-        self.assertEqual(["indexer", "worker"], self.signed_in())
-        self.assertEqual([], self.asked)
-        # It has, for the next half an hour.
-        self.sent.clear()
-        self.work("embed")
-        self.assertEqual([], self.sent)
-        self.postgres.run("rag_owner", "UPDATE rag.rag_sign_ins SET at = now() - interval '31 minutes'")
-        self.work("embed")
-        self.assertEqual(1, len(self.sent))
+            self.assertEqual([("development", "worker")], self.postgres.run("rag_reader", "SELECT stage, who FROM rag.rag_sign_ins"))
+            self.assertEqual([], self.sent)
 
     def test_a_sign_in_that_cannot_be_noted_stops_no_run(self):
         from services import index_text
