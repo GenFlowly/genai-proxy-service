@@ -49,6 +49,7 @@ def _code(answer) -> Optional[str]:
     return body.get("code") if isinstance(body, dict) else None
 
 
-def account_vendors() -> dict:
+def account_vendors(tokens=None) -> dict:
+    """`tokens` counts a text's tokens; without it the encoding would be downloaded, which this process can't."""
     transport = GatewayTransport()
-    return {VoyageVendor.name: VoyageVendor(transport), OpenAIVendor.name: OpenAIVendor(transport)}
+    return {VoyageVendor.name: VoyageVendor(transport, tokens=tokens), OpenAIVendor.name: OpenAIVendor(transport, tokens=tokens)}

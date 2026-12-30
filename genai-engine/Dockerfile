@@ -31,8 +31,10 @@ RUN groupadd --system --gid 10001 engine \
 COPY --from=builder /install /usr/local
 
 # The encoding the library's chunker counts tokens with, for RAG_TIKTOKEN_CACHE_DIR.
-# It must load here, checked against its manifest, with no network.
+# It must load here, checked against its manifest, with no network. Without the
+# variable tiktoken would download it in the middle of a chat.
 COPY encoding-library/tiktoken_cache/ /opt/tiktoken_cache/
+ENV RAG_TIKTOKEN_CACHE_DIR=/opt/tiktoken_cache
 RUN --network=none PYTHONDONTWRITEBYTECODE=1 python -c "from encoding_library.core.chunk.recursive import encoding; assert encoding(cache_dir='/opt/tiktoken_cache').encode_ordinary('hello world') == [31373, 995]"
 
 # The source tree keeps the engine, the cloud host and the ports apart

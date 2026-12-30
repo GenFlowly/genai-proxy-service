@@ -23,6 +23,7 @@ from tests.unified_index import LARGE, SMALL, FailingText, Index
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ME, THEM = "CU1", "CU2"
+TOKENS = str(ROOT.parent / "encoding-library" / "tiktoken_cache")
 PASSWORD = "not-a-real-password"
 READY = {"RAG_TEXT_INDEX": "postgres", "RAG_VECTORS": "zilliz", "RAG_RECORDS": "dynamo",
          "RAG_POSTGRES_DSN": "postgresql://reader@127.0.0.1:1/rag"}
@@ -84,6 +85,7 @@ class _Environment(unittest.TestCase):
         self.addCleanup(unified_search.reset)
         self.counts = _Counts(self)
         kept = {name: value for name, value in os.environ.items() if not name.startswith("RAG_")}
+        kept["RAG_TIKTOKEN_CACHE_DIR"] = TOKENS
         patched = patch.dict("os.environ", kept, clear=True)
         patched.start()
         self.addCleanup(patched.stop)
@@ -587,6 +589,10 @@ class EmbedTextsTest(_Environment):
             unified_search.embed_texts(ME, ["one"])
         self.assertEqual(self.asked, [])
         self.usage.assert_not_called()
+
+    def test_the_tokens_are_counted_with_the_encoding_of_the_image_and_nothing_is_downloaded(self):
+        with patch("tiktoken.get_encoding", side_effect=AssertionError("a download")):
+            self.assertLess(unified_search._tokens()("word " * 1000), 1500)
 
     def test_a_text_over_the_models_window_is_cut_and_not_refused(self):
         self.stored[(ME, "VOYAGE")] = "own"

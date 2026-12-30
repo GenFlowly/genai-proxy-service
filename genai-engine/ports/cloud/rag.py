@@ -185,6 +185,7 @@ def reset() -> None:
     before, _index = _index, _Index()
     before.close()
     _vendors.cache_clear()
+    _tokens.cache_clear()
     _registry.cache_clear()
 
 
@@ -285,8 +286,16 @@ def _vendors() -> Mapping[str, Any]:
     from encoding_library.adapters import openai, voyage
     from encoding_library.core.net.safe_client import DirectTransport
 
-    transport = DirectTransport({voyage.NAME: voyage.BASE_URL, openai.NAME: openai.BASE_URL})
-    return {voyage.NAME: voyage.VoyageVendor(transport), openai.NAME: openai.OpenAIVendor(transport)}
+    transport, tokens = DirectTransport({voyage.NAME: voyage.BASE_URL, openai.NAME: openai.BASE_URL}), _tokens()
+    return {voyage.NAME: voyage.VoyageVendor(transport, tokens=tokens), openai.NAME: openai.OpenAIVendor(transport, tokens=tokens)}
+
+
+@functools.lru_cache(maxsize=1)
+def _tokens():
+    """How many tokens a text has, counted with the encoding the image has (Dockerfile)."""
+    from encoding_library.core.embed.estimate import TokenEstimate
+
+    return TokenEstimate(os.environ.get("RAG_TIKTOKEN_CACHE_DIR") or None)
 
 
 @functools.lru_cache(maxsize=1)
@@ -424,14 +433,13 @@ def embed_texts(customer_id: str, texts: Sequence[str]) -> tuple[str, Sequence[S
     nowhere. One over the model's window is cut to it. Blocks: call it through
     graph.off_loop.search. Raises NoKey, or the vendor's EmbeddingError."""
     from encoding_library.core.embed.calls import cut_to
-    from encoding_library.core.embed.estimate import TokenEstimate
     from encoding_library.core.embed.protocol import INPUT_DOCUMENT
     from graph import off_loop
 
     target = _account_target(customer_id)
     if target is None:
         raise NoKey()
-    spec, tokens = _registry().spec(target.model_id), TokenEstimate()
+    spec, tokens = _registry().spec(target.model_id), _tokens()
     cut = [cut_to(text, spec.max_tokens, tokens=tokens) for text in texts]
     off_loop.check()
     try:
