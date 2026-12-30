@@ -81,7 +81,7 @@ from turn_setup import (
 from activity import ActivityRecorder
 from activity.schema import TURN_COMPLETED, TURN_ERROR
 from ports import durability, partition
-from streaming import model_is_gone, stream_events_dicts, user_facing_llm_error
+from streaming import log_stream_failure, model_is_gone, stream_events_dicts, user_facing_llm_error
 
 logger = logging.getLogger(__name__)
 
@@ -648,8 +648,8 @@ async def _request_agent_run(run_id: str, run_input: dict) -> dict:
         # The workflow ends with the error as data, like agent_run. Raised, DBOS
         # would pickle the exception into workflow_status.error, and a vendor
         # SDK's exception carries the request it sent, API key included.
-        logger.error("request_agent_run run_id=%s failed: %s", run_id, e, exc_info=True)
         kind, payload = user_facing_llm_error(e, req.llm_provider)
+        log_stream_failure(e, kind, f"request_agent_run run_id={run_id}")
         summary = {
             "generated_response": None,
             "error": payload["error"],

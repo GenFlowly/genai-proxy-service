@@ -14,9 +14,10 @@ from fastapi.encoders import jsonable_encoder
 
 import run_events
 import runs
+from graph import messages
 from graph.persisted_errors import PersistedError
 from routes import runs as runs_routes
-from streaming import model_is_gone, user_facing_llm_error
+from streaming import key_failure, model_is_gone, user_facing_llm_error
 from tests.service_auth_support import guarded_app, signed_client
 
 KEY = "sk-" + "proj-TEST0123456789abcdefghijklmnopqrstuvwxyz"  # joined at run time: no key-shaped literal in the source
@@ -111,6 +112,41 @@ class ModelIsGoneTest(unittest.TestCase):
     def test_a_decommissioned_model_is_told_as_one_not_found(self):
         kind, shown = user_facing_llm_error(RuntimeError("The model `m` has been decommissioned"), "groq")
         self.assertEqual((kind, shown["code"]), ("model_not_found", "TURN_MODEL_NOT_FOUND"))
+
+
+class _OurOwn(messages.CodedMessage, RuntimeError):
+    status_code = 401
+
+
+class KeyFailureTest(unittest.TestCase):
+    """A `rejected` retires a platform key for everybody, so only the vendor's word about the key sets it."""
+
+    def test_the_vendors_word_about_the_key(self):
+        for expected, error in (
+            ("rejected", _StatusError(401, "no")),
+            ("rejected", PersistedError("AuthenticationError", "Error code: 401 - {'error': {'message': 'Incorrect API key provided'}}")),
+            ("rejected", RuntimeError("400 API key not valid. Please pass a valid API key.")),
+            ("rejected", _StatusError(400, "API key not valid")),
+            ("rate_limited", _vendor_error()),
+            ("rate_limited", _StatusError(429, "slow down")),
+            ("rate_limited", _StatusError(402, "Insufficient Balance")),
+            ("rate_limited", RuntimeError("429 RESOURCE_EXHAUSTED. quota")),
+        ):
+            with self.subTest(error=error):
+                self.assertEqual(key_failure(error), expected)
+
+    def test_everything_else_says_nothing_about_it(self):
+        for error in (
+            _StatusError(403, "invalid api key for this model"),
+            PersistedError("PermissionDeniedError", "Error code: 403 - invalid api key scope"),
+            RuntimeError("403 PERMISSION_DENIED: invalid api key"),
+            RuntimeError('FATAL: password authentication failed for user "engine"'),
+            RuntimeError("401 documents were read"),
+            _StatusError(500, "rate limit service down"),
+            _OurOwn("ENGINE_GRAPH_FAILED"),
+        ):
+            with self.subTest(error=error):
+                self.assertIsNone(key_failure(error))
 
 
 class _FailingGraph:

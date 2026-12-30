@@ -52,6 +52,13 @@ enum class KeyFailure {
         private val STATUS_429 = Regex("\\b429\\b")
         private val STATUS_401 = Regex("\\b401\\b")
 
+        /** What the retrieval server said of the key of a failed run (its `key_failure`); null when it said nothing of it, as one before UA-925. */
+        fun said(kind: String?): KeyFailure? = when (kind) {
+            "rejected" -> REJECTED
+            "rate_limited" -> RATE_LIMITED
+            else -> null
+        }
+
         /**
          * Reads the error text of a failed call, vendor-agnostically, as the
          * retrieval server classifies LLM errors: rate limits first, then

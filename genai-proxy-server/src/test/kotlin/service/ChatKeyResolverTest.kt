@@ -11,6 +11,7 @@ import com.genflowly.models.SystemApiKey
 import com.genflowly.models.SystemKeyKind
 import com.genflowly.models.SystemKeyStatus
 import com.genflowly.models.SystemKeyTier
+import com.genflowly.models.retrieval.RetrievalResult
 import com.genflowly.models.retrieval.StreamChunk
 import com.genflowly.providers.KMSProvider
 import com.genflowly.repository.CustomerProfileRepository
@@ -204,7 +205,7 @@ class ChatKeyResolverTest {
 
         assertNull(resolver.next(own, KeyFailure.REJECTED))
         assertEquals(KeyFailure.OTHER, resolver.failureOf(own, StreamChunk.Error("rejected", "auth", "TURN_KEY_REJECTED")))
-        assertEquals(KeyFailure.OTHER, resolver.failureOf(own, "401 invalid_api_key"))
+        assertEquals(KeyFailure.OTHER, resolver.failureOf(own, failed("401 invalid_api_key")))
         verify(exactly = 0) { pool.coolDown(any()) }
         verify(exactly = 0) { pool.reportRejected(any(), any()) }
     }
@@ -223,8 +224,10 @@ class ChatKeyResolverTest {
         assertEquals(KeyFailure.RATE_LIMITED, read(null, "429 Too Many Requests"))
         assertEquals(KeyFailure.OTHER, read("context_length", "prompt is too long"))
         assertEquals(KeyFailure.OTHER, read("transport_error", null))
-        assertEquals(KeyFailure.REJECTED, resolver.failureOf(platform, "500 {\"detail\":\"Graph error: AuthenticationError: 401\"}"))
+        assertEquals(KeyFailure.REJECTED, resolver.failureOf(platform, failed("500 {\"detail\":\"Graph error: AuthenticationError: 401\"}")))
     }
+
+    private fun failed(text: String) = RetrievalResult(null, null, null, null, null, failure = text)
 
     @Test
     fun `a vendor's error loses the vendor's own words, our own errors keep their detail`() {

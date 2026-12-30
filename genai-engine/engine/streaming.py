@@ -109,14 +109,14 @@ def _extract_provider_detail(raw: str) -> str:
     return redact(" ".join(detail.split()), strict=True, max_length=300) or ""
 
 
-def log_stream_failure(e: BaseException, kind: str) -> None:
+def log_stream_failure(e: BaseException, kind: str, what: str = "Stream") -> None:
     """The failure in the log. A vendor's text quotes what it was sent (the prompt, a key it
     refused), so outside development (content_logging) the line keeps the error's class, its kind
     and the frames, never its text."""
     if LOG_USER_CONTENT:
-        logger.error("Stream: unhandled exception — %s", e, exc_info=True)
+        logger.error("%s: unhandled exception — %s", what, e, exc_info=True)
         return
-    logger.error("Stream: unhandled exception — %s (%s)\n%s", type(e).__name__, kind,
+    logger.error("%s: unhandled exception — %s (%s)\n%s", what, type(e).__name__, kind,
                  "".join(traceback.format_tb(e.__traceback__)).rstrip())
 
 
@@ -171,6 +171,32 @@ def _http_status(e: BaseException) -> int | None:
                 return int(status)
     written = re.search(r"\bError code: (\d{3})\b", str(e))
     return int(written.group(1)) if written else None
+
+
+KEY_REJECTED, KEY_RATE_LIMITED = "rejected", "rate_limited"
+_KEY_REJECTED = re.compile(r"\b(?:invalid|incorrect) (?:x-)?api[- ]key\b|\binvalid_api_key\b|\bapi key not valid\b", re.IGNORECASE)
+_KEY_RATE_LIMITED = re.compile(r"\brate[ _-]?limit|\btoo many requests\b|\bresource_?exhausted\b|\binsufficient_quota\b"
+                               r"|\bexceeded your current quota\b", re.IGNORECASE)
+
+
+def key_failure(e: BaseException) -> str | None:
+    """What a failed run says about the key it ran on: KEY_REJECTED (the vendor doesn't take it), KEY_RATE_LIMITED,
+    or None. The proxy retires a rejected platform key for everybody, so only the vendor's 401 or its words about the
+    key itself say it: a 403 is about what was asked for, and a database or a tool can refuse a sign-in too."""
+    if isinstance(e, DBOSMaxStepRetriesExceeded) and e.errors:
+        e = e.errors[-1]
+    if isinstance(e, (messages.CodedMessage, PaygoRefusal, ImageNormalizationError)):
+        return None
+    status = _http_status(e)
+    if status in (402, 429):
+        return KEY_RATE_LIMITED
+    if status == 401:
+        return KEY_REJECTED
+    if status not in (None, 400) or re.search(r"\b403\b", text := f"{type(e).__name__}: {e}"):
+        return None
+    if _KEY_RATE_LIMITED.search(text):
+        return KEY_RATE_LIMITED
+    return KEY_REJECTED if _KEY_REJECTED.search(text) else None
 
 
 def model_is_gone(e: BaseException, model: str | None) -> bool:

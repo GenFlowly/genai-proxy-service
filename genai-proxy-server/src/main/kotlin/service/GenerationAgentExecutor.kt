@@ -21,10 +21,10 @@ private val logger = KotlinLogging.logger {}
 open class NoCustomerAIKeyException(message: String) : RuntimeException(message)
 
 /**
- * An agent-graph run that produced nothing; [failure] is the error text it
- * came back with, [modelGone] that the vendor has no such model for the account.
+ * An agent-graph run that produced nothing; [keyFailure] is what that
+ * says about the key it ran on, [modelGone] that the vendor has no such model for the account.
  */
-class GraphRunFailedException(message: String, val failure: String?, val modelGone: Boolean = false) : IllegalStateException(message)
+class GraphRunFailedException(message: String, val keyFailure: KeyFailure, val modelGone: Boolean = false) : IllegalStateException(message)
 
 /**
  * Thrown when every candidate customer provider failed for an operation.
@@ -231,7 +231,7 @@ class GenerationAgentExecutor(
                     )
                     when (val outcome = attempt(agent, variables, customerId, operationName, candidate, responseSchema, failures, transform, maxTokens)) {
                         is Outcome.Success -> return outcome.value
-                        is Outcome.Failed -> when (KeyFailure.classify(outcome.failure)) {
+                        is Outcome.Failed -> when (outcome.keyFailure) {
                             KeyFailure.REJECTED -> platformKeys.reportRejected(selection.keyId, "Rejected by the vendor during a generation")
                             KeyFailure.RATE_LIMITED -> platformKeys.coolDown(selection.keyId)
                             KeyFailure.OTHER -> continue@vendors
@@ -254,8 +254,7 @@ class GenerationAgentExecutor(
     private sealed interface Outcome<out T> {
         class Success<T>(val value: T) : Outcome<T>
 
-        /** [failure]: the error text the run came back with, when it had one. */
-        class Failed(val failure: String?, val modelGone: Boolean) : Outcome<Nothing>
+        class Failed(val keyFailure: KeyFailure, val modelGone: Boolean) : Outcome<Nothing>
     }
 
     /** One generation on [candidate]; [Outcome.Failed] (with the reason added to [failures]) when it failed. */
@@ -285,7 +284,7 @@ class GenerationAgentExecutor(
             }
             failures.add("${candidate.aiVendor}/${candidate.model}: ${e.message}")
             val run = e as? GraphRunFailedException
-            Outcome.Failed(run?.failure, run?.modelGone == true)
+            Outcome.Failed(run?.keyFailure ?: KeyFailure.OTHER, run?.modelGone == true)
         }
     }
 
@@ -337,7 +336,7 @@ class GenerationAgentExecutor(
         }
         val text = result.text
         if (text.isNullOrBlank()) {
-            throw GraphRunFailedException("agent graph ${agent.graphId} produced no response", result.failure, result.modelGone)
+            throw GraphRunFailedException("agent graph ${agent.graphId} produced no response", result.keyFailure, result.modelGone)
         }
         return AIGenerateResult(
             text = text,

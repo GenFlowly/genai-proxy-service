@@ -607,6 +607,23 @@ class GenerationAgentExecutorTest {
     }
 
     @Test
+    fun `the engine's word about the key decides, not only an error text`() = runTest {
+        for ((said, status) in listOf(KeyFailure.REJECTED to SystemKeyStatus.INVALID, KeyFailure.RATE_LIMITED to SystemKeyStatus.ACTIVE)) {
+            platformKey("SAKA", tier = SystemKeyTier.FREE)
+            platformKey("SAKB", tier = SystemKeyTier.FREE)
+            paygo("CU1", "FREE")
+            coEvery { graphCalls() } returns graphFailure("500 ENGINE_GRAPH_FAILED").copy(keyFailure = said)
+            coEvery {
+                retrievalClient.executeAgentGraph(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), "SAKB")
+            } returns graphResult("from B")
+
+            assertEquals("from B", executor.executeWithCustomerKey(agent(), emptyMap(), "CU1", "conv").text, "$said")
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { kotlinx.coroutines.delay(200) }
+            assertEquals(status, keyTable.rows.getValue("SAKA").status, "$said")
+        }
+    }
+
+    @Test
     fun `a rate-limited key is skipped for this call and the next, and no key at all degrades to empty`() = runTest {
         platformKey("SAKA")
         platformKey("SAKB")

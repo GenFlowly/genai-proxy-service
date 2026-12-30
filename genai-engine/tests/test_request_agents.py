@@ -36,6 +36,7 @@ import graph.nodes.llm_node as llm_node_module
 import routes.notes as notes_module
 import routes.retrieve as retrieve_module
 import runs as runs_module
+import streaming
 from graph.nodes.llm_node import make_llm_node
 from models import ExecuteAgentGraphRequest
 from ports.cloud.vectors import row_id
@@ -201,6 +202,29 @@ class ExecuteAgentGraphRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("sk-proj", json.dumps(failed.exception.detail))
         self.assertNotIn("Jane Doe", json.dumps(failed.exception.detail))
         self.assertIs(failed.exception.detail["model_gone"], False)
+
+    async def test_a_failed_graph_says_what_that_means_for_the_key(self):
+        secret = "sk-proj-" + "Z9y8X7w6V5u4T3s2R1q0" * 2
+        for text, said in (
+            (f"Error code: 401 - Incorrect API key provided: {secret}", "rejected"),
+            (f"Error code: 429 - Rate limit reached for {secret}", "rate_limited"),
+            (f"Error code: 403 - {secret} has no access to this model", None),
+            ("connection reset", None),
+        ):
+            graph = _FakeGraph()
+            graph.ainvoke = AsyncMock(side_effect=RuntimeError(text))
+            with (
+                self.subTest(text=text),
+                patch.object(retrieve_module, "get_graph_and_nodes_by_id", return_value=_GRAPH_DATA),
+                patch.object(retrieve_module.durable_runtime, "is_ready", return_value=False),
+                patch.object(retrieve_module, "get_or_build_graph", return_value=(graph, 25)),
+                patch.object(streaming, "LOG_USER_CONTENT", False),
+                self.assertLogs(level="ERROR") as logs,
+            ):
+                with self.assertRaises(HTTPException) as failed:
+                    await signed_call(execute_agent_graph, _request(durable=False))
+                self.assertEqual(failed.exception.detail["key_failure"], said)
+                self.assertNotIn("sk-proj", json.dumps(failed.exception.detail) + "".join(logs.output))
 
     async def test_a_failed_graph_says_when_the_vendor_has_no_such_model(self):
         graph = _FakeGraph()

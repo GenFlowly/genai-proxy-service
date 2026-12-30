@@ -1,5 +1,6 @@
 package com.genflowly.providers
 
+import com.genflowly.service.KeyFailure
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -65,6 +66,24 @@ class RetrievalServerClientAgentGraphErrorTest {
         assertFalse(gone("""{"detail":{"code":"ENGINE_GRAPH_FAILED","model_gone":false}}""", HttpStatusCode.InternalServerError))
         assertFalse(gone("""{"detail":"graph GRP1 not found"}""", HttpStatusCode.NotFound))
         assertFalse(gone("<html>404 model_gone</html>", HttpStatusCode.BadGateway))
+    }
+
+    @Test
+    fun `the engine's word says what the failure means for the key, and an older engine's text does`() = runTest {
+        val failed = HttpStatusCode.InternalServerError
+        for ((status, body, expected) in listOf(
+            Triple(failed, """{"detail":{"code":"ENGINE_GRAPH_FAILED","key_failure":"rejected"}}""", KeyFailure.REJECTED),
+            Triple(failed, """{"detail":{"code":"ENGINE_GRAPH_FAILED","key_failure":"rate_limited"}}""", KeyFailure.RATE_LIMITED),
+            Triple(failed, """{"detail":{"code":"ENGINE_GRAPH_FAILED","key_failure":null}}""", KeyFailure.OTHER),
+            Triple(failed, """{"detail":{"code":"ENGINE_GRAPH_FAILED"}}""", KeyFailure.OTHER),
+            Triple(failed, """{"detail":"Graph error: AuthenticationError: Error code: 401"}""", KeyFailure.REJECTED),
+            // The engine's own refusal of the proxy says nothing about a vendor's key.
+            Triple(HttpStatusCode.Unauthorized, """{"detail":"unauthorized"}""", KeyFailure.OTHER),
+            Triple(HttpStatusCode.TooManyRequests, """{"detail":"rate limit"}""", KeyFailure.OTHER),
+        )) {
+            assertEquals(expected, client(body, status).executeAgentGraph("GRP1", "CU1", emptyMap(), "openai", "m", platformKeyId = "SAK-1").keyFailure, "$status $body")
+            assertEquals(expected, client(body, status).retrieveAndGenerate("CU1", "REACT_APP", "hi", "openai", "m", platformKeyId = "SAK-1").keyFailure, "$status $body")
+        }
     }
 
     @Test

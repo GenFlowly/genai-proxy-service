@@ -49,6 +49,7 @@ import com.genflowly.models.toProviderString
 import com.genflowly.utils.SecretRedaction
 import mu.KLogger
 import com.genflowly.service.FreeCap
+import com.genflowly.service.KeyFailure
 import java.time.Duration
 import java.time.Instant
 
@@ -531,10 +532,12 @@ class RetrievalServerClient(
             if (!response.status.isSuccess()) {
                 val errorBody = response.bodyAsText()
                 logger.error { "Retrieval server error ${response.status}: ${loggable(errorBody)}" }
+                val failure = "${response.status.value} $errorBody".take(FAILURE_TEXT_LIMIT)
                 return RetrievalResult(
                     null, null, null, null, null,
                     errorMessage = attachmentErrorMessage(errorBody),
-                    failure = "${response.status.value} $errorBody".take(FAILURE_TEXT_LIMIT),
+                    failure = failure,
+                    keyFailure = keyFailure(response.status, detailOf(errorBody), failure),
                 )
             }
             val body = response.bodyAsText()
@@ -609,6 +612,19 @@ class RetrievalServerClient(
             ?.contentOrNull == "true"
 
     /**
+     * What an answer that isn't a success says about the key the run was on: the engine's `key_failure`, else what its
+     * text says. Only a 500 is a failed run: any other refusal, a 401 above all, is the engine's own and no vendor's.
+     */
+    private fun keyFailure(status: HttpStatusCode, detail: kotlinx.serialization.json.JsonElement?, text: String): KeyFailure {
+        if (status != HttpStatusCode.InternalServerError) return KeyFailure.OTHER
+        val said = (detail as? kotlinx.serialization.json.JsonObject)?.get("key_failure") as? kotlinx.serialization.json.JsonPrimitive
+        return KeyFailure.said(said?.contentOrNull) ?: KeyFailure.classify(text)
+    }
+
+    /** The `detail` of an engine's refusal; null when the answer isn't one. */
+    private fun detailOf(body: String) = runCatching { json.parseToJsonElement(body).jsonObject["detail"] }.getOrNull()
+
+    /**
      * Executes a specific agent graph (request agents) through the LangGraph
      * runtime. Returns the final state's generated_response + usage; text is
      * null on any failure so callers can advance their provider failover.
@@ -654,10 +670,12 @@ class RetrievalServerClient(
             val body = response.bodyAsText()
             if (!response.status.isSuccess()) {
                 logger.error { "Agent graph execution error ${response.status}: ${loggable(body)}" }
-                val detail = runCatching { json.parseToJsonElement(body).jsonObject["detail"] }.getOrNull()
+                val detail = detailOf(body)
+                val failure = "${response.status.value} $body".take(FAILURE_TEXT_LIMIT)
                 return RetrievalResult(
                     null, null, null, null, null,
-                    failure = "${response.status.value} $body".take(FAILURE_TEXT_LIMIT),
+                    failure = failure,
+                    keyFailure = keyFailure(response.status, detail, failure),
                     modelGone = saysModelGone(detail),
                 )
             }

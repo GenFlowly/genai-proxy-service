@@ -5,6 +5,7 @@ import com.genflowly.messages.errorResponse
 import com.genflowly.models.AIVendor
 import com.genflowly.models.ModelCatalogEntry
 import com.genflowly.models.TokenBuckets
+import com.genflowly.service.KeyFailure
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -348,9 +349,11 @@ data class RetrievalResult(
     /**
      * Why a run produced nothing (an agent-graph run, or a non-streamed
      * turn): the retrieval server's or the vendor's error text, cut short.
-     * Only for telling a rejected or rate-limited key apart; never shown.
+     * Never shown.
      */
     val failure: String? = null,
+    /** What the failed run says about the key it ran on. */
+    val keyFailure: KeyFailure = KeyFailure.classify(failure),
     /** An agent-graph run failed because the vendor has no such model for this account. */
     val modelGone: Boolean = false,
 )
