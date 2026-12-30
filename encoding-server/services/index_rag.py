@@ -89,7 +89,7 @@ def _build() -> Rag:
         records=DynamoRecords(_tables()), pending=WatchedPending(queue), jobs=DynamoJobs(queue),
         vendors={
             voyage.NAME: voyage.VoyageVendor(transport, batch=VoyageBatch(transport, tokens=tokens), tokens=tokens),
-            openai.NAME: openai.OpenAIVendor(transport, batch=OpenAIBatch(transport)),
+            openai.NAME: openai.OpenAIVendor(transport, batch=OpenAIBatch(transport), tokens=tokens),
         },
         registry=DynamoRegistry(os.environ.get("EMBEDDING_MODEL_REGISTRY_TABLE", "EmbeddingModelRegistry")),
         may_embed=index_customers.may_embed, on_usage=index_customers.record_usage)

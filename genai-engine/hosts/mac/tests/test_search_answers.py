@@ -65,7 +65,9 @@ class AnswersTest(SearchCase):
                     found = [key for key, _ in self.port.memories(fx.ACCOUNT, query, top_k=4, min_score=0.5, among=list(fx.MEMORIES))]
                 else:
                     continue
-                if wanted:
+                if any(key.startswith("Q-") for key in wanted):
+                    self.assertFalse(set(wanted) & set(found), "a question without a reply is no source")
+                elif wanted:
                     self.assertLessEqual(rank(list(dict.fromkeys(found)), wanted) or 99, rank(before, wanted) or 99, found)
                 else:
                     self.assertLessEqual(len(found), 2, "a question nothing here answers: what the floor is for")
