@@ -160,15 +160,18 @@ class Rag:
     # --- writes --------------------------------------------------------------
     def ingest(self, doc: Doc, *, target: Optional[EmbedTarget] = None, mode: Optional[str] = None,
                targets: Optional[Callable[[str], Optional[EmbedTarget]]] = None, saved_at: Optional[float] = None,
-               now: Optional[float] = None):
+               looked_at: bool = False, now: Optional[float] = None):
         """Indexes an item. `saved_at` is when the customer saved it, in epoch
         seconds, where the host's event says so: the text index's lag is
         measured from it. `targets`, as `sweep` takes it, lets a save that
         embeds the item itself see that the customer has changed the model
-        meanwhile; without it `queue_missing` is called again after such saves."""
+        meanwhile; without it `queue_missing` is called again after such saves.
+        `looked_at`: nobody has saved the item now, so with the target's
+        `older_stay` it keeps the vectors it has."""
         from encoding_library.core.pipeline import ingest
 
-        return ingest.ingest(self, doc, target=target, mode=mode, targets=targets, saved_at=saved_at, now=now)
+        return ingest.ingest(self, doc, target=target, mode=mode, targets=targets, saved_at=saved_at, looked_at=looked_at,
+                             now=now)
 
     def delete(self, partition: str, kind: str, key: str):
         from encoding_library.core.pipeline import ingest
