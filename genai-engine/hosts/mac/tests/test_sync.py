@@ -770,7 +770,10 @@ class Routes(unittest.TestCase):
         body = {"mode": "signedIn", "partition": "cust-1", "user": {"id": "cust-1"}, "runnerId": "r-1"}
         self.assertEqual(self.client.post("/engine/sync/account", json=body).json()["phase"], "idle")
         self.assertEqual(self.calls[-1], ("account", {"mode": "signedIn", "partition": "cust-1", "user": {"id": "cust-1"},
-                                                      "runner_id": "r-1", "device_name": ""}))
+                                                      "runner_id": "r-1", "device_name": "", "leaving": False}))
+        for leaving, taken in ((True, True), ("true", False), (1, False)):
+            self.client.post("/engine/sync/account", json={**body, "leaving": leaving})
+            self.assertIs(self.calls[-1][1]["leaving"], taken)
         self.assertEqual(self.client.post("/engine/sync/account", json={"mode": "none"}).status_code, 200)
         self.assertEqual(self.calls[-1][1]["partition"], None)
         self.assertEqual(self.client.post("/engine/sync/account", json={"mode": "signedIn", "partition": "bad id!"}).status_code, 400)
