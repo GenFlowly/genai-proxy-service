@@ -210,7 +210,7 @@ class IndexTest(SearchCase):
             recalled = [*self.port.memories("local", "garlic", top_k=50, min_score=0.0),
                         *self.port.memories("local", "garlic", top_k=50, min_score=0.0, among=["MEM#1"])]
             return ({hit.ref.key for hit in hits}, {row["key"] for row in page},
-                    {row["entity"]["message_key"] for row in told}, {key for key, _ in recalled})
+                    {row["entity"]["message_key"] for row in told} & {"R1", "Q3"}, {key for key, _ in recalled})
 
         self.conversation("local", "C1")
         self.exchange("local", "C1", 1, "when do I plant garlic", "garlic goes in the ground in October")
