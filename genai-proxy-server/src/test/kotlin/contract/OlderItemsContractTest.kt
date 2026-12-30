@@ -8,6 +8,10 @@ import com.genflowly.DynamoDBConstants.PURGE_JOBS_TABLE
 import com.genflowly.EmbeddingConstants
 import com.genflowly.config.IndexedWrites
 import com.genflowly.di.AppScope
+import com.genflowly.messages.AdminMessage
+import com.genflowly.messages.ConflictException
+import com.genflowly.models.AccountClass
+import com.genflowly.models.CustomerAccount
 import com.genflowly.models.CustomerEntitlements
 import com.genflowly.models.EmbeddingVendor
 import com.genflowly.models.IndexEvent
@@ -20,6 +24,7 @@ import com.genflowly.repository.PurgeJobRepository
 import com.genflowly.repository.PurgeJobType
 import com.genflowly.service.AccountEmbeddingModelService
 import com.genflowly.service.CustomerCredentialsService
+import com.genflowly.service.CustomerIndexAdminService
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.EmbeddingPath
 import com.genflowly.service.IndexEvents
@@ -30,6 +35,7 @@ import com.genflowly.service.PurgeJobWorker
 import com.genflowly.service.entitlementServiceWith
 import io.mockk.coEvery
 import io.mockk.mockk
+import io.mockk.spyk
 import java.io.File
 import java.time.Duration
 import java.time.Instant
@@ -90,6 +96,20 @@ class OlderItemsContractTest {
             return sent.toList().also { sent.clear() }
         }
 
+        private val admin = CustomerIndexAdminService(
+            spyk(profiles) { coEvery { getAccount(any()) } returns CustomerAccount(AccountClass.BYOK, null) }, events, path, status = null,
+        )
+
+        /** Whether an admin's reindex started. */
+        suspend fun reindex(customerId: String = ada, kind: String? = null): Boolean = try {
+            admin.reindex(customerId, kind)
+            true
+        } catch (e: ConflictException) {
+            assertEquals(AdminMessage.ADMIN_REINDEX_TOO_SOON, e.serverMessage)
+            false
+        }
+
+        fun later(time: Duration) { now = now.plus(time) }
         suspend fun sweep() { now = now.plus(Duration.ofMinutes(10)); worker.processDueJobs() }
         suspend fun key(vendor: EmbeddingVendor, customerId: String = ada) = keys.validateAndStoreEmbeddingKey(customerId, vendor, "a-key")
         suspend fun choose(model: String) = account.savePreferences(ada, null, null, embeddingModel = model)
@@ -208,6 +228,36 @@ class OlderItemsContractTest {
             away = false
             sweep()
             assertEquals(missing + "reindex $ada reindex", sent.sorted())
+        }
+    }
+
+    @Test
+    fun `an admin's reindex starts once an hour for a customer, and leaves the choice about older items to them`() = runBlocking {
+        with(Server()) {
+            key(EmbeddingVendor.OPENAI); key(EmbeddingVendor.VOYAGE)
+            heard()
+            assertEquals(1, (1..5).map { async { reindex() } }.awaitAll().count { it })
+            assertFalse(reindex(kind = "memory"))
+            assertTrue(reindex(ben), "another customer's is their own")
+            assertEquals(listOf("reindex $ada reindex", "reindex $ben reindex"), heard().sorted())
+            assertTrue(older.undecided(ada))
+            assertEquals("voyage-4-large", older.offer(ada)?.modelName)
+
+            later(CustomerIndexAdminService.REST.minusSeconds(1))
+            assertFalse(reindex())
+            later(Duration.ofSeconds(1))
+            assertTrue(reindex())
+        }
+    }
+
+    @Test
+    fun `an admin's reindex that the queue missed is sent by the sweep`() = runBlocking {
+        with(Server()) {
+            away = true
+            assertTrue(reindex(kind = "memory"))
+            away = false
+            sweep()
+            assertEquals(listOf("reindex $ada reindex"), sent.toList())
         }
     }
 

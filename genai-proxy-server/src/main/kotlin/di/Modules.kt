@@ -488,6 +488,13 @@ fun appModule(): Module = module {
     single { com.genflowly.service.CostCalculationService(get()) }
     single { com.genflowly.service.UsageSummaryService(get(), get()) }
     single { com.genflowly.service.CustomerUsageAdminService(get(), get()) }
+    single {
+        val config = get<AppConfig>()
+        com.genflowly.service.CustomerIndexAdminService(
+            get(), get(), get(),
+            config.index?.let { com.genflowly.providers.IndexStatusClient(com.genflowly.providers.IndexStatusClient.client(config.awsRegion), it.statusFunction) },
+        )
+    }
 }
 
 fun provideJson(): Json {

@@ -7,7 +7,7 @@ import { getProviderCatalog, getSystemApiKeyUsage, getSystemVendorModels, listSy
 import { SystemKeyKind } from '../models/systemApiKeys.models'
 import { getUsageRateCard } from '../services/usageRateCardService'
 import { listContentReports, ReportStatus } from '../services/reportsService'
-import { getCustomer, getCustomerUsage, getPaygoLimits, lookupCustomers } from '../services/customersService'
+import { getCustomer, getCustomerIndex, getCustomerUsage, getPaygoLimits, lookupCustomers } from '../services/customersService'
 import { AgentRef, getDraft, getVersion, getVersionHistory } from '../services/agentVersionsService'
 import { listHelpers } from '../services/helpersService'
 import { listConnectors, listCustomerTools } from '../services/ownToolsService'
@@ -152,6 +152,9 @@ export const queries = {
     /** One customer's usage between two UTC dates; the proxy answers 304 while nothing changed. */
     customerUsage: (customerId: string, from: string, to: string) =>
         queryOptions({ queryKey: ['customer-usage', customerId, from, to], queryFn: () => getCustomerUsage(customerId, from, to) }),
+    /** How a customer's items stand in the search index: slow, and only two may ask at once, so nothing repeats it by itself. */
+    customerIndex: (customerId: string) =>
+        queryOptions({ queryKey: ['customer-index', customerId], queryFn: () => getCustomerIndex(customerId) }),
     /** The sidebar's open-report count: one report's worth of the list, for its openCount. */
     openReportsCount: () =>
         queryOptions({

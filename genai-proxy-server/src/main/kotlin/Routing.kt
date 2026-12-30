@@ -70,6 +70,7 @@ import com.genflowly.activity.part.registerPartRoutes
 import com.genflowly.activity.developer.registerDeveloperApiKeysRoutes
 import com.genflowly.activity.admin.registerAdminAuditRoutes
 import com.genflowly.activity.admin.registerCustomerAccountRoutes
+import com.genflowly.activity.admin.registerCustomerIndexRoutes
 import com.genflowly.activity.admin.registerCustomerUsageRoutes
 import com.genflowly.activity.admin.registerPaygoLimitsRoutes
 import com.genflowly.activity.admin.registerDefaultGraphRoutes
@@ -388,6 +389,7 @@ fun Application.configureRouting(
     customerAccounts: com.genflowly.service.CustomerAccountAdminService? = null,
     paygoCaps: com.genflowly.service.PaygoCapService? = null,
     customerUsage: com.genflowly.service.CustomerUsageAdminService? = null,
+    customerIndex: com.genflowly.service.CustomerIndexAdminService? = null,
     desktopReleases: com.genflowly.service.DesktopReleaseService? = null,
     buildSync: com.genflowly.service.BuildSyncService? = null,
     devices: com.genflowly.repository.CustomerDeviceRepository? = null,
@@ -528,6 +530,7 @@ fun Application.configureRouting(
         adminGuard.audit?.let { registerAdminAuditRoutes(it, adminGuard) }
         customerAccounts?.let { registerCustomerAccountRoutes(it, adminGuard) }
         customerUsage?.let { registerCustomerUsageRoutes(it, adminGuard) }
+        customerIndex?.let { registerCustomerIndexRoutes(it, adminGuard) }
         paygoCaps?.let { registerPaygoLimitsRoutes(it, adminGuard) }
         registerVoiceSessionRoutes(customerProfileService, voiceSessionService)
         registerGetVoiceModelsRoutes(aiModelsService, customerProfileService)

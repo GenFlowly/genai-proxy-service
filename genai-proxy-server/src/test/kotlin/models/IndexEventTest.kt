@@ -34,12 +34,12 @@ class IndexEventTest {
         "a key was added or the model changed: every kind" to IndexEvent(IndexEventType.QUEUE_MISSING, customer, occurredAt = at),
         "index my chats was turned on: one kind" to IndexEvent(IndexEventType.QUEUE_MISSING, customer, IndexKind.CONVERSATION, occurredAt = at),
         "the customer asks for their older items to be embedded again: every kind" to IndexEvent(IndexEventType.REINDEX, customer, occurredAt = at),
+        "an admin asks for a reindex: one kind" to IndexEvent(IndexEventType.REINDEX, customer, IndexKind.CONVERSATION, occurredAt = at),
     )
 
-    /** What the proxy may send and has no reason to: single exchanges are never deleted, a chat never leaves the archive, and nobody reindexes one kind. */
+    /** What the proxy may send and has no reason to: single exchanges are never deleted, and a chat never leaves the archive. */
     private val notSent = setOf(
-        "one exchange of a conversation was deleted", "an admin asks for a reindex: one kind",
-        "a chat is taken out of the archive: a reindex of its exchanges",
+        "one exchange of a conversation was deleted", "a chat is taken out of the archive: a reindex of its exchanges",
     )
 
     @Test
@@ -75,8 +75,8 @@ class IndexEventTest {
 
     @Test
     fun `a stage has an index once it is set up, and one with half its settings doesn't start`() {
-        val set = mapOf("INDEX_SET_UP" to "done", "INDEX_EVENTS_QUEUE" to " events ", "INDEX_QUEUE_TABLE" to "table", "AWS_REGION" to "us-east-1", "AWS_ACCOUNT_ID" to "111111111111")
-        val on = IndexConfig("https://sqs.us-east-1.amazonaws.com/111111111111/events", "table")
+        val set = mapOf("INDEX_SET_UP" to "done", "INDEX_EVENTS_QUEUE" to " events ", "INDEX_QUEUE_TABLE" to "table", "INDEX_STATUS_FUNCTION" to "status", "AWS_REGION" to "us-east-1", "AWS_ACCOUNT_ID" to "111111111111")
+        val on = IndexConfig("https://sqs.us-east-1.amazonaws.com/111111111111/events", "table", "status")
         assertEquals(on, IndexConfig.fromEnv(set::get))
         assertNull(IndexConfig.fromEnv { null })
         assertNull(IndexConfig.fromEnv((set + ("INDEX_EVENTS_QUEUE" to ""))::get))
@@ -93,7 +93,7 @@ class IndexEventTest {
         assertFailsWith<IllegalStateException> { IndexConfig.fromEnv((set + ("INDEX_SAVES" to "of"))::get) }
     }
 
-    /** A stage names its own queue; the names are those of encoding-server-cdk/lib/index-data-stack.ts. */
+    /** A stage names its own queue; the names are those of index-data-stack.ts and index-lambda-stack.ts in encoding-server-cdk/lib. */
     @Test
     fun `each stage's file names its own queue and table`() {
         for ((stage, file) in mapOf("development" to "fly.toml", "production" to "fly.production.toml")) {
@@ -102,6 +102,7 @@ class IndexEventTest {
             assertTrue(set["INDEX_SAVES"] in setOf("on", "off"), file)
             assertFalse("INDEX_SET_UP" in set, "$file: only a deploy that has proven the index says so")
             assertEquals("encoding-service-$stage-embedding-queue", set["INDEX_QUEUE_TABLE"], file)
+            assertEquals("encoding-service-$stage-index-status-lambda", set["INDEX_STATUS_FUNCTION"], file)
         }
     }
 }

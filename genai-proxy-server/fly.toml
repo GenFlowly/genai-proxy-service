@@ -46,6 +46,7 @@ primary_region = "iad"
   INDEX_SAVES = "on"
   INDEX_EVENTS_QUEUE = "encoding-service-development-index-events"
   INDEX_QUEUE_TABLE = "encoding-service-development-embedding-queue"
+  INDEX_STATUS_FUNCTION = "encoding-service-development-index-status-lambda"
 
 [http_service]
   internal_port = 8080

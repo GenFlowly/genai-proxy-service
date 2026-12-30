@@ -3,6 +3,7 @@ import { apiDownload, apiFetch } from '../api/client'
 import {
     AdminCustomer,
     AdminCustomerClassResponse,
+    AdminCustomerIndexResponse,
     AdminCustomerLookupResponse,
     AdminCustomerUsageResponse,
     FreeCaps,
@@ -41,4 +42,14 @@ export function getCustomerUsage(customerId: string, from: string, to: string): 
 /** The same window as CSV, through the Bearer header (never a token in a link). */
 export function downloadCustomerUsageCsv(customerId: string, from: string, to: string): Promise<Blob> {
     return apiDownload(endpoints.customerUsageCsv(customerId, from, to))
+}
+
+/** How [customerId]'s items stand in the search index; it can take half a minute. */
+export function getCustomerIndex(customerId: string): Promise<AdminCustomerIndexResponse> {
+    return apiFetch<AdminCustomerIndexResponse>(endpoints.customerIndex(customerId))
+}
+
+/** Has every item of [customerId] looked at again; it runs in the background. */
+export async function reindexCustomer(customerId: string): Promise<void> {
+    await apiFetch<unknown>(endpoints.customerReindex(customerId), { method: 'POST', body: {} })
 }
