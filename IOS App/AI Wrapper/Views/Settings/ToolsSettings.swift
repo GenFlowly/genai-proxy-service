@@ -950,7 +950,7 @@ struct ToolsSettingsView: View {
             tools = try await toolList
             credentialStatuses = try await statuses
         } catch {
-            toasts.showToast(error.localizedDescription.isEmpty ? L("settingsPage.toolsSettings.loadErrorToast") : error.localizedDescription)
+            toasts.showToast(error.keyFailure(L("settingsPage.toolsSettings.loadErrorToast")))
         }
     }
 
@@ -1171,7 +1171,7 @@ struct ToolsSettingsView: View {
             toasts.showToast(L("settingsPage.toolsSettings.credentialSavedToast"))
             await load()
         } catch {
-            toasts.showToast(error.localizedDescription)
+            toasts.showToast(error.keyFailure(L("settingsPage.toolsSettings.credentialErrorToast")))
         }
     }
 

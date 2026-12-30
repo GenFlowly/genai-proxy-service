@@ -93,6 +93,16 @@ private func failFast<T>(_ body: () throws -> T) -> T {
 enum Endpoints {
     private static var base: String { AppConfig.backendBaseURL.absoluteString + "/api/v1" }
 
+    /// What stores, removes or lists keys. An answer from here can hold a key: `APIClient` keeps none of its text.
+    private static let keyPaths = [
+        "store-api-key", "store-vendor-config", "store-vector-db-config", "store-embedding-key", "embedding-keys",
+        "credentials", "tool-credentials", "developer/api-keys",
+    ]
+
+    static func isAboutKeys(_ url: URL) -> Bool {
+        keyPaths.contains { url.absoluteString == "\(base)/\($0)" || url.absoluteString.hasPrefix("\(base)/\($0)/") }
+    }
+
     static var onboardCustomer: URL { URL(string: "\(base)/onboard")! }
     static var getCustomerProfile: URL { URL(string: "\(base)/customer/profile")! }
     /// The Macs signed in to the account (UA-636).

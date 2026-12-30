@@ -14,7 +14,8 @@ final class AuthStore: ObservableObject {
         didSet { APIClient.transport.changes.signedIn(as: customerId) }
     }
     @Published var aiVendorAPIKeyStatusList: [AIVendorAPIKeyStatus] = []
-    @Published var vectorDBConfigStatusList: [VectorDBConfigStatus] = []
+    /// Nil until the server has said which there are: it leaves them out when it can't read them.
+    @Published private(set) var vectorDBConfigStatusList: [VectorDBConfigStatus]?
     @Published var aiConfigPreferences: AIConfigPreferences?
     /// Grows with every change made here: a sync that began before one has the old ones.
     private var preferenceChanges = 0
@@ -225,7 +226,7 @@ final class AuthStore: ObservableObject {
         partsHaveMore = []
         isPartsLoaded = false
         partsStamp = nil
-        vectorDBConfigStatusList = []
+        vectorDBConfigStatusList = nil
         cacheVersions = nil
         customerName = nil
         customerPicture = nil
@@ -524,11 +525,17 @@ final class AuthStore: ObservableObject {
     }
 
     func updateVectorDBConfigStatus(_ status: VectorDBConfigStatus) {
-        if let index = vectorDBConfigStatusList.firstIndex(where: { $0.vendor == status.vendor }) {
-            vectorDBConfigStatusList[index] = status
-        } else {
-            vectorDBConfigStatusList.append(status)
-        }
+        vectorDBConfigStatusList = (vectorDBConfigStatusList ?? []).filter { $0.vendor != status.vendor } + [status]
+    }
+
+    /// Whether chats can be saved in a vector database of the person's own. Nil while nobody knows.
+    var hasVectorDB: Bool? { vectorDBConfigStatusList?.contains { $0.status == "PRESENT" } }
+
+    /// Every key was to be removed. What was here before says nothing any more, also when the next sync can't tell.
+    func keysWereRemoved(_ removal: KeyRemoval?) {
+        vectorDBConfigStatusList = nil
+        if removal == .gone { aiVendorAPIKeyStatusList = [] }
+        resyncAccount()
     }
 
     // MARK: - Caches
