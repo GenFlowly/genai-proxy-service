@@ -279,10 +279,9 @@ function stringParams(params: Record<string, unknown>): Record<string, string> {
   return Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined && v !== null).map(([k, v]) => [k, String(v)]));
 }
 
-/** A failed run's params as they leave this Mac: its reason can be a type the CLI named, and only a name is kept. */
+/** A failed run's params as they leave this Mac: the CLI itself can name the reason and its version, and only a short name of either is kept. */
 function failureParams(params: Record<string, unknown>): Record<string, string> {
-  const { reason, ...rest } = stringParams(params);
-  return reason !== undefined && /^[A-Za-z0-9_.-]{1,64}$/.test(reason) ? { ...rest, reason } : rest;
+  return Object.fromEntries(Object.entries(stringParams(params)).filter(([key, value]) => (key !== 'reason' && key !== 'version') || /^[A-Za-z0-9_.-]{1,64}$/.test(value)));
 }
 
 /**

@@ -727,16 +727,17 @@ describe('JobLoop', () => {
 
     it.each([
       ['a name', 'provider.transport-error_2', true],
+      ['a version', '2.1.0-beta.3', true],
       ['a sentence', 'could not read /Users/me/notes.txt', false],
       ['a line break', 'error\n', false],
       ['a long word', 'a'.repeat(65), false],
       ['nothing', '', false],
-    ])('a reason the CLI named leaves this Mac only as a short name: %s', async (_what, reason, kept) => {
-      const t = setup([job()], { result: { status: 'failed', exitCode: 1, error: { code: 'CODING_AGENT_FAILED', params: { agent: 'Fake Code', exitCode: '1', reason } } } });
+    ])('a reason or a version the CLI named leaves this Mac only as a short name: %s', async (_what, said, kept) => {
+      const t = setup([job()], { result: { status: 'failed', exitCode: 1, error: { code: 'CODING_AGENT_FAILED', params: { agent: 'Fake Code', exitCode: '1', reason: said, version: said } } } });
       cleanup = t.cleanup;
       t.loop.start();
       await until(() => t.failed.length === 1);
-      expect(t.failed[0].params).toEqual({ agent: 'Fake Code', exitCode: '1', ...(kept && { reason }) });
+      expect(t.failed[0].params).toEqual({ agent: 'Fake Code', exitCode: '1', ...(kept && { reason: said, version: said }) });
     });
   });
 
