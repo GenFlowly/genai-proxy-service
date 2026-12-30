@@ -27,6 +27,7 @@ class FakeElectron:
 
     def __init__(self):
         self.posts: list[tuple[str, dict | None]] = []
+        self.waits: dict[str, float | None] = {}  # how long an answer to each post is waited for
         self.streams: dict[str, list[tuple[str, int | None, dict]]] = {}
         self.client = httpx.AsyncClient(transport=httpx.MockTransport(self._handle), base_url="http://engine-host")
 
@@ -35,6 +36,7 @@ class FakeElectron:
         if request.method == "POST":
             body = json.loads(request.content) if request.content else None
             self.posts.append((path, body))
+            self.waits[path] = request.extensions["timeout"]["read"]
             return httpx.Response(200, json={"ok": True})
         job_id = path.split("/")[3]
         if job_id not in self.streams:
@@ -137,3 +139,17 @@ class CodingOnTheMacTest(unittest.IsolatedAsyncioTestCase):
         stopped = await coding.stop_job(P, "job_local_3")
         self.assertEqual(stopped["status"], "stopped")
         self.assertIn(("/coding/jobs/job_local_3/stop", None), self.electron.posts)
+        self.assertEqual(self.electron.waits["/coding/jobs/job_local_3/stop"], coding.APP_TAKES_S)
+
+    async def test_an_answer_reaches_electron_and_isnt_waited_for_without_end(self):
+        from ports import partition
+
+        self.electron.streams["job_local_4"] = []
+        with partition.use(P):
+            await coding.create_job(P, "run-4", "code", "runner-1", {"agent": "codex"}, "Fix it", job_id="job_local_4")
+        coding._db().write(lambda conn: conn.execute(
+            "UPDATE coding_jobs SET question = ? WHERE job_id = ?", (json.dumps({"request_id": "ask-1"}), "job_local_4")))
+        self.assertTrue(await coding.answer_question("run-4", "ask-1", "Blue"))
+        path = "/coding/jobs/job_local_4/answer"
+        self.assertIn((path, {"requestId": "ask-1", "reply": "Blue", "selections": None}), self.electron.posts)
+        self.assertEqual(self.electron.waits[path], coding.APP_TAKES_S)

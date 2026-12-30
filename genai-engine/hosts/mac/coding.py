@@ -36,6 +36,7 @@ QUEUED, RUNNING, FINISHED, FAILED, STOPPED = "queued", "running", "finished", "f
 ENDED = frozenset({FINISHED, FAILED, STOPPED})
 DISCONNECTED_CODE = "CODING_AGENT_DISCONNECTED"
 _RECONNECT_DELAYS = (0.5, 1, 2, 5, 10)
+APP_TAKES_S = 10.0  # how long the app may take over a stop or an answer
 
 _event_listener: Optional[Callable[[dict, list[dict]], Awaitable[None]]] = None
 _question_listener: Optional[Callable[[dict, dict], Awaitable[None]]] = None
@@ -163,10 +164,12 @@ async def stop_job(customer_id: str, job_id: str) -> Optional[dict]:
 
 
 async def _post_as(account_id: str, path: str, **kw):
+    """A stop or an answer: the app takes it at once, and until it has, the page's call holds the account's
+    removal up (at_work.py)."""
     from ports import partition
 
     with partition.use(account_id):
-        return await _host().post(path, **kw)
+        return await _host().post(path, timeout=APP_TAKES_S, **kw)
 
 
 async def stop_run_jobs(run_id: str) -> list[str]:

@@ -332,6 +332,24 @@ class LeavingTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(said.status_code, 200, said.text)
         self.assertEqual((started, done, refused), (["one", "two"], ["rows"], [(409, "ACCOUNT_NOT_SIGNED_IN")]))
 
+    async def test_a_call_ends_as_its_answer_begins(self):
+        from hosts.mac import at_work
+
+        seen = []
+
+        async def app(_scope, _receive, send):
+            seen.append(await at_work.written(P, 0.01))
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            seen.append(await at_work.written(P, 0.01))
+            await send({"type": "http.response.body", "body": b"", "more_body": False})
+
+        async def send(_message):
+            pass
+
+        scope = {"type": "http", "method": "POST", "path": "/api/v1/new", "headers": [(b"x-identity", IDENTITY["X-Identity"].encode())]}
+        await at_work.CallsAtWork(app)(scope, None, send)
+        self.assertEqual(seen, [False, True])
+
     async def test_an_attach_waits_for_what_is_written_too(self):
         from hosts.mac import api, at_work
 
