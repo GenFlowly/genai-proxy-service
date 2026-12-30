@@ -1059,7 +1059,8 @@ it in the time their `sweep` has left (`encoding-server/services/index_copy.py`)
 
 **The deadline.** No request to a vendor goes on past the `deadline` of `sweep`, `poll` and `embed_pending`, whatever
 the vendor's own time limits are. The library gives each request only the time that is left, and begins none that
-embeds documents or moves a file with less than 15 seconds left. A search's query, one short text, needs one second. What the deadline cuts is not counted as a failure of the
+embeds documents or moves a file with less than 15 seconds left. A search's query, one short text, needs one second, and
+a search leaves the last two of its limit to what the words found: a vendor that hangs costs only the meaning. What the deadline cuts is not counted as a failure of the
 item, the key or the vendor. It is there for the next call. `rag.until` does the same for a call that takes no
 `deadline`: a save whose vectors do not come in time is queued.
 

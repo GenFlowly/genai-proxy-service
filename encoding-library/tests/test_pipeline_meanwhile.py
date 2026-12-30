@@ -228,8 +228,8 @@ class NewModelTest(MeanwhileCase):
                 self.run_for(2)
                 self.assert_embedded("n1", "n2", spec=LARGE)
 
-    def look_at(self, key, text=TEXT):
-        return self.rag.ingest(Doc("A", KIND, key, text, 1), target=self.targets["A"], mode=MODE_SYNC, targets=self.target_of,
+    def look_at(self, key, text=TEXT, version=1):
+        return self.rag.ingest(Doc("A", KIND, key, text, version), target=self.targets["A"], mode=MODE_SYNC, targets=self.target_of,
                                looked_at=True, now=self.clock())
 
     def test_an_item_the_host_only_looks_at_keeps_its_older_vectors_until_the_customer_says_yes(self):
@@ -249,6 +249,20 @@ class NewModelTest(MeanwhileCase):
 
         self.targets["A"] = EmbedTarget(LARGE.id, "key-a")
         self.assertTrue(self.look_at("n1").embedded)
+
+    def test_an_older_text_of_an_item_is_not_what_it_keeps(self):
+        self.ingest("n1", TEXT, mode=MODE_SYNC)
+        self.targets["A"] = EmbedTarget(LARGE.id, "key-a", older_stay=True)
+        # Its second version was saved, and that save never came.
+        self.assertTrue(self.look_at("n1", another_text(self), 2).embedded)
+        self.assertEqual(self.times_paid("epsilon zeta"), 1)
+
+        self.targets["A"] = EmbedTarget(SMALL.id, "key-a")
+        self.ingest("n3", TEXT, mode=MODE_SYNC)
+        self.targets["A"] = EmbedTarget(LARGE.id, "key-a", older_stay=True)
+        with mock.patch.object(self.vectors, "versions", lambda partition, spec, kind, keys:
+                               {key: None for key in keys} if spec.id == SMALL.id else {}):
+            self.assertTrue(self.look_at("n3", another_text(self), 2).older, "a store that records no version")
 
     def test_the_cutoff_and_an_item_no_job_holds_too(self):
         def cutoff():

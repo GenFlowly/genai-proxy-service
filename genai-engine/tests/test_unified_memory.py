@@ -5,7 +5,9 @@ import time
 import unittest
 from unittest.mock import patch
 
+from encoding_library.adapters.voyage import VoyageVendor
 from encoding_library.core import RagConfig
+from encoding_library.core.embed.protocol import EmbeddingError
 from graph.entitlements import entitled_tools
 from graph.memory_tool import SearchMemoriesTool
 from graph.nodes import memory as memory_mod
@@ -123,6 +125,24 @@ class MemoriesTest(unittest.IsolatedAsyncioTestCase):
                                                 "node_configs": {}})
         self.assertIn("nurse", result["core_memories_block"])
         self.assertEqual(result["recalled_memories_block"], "")
+
+    async def test_a_vendor_that_hangs_costs_a_turn_only_what_is_found_by_meaning(self):
+        class Hangs:
+            asked = []
+
+            def request(self, *_, timeout, **__):
+                self.asked.append(timeout)
+                time.sleep(timeout)
+                raise EmbeddingError("unavailable", "ReadTimeout", retriable=True)
+
+        self.index.rag.vendors["voyage"] = VoyageVendor(Hangs())
+        with patch.object(memory_mod, "_RECALL_SECONDS", 3.3):
+            started = time.monotonic()
+            block = await self.recall("a dog called what")
+            took = time.monotonic() - started
+        self.assertIn("Biscuit", block)
+        self.assertEqual(1, len(Hangs.asked))
+        self.assertLess(took, 2.3)
 
     async def test_without_its_database_a_turn_goes_on_at_once_and_the_tool_says_so(self):
         started = time.monotonic()

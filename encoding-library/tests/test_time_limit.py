@@ -15,7 +15,7 @@ from encoding_library.adapters.openai_batch import OpenAIBatch
 from encoding_library.adapters.voyage import VoyageVendor
 from encoding_library.adapters.voyage_batch import VoyageBatch
 from encoding_library.core.embed.protocol import INPUT_QUERY, BatchState, EmbeddingError
-from encoding_library.core.net.time_limit import LEAST_SECONDS, OutOfTime, seconds_left, time_limit
+from encoding_library.core.net.time_limit import LEAST_SECONDS, OutOfTime, keep_back, seconds_left, time_limit
 from encoding_library.core.registry import ModelSpec
 
 DIMS = 8
@@ -32,6 +32,16 @@ class TimeLimitTest(unittest.TestCase):
         with self.assertRaises(KeyError), time_limit(lambda: 1.0):
             raise KeyError()
         self.assertEqual(seconds_left(), math.inf)
+
+    def test_a_step_leaves_time_to_the_ones_after_it(self):
+        with keep_back(2.0):
+            self.assertEqual(seconds_left(), math.inf)
+        with time_limit(lambda: 8.0):
+            with keep_back(2.0):
+                self.assertEqual(seconds_left(), 6.0)
+                with keep_back(0.5):
+                    self.assertEqual(seconds_left(), 5.5)
+            self.assertEqual(seconds_left(), 8.0)
 
     def test_it_is_the_callers_own(self):
         seen = []

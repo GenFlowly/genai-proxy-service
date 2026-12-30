@@ -33,14 +33,14 @@ def upsert(rag: Rag, event: IndexEvent, send: Send, deadline: float) -> None:
         # Deleted, or not under the parent the event names.
         index_deletes.remove_item(rag, event)
         return
-    target = index_customers.target_to_save(event.customer_id)
-    # Without a readable key it isn't known whether the customer has still to decide on their older items. Such an item
-    # waits as a saved one does, and whoever embeds it asks for the model then.
-    looked_at = event.again and target is not None and target.key is not None
+    # Without a readable key it isn't known whether the customer has still to decide on their older items. A save waits
+    # in the queue for its vectors; an item that is only looked at would be bought from there, so its event fails and
+    # comes again.
+    target = (index_customers.target if event.again else index_customers.target_to_save)(event.customer_id)
     try:
         # Asked again once vectors are stored: the customer may have chosen another model meanwhile.
         rag.ingest(doc, target=target, targets=index_customers.target, saved_at=event.occurred_at.timestamp(),
-                   looked_at=looked_at)
+                   looked_at=event.again)
     except DocumentTooLarge as e:
         # No other try would end differently, and the item's earlier version is still found.
         logger.warning("index_item_refused code=%s", e.code)

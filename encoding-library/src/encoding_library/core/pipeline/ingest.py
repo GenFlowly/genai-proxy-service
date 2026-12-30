@@ -297,8 +297,9 @@ def _is_embedded(rag: "Rag", spec: ModelSpec, stored: Sequence[StoredChunk], hol
 
 
 def _is_older(rag: "Rag", doc: Doc, spec: Optional[ModelSpec]) -> bool:
-    """Whether the item has vectors, none of them in the model's space. Yes when that cannot be read. A model the
-    registry does not have shares its space with none."""
+    """Whether the item, as it is now, has vectors, none of them in the model's space. Yes when that cannot be read. A
+    model the registry does not have shares its space with none. Vectors of an earlier text are none: they answer for
+    what the item no longer says."""
     try:
         if spec is not None and doc.key in _held(rag, doc.partition, spec, doc.kind, [doc.key]):
             return False
@@ -307,7 +308,8 @@ def _is_older(rag: "Rag", doc: Doc, spec: Optional[ModelSpec]) -> bool:
                 other = rag.spec(model_id)
             except UnknownModel:
                 return True
-            if doc.key in rag.vectors.versions(doc.partition, other, doc.kind, [doc.key]):
+            versions = rag.vectors.versions(doc.partition, other, doc.kind, [doc.key])
+            if doc.key in versions and versions[doc.key] in (None, doc.version):
                 return True
         return False
     except Exception as e:
