@@ -67,7 +67,7 @@ class IndexEvents(
     val on: Boolean get() = queue != null
 
     fun start() {
-        if (queue == null) return logger.info("INDEX_EVENTS_QUEUE is not set: the index is told of nothing")
+        if (queue == null) return logger.info("The stage has no index (INDEX_SET_UP, INDEX_EVENTS_QUEUE): it is told of nothing")
         appScope.launch {
             while (true) {
                 val events = listOf(saves.next()) + saves.more(BATCH - 1)
