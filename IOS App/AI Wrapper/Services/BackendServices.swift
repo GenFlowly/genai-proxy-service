@@ -830,7 +830,7 @@ enum StoreConfigService {
             return response
         } catch let error as APIError {
             ToolsService.forgetSealingKey()
-            throw APIError(status: error.status, message: L("settingsPage.aiSettings.saveKeyFailed", ["vendor": aiVendor, "reason": error.statusText]))
+            throw APIError(status: error.status, message: error.keyRefusalText(L("settingsPage.aiSettings.saveKeyFailed", ["vendor": aiVendor, "reason": error.statusText])))
         }
     }
 
@@ -857,7 +857,7 @@ enum StoreConfigService {
         do {
             _ = try await APIClient.request(Endpoints.storeCustomerVendorConfig, method: .post, token: token, body: request, safeToRepeat: .providerKey, change: .ofKeys([.model(request.aiVendor)]))
         } catch let error as APIError {
-            throw APIError(status: error.status, message: L("settingsPage.aiSettings.saveConfigFailed", ["vendor": request.aiVendor, "reason": error.statusText]))
+            throw APIError(status: error.status, message: error.keyRefusalText(L("settingsPage.aiSettings.saveConfigFailed", ["vendor": request.aiVendor, "reason": error.statusText])))
         }
     }
 }

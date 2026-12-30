@@ -168,7 +168,7 @@ struct DeveloperSettingsView: View {
             keys = response.keys
             totals = response.totals
         } catch {
-            toasts.showToast(L("settingsPage.developerSettings.loadErrorToast"))
+            toasts.showToast(error.refusalText(L("settingsPage.developerSettings.loadErrorToast")))
         }
     }
 

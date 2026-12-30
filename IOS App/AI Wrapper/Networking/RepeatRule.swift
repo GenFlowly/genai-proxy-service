@@ -40,6 +40,12 @@ enum RepeatRule {
     private static let nothingDoneCodes: Set<String> = ["RATE_LIMITED", serverBusy]
     static let serverBusy = "SERVER_BUSY"
 
+    /// Refusals written for whoever wrote the call: the screen's own words tell a person more.
+    static let codesNotForAPerson: Set<String> = [
+        "INTERNAL_ERROR", "INVALID_REQUEST", "INVALID_REQUEST_FORMAT", "INVALID_REQUEST_BODY", "MISSING_PARAMETER",
+        "ACCESS_DENIED", "FORBIDDEN", "NOT_SIGNED_IN", "TOKEN_SUBJECT_MISMATCH", "GENERATION_RUN_NOT_ACTIVE", "GENERATION_RUN_NOT_FOUND",
+    ]
+
     /// A 500 is an unexpected failure at any point of the work, whatever its code. A 502, 503 or 504 with no code is a
     /// gateway's, whose server may still be at work.
     static func outcome(status: Int, code: String?) -> Outcome {
@@ -72,8 +78,25 @@ extension Error {
     /// The draft isn't at the revision the change named.
     var isDraftChanged: Bool { (self as? APIError)?.code == "VERSION_DRAFT_CHANGED" }
 
-    /// What to say of a change that failed: `refused`, the screen's own words, only when it was not done.
-    func changeFailure(_ refused: String) -> String { isAnswerLost || self is MayBeUndone ? localizedDescription : refused }
+    /// Why the server didn't do it, when it says so by a code and for a person: a text that names ids isn't.
+    private var refusal: ServerMessage? {
+        guard !mayBeDone, let error = self as? APIError, !error.isAuthError, let message = error.body.flatMap(ServerMessage.init(body:)),
+              let code = message.code, !code.isEmpty, !RepeatRule.codesNotForAPerson.contains(code),
+              !(message.params ?? [:]).keys.contains(where: { $0.hasSuffix("Id") }) else { return nil }
+        return message
+    }
+
+    /// `own`, the screen's words, unless the server says why it refused.
+    func refusalText(_ own: String) -> String { refusal.map { serverMessageText($0, fallback: own) } ?? own }
+
+    /// The same for a key that wasn't saved: only the app's wording of the code, never text from the answer.
+    func keyRefusalText(_ own: String) -> String {
+        refusal.map { serverMessageText(ServerMessage(code: $0.code, params: $0.params), fallback: own) } ?? own
+    }
+
+    /// What to say of a change that failed: `refused`, the screen's own words, only when it was not done and the server
+    /// doesn't say why.
+    func changeFailure(_ refused: String) -> String { isAnswerLost || self is MayBeUndone ? localizedDescription : refusalText(refused) }
 
     /// Another key was saved while this one was tried: that one stays.
     var isKeyChangedMeanwhile: Bool { (self as? APIError)?.code == "KEY_CHANGED_MEANWHILE" }

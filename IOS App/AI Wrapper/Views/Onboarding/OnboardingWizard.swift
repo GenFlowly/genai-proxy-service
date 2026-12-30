@@ -83,7 +83,7 @@ struct OnboardingWizard: View {
             guard try await auth.ask({ try await OnboardingService.completeOnboarding(token: $0) })?.get() != nil else { return }
             auth.onboardingCompleted = true
         } catch {
-            self.error = L("onboarding.completeError")
+            self.error = error.changeFailure(L("onboarding.completeError"))
         }
     }
 }

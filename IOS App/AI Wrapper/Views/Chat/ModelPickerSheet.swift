@@ -230,7 +230,7 @@ struct RightSidebarModal: View {
 
     private func pickAgent(_ id: String) {
         guard auth.isAuthenticated else { return }
-        ai.selectAgent(id: id) { toasts.showToast(L("sidebar.agentPickerWidget.failedToSave")) }
+        ai.selectAgent(id: id) { toasts.showToast($0.changeFailure(L("sidebar.agentPickerWidget.failedToSave"))) }
         auth.mergePreferences(preferredAgentId: id)
     }
 

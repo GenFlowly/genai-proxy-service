@@ -29,7 +29,7 @@ struct APIError: Error, LocalizedError {
         status == 401 || (status == 403 && (code ?? "").isEmpty)
     }
 
-    /// `response.statusText`. Credential saves show this, never the response body.
+    /// `response.statusText`. Credential saves show this or the app's wording of the code, never the response body.
     var statusText: String {
         HTTPURLResponse.localizedString(forStatusCode: status).capitalized(with: Locale(identifier: "en_US"))
     }

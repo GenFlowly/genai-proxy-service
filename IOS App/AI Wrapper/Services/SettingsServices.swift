@@ -318,7 +318,7 @@ enum EmbeddingService {
             return status
         } catch let error as APIError {
             ToolsService.forgetSealingKey()
-            throw APIError(status: error.status, message: L("settingsPage.embeddingKeysSettings.storeKeyFailed", ["status": error.status, "reason": error.statusText]))
+            throw APIError(status: error.status, message: error.keyRefusalText(L("settingsPage.embeddingKeysSettings.storeKeyFailed", ["status": error.status, "reason": error.statusText])))
         }
     }
 
@@ -331,7 +331,7 @@ enum EmbeddingService {
                 )
             }
         } catch let error as APIError {
-            throw APIError(status: error.status, message: L("settingsPage.embeddingKeysSettings.deleteKeyFailed", ["status": error.status, "reason": error.statusText]))
+            throw APIError(status: error.status, message: error.keyRefusalText(L("settingsPage.embeddingKeysSettings.deleteKeyFailed", ["status": error.status, "reason": error.statusText])))
         }
     }
 

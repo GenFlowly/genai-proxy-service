@@ -15,7 +15,7 @@ enum PartLibrary {
             let failure = try answer.get()
             if let failure, !failure.mayBeDone {
                 toasts.showToast(failure.isPartGone ? SharingFailure.text([failure])
-                    : ModerationRefusal(error: failure.error)?.shareMessage ?? L("instructionsPage.partPage.publishFailed"))
+                    : ModerationRefusal(error: failure.error)?.shareMessage ?? failure.error.changeFailure(L("instructionsPage.partPage.publishFailed")))
                 return
             }
             if let failure {
@@ -26,7 +26,7 @@ enum PartLibrary {
             if let fresh = await read(), session == auth.session { auth.updatePart(fresh) }
         } catch where error.isReplaced {
         } catch {
-            toasts.showToast(L("instructionsPage.partPage.publishFailed"))
+            toasts.showToast(error.changeFailure(L("instructionsPage.partPage.publishFailed")))
         }
     }
 }
