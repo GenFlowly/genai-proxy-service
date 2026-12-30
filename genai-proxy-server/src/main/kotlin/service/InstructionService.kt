@@ -923,10 +923,13 @@ class InstructionService(
 
     /**
      * Takes back the instruction [instructionId], which [customerId] just made for something that then
-     * couldn't be stored. One changed since stays: somebody uses it.
+     * couldn't be stored. One changed since stays: somebody uses it. Called again after it failed, it
+     * finishes what is left of one that is gone already.
      */
     suspend fun takeBack(customerId: String, instructionId: String) {
-        removing(customerId, instructionId) { instructionRepository.deleteUnchanged(customerId, instructionId) }
+        removing(customerId, instructionId) {
+            instructionRepository.deleteUnchanged(customerId, instructionId) || instructionRepository.getLatestInstructionVersion(instructionId, consistent = true) == null
+        }
     }
 
     /**

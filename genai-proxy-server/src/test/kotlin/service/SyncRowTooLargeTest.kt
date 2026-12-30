@@ -30,6 +30,7 @@ import com.genflowly.messages.RefusedException
 import com.genflowly.messages.ServerMessage
 import com.genflowly.messages.SyncMessage
 import com.genflowly.messages.VersionMessage
+import com.genflowly.messages.refusal
 import com.genflowly.repository.BuildSyncSequenceRepository
 import com.genflowly.repository.CodingAuditRepository
 import com.genflowly.repository.CodingPreferenceRepository
@@ -67,6 +68,8 @@ import org.junit.jupiter.api.Tag
 import software.amazon.awssdk.awscore.exception.AwsErrorDetails
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.BatchWriteItemRequest
+import software.amazon.awssdk.services.dynamodb.model.DeleteItemRequest
 import software.amazon.awssdk.services.dynamodb.model.DynamoDbException
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.InternalServerErrorException
@@ -99,6 +102,9 @@ class SyncRowTooLargeTest {
     /** Runs once, right before the next agent is written, and right after. */
     private var beforeAgent: (() -> Unit)? = null
     private var afterAgent: (() -> Unit)? = null
+    /** The table whose next deletion fails once, before it is done or, when [failsAfter], after. */
+    private var deletionFailsIn: String? = null
+    private var failsAfter = false
     /** Whether only a consistent read sees the rows there are. */
     private var lagging = false
     private val ddb = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(DynamoDbClient::class.java)) { _, method, args ->
@@ -106,8 +112,11 @@ class SyncRowTooLargeTest {
         val sent = if (lagging) args.orEmpty().map(::seeingNothing).toTypedArray() else args.orEmpty()
         val writesAgent = (args?.firstOrNull() as? TransactWriteItemsRequest)?.let { CUSTOMER_GRAPHS_TABLE in tablesWritten(it) } == true
         if (writesAgent) beforeAgent?.also { beforeAgent = null }?.invoke()
+        val fails = deletionFailsIn != null && deletionFailsIn in tablesDeletedFrom(args?.firstOrNull())
+        if (fails) deletionFailsIn = null
+        if (fails && !failsAfter) throw InternalServerErrorException.builder().message("no answer").build()
         try {
-            method.invoke(DynamoDbLocal.client, *sent).also { if (writesAgent) afterAgent?.also { afterAgent = null }?.invoke() }
+            method.invoke(DynamoDbLocal.client, *sent).also { if (fails) throw InvocationTargetException(InternalServerErrorException.builder().message("no answer").build()) }.also { if (writesAgent) afterAgent?.also { afterAgent = null }?.invoke() }
         } catch (e: InvocationTargetException) {
             if (e.targetException.isTooLargeForDynamoDb()) onTooLarge()
             throw e.targetException
@@ -127,6 +136,13 @@ class SyncRowTooLargeTest {
         is PutItemRequest -> listOf(request.tableName())
         is UpdateItemRequest -> listOf(request.tableName())
         is TransactWriteItemsRequest -> request.transactItems().mapNotNull { it.put()?.tableName() ?: it.update()?.tableName() }
+        else -> emptyList()
+    }
+
+    private fun tablesDeletedFrom(request: Any?): List<String> = when (request) {
+        is DeleteItemRequest -> listOf(request.tableName())
+        is BatchWriteItemRequest -> request.requestItems().filterValues { writes -> writes.any { it.deleteRequest() != null } }.keys.toList()
+        is TransactWriteItemsRequest -> request.transactItems().mapNotNull { it.delete()?.tableName() }
         else -> emptyList()
     }
 
@@ -428,6 +444,21 @@ class SyncRowTooLargeTest {
         val retry = push("agents" to listOf(agent(a1, 10)))
         assertEquals(emptyList(), retry.codes())
         assertEquals(retry.agentIds, push("agents" to listOf(agent(a1, 10))).agentIds)
+    }
+
+    @Test
+    fun `an agent too large to store that is imported on the web leaves nothing it brought, also when a deletion fails once`() {
+        for (table in listOf(null, CUSTOMER_HELPERS_TABLE, INSTRUCTION_TABLE, ENTITY_VERSIONS_TABLE)) for (after in listOf(false, true)) {
+            deletionFailsIn = table
+            failsAfter = after
+            val refused = runCatching { runBlocking { specs.import(ada, agentSpec("web", 120_000), "json", null) } }.exceptionOrNull()
+            assertEquals(GeneralMessage.ITEM_TOO_LARGE, refused?.refusal()?.serverMessage)
+            assertNull(deletionFailsIn, "$table's deletion failed")
+            assertEquals(emptyList(), listOf(CUSTOMER_GRAPHS_TABLE, CUSTOMER_GRAPH_NODES_TABLE, INSTRUCTION_TABLE, CUSTOMER_HELPERS_TABLE).flatMap(::items), "$table $after")
+            assertEquals(emptyList(), recorded(), "$table $after")
+        }
+        runBlocking { specs.import(ada, agentSpec("web", 10), "json", null) }
+        assertEquals(setOf("Careful web") to setOf("Checker web"), namesOf(INSTRUCTION_TABLE) to namesOf(CUSTOMER_HELPERS_TABLE))
     }
 
     @Test
