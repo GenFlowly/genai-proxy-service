@@ -1,9 +1,10 @@
-"""OnnxVendor on tiny graphs made here, and beside the engine's GraniteEmbedder on the real files.
+"""OnnxVendor on tiny graphs made here, and on the real granite files.
 
 The tiny graphs look a token's row up in a table, so every expected vector is
-arithmetic on that table. The parity tests need the granite files the Mac app
+arithmetic on that table. The granite tests need the files the Mac app
 bundles (52 MB, not in git): RAG_TEST_MODELS_DIR, or desktop-app/resources/models
-of this checkout.
+of this checkout. Which vectors granite gives is recorded with the Mac host
+(genai-engine/hosts/mac/tests/test_embedding.py).
 """
 import hashlib
 import importlib.util
@@ -30,7 +31,6 @@ REPO = Path(__file__).resolve().parents[2]
 MODELS_DIR = Path(os.environ.get("RAG_TEST_MODELS_DIR") or REPO / "desktop-app" / "resources" / "models")
 GRANITE_DIR = MODELS_DIR / "granite-embedding-small-english-r2"
 QWEN3_MANIFEST = REPO / "desktop-app" / "resources" / "models" / "qwen3-embedding-0.6b" / "manifest.json"
-ENGINE = REPO / "genai-engine" / "engine"
 
 HAS_RUNTIME = all(importlib.util.find_spec(m) for m in ("numpy", "onnxruntime", "tokenizers"))
 HAS_ONNX = importlib.util.find_spec("onnx") is not None
@@ -135,10 +135,6 @@ def _entry(folder, path):
 def _unit(row):
     norm = math.sqrt(sum(float(x) ** 2 for x in row))
     return [float(x) / norm for x in row]
-
-
-def _cosine(a, b):
-    return sum(x * y for x, y in zip(a, b)) / math.sqrt(sum(x * x for x in a) * sum(y * y for y in b))
 
 
 class _Folder(unittest.TestCase):
@@ -648,7 +644,7 @@ class LongQueryTest(unittest.TestCase):
         self.assertLess(measured["seconds"], self.MAX_SECONDS, measured)
 
 
-PARITY_TEXTS = [
+GRANITE_TEXTS = [
     "", " ", "a", "Hello, world.", "What did we decide about the migration?",
     "The quick brown fox jumps over the lazy dog.", "def f(x):\n    return x * 2\n", "SELECT * FROM t WHERE a = 'b' -- c",
     "Ünïcödé wörds, naïve café, Straße", "日本語のテキストを埋め込む", "Привет, как дела?", "مرحبا بالعالم", "👩‍👩‍👧‍👦 emoji 🎉 family",
@@ -660,41 +656,17 @@ PARITY_TEXTS = [
 
 @unittest.skipUnless(HAS_RUNTIME, "onnxruntime and tokenizers are needed")
 @unittest.skipUnless(GRANITE_FILES, NO_GRANITE)
-@unittest.skipUnless((ENGINE / "graph" / "embedder.py").is_file(), "the engine is not beside the library")
-class GraniteParityTest(unittest.TestCase):
-    """The engine cuts a text at 512 tokens whatever the manifest says (8192)."""
-    ENGINE_TOKENS = 512
-
+class GraniteTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        sys.path.insert(0, str(ENGINE))
-        cls.addClassCleanup(sys.path.remove, str(ENGINE))
-        from graph.embedder import GraniteEmbedder
-
         cls.spec = spec_from_manifest(json.loads((GRANITE_DIR / "manifest.json").read_text()), str(GRANITE_DIR))
         cls.vendor = OnnxVendor()
-        cls.engine = GraniteEmbedder(str(GRANITE_DIR)).embed(PARITY_TEXTS)
-        cls.tokens = [cls.vendor.embed([t], spec=cls.spec, key=None).tokens for t in PARITY_TEXTS]
-
-    def test_every_text_is_the_engines_vector_at_the_engines_cut(self):
-        found = self.vendor.embed(PARITY_TEXTS, spec=replace(self.spec, max_tokens=self.ENGINE_TOKENS), key=None).vectors
-        cosines = [_cosine(a, b) for a, b in zip(found, self.engine)]
-        self.assertGreaterEqual(min(cosines), 0.9999, cosines)
-
-    def test_the_manifests_own_cut_changes_only_texts_the_engine_cut(self):
-        found = self.vendor.embed(PARITY_TEXTS, spec=self.spec, key=None).vectors
-        cosines = [_cosine(a, b) for a, b in zip(found, self.engine)]
-        within = [c for c, n in zip(cosines, self.tokens) if n <= self.ENGINE_TOKENS]
-        past = [c for c, n in zip(cosines, self.tokens) if n > self.ENGINE_TOKENS]
-        self.assertGreaterEqual(min(within), 0.9999, cosines)
-        self.assertGreaterEqual(len(past), 2)
-        self.assertLess(max(past), 0.9999, cosines)
 
     def test_a_second_run_a_new_vendor_and_a_text_alone_give_the_same_numbers(self):
-        first = self.vendor.embed(PARITY_TEXTS, spec=self.spec, key=None).vectors
-        self.assertEqual(self.vendor.embed(PARITY_TEXTS, spec=self.spec, key=None).vectors, first)
-        self.assertEqual(OnnxVendor().embed(PARITY_TEXTS, spec=self.spec, key=None).vectors, first)
-        self.assertEqual([self.vendor.embed([t], spec=self.spec, key=None).vectors[0] for t in PARITY_TEXTS], first)
+        first = self.vendor.embed(GRANITE_TEXTS, spec=self.spec, key=None).vectors
+        self.assertEqual(self.vendor.embed(GRANITE_TEXTS, spec=self.spec, key=None).vectors, first)
+        self.assertEqual(OnnxVendor().embed(GRANITE_TEXTS, spec=self.spec, key=None).vectors, first)
+        self.assertEqual([self.vendor.embed([t], spec=self.spec, key=None).vectors[0] for t in GRANITE_TEXTS], first)
 
 
 if __name__ == "__main__":
