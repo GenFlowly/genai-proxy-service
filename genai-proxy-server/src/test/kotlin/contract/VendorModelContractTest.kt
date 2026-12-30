@@ -41,7 +41,7 @@ class VendorModelContractTest {
 
     private fun service(client: DynamoDbClient = ddb) = CustomerCredentialsService(
         mockk(relaxed = true), CustomerCredentialsRepository(client, logger), CustomerProfileRepository(client, logger), mockk(relaxed = true),
-        mockk(relaxed = true), mockk(relaxed = true), appScope, mockk(relaxed = true), mockk(relaxed = true),
+        mockk(relaxed = true), appScope, mockk(relaxed = true), mockk(relaxed = true),
     )
 
     @BeforeTest

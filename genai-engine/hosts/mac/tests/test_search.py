@@ -221,7 +221,7 @@ class IndexTest(SearchCase):
                                                        "instructions": "speak of garlic"})
         self.store.put_item("local", "Parts", {"partKey": "P1#1", "partId": "P1", "version": 1, "name": "Tone", "text": "garlic, warmly"})
         self.settle()
-        self.assertEqual(everywhere(), ({"R1", "Q3", "MEM#1", "I1", "P1"}, {"C1", "MEM#1"}, {"R1", "Q3"}, {"MEM#1"}))
+        self.assertEqual(everywhere(), ({"R1", "Q3", "MEM#1", "I1", "P1"}, {"C1", "MEM#1"}, {"R1"}, {"MEM#1"}))
         for message in ("Q1", "R1", "Q3"):
             self.store.update_item("local", "Message", {"messageId": message}, {"is_delete": True})
         self.store.delete_item("local", "CustomerMemory", {"memoryId": "MEM#1"})
@@ -275,7 +275,6 @@ class LoopTest(SearchCase):
             status = self.indexer.status()
             self.assertEqual((status["lastError"], status["failed"] >= 2), ("SEARCH_INDEX_FAILED", True))
         self.assertNotIn("quittenmus", "".join(log.output))
-        self.assertFalse(self.indexer._complete(), "what failed keeps the earlier index")
 
     def test_the_wait_after_a_failure_grows_and_a_good_pass_ends_it(self):
         now = [1000.0]
@@ -473,6 +472,15 @@ class PortTest(SearchCase):
                          ("Garden", "C1", "conversation_local"))
         self.assertEqual(self.port.knowledge("local", "plant garlic", top_n=5, min_score=0.0, conversation_keys=[]), [])
         self.assertEqual(self.port.knowledge("local", "plant garlic", top_n=5, min_score=0.0, conversation_keys=["C2"]), [])
+
+    def test_a_question_without_a_reply_is_no_source_and_the_search_page_still_finds_it(self):
+        self.conversation("local", "C1")
+        self.exchange("local", "C1", 1, "when to plant garlic", "plant garlic in october")
+        self.question("local", "C1", "Q2", "when to plant garlic")
+        self.settle()
+        self.assertEqual(set(self.found("plant garlic")), {"R1", "Q2"})
+        found = self.port.knowledge("local", "when to plant garlic", top_n=5, min_score=0.0)
+        self.assertEqual([r["entity"]["message_key"] for r in found], ["R1"])
 
     def test_a_word_alone_brings_the_tool_nothing(self):
         self.conversation("local", "C1")

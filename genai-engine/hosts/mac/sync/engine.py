@@ -23,6 +23,7 @@ import json
 import logging
 import os
 import time
+import traceback
 from dataclasses import dataclass
 from typing import AsyncIterator, Awaitable, Callable, Optional, Protocol
 
@@ -30,7 +31,7 @@ from hosts.mac.config import env_int
 from hosts.mac import memory
 from hosts.mac.threads import in_thread
 from ports import clock
-from hosts.mac.sync import items, memory_ops, rows, settings, usage, wire
+from hosts.mac.sync import gaps, items, memory_ops, rows, settings, usage, wire
 from hosts.mac.sync.state import (HELPERS_TABLE, JOB_TABLES, NAMED_TABLES, PUSHED_TABLES, TOMBSTONES_TABLE, VERSIONED_TABLES,
                                   WITH_ITS_AGENT, SyncState, is_applying, iso, key_of, mark_pk, tombstone_table)
 
@@ -124,7 +125,7 @@ class SyncClient:
         self._state = state
         self._app = app
         self._wire_factory = wire_factory
-        self._clock = clock
+        self._clock = state.gaps.clock = clock
         self._timers: Scheduler = scheduler or LoopScheduler()
         self._push_bytes = push_bytes
         self._periodic_ms = periodic_ms
@@ -152,6 +153,10 @@ class SyncClient:
         self._keys_due: Optional[dict] = None
         # Hooks for a pull page's other tables: fn(account, page), on the event loop. One that writes is awaited.
         self.appliers: list[Callable[[str, dict], Optional[Awaitable[None]]]] = []
+        # What applies one kept row of such a table (gaps.py), by its kind: fn(account, row), in a thread.
+        self.again: dict[str, Callable[[str, dict], int]] = {}
+        # Told which account's kept rows were tried again, on the event loop.
+        self.after_kept: list[Callable[[str], None]] = []
         # Told which account isn't the app's any more.
         self.leavers: list[Callable[[str], None]] = []
         # Who the app last said it is, and the accounts whose rows go from this Mac.
@@ -323,6 +328,7 @@ class SyncClient:
             "online": self._mode == "signedIn" and self._phase != "offline",
             "lastSyncAt": _latest(state["last_push_at"], state["last_pull_at"]) if state else None,
             "pendingCount": self._state.pending_count(account) if account else 0,
+            "notApplied": self._state.gaps.count(account) if account else 0,
             "lastError": self._last_error,
             "minimumVersion": self._minimum_version,
             "nextRetryAt": self._next_retry_at,
@@ -485,7 +491,7 @@ class SyncClient:
             # What this run sends was written before it began, so before it hears our API's clock for the first time.
             cloud_times = clock.is_the_clouds()
             requeued = await self._push(partition, line, pulled=False, cloud_times=cloud_times)
-            due = await self._pull(partition, line, began)
+            due = await self._pull(partition, line, began, force)
             released = await in_thread(self._state.release, partition)
             # What waited for the pull: a row for want of one it names, the memory operations the first history pull gated,
             # what was written again while the push carried it, and a change to a chat the cloud has.
@@ -522,7 +528,8 @@ class SyncClient:
             code = error.code
         else:
             code = CODES["SERVER_ERROR"]
-            logger.warning("sync error: %s", type(error).__name__, exc_info=True)
+            # Not the error's words, which may be a row's.
+            logger.warning("sync error: %s\n%s", type(error).__name__, "".join(traceback.format_tb(error.__traceback__)))
         self._last_error = code
         wait_ms = BACKOFF_MS[min(self._attempt, len(BACKOFF_MS) - 1)]
         self._attempt += 1
@@ -616,53 +623,100 @@ class SyncClient:
             logger.warning("Could not tell the app about the connector keys (%s)", type(e).__name__)
 
     # --- pull ----------------------------------------------------------------------
-    async def _pull(self, partition: str, line: wire.Wire, began: int) -> bool:
+    async def _pull(self, partition: str, line: wire.Wire, began: int, force: bool) -> bool:
         """The server's changes from the stored cursor (the whole history on the first pull), page by
         page, each applied as it comes, but for what was written here after the run `began`; a refused
         cursor starts from the beginning once. True when it lets something go up: the account's memory
-        history came for the first time, or a row that one here was refused for want of."""
+        history came for the first time, or a row that one here was refused for want of. What couldn't be
+        applied goes again after the last page, all of it with `force`: the pages have what came later."""
         since = self._state.get(partition)["cursor"]
+        # A pull from the start brings no deletions and no changes to a memory: with a cursor, those are pulled after it.
+        # Where that pull stands ('' at its beginning), None when there is none.
+        again = None
+        if since is not None:
+            if await in_thread(self._state.gaps.need_all, partition, force):
+                await in_thread(self._state.pull_from_the_start, partition, True)
+            again = await in_thread(self._state.gaps.started, partition)
         restarted = False
         had_history = self._state.get(partition)["memory_history_pulled"]
         brought = 0
         while True:
-            reply = await line.pull(since, wire.MAX_PULL_LIMIT, settings.known_hash(self._storage, self._state, partition))
+            reply = await line.pull(since if again is None else again or None, wire.MAX_PULL_LIMIT,
+                                    settings.known_hash(self._storage, self._state, partition))
             if reply.status == 200 and isinstance(reply.body, dict):
                 page = reply.body
                 applied = await in_thread(rows.apply_page, self._storage, self._state, partition, page, began)
                 written = sum(applied.values())
                 written += sum((await in_thread(items.apply_page, self._storage, self._state, partition, page, began)).values())
-                written += await in_thread(memory_ops.apply_page, self._storage, partition, page)
+                written += await in_thread(memory_ops.apply_page, self._storage, self._state, partition, page)
                 for applier in self.appliers:
                     try:
-                        if inspect.isawaitable(writing := applier(partition, page)):
-                            await writing
-                    except Exception:
-                        logger.warning("A sync page applier failed", exc_info=True)
+                        writing = applier(partition, page)
+                    except Exception as e:
+                        logger.warning("A sync page applier failed error=%s", gaps.where(e))
+                        continue
+                    # What writes the page's rows keeps the one it can't apply; any other error of it means the page isn't written.
+                    if inspect.isawaitable(writing):
+                        await writing
                 snapshot = page["settings"] if isinstance(page.get("settings"), dict) and isinstance(page["settings"].get("hash"), str) else None
                 if snapshot is not None:
                     written += await self._apply_settings(partition, snapshot, began)
                 brought += await in_thread(self._storage.db.write, lambda _conn: rows.page_brought(self._storage, self._state, partition, page))
-                since = page["cursor"] if isinstance(page.get("cursor"), str) else since
+                cursor = page["cursor"] if isinstance(page.get("cursor"), str) else None
                 more = bool(page.get("hasMore"))
                 # What says that the page needn't come again is kept last, and all of it at once: a run may end anywhere before.
+                if again is None:
+                    since = cursor or since
                 await in_thread(self._state.set, partition, cursor=since, last_pull_at=iso(self._clock()),
                                 **({"settings_hash": snapshot["hash"]} if snapshot is not None else {}),
                                 **({} if more or had_history else {"memory_history_pulled": 1}))
                 if written:
                     self._emit()
+                if again is not None:
+                    if more:
+                        again = cursor or again
+                        await in_thread(self._state.gaps.start, partition, again)
+                    else:
+                        again = None
+                        await in_thread(self._state.gaps.drop, partition, (gaps.START,))
+                    await asyncio.sleep(0)
+                    continue
                 if not more:
+                    if await in_thread(self._apply_kept, partition, began, force):
+                        self._emit()
+                        for hook in self.after_kept:
+                            hook(partition)
                     return not had_history or brought > 0
                 await asyncio.sleep(0)
                 continue
             if reply.status == 400 and reply.code == CODES["CURSOR_INVALID"] and not restarted:
                 logger.info("sync cursor refused: pulling from the start")
                 restarted = True
-                since = None
-                await in_thread(self._state.set, partition, cursor=None)
+                if again:
+                    again = ""
+                    continue
+                again = since = None
+                await in_thread(self._state.pull_from_the_start, partition)
                 continue
             self._check(reply)
             raise SyncError(reply.code or CODES["REFUSED"])
+
+    def _apply_kept(self, partition: str, began: int, everything: bool) -> int:
+        of_rows, of_items = rows.appliers(self._storage, self._state, partition, began), items.appliers(self._storage, self._state, partition, began)
+
+        def tombstone(row: dict) -> int:
+            return (of_items if str(row.get("table")) in items.KIND_OF_BODY else of_rows)[gaps.TOMBSTONES](row)
+
+        def of_a_chat(apply: Callable[[dict], int]) -> Callable[[dict], int]:
+            return lambda row: 0 if rows.of_a_deleted_chat(self._storage, partition, row) else apply(row)
+
+        appliers = {**of_rows, **of_items, **settings.appliers(self._storage, self._state, partition, began), gaps.TOMBSTONES: tombstone,
+                    memory_ops.WIRE: memory_ops.applier(self._storage, partition),
+                    **{kind: lambda row, fn=fn: fn(partition, row) for kind, fn in self.again.items()}}
+        for kind in ("messages", gaps.FILES):
+            if kind in appliers:
+                appliers[kind] = of_a_chat(appliers[kind])
+        return self._state.gaps.apply_due(partition, appliers, everything)
 
     async def _apply_settings(self, partition: str, snapshot: dict, began: int) -> int:
         """The settings snapshot, whose hash the caller keeps so the next pull carries the settings only

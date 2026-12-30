@@ -4,7 +4,8 @@ import path from 'path';
 import { agentRecord, enginePin, gateFor, PIN_FILE, SOURCE_VENV_PYTHON } from '../../src/engine/app';
 import { execFileSync } from 'child_process';
 import { LOG_MARK } from '../../src/engine/contract';
-import { diagnosticsFileName, exportDiagnostics } from '../../src/engine/diagnostics';
+import { COUNTERS_FILE, counterLines, diagnosticsFileName, exportDiagnostics } from '../../src/engine/diagnostics';
+import type { SearchCounter } from '../../src/engine/search';
 import { cleanEarlierLogs, engineOutput, exportedLine } from '../../src/engine/engineLog';
 import { RunnerLog } from '../../src/runner/log';
 import { plant, scan } from '../helpers/secretScan';
@@ -106,6 +107,31 @@ describe('the engine in the app', () => {
     expect(all).not.toContain(engineToken);
     expect(all).not.toContain(os.homedir());
     expect(fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith('unbiase-diagnostics-'))).toEqual([]);
+  });
+
+  it("has the engine's search counters as numbers under known names, and no file without them", async () => {
+    const counters = [
+      { name: 'rag_search_requests_total', labels: { host: 'mac', mode: 'hybrid', policy: 'chat' }, value: 7 },
+      { name: 'rag_embed_requests_total', labels: { model: 'voyage/voyage-4-large' }, value: 2 },
+      { name: 'rag_search_requests_total', labels: { customer: 'auth0' }, value: 1 },
+      { name: 'rag_search_requests_total', labels: { kind: 'you asked about the zebra' }, value: 1 },
+      { name: 'zebra', labels: {}, value: 1 },
+      { name: 'rag_leg_hits', labels: {}, value: 'zebra' },
+      { name: 'rag_leg_hits', labels: { kind: ['zebra'] }, value: 1 },
+      null,
+    ] as unknown as SearchCounter[];
+    const lines = ['rag_search_requests_total{host="mac",mode="hybrid",policy="chat"} 7', 'rag_embed_requests_total{model="voyage/voyage-4-large"} 2'];
+    expect(counterLines(counters)).toEqual(lines);
+    const written: Record<string, string>[] = [];
+    const zip = async (folder: string, file: string) => {
+      written.push(Object.fromEntries(fs.readdirSync(folder).map((name) => [name, fs.readFileSync(path.join(folder, name), 'utf8')])));
+      fs.writeFileSync(file, '');
+    };
+    const input = { file: path.join(dir, 'out.zip'), logsDir: path.join(dir, 'none'), facts: {}, secrets: [], zip };
+    await exportDiagnostics({ ...input, counters });
+    await exportDiagnostics({ ...input, counters: null });
+    expect(written[0][COUNTERS_FILE]).toBe(`${lines.join('\n')}\n`);
+    expect(Object.keys(written[1])).toEqual(['about.txt']);
   });
 
   it("keeps of the engine's output only what its log wrote", () => {

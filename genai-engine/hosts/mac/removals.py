@@ -128,7 +128,8 @@ def _noted(entry) -> Optional[Noted]:
     return Noted(account, at) if type(at) is int and at > 0 else None
 
 
-_WITH_ROWS = "SELECT account_id FROM items UNION SELECT account_id FROM runs UNION SELECT account_id FROM coding_jobs"
+_WITH_ROWS = ("SELECT account_id FROM items UNION SELECT account_id FROM runs UNION SELECT account_id FROM coding_jobs"
+              " UNION SELECT account_id FROM sync_gaps")
 
 
 def _unlisted(conn) -> bool:

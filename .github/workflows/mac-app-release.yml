@@ -228,7 +228,7 @@ jobs:
           kill -KILL "$PID" 2>/dev/null || true
           grep '"event":"engine' "$LOG" | tail -20 || true
           if [ "${READY:-0}" != "1" ]; then
-            # The sidecar's own last words name the cause (exit 70 is "startup failed (<reason>)" on its stderr).
+            # The sidecar's own last words name the cause (its exit codes: genai-engine/hosts/mac/exit_codes.py).
             echo "--- engine.log"; tail -40 "$HOME/Library/Logs/$NAME/engine.log" 2>/dev/null || true
             echo "--- app.out"; tail -20 "$RUNNER_TEMP/app.out" 2>/dev/null || true
             echo "::error::The notarized app's engine didn't come up."; exit 1

@@ -71,21 +71,28 @@ def settle(storage, state, account: str, answers: list[tuple[str, Optional[str]]
             state.refuse(account, [key], code)
 
 
-def apply_page(storage, account: str, page: dict) -> int:
+def apply_page(storage, state, account: str, page: dict) -> int:
     """The page's operations into the memory store, oldest first; returns how many changed a memory."""
     ops = [o for o in page.get(WIRE) or [] if isinstance(o, dict)]
     if not ops:
         return 0
     ops.sort(key=lambda o: (str(o.get("createdAt") or ""), str(o.get("id") or "")))
-    store = memory.MemoryStore(storage)
-    changed = 0
-    with applying():
-        for op in ops:
-            try:
-                changed += 1 if storage.db.write(lambda _conn: store.apply_remote_op(account, op)) else 0
-            except Exception:
-                logger.warning("A pulled memory operation could not be applied", exc_info=True)
+    apply = applier(storage, account)
+    changed = sum(state.gaps.apply(account, WIRE, op, lambda: apply(op)) for op in ops)
     if changed:
-        memory._forget_cached(account)
         logger.info("sync memory operations pulled applied=%s of=%s", changed, len(ops))
     return changed
+
+
+def applier(storage, account: str) -> Callable[[dict], int]:
+    """What writes one pulled operation, in one write."""
+    store = memory.MemoryStore(storage)
+
+    def apply(op: dict) -> int:
+        with applying():
+            changed = storage.db.write(lambda _conn: store.apply_remote_op(account, op))
+        if changed:
+            memory._forget_cached(account)
+        return int(changed)
+
+    return apply

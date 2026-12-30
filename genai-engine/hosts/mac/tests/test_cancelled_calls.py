@@ -130,6 +130,26 @@ class CancelledCallsTest(unittest.IsolatedAsyncioTestCase):
                 await call()
                 self.assertGreater(self.steps, 0)
 
+    async def test_a_runs_checkpoints_and_writes_go_together(self):
+        saver = checkpoints.saver(await self.connect(**checkpoints.CONNECTION))
+        await saver.setup()
+
+        def left():
+            return tuple(self.other.execute(f"SELECT count(*) FROM {table}").fetchone()[0] for table in ("checkpoints", "writes"))
+
+        await saver.aput(CONFIG, empty_checkpoint(), {}, {})
+        await saver.aput_writes(CONFIG, [("a", 1)], "0")
+        self.assertEqual(left(), (1, 1))
+        self.other.execute("CREATE TRIGGER held BEFORE DELETE ON writes BEGIN SELECT RAISE(ABORT, 'held'); END")
+        with self.assertRaises(sqlite3.IntegrityError):
+            await saver.adelete_thread("t")
+        self.assertEqual(left(), (1, 1))
+        self.other.execute("DROP TRIGGER held")
+        seen = set()
+        self.at_each_step = lambda: seen.add(left())
+        await saver.adelete_thread("t")
+        self.assertEqual((left(), seen), ((0, 0), {(0, 0)}))
+
     async def test_a_steps_writes_are_kept_together_or_not_at_all(self):
         conn = await self.connect(**checkpoints.CONNECTION)
         await conn.execute("CREATE TABLE kept (n INTEGER PRIMARY KEY)")

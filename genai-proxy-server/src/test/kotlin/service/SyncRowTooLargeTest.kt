@@ -451,13 +451,13 @@ class SyncRowTooLargeTest {
         for (table in listOf(null, CUSTOMER_HELPERS_TABLE, INSTRUCTION_TABLE, ENTITY_VERSIONS_TABLE)) for (after in listOf(false, true)) {
             deletionFailsIn = table
             failsAfter = after
-            val refused = runCatching { runBlocking { specs.import(ada, agentSpec("web", 120_000), "json", null) } }.exceptionOrNull()
+            val refused = runCatching { runBlocking { specs.import(ada, agentSpec("web", 120_000), "json") } }.exceptionOrNull()
             assertEquals(GeneralMessage.ITEM_TOO_LARGE, refused?.refusal()?.serverMessage)
             assertNull(deletionFailsIn, "$table's deletion failed")
             assertEquals(emptyList(), listOf(CUSTOMER_GRAPHS_TABLE, CUSTOMER_GRAPH_NODES_TABLE, INSTRUCTION_TABLE, CUSTOMER_HELPERS_TABLE).flatMap(::items), "$table $after")
             assertEquals(emptyList(), recorded(), "$table $after")
         }
-        runBlocking { specs.import(ada, agentSpec("web", 10), "json", null) }
+        runBlocking { specs.import(ada, agentSpec("web", 10), "json") }
         assertEquals(setOf("Careful web") to setOf("Checker web"), namesOf(INSTRUCTION_TABLE) to namesOf(CUSTOMER_HELPERS_TABLE))
     }
 

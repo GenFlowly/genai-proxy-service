@@ -129,6 +129,25 @@ interface SidecarStatus {
   offline?: boolean;
 }
 
+/** One number of the engine's search metrics, as `/engine/search/status` lists them. */
+export interface SearchCounter {
+  name: string;
+  labels: Record<string, string>;
+  value: number;
+}
+
+/** The engine's search counters since it started; null when it doesn't answer or an earlier engine has none. */
+export async function searchCounters(engine: EngineCaller): Promise<readonly SearchCounter[] | null> {
+  try {
+    const reply = await engine.request({ method: 'GET', path: '/engine/search/status', timeoutMs: 5_000 });
+    if (reply.status !== 200) return null;
+    const { counters } = JSON.parse(reply.body.toString('utf8')) as { counters?: unknown };
+    return Array.isArray(counters) ? (counters as SearchCounter[]) : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Search through the engine sidecar (UA-620): the sidecar holds the one index and makes the
  * vectors; this side feeds it the agent-data folder, tells it when to stand still (on battery,

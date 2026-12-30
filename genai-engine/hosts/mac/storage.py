@@ -10,7 +10,6 @@ import logging
 import uuid
 from typing import Iterable, Optional
 
-from hosts.mac import legacy_index
 from ports.storage import TABLE_KEYS
 
 logger = logging.getLogger(__name__)
@@ -288,6 +287,7 @@ class SqliteStorage:
         keys and the files under them take the account's prefix, so the same
         key names the same bytes here and in the cloud (hosts/mac/sync/blobs.py).
         A crash before they did is made up for at the next start (finish_files)."""
+        from hosts.mac.db import ACCOUNT_TABLES
         from hosts.mac.sync.blobs import BlobMarks
         from hosts.mac.sync.keys import META_SINCE
         from hosts.mac.sync.state import TOMBSTONES_TABLE, SyncState
@@ -295,7 +295,7 @@ class SqliteStorage:
         def attach(conn):
             out = {}
             conn.execute("DELETE FROM engine_meta WHERE key = ?", (META_SINCE.format(partition=to_account),))
-            for table in _account_tables(conn):
+            for table in ACCOUNT_TABLES:
                 if table == "items":
                     conn.execute("DELETE FROM items WHERE account_id = ? AND tbl = ?", (from_account, TOMBSTONES_TABLE))
                     conn.execute("DELETE FROM items WHERE account_id = ? AND (tbl, pk) IN"
@@ -314,16 +314,11 @@ class SqliteStorage:
                 elif table == "blob_sync":
                     out[table] = BlobMarks.move(conn, from_account, to_account)
                     continue
-                elif table in ("sync_marks", "sync_state"):
+                elif table in ("sync_marks", "sync_state", "sync_gaps"):
                     # This Mac's partition is never synced: whatever it holds here is dropped, the account's kept.
                     cur = conn.execute(f"DELETE FROM {table} WHERE account_id = ?", (from_account,))
                     if table == "sync_marks":
                         continue
-                elif key := legacy_index.key_of(table):
-                    conn.execute(f"DELETE FROM {table} WHERE account_id = ? AND {key} IN"
-                                 f" (SELECT {key} FROM {table} WHERE account_id = ?)", (to_account, from_account))
-                    cur = conn.execute(f"UPDATE {table} SET account_id = ? WHERE account_id = ?",
-                                       (to_account, from_account))
                 else:
                     cur = conn.execute(f"UPDATE {table} SET account_id = ? WHERE account_id = ?",
                                        (to_account, from_account))
@@ -392,7 +387,7 @@ class SqliteStorage:
         They can be read in the file until it is written anew, which is due from
         then on (hosts/mac/cleanup.py erase).
         delete_workflows(ids) defaults to DBOS.delete_workflows. Without `files`, they are finish_files' to delete."""
-        from hosts.mac.db import ERASE_DUE
+        from hosts.mac.db import ACCOUNT_TABLES, ERASE_DUE
         from hosts.mac.sync.keys import META_AGAIN, META_SINCE
         from hosts.mac.sync.settings import META_CONNECTOR_KEYS
 
@@ -411,7 +406,7 @@ class SqliteStorage:
                     if _has_table(conn, table):
                         cur = conn.execute(f"DELETE FROM {table} WHERE thread_id IN ({marks})", batch)
                         out[table] = out.get(table, 0) + cur.rowcount
-            for table in _account_tables(conn):
+            for table in ACCOUNT_TABLES:
                 cur = conn.execute(f"DELETE FROM {table} WHERE account_id = ?", (account_id,))
                 out[table] = cur.rowcount
             for key in (META_SINCE, META_AGAIN, META_CONNECTOR_KEYS):
@@ -488,10 +483,3 @@ def _rekey_attachments(conn, from_account: str, to_account: str) -> int:
 
 def _has_table(conn, name: str) -> bool:
     return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)).fetchone() is not None
-
-
-def _account_tables(conn) -> list[str]:
-    """Every table of ours with an account_id column."""
-    from hosts.mac.db import ACCOUNT_TABLES
-
-    return [*ACCOUNT_TABLES, *legacy_index.account_tables(conn)]
