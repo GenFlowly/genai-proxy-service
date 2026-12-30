@@ -10,9 +10,7 @@ import unittest
 SRC = pathlib.Path(__file__).resolve().parents[1] / "src" / "encoding_library"
 
 DRIVERS = ("boto3", "botocore", "pymilvus", "psycopg", "onnxruntime", "tokenizers", "numpy", "voyageai", "openai",
-           "requests", "pydantic", "cryptography", "prometheus_client", "langchain", "langchain_core",
-           "langchain_text_splitters", "langchain_experimental", "langchain_openai", "langchain_voyageai",
-           "langchain_huggingface", "sentence_transformers")
+           "requests", "pydantic", "cryptography", "prometheus_client", "langchain_core", "sentence_transformers")
 CORE_ONLY_DRIVERS = ("httpx", "tiktoken")
 
 _PROBE = textwrap.dedent("""
@@ -53,6 +51,16 @@ class CoreImportsTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr[-2000:])
         loaded = set(done.stdout.strip().split(","))
         self.assertEqual(loaded & set(DRIVERS + CORE_ONLY_DRIVERS), set())
+
+    def test_the_package_itself_loads_nothing_else(self):
+        probe = "import sys, encoding_library; print([m for m in sys.modules if m.startswith('encoding_library.')])"
+        done = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, cwd=str(SRC.parent))
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, "[]"), done.stderr[-2000:])
+
+    def test_what_the_hosts_share_needs_the_aws_drivers_alone(self):
+        absent = [name for name in DRIVERS if name not in ("boto3", "botocore", "cryptography")]
+        done = _import_all("encoding_library.utils", absent)
+        self.assertEqual(done.returncode, 0, done.stderr[-2000:])
 
     def test_adapters_import_with_every_driver_absent(self):
         done = _import_all("encoding_library.adapters", DRIVERS)

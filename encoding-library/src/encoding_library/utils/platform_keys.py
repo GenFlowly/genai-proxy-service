@@ -20,9 +20,7 @@ RETIRED | INVALID; lockedModel optional.
     ANY: every key), usable (ACTIVE, or RETIRING before its retireAt), not
     cooling down, and with a model to run (a locked model, else the one
     asked for). ACTIVE before RETIRING, then the key this process picked
-    least recently. A locked key runs its locked model. `exact_model`
-    (embeddings) only takes keys without a lock or locked to the model asked
-    for: vectors must match their collection's model.
+    least recently. A locked key runs its locked model.
   * A vendor's 429 puts the key in a 30 s cool-down in this process; a 401
     marks it INVALID with a conditional UpdateItem (only from ACTIVE or
     RETIRING, so an admin's change in between wins), bumps the SYSTEM_KEYS
@@ -54,7 +52,6 @@ logger = logging.getLogger(__name__)
 KIND_LLM = "LLM"
 KIND_EMBEDDING = "EMBEDDING"
 KIND_VECTOR_DB = "VECTOR_DB"
-KIND_CONNECTOR = "CONNECTOR"
 
 STATUS_ACTIVE = "ACTIVE"
 STATUS_RETIRING = "RETIRING"
@@ -405,7 +402,7 @@ class PlatformKeyPool:
         return False
 
     def _candidates(self, kind: str, vendor: str, tier: str, model: Optional[str],
-                    exclude: Iterable[str], exact_model: bool, any_model: bool = False) -> List[_Entry]:
+                    exclude: Iterable[str], any_model: bool = False) -> List[_Entry]:
         wall, mono = self._now(), self._clock()
         excluded = set(exclude or ())
         out = []
@@ -413,8 +410,6 @@ class PlatformKeyPool:
             if entry.vendor != vendor or entry.key_id in excluded or not tier_may_use(tier, entry.tier):
                 continue
             if not (entry.locked_model or model or any_model):
-                continue
-            if exact_model and entry.locked_model not in (None, model):
                 continue
             if self._usable(entry, wall, mono) and not self._cooling(entry.key_id, mono):
                 out.append(entry)
@@ -427,7 +422,6 @@ class PlatformKeyPool:
         tier: Optional[str],
         model: Optional[str],
         exclude: Iterable[str] = (),
-        exact_model: bool = False,
         any_model: bool = False,
     ) -> Optional[PoolSelection]:
         """Picks a key of `kind` and `vendor` for a caller on `tier` (see the
@@ -437,7 +431,7 @@ class PlatformKeyPool:
         lastUsedAt is written at most once a minute per key."""
         if not tier:
             return None
-        candidates = self._candidates(kind, vendor, tier, model, exclude, exact_model, any_model)
+        candidates = self._candidates(kind, vendor, tier, model, exclude, any_model)
         if not candidates:
             return None
         with self._state_lock:
@@ -449,23 +443,6 @@ class PlatformKeyPool:
         self._note_use(picked)
         return PoolSelection(picked.key_id, picked.vendor, picked.plaintext, picked.locked_model or model,
                              picked.tier, picked.locked_model)
-
-    def locked_model_for(self, kind: str, vendor: str, tier: Optional[str], model: Optional[str]) -> Optional[str]:
-        """The model a pick of `kind` and `vendor` for `model` would run when
-        no usable key serves `model` itself (unlocked, or locked to it) and a
-        locked one does: that key's lock. None otherwise. Counts as no pick."""
-        if not tier:
-            return None
-        candidates = self._candidates(kind, vendor, tier, model, (), exact_model=False)
-        if not candidates or any(e.locked_model in (None, model) for e in candidates):
-            return None
-        best = min(candidates, key=lambda e: (0 if e.status == STATUS_ACTIVE else 1, e.key_id))
-        return best.locked_model
-
-    def has_key(self, kind: str, vendor: str, tier: Optional[str], model: Optional[str] = None,
-                exact_model: bool = False) -> bool:
-        """Whether select would find a key now, without counting as a pick."""
-        return bool(tier) and bool(self._candidates(kind, vendor, tier, model, (), exact_model))
 
     def pinned(self, key_id: str, kind: str, vendor: str, tier: Optional[str],
                model: Optional[str] = None) -> Optional[PoolSelection]:
@@ -483,17 +460,6 @@ class PlatformKeyPool:
         self._note_use(entry)
         return PoolSelection(entry.key_id, entry.vendor, entry.plaintext, entry.locked_model or model,
                              entry.tier, entry.locked_model)
-
-    def secret_of(self, key_id: str, kind: str) -> Optional[str]:
-        """The plaintext of `key_id` whatever its status (to poll a batch job
-        a key started before an admin parked or retired it): the pool's copy,
-        else one decrypt through the secrets cache. None for an unknown key."""
-        entry = self.entries(kind).get(key_id)
-        if entry is None:
-            return None
-        if entry.plaintext:
-            return entry.plaintext
-        return self._plaintext_of(entry.encrypted_key, key_id) or None
 
     def cool_down(self, key_id: str) -> None:
         """The vendor rate-limited `key_id` (429): no pick in this process

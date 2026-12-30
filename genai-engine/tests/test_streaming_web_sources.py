@@ -158,7 +158,7 @@ class TrimmingTests(unittest.IsolatedAsyncioTestCase):
         sources = [
             {"index": 1, "title": "Page", "url": "https://page.example", "origin": "web"},
             {"index": 2, "title": "Trip plan", "url": "", "origin": "knowledge",
-             "ref": {"type": "note", "key": "note-1"}},
+             "ref": {"type": "conversation", "key": "conv-1"}},
             {"index": 3, "title": "Earlier chat", "url": "", "origin": "knowledge",
              "ref": {"type": "conversation", "key": "conv-1", "messageId": "msg-1"}},
         ]

@@ -31,6 +31,8 @@ import sys
 import threading
 import warnings
 
+from encoding_library.observability import ErrorWithoutText, describe_error
+
 QUIET_ENVIRONMENTS = frozenset({"production", "mac"})
 
 LOG_USER_CONTENT: bool = (os.getenv("APP_ENV") or "development").strip().lower() not in QUIET_ENVIRONMENTS
@@ -43,32 +45,6 @@ def redact(value, limit: int = 200) -> str:
         return "<redacted>"
     text = value if isinstance(value, str) else str(value)
     return text if len(text) <= limit else text[:limit] + "…"
-
-
-# The library decides what a line says of an exception. The Mac's engine has a published library that doesn't know the
-# stand-in yet, so there the same rule is here; it goes when the Mac takes the library from this repository.
-try:
-    from encoding_library.observability import ErrorWithoutText, describe_error
-except ImportError:
-    # A number, or a name as errors are given one: invalid_api_key, ENOENT, ThrottlingException. A key or an id isn't one.
-    _CODE = re.compile(r"-?\d{1,6}|[a-z]{2,24}(?:_[a-z]{1,24}){0,5}|[A-Z]{2,24}(?:_[A-Z]{1,24}){0,5}|(?:[A-Z]{1,5}[a-z]{2,20}){1,6}")
-
-    def describe_error(e: BaseException) -> str:
-        """The exception's class and the code or HTTP status it carries, never its text."""
-        response = getattr(e, "response", None)
-        # botocore's response is a dict, an HTTP client's an object.
-        aws = response.get("Error") if isinstance(response, dict) else None
-        found = [("code", aws.get("Code") if isinstance(aws, dict) else getattr(e, "code", None))]
-        found += [("status", getattr(holder, "status_code", None)) for holder in (e, response)]
-        for label, value in found:
-            if isinstance(value, (int, str)) and not isinstance(value, bool):
-                value = str(int(value)) if isinstance(value, int) else value
-                if _CODE.fullmatch(value):
-                    return f"{type(e).__name__} ({label} {value})"
-        return type(e).__name__
-
-    class ErrorWithoutText(Exception):
-        """Stands in a traceback for the exception it describes."""
 
 
 # Shorter than this a text is no content and would be found inside other words; a longer piece of one, in a line that

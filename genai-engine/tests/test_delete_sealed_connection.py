@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from fastapi import HTTPException
 
-import routes.notes as notes
+import routes.vector_deletions as deletions
 from encoding_library.utils import platform_vector_db, retry, sealed_keys, vector_db
 from tests.service_auth_support import signed_call
 
@@ -25,21 +25,20 @@ PRIVATE = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.9", 443))]
 KEY = "3f2b8c1e-0000-4000-8000-000000000001"
 
 ROUTES = {
-    "notes": (notes.delete_note_vectors, notes.DeleteNoteVectorsRequest(customer_id="CU1", note_key=KEY)),
-    "memory": (notes.delete_memory_vectors, notes.DeleteMemoryVectorsRequest(customer_id="CU1", memory_key=KEY)),
-    "instructions": (notes.delete_instruction_vectors,
-                     notes.DeleteInstructionVectorsRequest(customer_id="CU1", instruction_key=KEY)),
-    "parts": (notes.delete_part_vectors, notes.DeletePartVectorsRequest(customer_id="CU1", part_key=KEY)),
-    "conversation": (notes.delete_conversation_vectors,
-                     notes.DeleteConversationVectorsRequest(customer_id="CU1", conversation_key=KEY)),
-    "account": (notes.delete_customer_vectors, notes.DeleteCustomerVectorsRequest(customer_id="CU1")),
+    "memory": (deletions.delete_memory_vectors, deletions.DeleteMemoryVectorsRequest(customer_id="CU1", memory_key=KEY)),
+    "instructions": (deletions.delete_instruction_vectors,
+                     deletions.DeleteInstructionVectorsRequest(customer_id="CU1", instruction_key=KEY)),
+    "parts": (deletions.delete_part_vectors, deletions.DeletePartVectorsRequest(customer_id="CU1", part_key=KEY)),
+    "conversation": (deletions.delete_conversation_vectors,
+                     deletions.DeleteConversationVectorsRequest(customer_id="CU1", conversation_key=KEY)),
+    "account": (deletions.delete_customer_vectors, deletions.DeleteCustomerVectorsRequest(customer_id="CU1")),
 }
 KINDS = ("notes", "memory", "instructions", "parts", "conversation")
 # Where a kind's rows can be, and the field that names one of them: an instructions collection holds parts too.
 HELD_IN = {**{kind: {f"{kind}_voyage_4_large"} for kind in KINDS},
            "parts": {"instructions_voyage_4_large", "parts_voyage_4_large"},
            "account": {f"{kind}_voyage_4_large" for kind in KINDS}}
-KEY_FIELDS = {"notes": "note_key", "memory": "memory_key", "instructions": "instruction_key", "parts": "part_key",
+KEY_FIELDS = {"memory": "memory_key", "instructions": "instruction_key", "parts": "part_key",
               "conversation": "conversation_key"}
 
 

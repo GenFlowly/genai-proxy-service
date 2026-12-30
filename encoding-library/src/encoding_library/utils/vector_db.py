@@ -8,7 +8,7 @@ from collections import OrderedDict
 
 import boto3
 from botocore.config import Config
-from typing import List, Optional, Tuple
+from typing import Optional, Tuple
 
 from encoding_library.core.config import RagConfig
 from encoding_library.core.net.time_limit import seconds_left
@@ -541,21 +541,11 @@ class TenantGuardedClient:
 # customers × types collections and exceeded Zilliz's per-DB collection quota.
 
 CUSTOMER_ID_FIELD = "customer_id"
-CUSTOMER_ID_MAX_LENGTH = 64
 
 # First '_'-segment of a shared collection name → the data type it holds. The
-# instructions collections hold the parts' rows too (PartProcessor); a parts
+# instructions collections hold the parts' rows too; a parts
 # collection is an earlier one, which is read and cleaned up but never made.
 KNOWN_TYPE_TOKENS = ("email", "notes", "memory", "conversation", "instructions", "parts")
-
-
-def shared_collection_name(type_token: str, model_name: str = None) -> str:
-    """Shared collection for a data type + embedding model (platform default
-    model when None). type_token must be one of KNOWN_TYPE_TOKENS."""
-    from encoding_library.utils.model_registry import resolve_model
-
-    _, resolved_name = resolve_model(None, model_name)
-    return f"{type_token}_{resolved_name.replace('-', '_')}"
 
 
 def collection_data_type(name: str) -> str:
@@ -563,54 +553,6 @@ def collection_data_type(name: str) -> str:
     (legacy per-customer collections, unknown names)."""
     token = name.split("_", 1)[0]
     return token if token in KNOWN_TYPE_TOKENS else None
-
-
-_ROW_ID_MAX_BYTES = 256
-
-
-def _row_owner(customer_id: str) -> str:
-    return hashlib.sha256(customer_id.encode()).hexdigest()[:16] + ":"
-
-
-def row_id(customer_id: str, key: str, number: int) -> str:
-    """The id of an item's chunk, `<hash of the customer>:{key}_{number}`: every writer of the shared
-    collections names a row like this, the engine too (ports/cloud/vectors.py). Milvus deletes by id
-    within a partition, and customers share partitions, so an id names its customer. A key too long for
-    an id stands in it as its hash; the row's key field has it whole."""
-    whole = f"{_row_owner(customer_id)}{key}_{number}"
-    if len(whole.encode()) <= _ROW_ID_MAX_BYTES:
-        return whole
-    return f"{_row_owner(customer_id)}{hashlib.sha256(key.encode()).hexdigest()[:32]}_{number}"
-
-
-def _named_by(customer_id: str, stored_id: str) -> Optional[Tuple[str, int]]:
-    """The (key, number) a row_id of the customer was made of; None for any other id."""
-    owner = _row_owner(customer_id)
-    key, _, number = stored_id[len(owner):].rpartition("_")
-    return (key, int(number)) if stored_id.startswith(owner) and key and number.isdigit() else None
-
-
-def renumbered_row_id(customer_id: str, stored_id: str, number: int) -> str:
-    """The same item's row_id for another chunk; an id of any other form as it is."""
-    named = _named_by(customer_id, stored_id)
-    return row_id(customer_id, named[0], number) if named else stored_id
-
-
-def earlier_row_ids(customer_id: str, stored_id: str) -> List[str]:
-    """What a chunk with this row_id was called before, for a writer that replaces it: `{key}_{number}` by the
-    pipeline, `{key}#{number}` by a re-embed, and `{kind}:{key}#{number}` by a Mac's push (a part's key has its
-    kind in front already)."""
-    named = _named_by(customer_id, stored_id)
-    if not named:
-        return []
-    key, number = named
-    pushed = () if key.startswith("part:") else ("message", "memory", "instruction")
-    return [f"{key}_{number}", f"{key}#{number}", *(f"{kind}:{key}#{number}" for kind in pushed)]
-
-
-def fit(value: Optional[str], max_bytes: int) -> str:
-    """The text cut to a VARCHAR field's size, which Milvus counts in bytes."""
-    return (value or "").encode()[:max_bytes].decode(errors="ignore")
 
 
 def escape_filter_value(value: str) -> str:
@@ -624,36 +566,3 @@ def customer_filter(customer_id: str, extra: str = None) -> str:
     equality lets Milvus prune to the customer's partition."""
     base = f'{CUSTOMER_ID_FIELD} == "{escape_filter_value(customer_id)}"'
     return f"{base} and ({extra})" if extra else base
-
-
-def add_customer_id_field(schema) -> None:
-    """Add the customer_id partition-key field to a collection schema. Every
-    shared-collection schema must include this."""
-    from pymilvus import DataType
-
-    schema.add_field(
-        field_name=CUSTOMER_ID_FIELD,
-        datatype=DataType.VARCHAR,
-        max_length=CUSTOMER_ID_MAX_LENGTH,
-        is_partition_key=True,
-    )
-
-
-def ensure_collection(client, collection_name: str, schema, index_params) -> bool:
-    """Create a collection if missing, tolerating a concurrent creator (two
-    lambdas racing the same first write). Returns True when this call created
-    it."""
-    if client.has_collection(collection_name):
-        return False
-    try:
-        client.create_collection(
-            collection_name=collection_name, schema=schema, index_params=index_params
-        )
-        return True
-    except Exception:
-        # Lost a creation race → the collection exists now; anything else is a
-        # real failure the caller must see.
-        if client.has_collection(collection_name):
-            logger.info(f"Collection '{collection_name}' was created concurrently")
-            return False
-        raise

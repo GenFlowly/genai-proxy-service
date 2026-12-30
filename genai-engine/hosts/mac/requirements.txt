@@ -7,8 +7,7 @@
 #     --no-emit-package boto3 --no-emit-package botocore --no-emit-package s3transfer \
 #     --no-emit-package jmespath --no-emit-package genflowly-encoding-library \
 #     -o hosts/mac/requirements.lock.txt
-# from genai-engine/, and installed with --no-deps (the encoding library's legacy
-# extra declares boto3, which the engine imports only in the cloud):
+# from genai-engine/, and installed with --no-deps:
 #   pip install --no-deps -r hosts/mac/requirements.lock.txt
 # The lock leaves the library itself out: the package build copies its source
 # from encoding-library/ (desktop-app/scripts/engine/build.js), and a venv
@@ -16,7 +15,7 @@
 fastapi
 uvicorn[standard]
 pydantic
-../encoding-library[legacy]
+../encoding-library
 langgraph>=1.2
 # The first versions without orjson (../../requirements.txt says why).
 langgraph-sdk>=0.4.16
@@ -30,8 +29,6 @@ langchain-core
 langchain-openai
 langchain-anthropic
 langchain-google-genai
-langchain-text-splitters
-langchain-experimental
 langchain-xai
 langchain-mistralai
 langchain-groq

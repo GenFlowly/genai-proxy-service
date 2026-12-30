@@ -240,29 +240,5 @@ class GrantsTest(unittest.TestCase):
         self.assertEqual(self.found(grants, self.MY_TARGET), {self.MINE, self.SHARED})
 
 
-class NothingOfACustomerIsLoggedTest(unittest.TestCase):
-    def test_a_failed_batch_line_is_logged_without_its_content(self):
-        from encoding_library.utils.voyage_batch import parse_batch_results_itemized
-
-        lines = ('not json: my diagnosis is private\n'
-                 '{"custom_id": "b0c0", "error": {"code": "bad_input", "message": "my diagnosis is private"}}')
-        with self.assertLogs("encoding_library.utils.voyage_batch", "WARNING") as logged:
-            parse_batch_results_itemized(lines)
-        self.assertEqual(len(logged.output), 2)
-        self.assertNotIn("diagnosis", "\n".join(logged.output))
-
-    def test_a_note_s_text_is_not_logged(self):
-        from encoding_library.models.memory_request_internal_state import MemoryRequestInternalState
-        from encoding_library.processors.note_processor import NoteProcessor
-
-        state = MemoryRequestInternalState.from_dict({
-            "customer_id": "CU1", "data_type": "NOTE",
-            "raw_data": {"customer_id": "CU1", "note_key": "N1", "note_value": "my diagnosis is private", "title": "t",
-                         "client": "web", "created_at": "2026-01-01T00:00:00Z"}})
-        with self.assertLogs(level="INFO") as logs:
-            self.assertIn("diagnosis", NoteProcessor().get_text_to_encode(state))
-        self.assertNotIn("diagnosis", "".join(logs.output))
-
-
 if __name__ == "__main__":
     unittest.main()

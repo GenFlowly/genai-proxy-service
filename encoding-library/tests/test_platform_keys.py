@@ -187,20 +187,6 @@ class SelectTests(unittest.TestCase):
         selection = pool.select(KIND_LLM, "openai", "FREE", None, any_model=True)
         self.assertEqual((selection.key_id, selection.model, selection.locked_model), ("open", None, None))
 
-    def test_exact_model_skips_keys_locked_to_another_model(self):
-        pool, _ = pool_of([row("lite", "voyage", KIND_EMBEDDING, locked="voyage-3.5-lite")])
-        self.assertIsNone(pool.select(KIND_EMBEDDING, "voyage", "FREE", "voyage-3.5", exact_model=True))
-        self.assertEqual(
-            pool.select(KIND_EMBEDDING, "voyage", "FREE", "voyage-3.5-lite", exact_model=True).key_id, "lite")
-        self.assertEqual(pool.locked_model_for(KIND_EMBEDDING, "voyage", "FREE", "voyage-3.5"), "voyage-3.5-lite")
-
-    def test_the_lock_is_only_adopted_when_no_key_serves_the_model_asked_for(self):
-        pool, _ = pool_of([
-            row("lite", "voyage", KIND_EMBEDDING, locked="voyage-3.5-lite"),
-            row("open", "voyage", KIND_EMBEDDING),
-        ])
-        self.assertIsNone(pool.locked_model_for(KIND_EMBEDDING, "voyage", "FREE", "voyage-3.5"))
-
     def test_the_selection_never_shows_the_key(self):
         pool, _ = pool_of([row("a")])
         selection = pool.select(KIND_LLM, "openai", "FREE", "m")

@@ -1,0 +1,800 @@
+{
+ "encoder": "gpt2",
+ "cuts": {
+  "empty 1000/200": [
+   "12ae32cb1ec02d01",
+   0,
+   "4f53cda18c2baa0c"
+  ],
+  "space 1000/200": [
+   "52109349dabf6910",
+   0,
+   "4f53cda18c2baa0c"
+  ],
+  "newlines 1000/200": [
+   "90594ac0174da847",
+   0,
+   "4f53cda18c2baa0c"
+  ],
+  "mixed whitespace 1000/200": [
+   "603071180faa6dc3",
+   0,
+   "4f53cda18c2baa0c"
+  ],
+  "one word 1000/200": [
+   "5aa762ae383fbb72",
+   1,
+   "c7a0f7154e64cd96"
+  ],
+  "padded word 1000/200": [
+   "2f85f32c27740e96",
+   1,
+   "c7a0f7154e64cd96"
+  ],
+  "short chat 1000/200": [
+   "4ed26c6265b89bf7",
+   1,
+   "d46ff7575d0b9bed"
+  ],
+  "long chat 1000/200": [
+   "c53ed0df93f69b18",
+   8,
+   "2202aa7760804007"
+  ],
+  "markdown 1000/200": [
+   "07bac1efa76cff5e",
+   9,
+   "ced0886d301e7897"
+  ],
+  "code 1000/200": [
+   "fb1d6afe19883b81",
+   5,
+   "6e4e07df38272ffb"
+  ],
+  "cjk 1000/200": [
+   "022be67daaf5c0b7",
+   14,
+   "98cee9d1773e7bd2"
+  ],
+  "emoji and combining 1000/200": [
+   "1c42cc2ae8ece408",
+   6,
+   "fef0d8ce1c1e1937"
+  ],
+  "crlf 1000/200": [
+   "1f576dff70be8112",
+   5,
+   "f88fea97df12a097"
+  ],
+  "crlf chat 1000/200": [
+   "c04b81812cb94252",
+   3,
+   "bbd2ff009be2f3ec"
+  ],
+  "one long line 1000/200": [
+   "27ef64affb479868",
+   10,
+   "15f7943ede0896e7"
+  ],
+  "long lines, no paragraphs 1000/200": [
+   "dd7d6b1e1bc7b332",
+   16,
+   "6a17b58d3f2bcb4e"
+  ],
+  "runs of separators 1000/200": [
+   "90be0c4dd55d4ee6",
+   2,
+   "c49db2902b7bf408"
+  ],
+  "blob 1000/200": [
+   "4bfbd307146237a8",
+   13,
+   "fc6e3c707e95f556"
+  ],
+  "blob inside prose 1000/200": [
+   "04909e77a5f663ca",
+   6,
+   "ddcfa0ed0d789a13"
+  ],
+  "100 kB 1000/200": [
+   "46fa34703f399e27",
+   43,
+   "7eba79d22535a4e7"
+  ],
+  "empty 450/50": [
+   "12ae32cb1ec02d01",
+   0,
+   "4f53cda18c2baa0c"
+  ],
+  "space 450/50": [
+   "52109349dabf6910",
+   0,
+   "4f53cda18c2baa0c"
+  ],
+  "newlines 450/50": [
+   "90594ac0174da847",
+   0,
+   "4f53cda18c2baa0c"
+  ],
+  "mixed whitespace 450/50": [
+   "603071180faa6dc3",
+   0,
+   "4f53cda18c2baa0c"
+  ],
+  "one word 450/50": [
+   "5aa762ae383fbb72",
+   1,
+   "c7a0f7154e64cd96"
+  ],
+  "padded word 450/50": [
+   "2f85f32c27740e96",
+   1,
+   "c7a0f7154e64cd96"
+  ],
+  "short chat 450/50": [
+   "4ed26c6265b89bf7",
+   1,
+   "d46ff7575d0b9bed"
+  ],
+  "long chat 450/50": [
+   "c53ed0df93f69b18",
+   16,
+   "3f5da2ba74e3f477"
+  ],
+  "markdown 450/50": [
+   "07bac1efa76cff5e",
+   19,
+   "5c3ce285d47ab81d"
+  ],
+  "code 450/50": [
+   "fb1d6afe19883b81",
+   10,
+   "0da96d6c09be35d2"
+  ],
+  "cjk 450/50": [
+   "022be67daaf5c0b7",
+   30,
+   "7c07bc1817b5096d"
+  ],
+  "emoji and combining 450/50": [
+   "1c42cc2ae8ece408",
+   11,
+   "c96d900be5e75bf3"
+  ],
+  "crlf 450/50": [
+   "1f576dff70be8112",
+   10,
+   "96a4a4784c68c283"
+  ],
+  "crlf chat 450/50": [
+   "c04b81812cb94252",
+   6,
+   "40db20b4d91e17d4"
+  ],
+  "one long line 450/50": [
+   "27ef64affb479868",
+   20,
+   "8e4bc478d01ad1f0"
+  ],
+  "long lines, no paragraphs 450/50": [
+   "dd7d6b1e1bc7b332",
+   24,
+   "1472083d9d088f8b"
+  ],
+  "runs of separators 450/50": [
+   "90be0c4dd55d4ee6",
+   3,
+   "c0c2450973379fe8"
+  ],
+  "blob 450/50": [
+   "4bfbd307146237a8",
+   25,
+   "2d260aaf8acab187"
+  ],
+  "blob inside prose 450/50": [
+   "04909e77a5f663ca",
+   10,
+   "5976cbfcd78fa8a9"
+  ],
+  "100 kB 450/50": [
+   "46fa34703f399e27",
+   103,
+   "0bda1f6ae36007e8"
+  ],
+  "empty 256/0": [
+   "12ae32cb1ec02d01",
+   0,
+   "4f53cda18c2baa0c"
+  ],
+  "space 256/0": [
+   "52109349dabf6910",
+   0,
+   "4f53cda18c2baa0c"
+  ],
+  "newlines 256/0": [
+   "90594ac0174da847",
+   0,
+   "4f53cda18c2baa0c"
+  ],
+  "mixed whitespace 256/0": [
+   "603071180faa6dc3",
+   0,
+   "4f53cda18c2baa0c"
+  ],
+  "one word 256/0": [
+   "5aa762ae383fbb72",
+   1,
+   "c7a0f7154e64cd96"
+  ],
+  "padded word 256/0": [
+   "2f85f32c27740e96",
+   1,
+   "c7a0f7154e64cd96"
+  ],
+  "short chat 256/0": [
+   "4ed26c6265b89bf7",
+   1,
+   "d46ff7575d0b9bed"
+  ],
+  "long chat 256/0": [
+   "c53ed0df93f69b18",
+   28,
+   "450881c728909f9d"
+  ],
+  "markdown 256/0": [
+   "07bac1efa76cff5e",
+   35,
+   "3f2615246f0ce1af"
+  ],
+  "code 256/0": [
+   "fb1d6afe19883b81",
+   16,
+   "6f7a319936192b4e"
+  ],
+  "cjk 256/0": [
+   "022be67daaf5c0b7",
+   61,
+   "a02b0a679f6ed868"
+  ],
+  "emoji and combining 256/0": [
+   "1c42cc2ae8ece408",
+   19,
+   "1603fe24dce0720d"
+  ],
+  "crlf 256/0": [
+   "1f576dff70be8112",
+   17,
+   "800c5cfd17f23cc5"
+  ],
+  "crlf chat 256/0": [
+   "c04b81812cb94252",
+   10,
+   "c0aa56641fd9dd88"
+  ],
+  "one long line 256/0": [
+   "27ef64affb479868",
+   32,
+   "56e9526e09a7cfe3"
+  ],
+  "long lines, no paragraphs 256/0": [
+   "dd7d6b1e1bc7b332",
+   40,
+   "ee1846a8ba207d18"
+  ],
+  "runs of separators 256/0": [
+   "90be0c4dd55d4ee6",
+   5,
+   "4741098fb9400ea9"
+  ],
+  "blob 256/0": [
+   "4bfbd307146237a8",
+   40,
+   "e50f8be3be4c42da"
+  ],
+  "blob inside prose 256/0": [
+   "04909e77a5f663ca",
+   14,
+   "fcb79f19a33b1e4d"
+  ],
+  "100 kB 256/0": [
+   "46fa34703f399e27",
+   166,
+   "6330873d199160fe"
+  ],
+  "empty 64/16": [
+   "12ae32cb1ec02d01",
+   0,
+   "4f53cda18c2baa0c"
+  ],
+  "space 64/16": [
+   "52109349dabf6910",
+   0,
+   "4f53cda18c2baa0c"
+  ],
+  "newlines 64/16": [
+   "90594ac0174da847",
+   0,
+   "4f53cda18c2baa0c"
+  ],
+  "mixed whitespace 64/16": [
+   "603071180faa6dc3",
+   0,
+   "4f53cda18c2baa0c"
+  ],
+  "one word 64/16": [
+   "5aa762ae383fbb72",
+   1,
+   "c7a0f7154e64cd96"
+  ],
+  "padded word 64/16": [
+   "2f85f32c27740e96",
+   1,
+   "c7a0f7154e64cd96"
+  ],
+  "short chat 64/16": [
+   "4ed26c6265b89bf7",
+   6,
+   "b2788a87769bc371"
+  ],
+  "long chat 64/16": [
+   "c53ed0df93f69b18",
+   151,
+   "81405f4e260ab7c7"
+  ],
+  "markdown 64/16": [
+   "07bac1efa76cff5e",
+   155,
+   "e53285e740a1e7ce"
+  ],
+  "code 64/16": [
+   "fb1d6afe19883b81",
+   63,
+   "8b8259199467a9b9"
+  ],
+  "cjk 64/16": [
+   "022be67daaf5c0b7",
+   256,
+   "5315d5dda1a98043"
+  ],
+  "emoji and combining 64/16": [
+   "1c42cc2ae8ece408",
+   98,
+   "824f8b73eab1057d"
+  ],
+  "crlf 64/16": [
+   "1f576dff70be8112",
+   84,
+   "ade9512078bddcb7"
+  ],
+  "crlf chat 64/16": [
+   "c04b81812cb94252",
+   52,
+   "342dd71ac7468fd1"
+  ],
+  "one long line 64/16": [
+   "27ef64affb479868",
+   167,
+   "30231d8f664e3c21"
+  ],
+  "long lines, no paragraphs 64/16": [
+   "dd7d6b1e1bc7b332",
+   201,
+   "a32c257a9187bafd"
+  ],
+  "runs of separators 64/16": [
+   "90be0c4dd55d4ee6",
+   27,
+   "b683a7a5b57adf5c"
+  ],
+  "blob 64/16": [
+   "4bfbd307146237a8",
+   208,
+   "0f85f94f732395c1"
+  ],
+  "blob inside prose 64/16": [
+   "04909e77a5f663ca",
+   65,
+   "b40911213277ab1f"
+  ],
+  "100 kB 64/16": [
+   "46fa34703f399e27",
+   781,
+   "a63dca26d1048886"
+  ],
+  "short chat, its start 8/3": [
+   "4ed26c6265b89bf7",
+   43,
+   "30253fcc48e88f01"
+  ],
+  "emoji and combining, its start 8/3": [
+   "9bb535f03723390f",
+   346,
+   "422d5b7fd3dd664f"
+  ],
+  "mixed whitespace, its start 8/3": [
+   "603071180faa6dc3",
+   0,
+   "4f53cda18c2baa0c"
+  ],
+  "runs of separators, its start 8/3": [
+   "90be0c4dd55d4ee6",
+   161,
+   "11c91d2055d1f38a"
+  ],
+  "crlf chat, its start 8/3": [
+   "851e7d000e1b4750",
+   72,
+   "608cdb9d05ef4d99"
+  ],
+  "short chat, its start 5/0": [
+   "4ed26c6265b89bf7",
+   47,
+   "fe03fe358b518cfe"
+  ],
+  "emoji and combining, its start 5/0": [
+   "9bb535f03723390f",
+   519,
+   "ee215fcec29de4ce"
+  ],
+  "mixed whitespace, its start 5/0": [
+   "603071180faa6dc3",
+   0,
+   "4f53cda18c2baa0c"
+  ],
+  "runs of separators, its start 5/0": [
+   "90be0c4dd55d4ee6",
+   241,
+   "01588a77e5979370"
+  ],
+  "crlf chat, its start 5/0": [
+   "851e7d000e1b4750",
+   79,
+   "e84a03aae70fecfa"
+  ],
+  "short chat, its start 3/3": [
+   "4ed26c6265b89bf7",
+   160,
+   "fa8a3fd5433d8327"
+  ],
+  "emoji and combining, its start 3/3": [
+   "9bb535f03723390f",
+   823,
+   "8e164ec446427544"
+  ],
+  "mixed whitespace, its start 3/3": [
+   "603071180faa6dc3",
+   0,
+   "4f53cda18c2baa0c"
+  ],
+  "runs of separators, its start 3/3": [
+   "90be0c4dd55d4ee6",
+   241,
+   "01588a77e5979370"
+  ],
+  "crlf chat, its start 3/3": [
+   "851e7d000e1b4750",
+   301,
+   "97a3bbd6851e4ec8"
+  ],
+  "short chat, its start 2/1": [
+   "4ed26c6265b89bf7",
+   315,
+   "d456c9ea07261b4d"
+  ],
+  "emoji and combining, its start 2/1": [
+   "9bb535f03723390f",
+   910,
+   "e2750cfe941e0ab7"
+  ],
+  "mixed whitespace, its start 2/1": [
+   "603071180faa6dc3",
+   0,
+   "4f53cda18c2baa0c"
+  ],
+  "runs of separators, its start 2/1": [
+   "90be0c4dd55d4ee6",
+   320,
+   "6e66c54b4a4373e5"
+  ],
+  "crlf chat, its start 2/1": [
+   "851e7d000e1b4750",
+   525,
+   "4dabb3df3bcf4757"
+  ],
+  "short chat, its start 1/0": [
+   "4ed26c6265b89bf7",
+   912,
+   "7e965c1f72f8dd7f"
+  ],
+  "emoji and combining, its start 1/0": [
+   "9bb535f03723390f",
+   1500,
+   "081951bf178df89f"
+  ],
+  "mixed whitespace, its start 1/0": [
+   "603071180faa6dc3",
+   10,
+   "6d9db2a21b57e8bf"
+  ],
+  "runs of separators, its start 1/0": [
+   "90be0c4dd55d4ee6",
+   1440,
+   "282206fbcc0e8aeb"
+  ],
+  "crlf chat, its start 1/0": [
+   "851e7d000e1b4750",
+   1500,
+   "4de459cbdcfb640c"
+  ],
+  "random 1 1000/200": [
+   "7bab3aa238c30027",
+   1,
+   "97703c893d221cf5"
+  ],
+  "random 2 1000/200": [
+   "19f30dcd72a96871",
+   1,
+   "84102c3cecb74e37"
+  ],
+  "random 7 1000/200": [
+   "e11bb93b0c143af1",
+   1,
+   "c48667056063e49d"
+  ],
+  "random 40 1000/200": [
+   "80a4ea038d8e4125",
+   1,
+   "aaef7e4784fadfaa"
+  ],
+  "random 300 1000/200": [
+   "56d67f34cfcd6696",
+   1,
+   "cdf67d82dbf97b3e"
+  ],
+  "random 2500 1000/200": [
+   "766641731c52610f",
+   9,
+   "eacb0a55439a3938"
+  ],
+  "random 1 450/50": [
+   "7c1e8804d7423330",
+   0,
+   "4f53cda18c2baa0c"
+  ],
+  "random 2 450/50": [
+   "fdec5c7146c81c06",
+   1,
+   "86c80dccca3d20fb"
+  ],
+  "random 7 450/50": [
+   "8f72e1ca02a65693",
+   1,
+   "7ddab326d10dc057"
+  ],
+  "random 40 450/50": [
+   "9c4d368b2a6c685a",
+   1,
+   "d7ec48f969a2b213"
+  ],
+  "random 300 450/50": [
+   "5ea6c6fd3bee97a0",
+   2,
+   "536cb3c598e56057"
+  ],
+  "random 2500 450/50": [
+   "2489bc9c3dd0ba3b",
+   17,
+   "dc493e5e16899388"
+  ],
+  "random 1 256/0": [
+   "89e1fdbac9e9c6ef",
+   1,
+   "6c2899e3ae688dd0"
+  ],
+  "random 2 256/0": [
+   "434dda7c7da70e75",
+   1,
+   "7657e78211a59141"
+  ],
+  "random 7 256/0": [
+   "d106d43ef2b54038",
+   1,
+   "81db55d5a24ad9d5"
+  ],
+  "random 40 256/0": [
+   "13b2aacb302759ba",
+   1,
+   "b65585cedcb8300b"
+  ],
+  "random 300 256/0": [
+   "5d674bf17695a46c",
+   4,
+   "409b08665e3c1600"
+  ],
+  "random 2500 256/0": [
+   "63e21fd2ee1fded1",
+   28,
+   "8968e78a83388e19"
+  ],
+  "random 1 64/16": [
+   "b449ec02a9335379",
+   1,
+   "97703c893d221cf5"
+  ],
+  "random 2 64/16": [
+   "39049350436db60c",
+   1,
+   "f8f876f89779f70c"
+  ],
+  "random 7 64/16": [
+   "d365a0f1888ea029",
+   1,
+   "253c56a8c09b8945"
+  ],
+  "random 40 64/16": [
+   "c13ff18353d75822",
+   2,
+   "49fc4a9423dc6c33"
+  ],
+  "random 300 64/16": [
+   "8996bbf605ed1cc4",
+   16,
+   "743010883cf3b096"
+  ],
+  "random 2500 64/16": [
+   "662a7fd8da93f734",
+   144,
+   "f16d047a54d8b3fe"
+  ],
+  "random 1 8/3": [
+   "bf897f93d689ce4c",
+   1,
+   "42abf3a3c6cadee2"
+  ],
+  "random 2 8/3": [
+   "2363f86d15cc8b2b",
+   0,
+   "4f53cda18c2baa0c"
+  ],
+  "random 7 8/3": [
+   "a1177b44052efcdf",
+   3,
+   "2adf2dc750b1dd16"
+  ],
+  "random 40 8/3": [
+   "283386b1b67cdfb7",
+   18,
+   "ccca540fb45143d6"
+  ],
+  "random 300 8/3": [
+   "8859ca481f25aec6",
+   164,
+   "120728ceb1d1374e"
+  ],
+  "random 2500 8/3": [
+   "4f910f3c97b04b98",
+   1279,
+   "d5843a774ac94ae9"
+  ],
+  "random 1 5/0": [
+   "65b85c7128bd7a5c",
+   1,
+   "6c2899e3ae688dd0"
+  ],
+  "random 2 5/0": [
+   "69be8961821ac437",
+   1,
+   "5d92d0f6c7ee9914"
+  ],
+  "random 7 5/0": [
+   "7856e8715daf7b8e",
+   3,
+   "c4af4ad8fc826a4d"
+  ],
+  "random 40 5/0": [
+   "d8efa604d5db6369",
+   51,
+   "929d105e804483b5"
+  ],
+  "random 300 5/0": [
+   "0f44a898999247bc",
+   274,
+   "7306afe17b8af1fe"
+  ],
+  "random 2500 5/0": [
+   "31486d60c2903897",
+   2396,
+   "5cce484e445212b4"
+  ],
+  "random 1 3/3": [
+   "5dd6ca2c531e2930",
+   1,
+   "0df4a22bd25fbde5"
+  ],
+  "random 2 3/3": [
+   "3630621736d08e52",
+   1,
+   "86c80dccca3d20fb"
+  ],
+  "random 7 3/3": [
+   "9df6ff89e8ffdfd3",
+   13,
+   "949a5897c772f237"
+  ],
+  "random 40 3/3": [
+   "d6190ae6dc185ae3",
+   116,
+   "d5978e99fade7320"
+  ],
+  "random 300 3/3": [
+   "f15199484f304965",
+   834,
+   "4846eb2caa77015f"
+  ],
+  "random 2500 3/3": [
+   "b3255a0b208bb455",
+   8756,
+   "30bfb4b6313b32ea"
+  ],
+  "random 1 2/1": [
+   "729e2865c247816a",
+   0,
+   "4f53cda18c2baa0c"
+  ],
+  "random 2 2/1": [
+   "c6c7d706946d5956",
+   3,
+   "8fb8a02dde9128fd"
+  ],
+  "random 7 2/1": [
+   "4c93141456aede06",
+   22,
+   "0bd9a9dd0968dcf3"
+  ],
+  "random 40 2/1": [
+   "caf2348fb2dca9c2",
+   50,
+   "a9d38473767d8841"
+  ],
+  "random 300 2/1": [
+   "3eef08a634fc5904",
+   1180,
+   "f9cc220d44641ff7"
+  ],
+  "random 2500 2/1": [
+   "2ab0cad73cceca15",
+   9908,
+   "43053a628be9f223"
+  ],
+  "random 1 1/0": [
+   "73e128b3c9487a6d",
+   4,
+   "60b87938746563d9"
+  ],
+  "random 2 1/0": [
+   "44696c1b074fb308",
+   13,
+   "44e55ff34fb21530"
+  ],
+  "random 7 1/0": [
+   "437d627ae7c12a0d",
+   34,
+   "74c8ac13a8660279"
+  ],
+  "random 40 1/0": [
+   "5febdd88fb53f658",
+   217,
+   "375c27f9be396bc5"
+  ],
+  "random 300 1/0": [
+   "e375299154353bfe",
+   2001,
+   "9561cdc922628dbd"
+  ],
+  "random 2500 1/0": [
+   "f1d8989244b9cde1",
+   15278,
+   "ac196543bebefe8e"
+  ]
+ }
+}

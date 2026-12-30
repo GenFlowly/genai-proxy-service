@@ -413,7 +413,7 @@ fun appModule(): Module = module {
     }
     single {
         com.genflowly.service.ContentDeletionService(
-            get(), get(), get(), get(), get(), get(), get(), codingAudit = get(), codingJobs = get(), escalation = get(), index = get(),
+            get(), get(), get(), get(), get(), get(), codingAudit = get(), codingJobs = get(), escalation = get(), index = get(),
         )
     }
     single {
@@ -429,7 +429,6 @@ fun appModule(): Module = module {
                 when (type) {
                     com.genflowly.repository.PurgeJobType.ACCOUNT -> get<com.genflowly.service.AccountDeletionService>()
                     com.genflowly.repository.PurgeJobType.CONVERSATION,
-                    com.genflowly.repository.PurgeJobType.NOTE,
                     com.genflowly.repository.PurgeJobType.TEST_RUN -> get<com.genflowly.service.ContentDeletionService>()
                     com.genflowly.repository.PurgeJobType.MEMORY,
                     com.genflowly.repository.PurgeJobType.MEMORY_RUNS,

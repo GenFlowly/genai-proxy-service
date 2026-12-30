@@ -52,7 +52,7 @@ def record_embedding_usage(
     Python-side counterpart of genai-proxy-server's
     UsageRollupRepository.incrementLlmUsage, same composite-sort-key scheme:
     "{date}#embedding#{vendor}#{model}". request_count is how many requests
-    the vendor served: the API calls a create_embeddings made, or the items
+    the vendor served: the API calls an embedding made, or the items
     of a finished batch job.
 
     While PAYGO is on, the same requests and cost also go to the customer's
