@@ -711,6 +711,67 @@ describe('the local orchestrator (UA-453)', () => {
     expect((await text(t.request({ method: 'POST', path: '/v1/generate-text', body: { nope: true } }), {})).status).toBe(400);
   });
 
+  describe('a reply the store does not take (UA-860)', () => {
+    const NOT_SAVED = 'This response may not be saved. Copy it if you want to keep it: it might not be here the next time you open this chat.';
+    /** The store takes the prompt, and no reply. */
+    const noReplies = () => {
+      const append = t.store.appendMessage.bind(t.store);
+      jest.spyOn(t.store, 'appendMessage').mockImplementation((partition, input) => {
+        if (input.role === 'assistant') throw new Error('disk full');
+        return append(partition, input);
+      });
+    };
+
+    it('ends with an error of its own after its text, for whoever comes back to it too, never as done', async () => {
+      noReplies();
+      const stream = readFrames(await t.generate({ agentId: CLAUDE, prompt: 'Fix it.' }));
+      const job = await t.take();
+      const again = readFrames(t.orchestrator.reattach(job.runId, null, 1)!);
+      await runToTheEnd(t, job);
+      await Promise.all([stream.done, again.done]);
+      expect(stream.of('c')).toEqual([expect.objectContaining({ v: 'Added the line.' })]);
+      expect(stream.of('err')).toEqual([]);
+      for (const read of [stream, again]) expect(read.frames.at(-1)).toMatchObject({ t: 'done', status: 'error', c: 'TURN_REPLY_NOT_SAVED', m: NOT_SAVED });
+      expect(t.orchestrator.knowsRun(job.runId)).toBe(false);
+    });
+
+    it('says so for a turn that was stopped, and a failed turn keeps its own error', async () => {
+      noReplies();
+      const stopped = readFrames(await t.generate({ agentId: CLAUDE, prompt: 'Fix it.', generationId: 'gen-1' }));
+      await t.take();
+      expect(t.orchestrator.cancel('gen-1')).toBe(true);
+      await stopped.done;
+      expect(stopped.frames.at(-1)).toMatchObject({ t: 'done', status: 'error', c: 'TURN_REPLY_NOT_SAVED' });
+
+      const failed = readFrames(await t.generate({ agentId: CLAUDE, prompt: 'Break it.' }));
+      await t.local.fail(RUNNER, (await t.take()).jobId, 'CODING_AGENT_NOT_APPROVED', {});
+      await failed.done;
+      expect(failed.frames.at(-1)).toMatchObject({ t: 'done', status: 'error', c: 'CODING_AGENT_NOT_APPROVED' });
+    });
+
+    it('answered whole: the text with the code beside it, as the engine answers', async () => {
+      noReplies();
+      const body = { aiConfig: { aiVendor: 'OPENAI', model: 'gpt-5.4-nano' }, prompt: { prompt: 'Fix it.' }, conversationId: null, agentId: CLAUDE, client: 'web' };
+      const whole = t.handlers['generate.text'](t.request({ method: 'POST', path: '/v1/generate-text', body }), {});
+      await until(() => t.store.jobs('local', { status: 'queued' }).length === 1);
+      await runToTheEnd(t, await t.take(), 'All fixed.');
+      const answer = await whole;
+      expect(answer.status).toBe(200);
+      expect(await answer.json()).toMatchObject({ text: 'All fixed.', code: 'TURN_REPLY_NOT_SAVED', error: null });
+    });
+
+    it.each([['saved', 'TURN_FAILED'], ['not saved', 'TURN_REPLY_NOT_SAVED']])('answered whole, a turn that was stopped is a 409, its reply %s', async (saved, code) => {
+      if (saved === 'not saved') noReplies();
+      const body = { aiConfig: { aiVendor: 'OPENAI', model: 'gpt-5.4-nano' }, prompt: { prompt: 'Fix it.' }, conversationId: null, agentId: CLAUDE, client: 'web', generationId: 'gen-2' };
+      const whole = t.handlers['generate.text'](t.request({ method: 'POST', path: '/v1/generate-text', body }), {});
+      await t.take();
+      expect(t.orchestrator.cancel('gen-2')).toBe(true);
+      const answer = await whole;
+      expect(answer.status).toBe(409);
+      expect(await answer.json()).toMatchObject({ code });
+    });
+  });
+
   it('writes the activity log the history read returns, phases and questions included (UA-455)', async () => {
     const response = await t.generate({ agentId: CLAUDE, prompt: 'Log me.' });
     const conversationId = response.headers.get('X-Conversation-Id')!;

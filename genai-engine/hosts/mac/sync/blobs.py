@@ -13,7 +13,8 @@ key on demand (one call, then the bytes), and the same pass drains wanted
 keys in the background within what is left of the budget. A key the cloud
 lacks stays wanted and goes to the back; a blob over the cap is skipped
 once, with a log, and never asked again. The marks live in `blob_sync`
-(db.py migration 3), one row per account and key.
+(db.py migration 3), one row per account and key, and are written in a
+thread, never on the event loop.
 """
 import asyncio
 import json
@@ -55,7 +56,7 @@ def install(client, **limits) -> Optional["BlobSync"]:
         return None
     _sync = BlobSync(client, **limits)
     client.appliers.append(_sync.applier)
-    client._storage.add_listener(_sync.changed)
+    client._storage.add_marker(_sync.changed)
     return _sync
 
 
@@ -199,8 +200,8 @@ class BlobSync:
         return ports.installed("blobs")
 
     # --- what the sync tells us ---------------------------------------------------------
-    def changed(self, account_id: str, table: str, pk: str) -> None:
-        """A message row written through the storage port, on the writer's thread: the
+    def changed(self, account_id: str, table: str, pk: str, fields: Optional[set] = None) -> None:
+        """A message row written through the storage port, inside that write (storage.add_marker): the
         attachments it names that this Mac holds go up when the account next syncs."""
         if table != MESSAGE_TABLE or account_id in UNSYNCED_PARTITIONS:
             return
@@ -212,20 +213,23 @@ class BlobSync:
         if held:
             self.marks.offer(account_id, held)
 
-    def applier(self, account_id: str, page: dict) -> None:
+    async def applier(self, account_id: str, page: dict) -> None:
         """A pull page applied: a pulled message's attachment is either here (to go up) or
         wanted; then the pass that moves them, once the run's pages are in."""
         blobs = self._blobs()
-        if blobs is not None:
-            held, wanted = [], []
-            for message in page.get("messages") or []:
-                if not isinstance(message, dict):
-                    continue
-                for key in attachment_keys(account_id, message):
-                    (held if blobs.size(key) is not None else wanted).append(key)
-            self.marks.offer(account_id, held)
-            self.marks.want(account_id, wanted)
+        named = [key for message in page.get("messages") or [] if isinstance(message, dict) for key in attachment_keys(account_id, message)]
+        if blobs is not None and named:
+            await in_thread(self._mark, account_id, blobs, named)
         self.schedule(account_id)
+
+    def _mark(self, account_id: str, blobs, keys: list[str]) -> None:
+        held = {key for key in keys if blobs.size(key) is not None}
+
+        def write(_conn):
+            self.marks.offer(account_id, [key for key in keys if key in held])
+            self.marks.want(account_id, [key for key in keys if key not in held])
+
+        self.marks.db.write(write)
 
     # --- the pass ------------------------------------------------------------------------
     def schedule(self, account_id: str) -> None:
@@ -277,11 +281,8 @@ class BlobSync:
             return None
         return reply.body
 
-    async def _upload(self, account_id: str, budget: int) -> int:
-        """The blobs to go up, under the per-file cap and the pass budget; the budget left."""
-        blobs = self._blobs()
-        if blobs is None:
-            return budget
+    def _to_send(self, account_id: str, blobs, budget: int) -> list[tuple[str, int]]:
+        """The next blobs to go up and their sizes; one that is too large is skipped, one that is gone forgotten."""
         chosen: list[tuple[str, int]] = []
         gone: list[str] = []
         used = 0
@@ -300,6 +301,12 @@ class BlobSync:
             used += size
         if gone and not self._client._storage.files_due():
             self.marks.forget(account_id, gone)
+        return chosen
+
+    async def _upload(self, account_id: str, budget: int) -> int:
+        """The blobs to go up, under the per-file cap and the pass budget; the budget left."""
+        blobs = self._blobs()
+        chosen = await in_thread(self._to_send, account_id, blobs, budget) if blobs is not None else []
         if not chosen:
             return budget
         answer = await self._urls(account_id, [key for key, _ in chosen], [])
@@ -326,7 +333,7 @@ class BlobSync:
                     break
                 done.append(key)
                 sent += size
-        self.marks.uploaded(account_id, done, iso(self._clock()))
+        await in_thread(self.marks.uploaded, account_id, done, iso(self._clock()))
         if done:
             logger.info("blob sync uploaded %s blobs (%s bytes)", len(done), sent)
         return max(0, budget - sent)
@@ -353,8 +360,8 @@ class BlobSync:
                     continue
                 fetched.append(key)
                 budget -= size
-        self.marks.fetched(account_id, fetched, iso(self._clock()))
-        self.marks.defer(account_id, missing)
+        await in_thread(self.marks.fetched, account_id, fetched, iso(self._clock()))
+        await in_thread(self.marks.defer, account_id, missing)
         if fetched or missing:
             logger.info("blob sync fetched %s blobs, %s not in the cloud yet", len(fetched), len(missing))
 
@@ -374,12 +381,12 @@ class BlobSync:
         name = (answer or {}).get("get", {}).get(key) if isinstance((answer or {}).get("get"), dict) else None
         if not isinstance(name, str):
             if answer is not None:
-                self.marks.defer(partition, [key])
+                await in_thread(self.marks.defer, partition, [key])
             return False
         async with self._transfers(partition) as client:
             if await self._get(client, partition, key, name) is None:
                 return False
-        self.marks.fetched(partition, [key], iso(self._clock()))
+        await in_thread(self.marks.fetched, partition, [key], iso(self._clock()))
         return True
 
     async def _get(self, client: httpx.AsyncClient, account_id: str, key: str, name: str) -> Optional[int]:
@@ -403,7 +410,7 @@ class BlobSync:
                         await in_thread(f.write, chunk)
         except TooLarge:
             logger.warning("blob sync: %s is over the %s byte cap; it stays in the cloud", key, self._max_blob_bytes)
-            self.marks.skip(account_id, key, SKIPPED_TOO_LARGE)
+            await in_thread(self.marks.skip, account_id, key, SKIPPED_TOO_LARGE)
             return None
         except httpx.HTTPError as e:
             logger.info("blob sync download failed for %s (%s)", key, type(e).__name__)

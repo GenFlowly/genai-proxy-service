@@ -296,15 +296,19 @@ export class EngineSync {
     }));
   }
 
-  /** Removes an account's data from this Mac (design rule 3): the sidecar's rows first (it ends the account's sync before), then the account in use is signed out, then the store's go. */
-  async removeAccountData(accountId: string): Promise<void> {
+  /** Removes an account's data from this Mac (design rule 3): the sidecar's rows first (it ends the account's sync before), then the account in use is signed out, then the store's go.
+   * With a sidecar that can't run, its rows go at its next start (`later`), and the store's at once: no start in between may copy them for the sidecar again. */
+  async removeAccountData(accountId: string): Promise<{ later: boolean }> {
     const account = this.deps.store?.account(accountId);
     if (!account || account.kind !== 'customer' || !this.deps.partitions) throw new Error('Not an account on this Mac.');
-    await this.deps.partitions.remove(accountId);
+    const later = this.deps.partitions.removeLater(accountId);
+    if (later) this.deps.store?.removePartition(accountId);
+    else await this.deps.partitions.remove(accountId);
     if (accountId === this.accountPartition()) await this.deps.signOut?.();
     this.deps.store?.removePartition(accountId);
-    this.deps.log('account data removed', { account: accountId });
+    this.deps.log('account data removed', { account: accountId, later });
     this.emit();
+    return { later };
   }
 
   /** After removeAccountData: what went can't be read in the sidecar's file any more, or goes later. */

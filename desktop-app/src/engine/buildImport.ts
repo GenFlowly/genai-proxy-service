@@ -32,6 +32,12 @@ export function snapshotBuildStoreOnce(store: SnapshotSource, dataDir: string, l
   }
 }
 
+/** A copy the engine hasn't read yet goes, and the next launch makes one of the store as it is by then: an account whose rows leave the store must not come back with it. */
+export function dropUnreadCopy(dataDir: string): void {
+  const dir = path.join(dataDir, BUILD_IMPORT_DIR);
+  if (fs.existsSync(path.join(dir, BUILD_IMPORT_FILE))) fs.rmSync(dir, { recursive: true, force: true });
+}
+
 /** Whether the engine has the store's rows: the folder was made, and the copy in it is gone. */
 export function buildStoreImported(dataDir: string): boolean {
   const dir = path.join(dataDir, BUILD_IMPORT_DIR);

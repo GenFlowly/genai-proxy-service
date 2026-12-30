@@ -276,6 +276,14 @@ describe('MacAccountSettings', () => {
         expect(sync.removeAccountData).toHaveBeenCalledWith('cus_2')
     })
 
+    test('an account removed while the engine can’t start: the page says that the engine’s part goes later', async () => {
+        install(SIGNED_IN, IDLE, [OTHER], { removeAccountData: jest.fn().mockResolvedValue({ later: true }) })
+        renderSettingsPage(<MacAccountSettings />)
+        await userEvent.click(await screen.findByTestId('mac-account-remove-cus_2'))
+        await userEvent.click(screen.getByTestId('mac-account-remove-confirm'))
+        await waitFor(() => expect(showToast).toHaveBeenCalledWith('Removed. What the engine keeps is deleted as soon as it starts again.', { acrossAccounts: true }))
+    })
+
     test('removing the account in use warns of the sign-out; a detached account shows the gone notice', async () => {
         install(SIGNED_IN, { ...IDLE, detached: true })
         renderSettingsPage(<MacAccountSettings />)

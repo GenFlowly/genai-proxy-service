@@ -396,7 +396,7 @@ When something is wrong with the search, **the engine goes back first** (`RAG_SE
 
 #### `RAG_INDEX_BEHIND`: the index missed something
 
-A Fly secret of the engine that only the deploy reads. It is set when the proxy stops feeding an index that was in use: before a deploy with `INDEX_SAVES = "off"`, and after one where the live proxy says on `/health` that it doesn't feed the index. While it is there, searches are answered as before the index, also when the proxy feeds it again. Otherwise an item that was edited in between would be found by its old text. No deploy removes it.
+A Fly secret of the engine that only the deploy reads. It is set when the proxy stops feeding an index that was in use: before a deploy with `INDEX_SAVES = "off"`, and before or after one where the live proxy says on `/health` that it doesn't feed the index. While it is there, searches are answered as before the index, also when the proxy feeds it again. Otherwise an item that was edited in between would be found by its old text. No deploy removes it.
 
 To end it:
 
@@ -429,9 +429,15 @@ Step 4 may come at once, without a reindex:
 
 #### By hand
 
-**After a manual rollback of the proxy** to a release from before the switch, also set `RAG_SEARCH_USES = ""` and deploy the engine: such a release doesn't feed the index, and its `/health` has no `X-Index-Saves`.
+**After a manual rollback of the proxy** to a release from before the switch, also set `RAG_SEARCH_USES = ""` and deploy the engine: such a release doesn't feed the index, and its `/health` has no `X-Index-Saves`. What is saved while it is live, the index misses, so a reindex comes before `RAG_SEARCH_USES` is set back:
 
-**A stage whose `INDEX_SET_UP` is unset** has no index again. The sweep drops the saves that were still stored for it and keeps the deletions for the next one. What is deleted from then on isn't noted for the index, which still holds it: empty the index's tables before `INDEX_SET_UP` is set again.
+1. Bring the proxy forward with its deploy workflow. It sees that the live release doesn't feed the index, and sets `RAG_INDEX_BEHIND`. When the new release was put back by hand instead, set the note yourself: `flyctl secrets set RAG_INDEX_BEHIND=on --stage --app genai-retrieval-server-<stage>`, then run the workflow.
+2. Go through the steps under `RAG_INDEX_BEHIND`, from step 2 on. "In between" begins with the rollback.
+3. Set `RAG_SEARCH_USES` back, and deploy.
+
+**Before `INDEX_SET_UP` is unset**, set `INDEX_SAVES = "off"` and deploy, then follow the order of `encoding-server/postgres/README.md`, "Off again". Unset directly, the saves that were still on their way to the index are dropped, and the encoding server never embedded them either: nothing finds those items by meaning until they are saved again.
+
+A stage whose `INDEX_SET_UP` is unset has no index again. The sweep drops the saves that were still stored for it and keeps the deletions for the next one. What is deleted from then on isn't noted for the index, which still holds it: empty the index's tables before `INDEX_SET_UP` is set again.
 
 ## DynamoDB access rules
 

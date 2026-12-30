@@ -4,7 +4,6 @@ the two settings that take it back win. flyctl, curl and psql are fakes, and the
 
 Run with `python -m unittest tests.test_index_switch`."""
 import json
-import os
 import pathlib
 import re
 import subprocess
@@ -49,10 +48,15 @@ FAKE = textwrap.dedent("""\
         keep()
         if state == "down":
             sys.exit(7)
-        saves = "x-index-saves: %s\\r\\n" % state if state else ""
-        print("HTTP/2 200\\r\\ncontent-type: application/json\\r\\n" + saves + "\\r")
+        body = {{"another's": "<html>Sign in</html>", "ill": '{{"status":"starting"}}', "a list": "[]"}}.get(state)
+        saves = "x-index-saves: %s\\r\\n" % state if state and not body else ""
+        sys.stdout.write("HTTP/2 200\\r\\ncontent-type: application/json\\r\\n" + saves + "\\r\\n" + (body or '{{"status":"healthy"}}'))
         sys.exit(0)
     app = args[args.index("--app") + 1]
+    if world["hangs"].get(" ".join(args[:2])):
+        world["hangs"][" ".join(args[:2])] -= 1
+        keep()
+        time.sleep(60)
     if world["fails"].get(" ".join(args[:2])):
         world["fails"][" ".join(args[:2])] -= 1
         keep()
@@ -88,7 +92,7 @@ class _Deploy(unittest.TestCase):
             fake = self.folder / "bin" / name
             fake.write_text(FAKE.format(python=sys.executable, world=str(self.world_file)))
             fake.chmod(0o755)
-        self.world(database="60 90 0", health=[""], checks="passing", fails={}, called="name", images=["new", "new"], secrets={ENGINE: ["DATABASE_URL"], PROXY: ["KMS_KEY_ID"]}, did=[], psql=[])
+        self.world(database="60 90 0", health=[""], checks="passing", fails={}, hangs={}, called="name", images=["new", "new"], secrets={ENGINE: ["DATABASE_URL"], PROXY: ["KMS_KEY_ID"]}, did=[], psql=[])
         self.configure()
 
     def world(self, **changes) -> dict:
@@ -263,7 +267,7 @@ class SwitchTest(_Deploy):
         self.after("failure")
         self.assertEqual(self.did(), [])
         self.world(health=[""])
-        self.after("failure")
+        self.assertIn("Cause: the live proxy answered without X-Index-Saves", self.after("failure"))
         self.assertEqual(self.did(), FED_OFF)
 
     def test_fly_that_does_not_answer_fails_no_deploy_of_a_stage_without_an_index(self):
@@ -283,6 +287,72 @@ class SwitchTest(_Deploy):
         self.configure(saves="off")
         self.world(fails={"secrets list": 30})
         self.before(fails=True)
+
+    def test_a_call_that_hangs_ends_and_keeps_no_proxy_from_its_deploy_on_a_stage_without_an_index(self):
+        for call, feeds in (("secrets list", "on"), ("secrets import", "")):
+            with self.subTest(call):
+                self.world(hangs={call: 30}, secrets={ENGINE: [], PROXY: []}, did=[])
+                self.assertIn("did not end in time", self.before(FLY_SECONDS="1"))
+                self.assertEqual(self.feeds, feeds)
+        self.world(hangs={"secrets list": 30}, did=[])
+        self.before(dsn="", FLY_SECONDS="1")
+        self.assertEqual((self.feeds, self.did()), ("", []))
+        self.world(health=["on"])
+        self.assertIn("::error::flyctl secrets list did not end in time", self.before(fails=True, FLY_SECONDS="1"))
+
+    def test_only_a_list_is_asked_again_after_it_hung(self):
+        self.switched_on()
+        self.world(hangs={"secrets list": 1})
+        self.before(dsn="", FLY_SECONDS="1")
+        self.assertEqual((self.feeds, self.did(), self.world()["hangs"]), ("on", [], {"secrets list": 0}))
+        self.world(hangs={"machines list": 1})
+        self.after(FLY_SECONDS="1")
+        self.assertEqual((self.did(), self.world()["hangs"]), ([], {"machines list": 0}))
+        self.configure(saves="off")
+        self.world(hangs={"secrets unset": 1})
+        self.assertIn("flyctl secrets unset did not end in time", self.before(dsn="", fails=True, FLY_SECONDS="1"))
+
+    def test_the_steps_time_ends_a_call_with_an_error(self):
+        self.switched_on()
+        self.configure(saves="off")
+        self.world(hangs={"secrets deploy": 1})
+        self.assertIn("::error::flyctl secrets deploy did not end in time", self.before(dsn="", fails=True, STEP_SECONDS="10"))
+
+    def test_a_200_that_is_not_the_proxys_own_says_nothing(self):
+        self.switched_on()
+        for answer in ("another's", "ill", "a list"):
+            with self.subTest(answer=answer):
+                self.world(health=[answer])
+                self.assertIn("::warning::The live proxy of development did not answer /health", self.before(dsn=""))
+                self.assertIn("::error::The live proxy does not answer", self.after(fails=True))
+                self.after("failure")
+                self.assertEqual((self.feeds, self.did()), ("on", []))
+
+    def test_a_release_from_before_the_index_put_back_by_hand_leaves_the_note(self):
+        for answer, cause in (("", "Cause: the live proxy answered without X-Index-Saves"), ("off", "Cause: the live proxy answered X-Index-Saves: off")):
+            with self.subTest(answer=answer):
+                self.world(secrets={ENGINE: ["RAG_INDEX_FED"], PROXY: ["INDEX_SET_UP"]}, health=["down", "on", answer, "on"])
+                said = self.before(dsn="")
+                self.assertIn("has missed what was saved", said)
+                self.assertIn(cause, said)
+                self.assertEqual((self.feeds, self.did()), ("on", FED_OFF))
+                self.assertIn("RAG_INDEX_BEHIND is removed", self.after())
+                self.assertEqual(self.did(), [])
+        for health, warned in ((["down"], True), (["on", "down"] * 6, False)):
+            with self.subTest(health=health[:2]):
+                self.world(secrets={ENGINE: ["RAG_INDEX_FED"], PROXY: ["INDEX_SET_UP"]}, health=health)
+                self.assertEqual("did not answer /health" in self.before(dsn=""), warned)
+                self.assertEqual((self.feeds, self.did()), ("on", []))
+
+    def test_an_engine_that_kept_the_index_beside_the_note_loses_it_at_the_next_deploy(self):
+        self.switched_on()
+        self.configure(saves="off")
+        self.world(fails={"secrets unset": 3})
+        self.before(dsn="", fails=True)
+        self.assertEqual(self.did(), FED_OFF[:1])
+        self.configure()
+        self.assertIn("Cause: RAG_INDEX_BEHIND was already there", self.before(dsn=""))
+        self.assertEqual((self.feeds, self.did()), ("on", FED_OFF[1:]))
 
     def test_a_list_in_another_form_never_hides_that_the_engine_is_fed(self):
         self.switched_on()
@@ -359,6 +429,7 @@ class WorkflowsTest(unittest.TestCase):
                 self.assertEqual([step["run"] for step in (before, after)],
                                  [f"python3 genai-engine/deploy/index_switch.py {name}" for name in ("before", "after")])
                 for step in (before, after):
+                    self.assertEqual(step["timeout-minutes"], 15)
                     self.assertEqual(step["env"]["PROXY_CONFIG"], f"genai-proxy-server/{config}")
                     self.assertEqual(step["env"]["ENGINE_CONFIG"], f"genai-engine/{config}")
                 self.assertEqual(after["if"], "${{ always() && steps.index.outcome == 'success' }}")

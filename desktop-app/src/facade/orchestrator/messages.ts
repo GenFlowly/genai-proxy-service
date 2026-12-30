@@ -1,5 +1,8 @@
 import { FACADE_CODES, type Feature } from '../types';
 
+/** The reply is whole on the screen, and stored nowhere (TurnMessage.kt). */
+export const REPLY_NOT_SAVED = 'TURN_REPLY_NOT_SAVED';
+
 /**
  * The messages a coding-only turn can end with, as the servers word them: the retrieval server's
  * step failures (graph/messages.py), the proxy's turn failure (TurnMessage.kt) and the facade's own
@@ -22,6 +25,7 @@ export const TURN_MESSAGES: Record<string, string> = {
   CODING_AGENT_DISCONNECTED: 'The Mac app stopped responding while the coding agent worked.',
   CODING_AGENT_TIME_LIMIT: "The coding agent didn't finish within its {minutes}-minute time limit.",
   TURN_FAILED: 'Generation failed',
+  [REPLY_NOT_SAVED]: 'This response may not be saved. Copy it if you want to keep it: it might not be here the next time you open this chat.',
   [FACADE_CODES.LOGIN_REQUIRED]: 'Sign in to use this agent: it needs the account for {feature}.',
   [FACADE_CODES.OFFLINE]: "You're offline: this agent needs our server for {feature}.",
 };
