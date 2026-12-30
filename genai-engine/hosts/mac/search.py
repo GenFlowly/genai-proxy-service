@@ -283,6 +283,11 @@ class LocalSearchPort:
                 out.add(row["previousMessageId"])
         return out
 
+    def _unanswered(self, account_id: str, message_id: str) -> bool:
+        """A question is found under its own id until it has a reply. It tells the model nothing, and the first of
+        them is the one that is being answered."""
+        return (self.storage.get_item(account_id, "Message", {"messageId": message_id}) or {}).get("role") == "user"
+
     def knowledge(self, account_id, query, *, top_n, min_score, exclude_message_ids=(), conversation_keys=None):
         from graph.visibility import unique_texts
 
@@ -301,7 +306,7 @@ class LocalSearchPort:
             if hit.parent not in titles:
                 row = self.storage.get_item(account_id, "Conversation", {"conversationId": hit.parent})
                 titles[hit.parent] = None if row is None or is_deleted(row) else (row.get("title") or "")
-            if titles[hit.parent] is None:
+            if titles[hit.parent] is None or self._unanswered(account_id, hit.ref.key):
                 continue
             result = {"id": f"{hit.ref.key}#{hit.ref.n}", "distance": hit.cosine if hit.cosine is not None else 0.0,
                       "entity": {"note_value": hit.text, "conversation_key": hit.parent, "message_key": hit.ref.key},
