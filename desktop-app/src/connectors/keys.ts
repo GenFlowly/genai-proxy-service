@@ -3,7 +3,11 @@ import type { CredentialMap, Secrets } from '../runner/secrets';
 import type { Partition, StoredConnector } from '../store/buildStore';
 import { connectorOrigins, originsOf } from './origins';
 import type { Sealed } from './sealing';
-import { ktTrim } from './toolValidator';
+
+/** Kotlin's Char.isWhitespace, which String.trim and isBlank use: a key's name is read as the proxy reads it. */
+const KT_SPACE = '\\t\\n\\x0b\\x0c\\r\\x1c-\\x1f \\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000';
+const KT_TRIM = new RegExp(`^[${KT_SPACE}]+|[${KT_SPACE}]+$`, 'g');
+export const ktTrim = (text: string): string => text.replace(KT_TRIM, '');
 
 /**
  * A remote connector's key on this Mac (P-UA-41, UA-663). It belongs to one partition (This Mac or an

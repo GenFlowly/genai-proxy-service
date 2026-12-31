@@ -1,17 +1,12 @@
 import net from 'net';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import type { ConnectorTool } from '../store/buildStore';
 import type { CredentialMap } from '../runner/secrets';
-import { pinnedFetch, type PinnedOptions, type PinnedServer } from './pinned';
+import type { PinnedOptions, PinnedServer } from './pinned';
 import { isInternalName, isLoopbackAddress, isPrivateNetworkAddress, isProxyAddress, isPublicAddress, isTranslatedPublicAddress, systemLookup } from './safeClient';
 
 /**
- * An MCP server by its address, reached from this Mac (P-UA-41) the way the retrieval server reaches
- * one (routes/connectors.py, graph_tools/providers/mcp_tool.py): https only, the Streamable HTTP
- * transport, a time limit on every request, its headers' `{{credential.x}}` filled in from the vault
- * only as the request is made. The server's `instructions` are never read: they would be a third
- * party's text in our prompt.
+ * Where a connector's server is, as the connector gateway (engine/connectorGateway.ts) and a coding
+ * run's MCP host (runner/mcp-bridge/host.ts) decide it before anything is sent: https only, its
+ * headers' `{{credential.x}}` filled in from the vault only as the request is made.
  *
  * Every connection goes to a CheckedServer and to nothing but the addresses that were checked. A
  * public address needs nobody's leave but for the key that would be sent there (UA-663); one on a
@@ -24,8 +19,6 @@ import { isInternalName, isLoopbackAddress, isPrivateNetworkAddress, isProxyAddr
 export const MCP_TIMEOUT_MS = 30_000;
 /** The most of one answer, or of one event, an MCP server is read for; a run's record and the model get far less of it. */
 export const MAX_ANSWER_BYTES = 10 * 1024 * 1024;
-/** routes/connectors.py: a discovered tool's description, at most. */
-export const MAX_TOOL_DESCRIPTION_CHARS = 1024;
 
 export interface RemoteOptions extends Pick<PinnedOptions, 'ca' | 'dial' | 'userAgent'> {
   /** For the connection as a whole, for each answer to begin, and for a call. */
@@ -84,7 +77,7 @@ export function checkServerUrl(raw: string, allowLoopbackHttp = false): URL {
 
 declare const checkedBrand: unique symbol;
 
-/** What checkServer let through: the only thing connectRemote connects to. */
+/** What checkServer let through: the only thing the gateway connects to. */
 export interface CheckedServer extends PinnedServer {
   readonly [checkedBrand]: true;
 }
@@ -166,79 +159,4 @@ export function renderHeaders(templates: Record<string, string>, credentials: Cr
     out[name] = rendered;
   }
   return out;
-}
-
-/**
- * A connection to a checked server, its headers sent with every request. Every request it makes,
- * reconnections and same-origin redirects included, goes through pinnedFetch; a redirect to another
- * origin isn't followed. One deadline holds for all of connecting, the SDK's own only for the first
- * answer; `signal` closes the connection at any time, one that is still being made too.
- */
-export async function connectRemote(server: CheckedServer, headers: Record<string, string>, options: RemoteOptions = {}): Promise<Client> {
-  const { signal, timeoutMs = MCP_TIMEOUT_MS, ca, dial, userAgent } = options;
-  signal?.throwIfAborted();
-  const client = new Client({ name: 'unbiase-code', version: '0.1.0' });
-  const fetch = pinnedFetch(server, { ca, dial, userAgent, answerWithinMs: timeoutMs, maxBytes: MAX_ANSWER_BYTES });
-  const transport = new StreamableHTTPClientTransport(server.url, { requestInit: { headers }, redirectPolicy: 'same-origin', fetch });
-  const close = () => void client.close().catch(() => undefined);
-  signal?.addEventListener('abort', close, { once: true });
-  client.onclose = () => signal?.removeEventListener('abort', close);
-  let timer: NodeJS.Timeout | undefined;
-  try {
-    const late = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error('The server timed out.')), timeoutMs); });
-    await Promise.race([client.connect(transport, { timeout: timeoutMs }), late]);
-    signal?.throwIfAborted();
-  } catch (error) {
-    await client.close().catch(() => undefined);
-    throw error;
-  } finally {
-    clearTimeout(timer);
-  }
-  return client;
-}
-
-/** A tool as discovery keeps it: an object schema (any other becomes an empty one), its description cut. */
-function discovered(tool: { name?: unknown; description?: unknown; inputSchema?: unknown }): ConnectorTool | null {
-  const name = typeof tool.name === 'string' ? tool.name : '';
-  if (!name) return null;
-  const schema = tool.inputSchema as Record<string, unknown> | undefined;
-  const inputSchema = schema && typeof schema === 'object' && !Array.isArray(schema) && schema.type === 'object' ? schema : { type: 'object', properties: {} };
-  return { name, description: (typeof tool.description === 'string' ? tool.description : '').slice(0, MAX_TOOL_DESCRIPTION_CHARS), inputSchema };
-}
-
-/** One connection, one tools/list, then close (routes/connectors._list_mcp_tools). */
-export async function discoverTools(server: CheckedServer, headers: Record<string, string>, options: RemoteOptions = {}): Promise<{ serverName: string; tools: ConnectorTool[] }> {
-  const client = await connectRemote(server, headers, options);
-  try {
-    const listed = await client.listTools(undefined, { timeout: options.timeoutMs ?? MCP_TIMEOUT_MS });
-    const tools = (listed.tools ?? []).map(discovered).filter((tool): tool is ConnectorTool => tool !== null);
-    return { serverName: client.getServerVersion()?.name ?? '', tools };
-  } finally {
-    await client.close().catch(() => undefined);
-  }
-}
-
-/** mcp_tool._flatten_content: the result's blocks as text; a block that isn't text is named, not dropped. */
-export function flattenContent(content: unknown): string {
-  if (content === null || content === undefined) return '';
-  if (typeof content === 'string') return content;
-  const parts: string[] = [];
-  for (const block of Array.isArray(content) ? content : [content]) {
-    const b = block as { text?: unknown; type?: unknown } | null;
-    if (b && b.text !== undefined && b.text !== null) {
-      parts.push(String(b.text));
-      continue;
-    }
-    parts.push(`[${typeof b?.type === 'string' ? b.type : 'unknown'} content omitted]`);
-  }
-  return parts.filter(Boolean).join('\n');
-}
-
-/** One call on an open connection: the answer as text (the structured content when there is no text), and whether the server called it an error. */
-export async function callRemoteTool(client: Client, tool: string, args: Record<string, unknown>, timeoutMs = MCP_TIMEOUT_MS): Promise<{ text: string; isError: boolean }> {
-  const result = await client.callTool({ name: tool, arguments: args }, undefined, { timeout: timeoutMs });
-  let text = flattenContent(result.content);
-  const isError = result.isError === true;
-  if (!text && !isError && result.structuredContent) text = JSON.stringify(result.structuredContent, null, 2);
-  return { text, isError };
 }
