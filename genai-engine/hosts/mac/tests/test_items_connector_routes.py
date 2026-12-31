@@ -8,6 +8,16 @@ DEVICE = json.dumps({"id": "mac-1", "name": "Ana's MacBook"})
 
 
 class ConnectorRoutesTest(ItemRoutes):
+    def setUp(self):
+        from unittest import mock
+
+        super().setUp()
+        # The app's vault: {credentialRef: [names]} of the connector keys it holds (GET /host/connector-keys).
+        self.vault = {}
+        patched = mock.patch("hosts.mac.credentials.connector_keys", side_effect=lambda partition: dict(self.vault))
+        patched.start()
+        self.addCleanup(patched.stop)
+
     def test_a_mac_run_server_its_tools_and_a_preference_that_allows_it(self):
         created = self.call("POST", "/local-mcp-servers", json={"name": "files", "command": "npx",
                                                                "args": ["-y", "server-files"], "secretNames": ["TOKEN"]})
@@ -37,6 +47,7 @@ class ConnectorRoutesTest(ItemRoutes):
             "headers": {"Authorization": "Bearer {{credential.linear_key}}"},
             "tools": [{"name": "list_issues", "description": "Lists issues"}]})
         self.assertEqual(connected.json()["connector"]["id"], "linear")
+        self.vault["linear_key"] = ["linear_key"]
         self.assertEqual(self.call("POST", "/tool-credentials", json={"toolType": "linear_key"}).status_code, 200)
         listed = self.client.get("/api/v1/connectors", headers={"X-Identity": self.identity_local(), "X-Device": DEVICE})
         [connector] = listed.json()["connectors"]
@@ -49,6 +60,26 @@ class ConnectorRoutesTest(ItemRoutes):
         self.assertEqual(self.call("DELETE", "/connectors/linear").json(), {"id": "linear", "removed": 1, "rowsDeleted": 1})
         self.assertEqual(self.call("DELETE", "/tool-credentials/linear_key").status_code, 204)
         self.assertEqual(self.store.tool_records("local"), [])
+
+    def test_a_connector_key_is_listed_only_while_the_vault_holds_it(self):
+        """UA-994: the app removes a connector's key from its vault with the connector; the name kept here stays."""
+        self.vault["linear_key"] = ["token"]
+        self.assertEqual(self.call("POST", "/tool-credentials", json={"toolType": "linear_key"}).status_code, 200)
+        self.call("POST", "/connectors/mcp/connect", json={
+            "serverUrl": "https://mcp.linear.example/sse", "label": "Linear", "credentialRef": "linear_key",
+            "headers": {"Authorization": "Bearer {{credential.token}}"}, "tools": [{"name": "list_issues"}]}).raise_for_status()
+        self.assertEqual([s["toolType"] for s in self.call("GET", "/tool-credentials").json()["toolCredentialStatuses"]],
+                         ["linear_key"])
+        self.assertEqual(self.call("DELETE", "/connectors/linear").status_code, 200)
+        del self.vault["linear_key"]
+        self.assertEqual(self.call("GET", "/tool-credentials").json(), {"toolCredentialStatuses": []})
+
+    def test_the_list_says_so_when_the_vault_gives_no_answer(self):
+        from unittest import mock
+
+        with mock.patch("hosts.mac.credentials.connector_keys", side_effect=RuntimeError("no answer")):
+            response = self.call("GET", "/tool-credentials")
+        self.assertEqual((response.status_code, response.json()), (503, {"code": "KEY_STORE_UNAVAILABLE"}))
 
     def test_a_key_value_never_reaches_the_engine(self):
         value = "-".join(["sk", "".join(f"{c}{c.lower()}{i % 10}" for i, c in enumerate("ABCDEFGHIJKL"))])
@@ -69,6 +100,7 @@ class ConnectorRoutesTest(ItemRoutes):
             body = {"toolType": "WEB_SEARCH", "authType": "API_KEY", "credentials": {"api_key": "tvly-x"}}
             self.assertEqual(self.call("POST", "/tool-credentials", json=body).json(), {"toolCredentialStatus": status})
             kept.assert_awaited_once_with("local", body)
+            self.vault["linear_key"] = ["token"]
             self.assertEqual(self.call("POST", "/tool-credentials", json={"toolType": "linear_key"}).status_code, 200)
             listed = self.call("GET", "/tool-credentials").json()["toolCredentialStatuses"]
             self.assertEqual([s["toolType"] for s in listed], ["WEB_SEARCH", "linear_key"])

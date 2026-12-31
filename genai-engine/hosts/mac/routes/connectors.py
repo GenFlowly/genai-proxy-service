@@ -3,11 +3,14 @@ discovery and the OpenAPI preview are the cloud's own (engine/connectors_discove
 their requests through the connector gateway for the draft the app made of the
 page's request (`x-connector-draft`), which names the address and the key."""
 import asyncio
+import logging
 
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 
 from hosts.mac.routes import common
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix=common.PREFIX)
 
@@ -109,15 +112,29 @@ async def sealing_key(request: Request):
     return {"local": True}
 
 
+def _held_now(partition: str) -> set[str]:
+    """The connector keys the vault holds for the partition now. A key is listed by what the vault holds, not by
+    the name kept here: the app removes a connector's key with the connector (UA-994)."""
+    from hosts.mac import credentials
+
+    credentials.forget(partition)
+    return set(credentials.connector_keys(partition))
+
+
 @router.get("/tool-credentials")
 async def credentials(request: Request):
     from hosts.mac import keys
     from items import connectors
 
     ident = common.identity(request)
+    try:
+        held = await asyncio.to_thread(_held_now, ident.partition)
+    except Exception as e:
+        logger.warning("Could not list this Mac's connector keys (%s)", type(e).__name__)
+        return JSONResponse({"code": "KEY_STORE_UNAVAILABLE"}, status_code=503)
     listed = await asyncio.to_thread(connectors.credentials, common.storage(), ident.partition)
     web_search = await asyncio.to_thread(keys.web_search_status, ident.partition)
-    statuses = [s for s in listed["toolCredentialStatuses"] if not keys.is_web_search(s.get("toolType"))]
+    statuses = [s for s in listed["toolCredentialStatuses"] if not keys.is_web_search(s.get("toolType")) and s.get("toolType") in held]
     return {"toolCredentialStatuses": sorted([*statuses, *([web_search] if web_search else [])], key=lambda s: s["toolType"])}
 
 

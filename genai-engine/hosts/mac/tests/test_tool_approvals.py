@@ -214,6 +214,19 @@ class ConnectorToolsOnTheMacTest(_Durable):
         self.assertEqual(self.call(notes, "find-notes", account="cust-other").json(), {"code": "CONNECTOR_NOT_FOUND"})
         self.assertEqual(self.call(notes, "find-notes", ticket="has space").json(), {"code": "INVALID_BODY"})
 
+    def test_a_removed_connectors_key_isnt_listed_once_the_vault_dropped_it(self):
+        """UA-994, on a real sidecar against the fake host's vault."""
+        def listed():
+            response = self.sidecar.get("/api/v1/tool-credentials", headers={"X-Identity": IDENTITY})
+            return [s["toolType"] for s in response.json()["toolCredentialStatuses"]]
+
+        notes, _ = self.kinds["notes_find_notes"]
+        self.assertIn("NOTES", listed())
+        with self.sidecar.client() as c:
+            self.assertEqual(c.delete(f"/api/v1/connectors/{notes}", headers={"X-Identity": IDENTITY}).status_code, 200)
+        self.script.gateway.vault.clear()
+        self.assertNotIn("NOTES", listed())
+
     def sidecar_graph(self, graph_id: str, tool: str) -> None:
         conn = sqlite3.connect(f"{self.sidecar.data_dir}/engine.sqlite", timeout=30)
         conn.execute("INSERT INTO items (account_id, tbl, pk, body) VALUES ('local', 'CustomerGraphs', ?, ?)",
