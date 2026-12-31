@@ -66,7 +66,8 @@ import { testLocalServer } from '../runner/mcp-bridge/localServer';
 import { localServers, serverOptions } from '../runner/mcpServers';
 import { after, keychainOnly, LegacyKeychainSecrets, mcpSecretNames, mcpSecrets, MemorySecrets, moveLegacySecrets, SecretNames, Secrets, SECRETS_FILE, SecretStore, SecretVault, vendorKeysOf } from '../runner/secrets';
 import { cliEnv } from '../adapters/cliProcess';
-import { loginShellPath } from '../adapters/shellPath';
+import { loginShellPath, resolveCli } from '../adapters/shellPath';
+import { AgentConnections, claudeCodeReader, codexReader, harnessHomes, openCodeReader } from '../agentConnections';
 import { describeError, LogFields, RunnerLog } from '../runner/log';
 import { Runner, RunnerState, stateLabel } from '../runner/runner';
 import { TokenCapture } from '../runner/tokenCapture';
@@ -658,6 +659,18 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     return { held: heldConnectors, partition, remote, addressGate, fetch: specFetch };
   };
   const workspaces = new Workspaces(path.join(app.getPath('userData'), 'workspaces.json'));
+  // The coding agents' own connections (P-UA-57). An unpackaged app under test reads a fake home (GENFLOWLY_AGENT_SOURCES_HOME) and gives the fake CLI its fixture.
+  const agentHome = !app.isPackaged ? process.env.GENFLOWLY_AGENT_SOURCES_HOME : undefined;
+  const statusPassEnv = !app.isPackaged ? (process.env.GENFLOWLY_CLI_PASS_ENV ?? '').split(',').filter(Boolean) : [];
+  const agentHomes = harnessHomes(process.env, agentHome ?? os.homedir(), !!agentHome);
+  const agentConnections = new AgentConnections({
+    readers: [claudeCodeReader(agentHomes, agentHome && path.join(agentHome, 'managed')), codexReader(agentHomes), openCodeReader(agentHomes)],
+    locate: (reader) => resolveCli(reader.harness, reader.binary, app.isPackaged),
+    env: (reader, searchPath) => ({ ...cliEnv(searchPath, [...reader.ownEnv, ...statusPassEnv]), ...(agentHome && { HOME: agentHome }) }),
+    folders: () => workspaces.list().map((w) => w.folder),
+    changes: store,
+  });
+  const partitionNow = () => partitionOf(identityService.state) ?? LOCAL_PARTITION;
   const dialogs = new ElectronJobDialogs(presence, !app.isPackaged ? process.env.GENFLOWLY_TEST_FOLDER : undefined);
   // Whether someone is at this Mac to answer a dialog: not idle for the last minutes, not locked. Tests say it outright.
   const attendedTest = !app.isPackaged ? process.env.GENFLOWLY_TEST_ATTENDED : undefined;
@@ -1151,6 +1164,16 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       },
     }),
     connectivity: { state: () => connectivity.state },
+    agentConnections: {
+      list: (refresh) => agentConnections.list(partitionNow(), { refresh }),
+      unbiase: async () => {
+        const answer = await localCall('GET', '/v1/connectors');
+        const body = answer.body as { connectors?: unknown; code?: unknown } | null;
+        if (answer.status === 200 && Array.isArray(body?.connectors)) return { connectors: body.connectors };
+        return { error: typeof body?.code === 'string' ? body.code : 'CONNECTORS_UNAVAILABLE' };
+      },
+      setOn: (connectionId, on) => agentConnections.setOn(partitionNow(), connectionId, on),
+    },
     diagnostics: { export: exportDiagnosticsFile },
     crashReports: {
       on: () => crashReports.on,
