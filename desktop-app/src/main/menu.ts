@@ -199,7 +199,8 @@ export function updateLine(state: UpdateState): string | null {
 
 /**
  * The standard Mac menus, Settings… (⌘,) opening the web app's Settings, a menu for each of the web
- * app's pages between View and Window, and Help opening support in the default browser. With the
+ * app's pages between View and Window, and Help opening support in the default browser, then Export
+ * Diagnostics… when the app can write the zip. With the
  * updater, Check for Updates… follows About, then the update item when there is one; with the
  * identity, who the app is and Sign In… or Sign Out come before Settings…. With the page, the open
  * page's Open item is ticked and View offers Appearance: the web app's own navbar is gone inside
@@ -207,7 +208,8 @@ export function updateLine(state: UpdateState): string | null {
  * rather than an item in one (UA-562).
  */
 export function buildMenuTemplate(
-  appName: string, opener: ExternalOpener, openPage?: OpenPage, update?: UpdateMenu, identity?: IdentityMenu, page?: PageMenu, options: { devTools?: boolean } = {},
+  appName: string, opener: ExternalOpener, openPage?: OpenPage, update?: UpdateMenu, identity?: IdentityMenu, page?: PageMenu,
+  options: { devTools?: boolean; exportDiagnostics?: () => void } = {},
 ): MenuItemConstructorOptions[] {
   const updateItem = update && updateMenuItem(update);
   return [
@@ -235,7 +237,10 @@ export function buildMenuTemplate(
     { role: 'windowMenu' },
     {
       role: 'help',
-      submenu: [{ label: `${appName} Support`, click: () => openOutside(SUPPORT_URL, opener) }],
+      submenu: [
+        { label: `${appName} Support`, click: () => openOutside(SUPPORT_URL, opener) },
+        ...(options.exportDiagnostics ? [{ type: 'separator' as const }, { id: 'export-diagnostics', label: 'Export Diagnostics…', click: options.exportDiagnostics }] : []),
+      ],
     },
   ];
 }

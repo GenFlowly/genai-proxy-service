@@ -179,6 +179,8 @@ let buildStore: BuildStore | null = null;
 let appearance: AppearanceSetting | null = null;
 // Makes the app menu again: the Go tick follows the window's page, Appearance its choice.
 let refreshAppMenu: (() => void) | null = null;
+// Help › Export Diagnostics…, once the runner has started.
+let exportDiagnosticsFromMenu: (() => void) | null = null;
 // The facade, once made: the main process's own calls as This Mac go through it, as the page's do (P-UA-41).
 let pageApi: ((raw: Request) => Promise<Response>) | null = null;
 // runner.log's writer, once the runner has started: for what the window does with the page's requests.
@@ -269,7 +271,7 @@ function showAppMenu(config: AppConfig, updates: Updater, showUpdateRequired: ()
     state: updates.state,
     act: (action) => void updates.action(action),
     showRequired: showUpdateRequired,
-  }, identityMenu(), pageMenu(config), { devTools: !app.isPackaged })));
+  }, identityMenu(), pageMenu(config), { devTools: !app.isPackaged, ...(exportDiagnosticsFromMenu && { exportDiagnostics: exportDiagnosticsFromMenu }) })));
 }
 
 /**
@@ -962,6 +964,17 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     const state = updates.state;
     if (state.kind === 'update-required' || state.kind === 'ready') requiredDialog.show(state);
   };
+  /** Export diagnostics (UA-627), from the page or Help › Export Diagnostics…: the zip where the person picks it; false when they cancel. */
+  const exportDiagnosticsFile = async (): Promise<boolean> => {
+    const file = await dialogs.saveDiagnostics(mainWindow, diagnosticsFileName());
+    if (!file) return false;
+    if (engine) await engine.exportDiagnostics(file);
+    else await exportDiagnostics({ file, logsDir: log.folder, facts: { app: app.getVersion(), macOS: process.getSystemVersion(), arch: process.arch }, secrets: crashSecrets() });
+    log.write('diagnostics written', {});
+    if (!presence.hidden) shell.showItemInFolder(file);
+    return true;
+  };
+  exportDiagnosticsFromMenu = () => void exportDiagnosticsFile().catch((error: unknown) => log.write('diagnostics failed', { error: error instanceof Error ? error.name : 'unknown' }));
   registerSettingsBridge(ipcMain, settingsBridge({
     localServers: async () => localServers(await lists.listLocalServers()),
     secrets: secretNames,
@@ -1026,17 +1039,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       },
     }),
     connectivity: { state: () => connectivity.state },
-    diagnostics: {
-      export: async () => {
-        const file = await dialogs.saveDiagnostics(mainWindow, diagnosticsFileName());
-        if (!file) return false;
-        if (engine) await engine.exportDiagnostics(file);
-        else await exportDiagnostics({ file, logsDir: log.folder, facts: { app: app.getVersion(), macOS: process.getSystemVersion(), arch: process.arch }, secrets: crashSecrets() });
-        log.write('diagnostics written', {});
-        if (!presence.hidden) shell.showItemInFolder(file);
-        return true;
-      },
-    },
+    diagnostics: { export: exportDiagnosticsFile },
     crashReports: {
       on: () => crashReports.on,
       set: (on) => crashReports.set(on),

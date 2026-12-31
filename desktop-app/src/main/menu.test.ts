@@ -164,6 +164,18 @@ describe('buildMenuTemplate', () => {
     item.click();
     expect(opener.openExternal).toHaveBeenCalledWith(SUPPORT_URL);
   });
+
+  it('exports diagnostics from Help when the app can write them, and offers no item otherwise', () => {
+    const exportDiagnostics = jest.fn();
+    const help = buildMenuTemplate('Unbiase Code', { openExternal: jest.fn() }, undefined, undefined, undefined, undefined, { exportDiagnostics })[4];
+    const items = help.submenu as { id?: string; label?: string; click?: () => void }[];
+    const item = items.find((entry) => entry.id === 'export-diagnostics')!;
+    expect(item.label).toBe('Export Diagnostics…');
+    item.click!();
+    expect(exportDiagnostics).toHaveBeenCalledTimes(1);
+    const without = buildMenuTemplate('Unbiase Code', { openExternal: jest.fn() })[4].submenu as { id?: string }[];
+    expect(without.find((entry) => entry.id === 'export-diagnostics')).toBeUndefined();
+  });
 });
 
 describe('loadErrorPage', () => {
