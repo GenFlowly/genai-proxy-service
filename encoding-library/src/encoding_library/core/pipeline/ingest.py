@@ -103,6 +103,11 @@ class DocumentTooLarge(ValueError):
         super().__init__(self.code)
 
 
+class OlderUnknown(RuntimeError):
+    """The vector store could not say whether an item has older vectors; its
+    error is the cause. The item's words are written."""
+
+
 class PermissionUnknown(RuntimeError):
     """Whether the items may be embedded could not be read; the message is a code."""
 
@@ -122,8 +127,9 @@ def ingest(rag: "Rag", doc: Doc, *, target: Optional[EmbedTarget] = None, mode: 
 
     `looked_at`: the host goes through its items, and nobody has saved this
     one now. With the target's `older_stay` one that has vectors of another
-    space alone gets no others, nor does one whose vectors cannot be asked
-    for: the partition has still to say whether its older items get them."""
+    space alone gets no others: the partition has still to say whether its
+    older items get them. OlderUnknown when its vectors
+    cannot be asked for: the host calls this again."""
     rag.kind(doc.kind)
     if mode is not None and mode not in MODES:
         raise ValueError(f"mode is one of {', '.join(MODES)}")
@@ -297,10 +303,11 @@ def _is_embedded(rag: "Rag", spec: ModelSpec, stored: Sequence[StoredChunk], hol
 
 
 def _is_older(rag: "Rag", doc: Doc, spec: Optional[ModelSpec]) -> bool:
-    """Whether the item, as it is now, has vectors, none of them in the model's space. Yes when that cannot be read. A
-    model the registry does not have shares its space with none. Vectors of an earlier text are none: they answer for
-    what the item no longer says. An item that only the store's listing names has vectors no model is asked for, such
-    as those in a layout the store has left: which text they are of is not recorded."""
+    """Whether the item, as it is now, has vectors, none of them in the model's space. Raises OlderUnknown when that
+    cannot be read: either answer would be a guess. A model the registry does not have shares its space with none. Vectors of an
+    earlier text are none: they answer for what the item no longer says. An item that only the store's listing names
+    has vectors no model is asked for, such as those in a layout the store has left: which text they are of is not
+    recorded."""
     try:
         if spec is not None and doc.key in _held(rag, doc.partition, spec, doc.kind, [doc.key]):
             return False
@@ -320,7 +327,7 @@ def _is_older(rag: "Rag", doc: Doc, spec: Optional[ModelSpec]) -> bool:
         code = batch.error_code(e)
         logger.warning("Whether an item has older vectors could not be read: code=%s", code)
         metrics.count(metrics.ADAPTER_ERRORS, adapter=batch.ADAPTER, operation="is_older", code=code)
-        return True
+        raise OlderUnknown(code) from e
 
 
 def _may_buy(rag: "Rag", doc: Doc, spec: ModelSpec, hold: Hold, now: float) -> bool:

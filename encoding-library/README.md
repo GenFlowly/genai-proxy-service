@@ -673,7 +673,7 @@ metrics.set_sink(metrics.NullSink())  # the default: metrics go nowhere
 | -- | -- |
 | `rag_items_parked_total` (`kind`, `code`) | an item is not tried any more. Alarm on it. `code="interrupted"`: it ended the process that worked on it. `code="cut_short"`: it takes more calls than its key may make in a while. Any other code is the vendor's or the store's refusal |
 | `rag_pending_items` (`mode`, `state`) | the size of the queue, counted up to `RAG_SWEEP_MAX_ITEMS`. `state="failed"` is the parked items |
-| `rag_adapter_errors_total{adapter="pipeline"}` | `operation="batch_off"`: no more batch jobs are sent for a model. **Alarm on it.** `operation="hold"`: a customer is on hold. `code="unknown_model"`: the registry does not have a customer's model; with `operation="ingest"` once a save. **Alarm on it.** `operation="ingest"`: a sync save has succeeded and its item is not embedded yet, because the customer is on hold (`code="on_hold"`) or the vector store failed (any other code). `operation="is_embedded"`: the vector store could not say whether a repeated save has its vectors. `operation="is_older"`: it could not say whether an item the host only looks at has older vectors, so none were bought. `operation="results"`: a finished job could not be read. `operation="store_group"`: a write of several items was refused and was made again one item at a time. `operation="may_embed"`: the consent setting could not be read |
+| `rag_adapter_errors_total{adapter="pipeline"}` | `operation="batch_off"`: no more batch jobs are sent for a model. **Alarm on it.** `operation="hold"`: a customer is on hold. `code="unknown_model"`: the registry does not have a customer's model; with `operation="ingest"` once a save. **Alarm on it.** `operation="ingest"`: a sync save has succeeded and its item is not embedded yet, because the customer is on hold (`code="on_hold"`) or the vector store failed (any other code). `operation="is_embedded"`: the vector store could not say whether a repeated save has its vectors. `operation="is_older"`: it could not say whether an item the host only looks at has older vectors. None were bought, and `rag.ingest` raised `OlderUnknown` so that the host asks again. `operation="results"`: a finished job could not be read. `operation="store_group"`: a write of several items was refused and was made again one item at a time. `operation="may_embed"`: the consent setting could not be read |
 | `rag_adapter_errors_total{adapter="postgres_text"}` | `code="connection_lost"`: a call was made again on a new connection. A few after a failover or a deploy of the pooler are normal |
 | `rag_batch_jobs_total{state="not_discarded"}` | a vendor still has a copy after it was asked three times to delete it, or could not be asked. Counted once a job. `rag_adapter_errors_total{operation="discard"}` has the reason. `code="key_missing"`: a deletion had no key for the job |
 | `rag_batch_jobs_total{state="abandoned"}` | a job was given up: its vendor's time was over, or the process that sent it had ended |
@@ -1303,6 +1303,12 @@ CREATE POLICY reads ON rag.rag_chunks FOR SELECT TO rag_reader USING (true);
 A host names a version in its lock, or takes the library from the checkout. Whoever moves it to a newer one switches
 on what is listed here under every version in between. A change of the earlier API that a host can notice is added
 here, in the same commit.
+
+**0.2.1**
+
+| Where | What a host notices |
+| -- | -- |
+| `rag.ingest` with `looked_at` | With the target's `older_stay` it raises `ingest.OlderUnknown` when the vector store cannot say whether the item has older vectors. The store's error is the cause. The words are written by then. Before, the item counted as an older one and got no vectors. Call it again. |
 
 **0.2.0**, after 0.1.55 (the first version with `core/` and `adapters/`)
 

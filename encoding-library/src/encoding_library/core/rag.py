@@ -167,7 +167,8 @@ class Rag:
         embeds the item itself see that the customer has changed the model
         meanwhile; without it `queue_missing` is called again after such saves.
         `looked_at`: nobody has saved the item now, so with the target's
-        `older_stay` it keeps the vectors it has."""
+        `older_stay` it keeps the vectors it has. ingest.OlderUnknown when
+        the store cannot say which those are: call it again."""
         from encoding_library.core.pipeline import ingest
 
         return ingest.ingest(self, doc, target=target, mode=mode, targets=targets, saved_at=saved_at, looked_at=looked_at,

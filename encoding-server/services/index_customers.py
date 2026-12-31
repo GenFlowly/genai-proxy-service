@@ -73,7 +73,7 @@ class TargetUnreadable(RuntimeError):
     def __init__(self, model_id: str, failure: Exception):
         super().__init__(type(failure).__name__)
         self.model_id = model_id
-        self.for_good = _is_broken(failure)
+        self.for_good = is_broken(failure)
 
 
 # What says of a stored value, and not of KMS or the tables, that it cannot be read: no later try would end differently.
@@ -81,7 +81,7 @@ class TargetUnreadable(RuntimeError):
 _NEVER_READABLE = frozenset({"InvalidCiphertextException", "InvalidTag"})
 
 
-def _is_broken(error: Exception) -> bool:
+def is_broken(error: Exception) -> bool:
     """Whether the failure is of the one customer's stored value, and not of ours."""
     if isinstance(error, SealedValueError) and not os.environ.get("SEALING_KMS_KEY_ID", "").strip():
         return False
@@ -90,7 +90,7 @@ def _is_broken(error: Exception) -> bool:
 
 def _count_unreadable(error: Exception) -> None:
     """One customer's broken value, or a failure of ours: the count of the one must not hide the other's."""
-    count("index_settings_unreadable_total", source="customer" if _is_broken(error) else "service", code=code_of(error))
+    count("index_settings_unreadable_total", source="customer" if is_broken(error) else "service", code=code_of(error))
 
 
 def dynamodb():
