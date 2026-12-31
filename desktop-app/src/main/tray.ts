@@ -23,7 +23,7 @@ export function trayToolTip(appName: string, state: RunnerState, update?: Update
 }
 
 /**
- * The menu bar item's menu: who the app is with Sign In… or Sign Out, the runner's state, the
+ * The menu bar item's menu: who the app is with Log In… or Log Out, the runner's state, the
  * offline line with what waits to sync when the account can't reach the server, the update's
  * line and item when there is one, then the window, the Build page, the web app's Settings, the
  * log folder, and Quit, the way out once the window is closed.

@@ -108,24 +108,24 @@ describe('who the app is, in the menu bar', () => {
     return { items: trayMenuTemplate({ kind: 'signed-out' }, actions(), undefined, { identity, signIn, signOut }), signIn, signOut };
   };
 
-  it('as This Mac: says so first and offers Sign In…', () => {
+  it('as This Mac: says so first and offers Log In…', () => {
     const { items, signIn } = menu({ mode: 'local', user: { id: 'local', name: 'This Mac' } });
-    expect(items.slice(0, 3).map((entry) => entry.label ?? entry.type)).toEqual(['This Mac', 'Sign In…', 'separator']);
+    expect(items.slice(0, 3).map((entry) => entry.label ?? entry.type)).toEqual(['This Mac', 'Log In…', 'separator']);
     expect(items[0]).toMatchObject({ id: 'identity', enabled: false });
     (items[1].click as () => void)();
     expect(signIn).toHaveBeenCalledTimes(1);
   });
 
-  it('signed in: names the account and offers Sign Out', () => {
+  it('signed in: names the account and offers Log Out', () => {
     const { items, signOut } = menu({ mode: 'signedIn', user: { id: 'cus_1', name: 'Neel', email: 'n@example.com' } });
-    expect(items.slice(0, 3).map((entry) => entry.label ?? entry.type)).toEqual(['Signed in as Neel', 'Sign Out', 'separator']);
+    expect(items.slice(0, 3).map((entry) => entry.label ?? entry.type)).toEqual(['Signed in as Neel', 'Log Out', 'separator']);
     (items[1].click as () => void)();
     expect(signOut).toHaveBeenCalledTimes(1);
   });
 
-  it('cached: says the account is offline, still with Sign Out', () => {
+  it('cached: says the account is offline, still with Log Out', () => {
     const { items } = menu({ mode: 'cached', user: { id: 'cus_1', name: 'Neel' } });
-    expect(items.slice(0, 2).map((entry) => entry.label)).toEqual(['Signed in as Neel (offline)', 'Sign Out']);
+    expect(items.slice(0, 2).map((entry) => entry.label)).toEqual(['Signed in as Neel (offline)', 'Log Out']);
   });
 
   it('before the identity is known: a line and nothing to click', () => {

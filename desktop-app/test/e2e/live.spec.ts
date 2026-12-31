@@ -7,11 +7,10 @@ import path from 'path';
 import { APP_ORIGINS } from '../../src/main/config';
 import { CLEAN_SHELL_ENV } from '../cleanShell';
 import { fixturePath } from '../fake-cli/fakeCli';
-import { clickMenuItem, FAKE_CLAUDE_CODE_ENV, launchApp, LaunchedApp, LIVE, LIVE_PROFILE_DIR, menuLabels, pressRun, runnerState, screenshotOnFailure, sentBearer, tickedMenuItems, windowTitled } from './app';
+import { clickMenuItem, FAKE_CLAUDE_CODE_ENV, launchApp, LaunchedApp, LIVE, LIVE_PROFILE_DIR, menuLabels, pressRun, runnerState, screenshotOnFailure, sentBearer, windowTitled } from './app';
 
 const WEB = APP_ORIGINS.local[0];
 /** The Open items of the page menus, in their order (UA-562). */
-const OPEN_IDS = ['open-chat', 'open-build', 'open-memory', 'open-agents', 'open-instructions'];
 /**
  * Where the local web app calls our API (its REACT_APP_BACKEND_URL). The app is launched with the same origin, as the
  * runner signs in from the window's calls there.
@@ -267,48 +266,30 @@ test.describe('Build among the pages and the page menus, live mode', () => {
   const markPage = () => page().evaluate(() => Object.assign(globalThis, { __p24SamePage: true }));
   const samePage = () => page().evaluate(() => (globalThis as { __p24SamePage?: boolean }).__p24SamePage === true);
 
-  test("1. the page has no navbar strip; Build's menu comes right after Chat's and ticks Open Build on /build, which shows the sidebar with Projects and Chats", async () => {
+  test('1. the page has no navbar strip; File follows the app menu, and New Build Session opens /build, which shows the sidebar with Projects and Chats', async () => {
     await page().goto(`${WEB}/chat`);
     await expectSignedIn(page());
-    expect(await app().evaluate(({ Menu }) => Menu.getApplicationMenu()!.items.slice(3, 8).map((item) => item.label))).toEqual(['Chat', 'Build', 'Memory', 'Agents', 'Instructions']);
-    expect(await menuLabels(app(), 'Build')).toEqual(['Open Build', 'New Chat']);
-    await expect.poll(() => tickedMenuItems(app(), OPEN_IDS)).toEqual(['open-chat']);
-    await clickMenuItem(app(), 'open-build');
+    expect(await app().evaluate(({ Menu }) => Menu.getApplicationMenu()!.items.slice(1).map((item) => item.label))).toEqual(['File', 'Edit', 'View', 'Window', 'Help']);
+    expect(await menuLabels(app(), 'File')).toEqual(['New Build Session', 'New Chat Session', 'My Memory', 'My Agents', 'My System Prompts']);
+    await clickMenuItem(app(), 'new-build');
     await expect(page()).toHaveURL(`${WEB}/build`);
     await openChatSidebar(page());
     await expect(page().getByTestId('projects-widget')).toBeVisible({ timeout: 30_000 });
     await expect(page().getByTestId('chats-widget')).toBeVisible();
-    await expect.poll(() => tickedMenuItems(app(), OPEN_IDS)).toEqual(['open-build']);
-    await keepScreenshot(page(), 'build-page-open-tick-and-sidebar');
+    await keepScreenshot(page(), 'build-page-from-file-menu-and-sidebar');
   });
 
-  test('2. Open Build changes the page in place, and Open Chat comes back', async () => {
+  test('2. New Build Session changes the page in place, and New Chat Session comes back', async () => {
     await openPage(page(), '/chat');
     await markPage();
-    await clickMenuItem(app(), 'open-build');
+    await clickMenuItem(app(), 'new-build');
     await expect(page()).toHaveURL(`${WEB}/build`);
     await openChatSidebar(page());
     await expect(page().getByTestId('projects-widget')).toBeVisible({ timeout: 30_000 });
-    expect(await samePage(), 'Open Build changes the page without a reload').toBe(true);
-    await clickMenuItem(app(), 'open-chat');
+    expect(await samePage(), 'New Build Session changes the page without a reload').toBe(true);
+    await clickMenuItem(app(), 'new-chat');
     await expect(page()).toHaveURL(`${WEB}/chat`);
-    expect(await samePage(), 'Open Chat changes the page without a reload').toBe(true);
-  });
-
-  test('2. the chat open on Chat is open again after Open Build and Open Chat', async () => {
-    const chats = (await apiOf(page())('GET', '/conversations?space=chat&pageSize=5')).body.conversations as Listed[];
-    const open = chats.find((chat) => chat.title?.trim());
-    test.skip(!open, 'the account has no titled chat to keep open');
-    await openPage(page(), `/chat/${open!.conversationId}`);
-    await expect.poll(() => page().title(), { timeout: 30_000 }).toContain(open!.title!.trim());
-    await markPage();
-    await clickMenuItem(app(), 'open-build');
-    await expect(page()).toHaveURL(`${WEB}/build`);
-    await clickMenuItem(app(), 'open-chat');
-    await expect(page()).toHaveURL(new RegExp(`^${WEB}/chat`));
-    expect(await samePage(), 'the round trip changes the page without a reload').toBe(true);
-    await expect(page(), 'the chat open on Chat is open again').toHaveURL(`${WEB}/chat/${open!.conversationId}`);
-    await expect.poll(() => page().title()).toContain(open!.title!.trim());
+    expect(await samePage(), 'New Chat Session changes the page without a reload').toBe(true);
   });
 });
 
@@ -566,7 +547,6 @@ routes:
     await page().goto(`${WEB}/chat/${encodeURIComponent(id)}`);
     await expect(page()).toHaveURL(`${WEB}/build/${encodeURIComponent(id)}`, { timeout: 30_000 });
     await openChatSidebar(page());
-    await expect.poll(() => tickedMenuItems(app(), OPEN_IDS)).toEqual(['open-build']);
     await keepScreenshot(page(), 'chat-url-lands-on-build');
   });
 });

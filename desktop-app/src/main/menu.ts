@@ -9,21 +9,15 @@ import { DownloadProgress, percentDownloaded, UpdateAction, UpdateState } from '
 export const SUPPORT_URL = 'https://genflowly.com/support';
 
 /**
- * The web app's pages, each its own menu in the menu bar, in its order (UA-562): Open goes to the
- * page with its shortcut, New starts something new there.
+ * File: start a new Build or Chat session, or open one of the web app's lists. A New item always
+ * starts afresh; a list item opens the list itself.
  */
-export const PAGE_MENUS: readonly {
-  id: string;
-  label: string;
-  path: string;
-  accelerator: string;
-  create: { label: string; path: string; accelerator?: string };
-}[] = [
-  { id: 'chat', label: 'Chat', path: '/chat', accelerator: 'CommandOrControl+1', create: { label: 'New Chat', path: '/chat', accelerator: 'CommandOrControl+N' } },
-  { id: 'build', label: 'Build', path: '/build', accelerator: 'CommandOrControl+2', create: { label: 'New Chat', path: '/build' } },
-  { id: 'memory', label: 'Memory', path: '/memory', accelerator: 'CommandOrControl+3', create: { label: 'New Memory…', path: '/memory/new' } },
-  { id: 'agents', label: 'Agents', path: '/agents', accelerator: 'CommandOrControl+4', create: { label: 'New Agent…', path: '/agents/new' } },
-  { id: 'instructions', label: 'Instructions', path: '/instructions', accelerator: 'CommandOrControl+5', create: { label: 'New Instruction…', path: '/instructions/new' } },
+export const FILE_MENU_ITEMS: readonly { id: string; label: string; path: string; accelerator: string; fresh?: true }[] = [
+  { id: 'new-build', label: 'New Build Session', path: '/build', accelerator: 'Shift+CommandOrControl+N', fresh: true },
+  { id: 'new-chat', label: 'New Chat Session', path: '/chat', accelerator: 'CommandOrControl+N', fresh: true },
+  { id: 'open-memory', label: 'My Memory', path: '/memory', accelerator: 'CommandOrControl+1' },
+  { id: 'open-agents', label: 'My Agents', path: '/agents', accelerator: 'CommandOrControl+2' },
+  { id: 'open-instructions', label: 'My System Prompts', path: '/instructions', accelerator: 'CommandOrControl+3' },
 ];
 
 /** Opens one of the web app's pages; a fresh open of Chat or Build starts a new chat. */
@@ -32,24 +26,14 @@ export type OpenPage = (path: string, options?: OpenOptions) => void;
 /** The web app's Settings page, which Settings… (⌘,) and the menu bar's Settings… open. */
 export const SETTINGS_PATH = '/settings';
 
-/** Whether a page is the one open: the path itself or a page under it, such as /chat/<id>. */
-export function isPageOpen(currentPath: string | null | undefined, pagePath: string): boolean {
-  return currentPath === pagePath || (currentPath ?? '').startsWith(`${pagePath}/`);
-}
-
 /** The appearance the app has and how to change it, for View › Appearance (UA-521). */
 export interface AppearanceMenu {
   current: Appearance;
   set(value: Appearance): void;
 }
 
-/**
- * The web app's page the window shows, for the tick on its menu's Open item, and the appearance.
- * Without it the Open items carry no tick and View is the standard menu.
- */
+/** The appearance View offers; without it View is the standard menu. */
 export interface PageMenu {
-  /** The path of the page open in the window; null when the window shows no page of the web app. */
-  path: string | null;
   appearance?: AppearanceMenu;
 }
 
@@ -81,19 +65,13 @@ export function viewMenu(appearance?: AppearanceMenu, devTools = false): MenuIte
   };
 }
 
-/** A page's menu: Open, ticked while that page is open, and New, which always starts afresh. */
-export function menuForPage(spec: (typeof PAGE_MENUS)[number], openPage: OpenPage, page?: PageMenu): MenuItemConstructorOptions {
-  const { create } = spec;
-  return {
-    label: spec.label,
-    submenu: [
-      {
-        id: `open-${spec.id}`, label: `Open ${spec.label}`, accelerator: spec.accelerator, click: () => openPage(spec.path),
-        ...(page ? { type: 'checkbox' as const, checked: isPageOpen(page.path, spec.path) } : {}),
-      },
-      { id: `new-${spec.id}`, label: create.label, ...(create.accelerator ? { accelerator: create.accelerator } : {}), click: () => openPage(create.path, { fresh: true }) },
-    ],
-  };
+/** File: the New items, then the lists (see FILE_MENU_ITEMS). */
+export function fileMenu(openPage: OpenPage): MenuItemConstructorOptions {
+  const item = ({ id, label, path, accelerator, fresh }: (typeof FILE_MENU_ITEMS)[number]): MenuItemConstructorOptions => ({
+    id, label, accelerator, click: () => (fresh ? openPage(path, { fresh }) : openPage(path)),
+  });
+  const [newBuild, newChat, ...lists] = FILE_MENU_ITEMS;
+  return { label: 'File', submenu: [item(newBuild), item(newChat), { type: 'separator' }, ...lists.map(item)] };
 }
 
 /** The updater's state and what its menu items do, for the app menu and the menu bar's menu. */
@@ -113,15 +91,21 @@ export interface IdentityMenu {
 
 /**
  * The identity's lines for both menus: who the app is (This Mac, the account, the account offline),
- * then Sign In… as This Mac or Sign Out with an account.
+ * then Log In… as This Mac or Log Out with an account.
  */
 export function identityMenuItems(menu: IdentityMenu): MenuItemConstructorOptions[] {
   const { identity } = menu;
   const line = identity.mode === 'signedIn' || identity.mode === 'cached' ? `Signed in as ${identityLabel(identity)}` : identityLabel(identity);
   const action: MenuItemConstructorOptions | null = identity.mode === 'local'
-    ? { id: 'sign-in', label: 'Sign In…', click: () => menu.signIn() }
-    : identity.mode === 'none' ? null : { id: 'sign-out', label: 'Sign Out', click: () => menu.signOut() };
+    ? { id: 'sign-in', label: 'Log In…', click: () => menu.signIn() }
+    : identity.mode === 'none' ? null : { id: 'sign-out', label: 'Log Out', click: () => menu.signOut() };
   return [{ id: 'identity', label: line, enabled: false }, ...(action ? [action] : [])];
+}
+
+/** The app menu's identity items: Log In… as This Mac, the account and Log Out with one, nothing while it starts. */
+export function appIdentityItems(menu: IdentityMenu): MenuItemConstructorOptions[] {
+  const { mode } = menu.identity;
+  return mode === 'signedIn' || mode === 'cached' ? identityMenuItems(menu) : identityMenuItems(menu).filter((item) => item.id !== 'identity');
 }
 
 /** Where the account's sync stands, for the menu bar: offline (cached, or our API unreachable) and how much waits (UA-460). */
@@ -173,6 +157,17 @@ export function updateMenuItem(update: UpdateMenu): MenuItemConstructorOptions |
   }
 }
 
+/**
+ * The app menu's one update item: Check for Updates… while there is nothing to do, else what the
+ * update needs, Update Available while a release waits. The updater checks by itself, so the item
+ * changes without a click.
+ */
+export function appUpdateMenuItem(update: UpdateMenu): MenuItemConstructorOptions {
+  const { state } = update;
+  if (state.kind === 'available') return { id: 'update', label: `Update Available: ${state.version}…`, click: () => update.act('update') };
+  return updateMenuItem(update) ?? { id: 'check-for-updates', label: 'Check for Updates…', click: () => update.act('check') };
+}
+
 /** A line saying where the update stands, for the menu bar's menu and its tooltip; null when there's none. */
 export function updateLine(state: UpdateState): string | null {
   switch (state.kind) {
@@ -198,30 +193,25 @@ export function updateLine(state: UpdateState): string | null {
 }
 
 /**
- * The standard Mac menus, Settings… (⌘,) opening the web app's Settings, a menu for each of the web
- * app's pages between View and Window, and Help opening support in the default browser, then Export
- * Diagnostics… when the app can write the zip. With the
- * updater, Check for Updates… follows About, then the update item when there is one; with the
- * identity, who the app is and Sign In… or Sign Out come before Settings…. With the page, the open
- * page's Open item is ticked and View offers Appearance: the web app's own navbar is gone inside
- * the Mac app (UA-521). A menu bar title can only open a menu, so each page is a menu of its own
- * rather than an item in one (UA-562).
+ * The app menu (About, the update item, Settings… ⌘, opening the web app's Settings, then Log In…
+ * as This Mac, or the account and Log Out), File with the web app's sessions and lists, the standard Edit,
+ * View (with Appearance first when offered) and Window, and Help opening support in the default
+ * browser, then Export Diagnostics… when the app can write the zip. A menu bar title can only open a menu, so the web app's pages are File items.
  */
 export function buildMenuTemplate(
   appName: string, opener: ExternalOpener, openPage?: OpenPage, update?: UpdateMenu, identity?: IdentityMenu, page?: PageMenu,
   options: { devTools?: boolean; exportDiagnostics?: () => void } = {},
 ): MenuItemConstructorOptions[] {
-  const updateItem = update && updateMenuItem(update);
   return [
     {
       label: appName,
       submenu: [
         { role: 'about' },
-        ...(update ? [{ id: 'check-for-updates', label: 'Check for Updates…', click: () => update.act('check') }] : []),
-        ...(updateItem ? [updateItem] : []),
+        ...(update ? [appUpdateMenuItem(update)] : []),
         { type: 'separator' },
-        ...(identity ? [...identityMenuItems(identity), { type: 'separator' as const }] : []),
-        ...(openPage ? [{ id: 'settings', label: 'Settings…', accelerator: 'CommandOrControl+,', click: () => openPage(SETTINGS_PATH) }, { type: 'separator' as const }] : []),
+        ...(openPage ? [{ id: 'settings', label: 'Settings…', accelerator: 'CommandOrControl+,', click: () => openPage(SETTINGS_PATH) }] : []),
+        ...(identity ? appIdentityItems(identity) : []),
+        ...(openPage || identity ? [{ type: 'separator' as const }] : []),
         { role: 'services' },
         { type: 'separator' },
         { role: 'hide' },
@@ -231,9 +221,9 @@ export function buildMenuTemplate(
         { role: 'quit' },
       ],
     },
+    ...(openPage ? [fileMenu(openPage)] : []),
     { role: 'editMenu' },
     viewMenu(page?.appearance, options.devTools ?? false),
-    ...(openPage ? PAGE_MENUS.map((spec) => menuForPage(spec, openPage, page)) : []),
     { role: 'windowMenu' },
     {
       role: 'help',

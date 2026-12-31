@@ -95,7 +95,7 @@ import { TrayActions, trayIconName, trayMenuTemplate, trayToolTip } from './tray
 import { AppearanceMenu, buildMenuTemplate, IdentityMenu, PageMenu, SyncMenu } from './menu';
 import { navigateTo, OpenOptions, pageUrl } from './navigation';
 import { fileRunnerIdStore, getOrCreateRunnerId } from './runnerId';
-import { ExternalOpener, guardAppScheme, guardNavigation, isAllowedUrl, originOf, permissionHandler } from './security';
+import { ExternalOpener, guardAppScheme, guardNavigation, originOf, permissionHandler } from './security';
 import { AutoUpdaterLike, Updater, UpdateState } from './updater';
 import { LocalUpdateFiles } from './updateFiles';
 import { buildUserAgent, desktopMarker } from './userAgent';
@@ -177,7 +177,7 @@ let engineSync: EngineSync | null = null;
 let buildStore: BuildStore | null = null;
 // View › Appearance (UA-521): kept across launches, applied through nativeTheme.
 let appearance: AppearanceSetting | null = null;
-// Makes the app menu again: the Go tick follows the window's page, Appearance its choice.
+// Makes the app menu again once Appearance changes.
 let refreshAppMenu: (() => void) | null = null;
 // Help › Export Diagnostics…, once the runner has started.
 let exportDiagnosticsFromMenu: (() => void) | null = null;
@@ -216,7 +216,7 @@ function showWindow(): void {
 }
 
 /**
- * Opens one of the web app's pages, from a page's menu, Settings… or the menu bar. The menus are made before the
+ * Opens one of the web app's pages, from File, Settings… or the menu bar. The menus are made before the
  * window, and the window may have been closed since, so it is looked up here and made again if gone.
  */
 function openPage(config: AppConfig, pagePath: string, options: OpenOptions = {}): void {
@@ -226,22 +226,14 @@ function openPage(config: AppConfig, pagePath: string, options: OpenOptions = {}
     return;
   }
   showWindow();
-  void navigateTo(window.webContents, pagePath, config, options).finally(() => refreshAppMenu?.());
+  void navigateTo(window.webContents, pagePath, config, options);
 }
 
-/** The path of the web app's page the window shows; null with no window or another page in it, such as sign-in. */
-function currentPagePath(config: AppConfig): string | null {
-  const window = mainWindow;
-  if (!window || window.isDestroyed()) return null;
-  const url = window.webContents.getURL();
-  return isAllowedUrl(url, config.appOrigins) ? new URL(url).pathname : null;
-}
-
-/** The page whose menu ticks its Open item, and the appearance View offers (UA-521). */
-function pageMenu(config: AppConfig): PageMenu {
+/** The appearance View offers (UA-521). */
+function pageMenu(): PageMenu {
   const setting = appearance;
   const appearanceMenu: AppearanceMenu | undefined = setting ? { current: setting.current, set: (value) => { setting.set(value); refreshAppMenu?.(); } } : undefined;
-  return { path: currentPagePath(config), appearance: appearanceMenu };
+  return { appearance: appearanceMenu };
 }
 
 /** The identity's menu lines and actions; a sign-in asked from a menu shows the window, where the waiting page is. */
@@ -271,7 +263,7 @@ function showAppMenu(config: AppConfig, updates: Updater, showUpdateRequired: ()
     state: updates.state,
     act: (action) => void updates.action(action),
     showRequired: showUpdateRequired,
-  }, identityMenu(), pageMenu(config), { devTools: !app.isPackaged, ...(exportDiagnosticsFromMenu && { exportDiagnostics: exportDiagnosticsFromMenu }) })));
+  }, identityMenu(), pageMenu(), { devTools: !app.isPackaged, ...(exportDiagnosticsFromMenu && { exportDiagnostics: exportDiagnosticsFromMenu }) })));
 }
 
 /**
@@ -1318,13 +1310,9 @@ function createMainWindow(config: AppConfig, url = config.startUrl): BrowserWind
   window.webContents.on('will-prevent-unload', (event) => {
     if (updater?.installing || quitRequested) event.preventDefault();
   });
-  // The tick on the open page's menu follows the page, whether a menu, a link or the page's router changed it (UA-521).
-  window.webContents.on('did-navigate', () => refreshAppMenu?.());
-  window.webContents.on('did-navigate-in-page', () => refreshAppMenu?.());
   window.once('ready-to-show', () => presence.show(window));
   window.on('closed', () => {
     if (mainWindow === window) mainWindow = null;
-    refreshAppMenu?.();
   });
   mainWindow = window;
   void window.loadURL(url);
