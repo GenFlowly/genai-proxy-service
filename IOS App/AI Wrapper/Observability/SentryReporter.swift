@@ -10,7 +10,7 @@ import Sentry
 struct SentryReporter: ErrorReporter {
     init(dsn: String, environment: String) {
         let release = Self.release
-        let ownServers = [AppConfig.backendBaseURL, AppConfig.encodeAPIURL, AppConfig.supportRequestURL]
+        let ownServers = [AppConfig.backendBaseURL, AppConfig.supportRequestURL]
         SentrySDK.start { options in
             SentryOptionsBuilder.configure(options, dsn: dsn, environment: environment, release: release, ownServers: ownServers)
         }

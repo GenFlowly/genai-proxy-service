@@ -60,6 +60,13 @@ describe('ChatIndexingSettings', () => {
         expect(screen.getAllByText('Off').length).toBeGreaterThan(0);
     });
 
+    test('says that it is about search by meaning, and that search by words needs nothing', () => {
+        renderSettingsPage(<ChatIndexingSettings />);
+
+        expect(screen.getByText('Search my chats by meaning')).toBeInTheDocument();
+        expect(screen.getAllByText(/Search by words always works\.$/).length).toBeGreaterThan(0);
+    });
+
     test('turning it on saves the setting straight away', async () => {
         renderSettingsPage(<ChatIndexingSettings />);
 

@@ -10,11 +10,11 @@ The Lambdas run the repository's one Python version, the series in the root `.py
 
 - **The image** builds from the repository's root (`docker build -f encoding-server/Dockerfile.index .`; the root `.dockerignore` names what they may copy). Third-party packages come from the hash-pinned lock (`pip install --require-hashes --no-deps`), then the library from `encoding-library/` with `--no-index --no-build-isolation --no-deps`, built by the setuptools pinned in `encoding-library/requirements-build.lock.txt`. The engine's image does the same.
 - **Which third-party packages:** each `requirements*.txt` names the folder with the extras that image needs (`requirements-index.txt` here; `[legacy,zilliz,prometheus]` in the engine's), and its lock holds what those extras resolve to, without the library. After changing a `requirements*.txt` or an extra in `encoding-library/pyproject.toml`, recompile the locks that use it: each lock's header has its command, run from the lock's service folder (`encoding-server/`, `genai-engine/`), and uv keeps every version that need not move.
-- **A push that changes `encoding-library/**`** runs both deploys (`*-encoding-server.yml` for the Lambdas, `*-proxy-server.yml` for the engine) and `publish-encoding-library.yml`. The two deploys finish at different times, so for some minutes the Lambdas and the engine run different versions of the library: what one writes, the other's version before and after the change must be able to read. The Mac's engine gets a change when the library is published under a new version and its lock names that one.
+- **A push that changes `encoding-library/**`** runs both deploys (`*-encoding-server.yml` for the Lambdas, `*-proxy-server.yml` for the engine) and `publish-encoding-library.yml`. The two deploys finish at different times, so for some minutes the Lambdas and the engine run different versions of the library: what one writes, the other's version before and after the change must be able to read. The Mac's engine gets a change with its next package.
 - **Working on it:** `pip install --no-deps -e ../encoding-library` in the service's venv (or `-e '.[dev]'` in `encoding-library/` for its own tests): the service then runs the source as you edit it.
 - **The token encoding:** the library's chunker counts tokens with tiktoken's `gpt2`, which tiktoken would download on first use. `encoding-library/tiktoken_cache/` holds the two files `encoding_library.core.chunk.recursive.export_encoding()` writes, committed, so no build fetches them; tiktoken checked the downloads they came from against the sha256 its own source pins, and `encoding-library/tests/test_tiktoken_cache.py` exports them again and compares. The Lambdas' image and the engine's hold them in `/opt/tiktoken_cache`; `RAG_TIKTOKEN_CACHE_DIR` names that folder once a host runs the library's core. Each image's build loads the encoding from there, with no network, which checks the token table against the sha256 in its manifest.
 
-**On the Mac.** The Mac's engine package carries `encoding-library/` as it is in the checkout it is built from (`genai-engine/hosts/mac/README.md`). Nothing here installs `genflowly-encoding-library` from PyPI; `publish-encoding-library.yml` still uploads a version once, on the push that first carries its number.
+**On the Mac.** The Mac's engine package carries `encoding-library/` as it is in the checkout it is built from (`genai-engine/hosts/mac/README.md`). Nothing here installs `genflowly-encoding-library` from PyPI. It is published there for other projects: `publish-encoding-library.yml` uploads a version once, on the push that first carries its number.
 
 ## Observability: metrics & logging
 
@@ -76,7 +76,7 @@ proxy ── event (ids only) ──> index-events queue ──> indexer ──>
 | `delete` with `parentKey` only | removes every exchange of the conversation. When the chat is still there, nothing of it is removed, and its exchanges are indexed again. The proxy has no way to restore a deleted chat |
 | `delete-vectors` | "Delete my indexed chats": the vectors go, the words stay. Chats that are newer than the event are indexed again, as far as the customer allows it |
 | `delete-customer` | removes everything of the customer, and has the vendor delete their batch jobs |
-| `queue-missing` | queues the items without vectors: after a first key, a new model, a first vector database, or a yes to "Index my chats". Also after a replaced key: it ends the wait the old one earned. The proxy sends it once, after the change is stored. Once it has worked, the indexer looks again by itself 15 minutes later, for what was being saved at that moment. While a move to another model family waits for the customer's answer (`embeddedFamily` of their preferences is another family than their model's) the proxy sends none, and one under way queues nothing: items with older vectors are embedded again only when they ask |
+| `queue-missing` | queues the items without vectors: after a first key, a new model, a first vector database, or a yes to "Search my chats by meaning". Also after a replaced key: it ends the wait the old one earned. The proxy sends it once, after the change is stored. Once it has worked, the indexer looks again by itself 15 minutes later, for what was being saved at that moment. While a move to another model family waits for the customer's answer (`embeddedFamily` of their preferences is another family than their model's) the proxy sends none, and one under way queues nothing: items with older vectors are embedded again only when they ask |
 | `reindex` | sent for a whole customer when they ask for their older items to be embedded with a model of another family, or when an admin asks. Looks at every item the customer has, or at those of one `kind`, as if each had just been saved. While a move to another model family waits for the customer's answer, also one that comes in the middle, items with older vectors of their text of now keep these and get their words only; while the customer's key can't be read, such an event fails and comes again. With `kind: conversation` and `parentKey` at the exchanges of one chat: the indexer's own, after a `delete` that found the chat still there |
 
 - **Every deletion has a second pass** 15 minutes later, for what a Lambda that was killed while it wrote has left. It
@@ -95,7 +95,7 @@ proxy ── event (ids only) ──> index-events queue ──> indexer ──>
   deletion#<customerId>`, `sk = deletion`, for the event with its `occurredAt`. `open` lists the parts that are not done.
   A later `delete-customer` starts the row anew, and what an earlier one finishes then changes nothing. What the proxy
   makes of it is [below](#deleting-a-customer).
-- **Consent.** "Index my chats" (`CustomerPreferences.indexChats`) decides whether a chat's text goes to a vendor.
+- **Consent.** "Search my chats by meaning" (`CustomerPreferences.indexChats`) decides whether a chat's text goes to a vendor.
   Only a stored yes does. The words are written either way.
 - **Model and key** follow the library's rule (`core/account_model.py`), which is the search's and the proxy's too, with
   `EMBEDDING_DEFAULT_MODELS` as there.
@@ -180,7 +180,7 @@ Their tests run over a real Postgres and DynamoDB Local; the command is in `AGEN
 | `index_worker operation= report=` | what a run of a worker did, in counts |
 | `index_worker_skipped operation= code=` | there is no parameter with the address of Postgres yet (`postgres/README.md`) |
 | `index_target_unreadable code=` | a customer's settings, key or cluster address could not be read |
-| `index_consent_unreadable code=` | "Index my chats" could not be read, or is neither yes nor no (`index_chats_unreadable`) |
+| `index_consent_unreadable code=` | "Search my chats by meaning" could not be read, or is neither yes nor no (`index_chats_unreadable`) |
 | `index_deletions_unattended deletions=` | so many open deletions have not been sent again for two days |
 | `index_stored_key_unusable vendor= code=` | a stored vendor key could not be decrypted |
 | `index_long_hold code= waits=` | nothing works for a customer, and has not for hours |

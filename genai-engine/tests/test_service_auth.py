@@ -22,7 +22,6 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 import service_auth
-from routes import vector_deletions
 from tests import service_auth_support
 from tests.service_auth_support import guarded_app, signed_client, signed_headers, signed_request
 
@@ -855,31 +854,29 @@ class AppWiringTest(unittest.TestCase):
 
 
 class RequireServiceIdentityTest(unittest.TestCase):
-    """The deletions' router asks for the identity itself."""
+    """A router that asks for the identity itself."""
 
-    @staticmethod
-    def _app() -> FastAPI:
-        app = FastAPI()
-        app.include_router(vector_deletions.router, dependencies=[Depends(service_auth.require_service_identity)])
-        return app
+    def setUp(self):
+        self.served = []
+        router = APIRouter()
 
-    def test_without_the_middleware_nothing_is_deleted(self):
-        with patch("routes.vector_deletions.get_milvus_clients_for_delete") as clients:
-            paths = [route.path for route in vector_deletions.router.routes]
-            self.assertGreaterEqual(len(paths), 4)
-            for path in paths:
-                answer = TestClient(self._app()).post(path, json={"customer_id": "CU-1", "memory_key": "MEM#1"},
-                                                      headers={"X-Customer-Id": "CU-1"})
-                self.assertEqual((answer.status_code, answer.json()["detail"]["code"]), (401, service_auth.UNAUTHORIZED), path)
-        clients.assert_not_called()
+        @router.post("/purge")
+        def purge(request: Request):
+            self.served.append(service_auth.require_customer(request))
+            return {}
+
+        self.app = FastAPI()
+        self.app.include_router(router, dependencies=[Depends(service_auth.require_service_identity)])
+
+    def test_without_the_middleware_nothing_is_served(self):
+        answer = TestClient(self.app).post("/purge", json={}, headers={"X-Customer-Id": "CU-1"})
+        self.assertEqual((answer.status_code, answer.json()["detail"]["code"]), (401, service_auth.UNAUTHORIZED))
+        self.assertEqual(self.served, [])
 
     def test_behind_the_middleware_a_signed_request_is_served(self):
-        app = self._app()
-        service_auth.install(app, service_auth_support.settings())
-        with patch("routes.vector_deletions.get_milvus_clients_for_delete", return_value=[]) as clients:
-            answer = signed_client(app).post("/delete-memory-vectors", json={"customer_id": "CU-1", "memory_key": "MEM#1"})
-        self.assertEqual(answer.status_code, 200, answer.text)
-        clients.assert_called_once_with("CU-1")
+        service_auth.install(self.app, service_auth_support.settings())
+        answer = signed_client(self.app).post("/purge", json={"customer_id": "CU-1"})
+        self.assertEqual((answer.status_code, self.served), (200, ["CU-1"]), answer.text)
 
 
 class RequireTest(unittest.TestCase):

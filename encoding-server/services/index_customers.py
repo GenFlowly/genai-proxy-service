@@ -118,7 +118,7 @@ def _preferences(customer_id: str, *names: str) -> Mapping[str, dict]:
 # --- consent -----------------------------------------------------------------
 def may_embed(customer_id: str, kind: str) -> bool:
     """Whether the customer's items of a kind may go to an embedding vendor
-    and into a vector store. "Index my chats" decides for conversations: only
+    and into a vector store. "Search my chats by meaning" decides for conversations: only
     a stored yes is a yes. The other kinds have no such setting."""
     if kind != CONVERSATION:
         return True

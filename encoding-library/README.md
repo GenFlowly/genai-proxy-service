@@ -199,9 +199,9 @@ both lists ─▶ fuse by rank ─▶ record store: add titles, drop hidden item
 | Python 3.12, and 3.11 until the Mac app is on it | One version on every host, so one tested library runs everywhere. Until then the whole suite runs on 3.12 (`encoding-library-tests.yml`), and without the services also on 3.11 and 3.13 (`publish-encoding-library.yml`). |
 | Hosts install the library from this repository, never from PyPI. The cloud's engine and the Lambdas install the checkout's folder; the Mac app's package build copies its source in (`desktop-app/scripts/engine/build.js`) | A host always runs the library of its own commit. |
 | Contextual models (`voyage-context-*`) are supported. They read 25 chunks of a document at a time | Such a model reads a chunk together with its neighbours. The stored vectors were made 25 chunks at a time, and another number would give other vectors. |
-| "Index my chats" is about the embedding of stored chats only. With it off, a chat is still found by its words, but its text goes to no vendor and it has no vectors | Embedding sends the text to a vendor. The text index does not. |
+| "Search my chats by meaning" is about the embedding of stored chats only. With it off, a chat is still found by its words, but its text goes to no vendor and it has no vectors | Embedding sends the text to a vendor. The text index does not. |
 | Own keys only (the owner's rule). The index and the search embed with the customer's own key and never with a platform key | An account without an embedding key of its own is searched by words. Both sides follow the rule, so neither has vectors that the other does not know of. |
-| "Index my chats" does not cover questions (owner, 2026-12-27). What a customer searches for is embedded with their own key, whatever the setting says, and the library does not store it | Memories can be found by their meaning, also by a customer whose chats are not embedded. |
+| "Search my chats by meaning" does not cover questions (owner, 2026-12-27). What a customer searches for is embedded with their own key, whatever the setting says, and the library does not store it | Memories can be found by their meaning, also by a customer whose chats are not embedded. |
 | The library asks the host for that setting at every step of an item's embedding: when it is saved, before it is sent, and before its vectors are stored | An item can wait a day in the queue, and the customer may change their mind meanwhile. The library knows no settings; the host answers (`may_embed`). |
 | A customer's trouble is judged by a real embed or a real write, never by a batch job that cannot be read | One unreadable job must not stop the customer's other items. |
 
@@ -959,7 +959,7 @@ tests/services.sh down
 
 The library does none of this for you:
 
-- **Consent.** Give `Rag` a `may_embed` that reads "Index my chats" for conversations and raises when it cannot
+- **Consent.** Give `Rag` a `may_embed` that reads "Search my chats by meaning" for conversations and raises when it cannot
   read it. The library asks it at every step, so ingest every chat, with the target, whatever the setting. When a
   customer turns it on, call `queue_missing`. When a customer asks to delete the vectors, call `delete_vectors`.
 - **Identity.** The partition comes from the signed-in customer, never from a request body.
@@ -1304,7 +1304,7 @@ A host names a version in its lock, or takes the library from the checkout. Whoe
 on what is listed here under every version in between. A change of the earlier API that a host can notice is added
 here, in the same commit.
 
-**After 0.1.55** (the first version with `core/` and `adapters/`)
+**0.2.0**, after 0.1.55 (the first version with `core/` and `adapters/`)
 
 | Where | What a host notices |
 | -- | -- |

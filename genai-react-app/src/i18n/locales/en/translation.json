@@ -2233,7 +2233,7 @@
             "loginFirstToast": "Please log in first."
         },
         "chatIndexing": {
-            "indexChats": "Index my chats",
+            "indexChats": "Search my chats by meaning",
             "deleteTitle": "Delete indexed chats?",
             "deleteConfirm": "This removes every chat stored in your vector database for search. Your conversations stay in your history.",
             "deleteConfirmButton": "Delete",
@@ -2475,7 +2475,7 @@
             "on": "On",
             "off": "Off",
             "doesTitle": "What it does",
-            "doesText": "Saves your chats so you can search them, and the assistant can recall them later.",
+            "doesText": "Sends your chats to your embedding provider so search can find related ideas, not just matching words. Search by words always works.",
             "needsTitle": "What it needs",
             "needsText": "Both items below must be set up first.",
             "card": "Indexing",
