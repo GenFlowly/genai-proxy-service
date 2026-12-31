@@ -2093,7 +2093,7 @@
 "settingsPage.chatIndexing.deleteErrorToast" = "Couldn't delete indexed chats. Please try again.";
 "settingsPage.chatIndexing.deleteTitle" = "Delete indexed chats?";
 "settingsPage.chatIndexing.deletedToast" = "Indexed chats deleted.";
-"settingsPage.chatIndexing.indexChats" = "Index my chats";
+"settingsPage.chatIndexing.indexChats" = "Search my chats by meaning";
 "settingsPage.chatIndexing.loginFirstToast" = "Please log in first.";
 "settingsPage.chatIndexing.saveErrorToast" = "Couldn't save the setting. Please try again.";
 "settingsPage.deleteData.accountButton" = "Delete account";
@@ -2284,7 +2284,7 @@
 "settingsPage.searchIndex.card" = "Indexing";
 "settingsPage.searchIndex.databaseNotSet" = "Database · not set up";
 "settingsPage.searchIndex.databaseReady" = "Database · ready";
-"settingsPage.searchIndex.doesText" = "Saves your chats so you can search them, and the assistant can recall them later.";
+"settingsPage.searchIndex.doesText" = "Sends your chats to your embedding provider so search can find related ideas, not just matching words. Search by words always works.";
 "settingsPage.searchIndex.doesTitle" = "What it does";
 "settingsPage.searchIndex.keyNotSet" = "Search key · not set up";
 "settingsPage.searchIndex.keyReady" = "Search key · ready";

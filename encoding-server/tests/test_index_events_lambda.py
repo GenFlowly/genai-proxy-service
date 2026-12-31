@@ -108,7 +108,7 @@ class SavesTest(IndexCase):
 
 
 class ConsentTest(IndexCase):
-    """"Index my chats": without a stored yes no word of a chat leaves for a vendor."""
+    """"Search my chats by meaning": without a stored yes no word of a chat leaves for a vendor."""
 
     def chat(self, customer):
         return one_of_each(customer)[0]
