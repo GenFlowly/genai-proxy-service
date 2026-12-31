@@ -59,7 +59,7 @@ describe('SettingsSidebar', () => {
         });
 
         describe('in the Mac app', () => {
-            test('lists the Mac app section with its five pages', async () => {
+            test('lists the Mac app section with its five pages, and no Account of its own', async () => {
                 installMacBridge();
                 renderAt('/settings/profile/account');
 
@@ -69,14 +69,13 @@ describe('SettingsSidebar', () => {
                 for (const label of ['Coding permissions', 'Folders on this Mac', 'Agent data', 'Imported conversations']) {
                     expect(screen.getByText(label)).toBeInTheDocument();
                 }
-                expect(screen.getByTestId('settings-page-mac-app-account')).toHaveTextContent('Account');
+                expect(screen.queryByTestId('settings-page-mac-app-account')).not.toBeInTheDocument();
             });
 
             test.each([
                 ['folders', 'settings-search-hit-mac-app-folders'],
                 ['agent data', 'settings-search-hit-mac-app-agent-data'],
                 ['conversations', 'settings-search-hit-mac-app-conversations'],
-                ['account', 'settings-search-hit-mac-app-account'],
             ])('search for "%s" finds its page', async (words, hit) => {
                 installMacBridge();
                 renderAt('/settings/profile/account');

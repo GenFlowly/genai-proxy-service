@@ -74,60 +74,42 @@ test.describe('Mac app shell, CI mode', () => {
     });
   });
 
-  test("a page's Open item changes the web app's page in place, without a reload", async () => {
+  test("File's items change the web app's page in place, without a reload", async () => {
     server.route('GET /chat', () => ({ html: appPage('Chat') }));
-    server.route('GET /build', () => ({ html: appPage('Build') }));
+    server.route('GET /memory', () => ({ html: appPage('Memory') }));
     launched = await launchApp({ startUrl: `${server.url}/chat` });
     const { app, window } = launched;
     await expect(window).toHaveTitle('Chat');
     const before = await loadedAt(window);
 
-    await clickMenuItem(app, 'open-build');
+    await clickMenuItem(app, 'open-memory');
     // The page's router heard popstate at the new path.
-    await expect(window).toHaveTitle('/build');
-    expect(window.url()).toBe(`${server.url}/build`);
+    await expect(window).toHaveTitle('/memory');
+    expect(window.url()).toBe(`${server.url}/memory`);
     expect(await loadedAt(window)).toBe(before);
-    expect(server.requestsTo('/build')).toEqual([]);
+    expect(server.requestsTo('/memory')).toEqual([]);
     expect(await pageGlobals(window)).toEqual(['undefined', 'undefined', 'undefined', 'undefined']);
 
-    await clickMenuItem(app, 'open-chat');
+    await clickMenuItem(app, 'new-chat');
     await expect(window).toHaveTitle('/chat');
     expect(await loadedAt(window)).toBe(before);
     expect(server.requestsTo('/chat')).toHaveLength(1);
   });
 
-  test("each page is a menu of its own; the open page's Open item is ticked and follows the page's own navigation (UA-521, UA-562)", async () => {
+  test('the menu bar is the app menu, File, Edit, View, Window and Help; File has the sessions and the lists, none of them ticked', async () => {
     server.route('GET /chat', () => ({ html: appPage('Chat') }));
-    server.route('GET /build', () => ({ html: appPage('Build') }));
     launched = await launchApp({ startUrl: `${server.url}/chat` });
     const { app, window } = launched;
     await expect(window).toHaveTitle('Chat');
     expect(await app.evaluate(({ Menu }) => Menu.getApplicationMenu()!.items.slice(1).map((item) => item.label)))
-      .toEqual(['Edit', 'View', 'Chat', 'Build', 'Memory', 'Agents', 'Instructions', 'Window', 'Help']);
-    expect(await menuLabels(app, 'Chat')).toEqual(['Open Chat', 'New Chat']);
-    expect(await menuLabels(app, 'Build')).toEqual(['Open Build', 'New Chat']);
-    expect(await menuLabels(app, 'Memory')).toEqual(['Open Memory', 'New Memory…']);
-    expect(await menuLabels(app, 'Agents')).toEqual(['Open Agents', 'New Agent…']);
-    expect(await menuLabels(app, 'Instructions')).toEqual(['Open Instructions', 'New Instruction…']);
-    const PAGE_ITEMS = ['open-chat', 'open-build', 'open-memory', 'open-agents', 'open-instructions', 'new-chat', 'new-build', 'new-memory', 'new-agents', 'new-instructions'];
-    await expect.poll(() => tickedMenuItems(app, PAGE_ITEMS)).toEqual(['open-chat']);
-
-    await clickMenuItem(app, 'open-build');
-    await expect(window).toHaveTitle('/build');
-    await expect.poll(() => tickedMenuItems(app, PAGE_ITEMS)).toEqual(['open-build']);
-
-    // The page's router moving on its own, as a link in the page does, and a page under Memory.
+      .toEqual(['File', 'Edit', 'View', 'Window', 'Help']);
+    expect(await menuLabels(app, 'File')).toEqual(['New Build Session', 'New Chat Session', 'My Memory', 'My Agents', 'My System Prompts']);
+    // As This Mac, once the identity is known: About, the update item, Settings…, Log In….
+    await expect.poll(() => app.evaluate(({ Menu }) => Menu.getApplicationMenu()!.items[0].submenu!.items.slice(0, 5).map((item) => item.id ?? item.role ?? item.type)))
+      .toEqual(['about', 'check-for-updates', 'separator', 'settings', 'sign-in']);
+    const FILE_ITEMS = ['new-build', 'new-chat', 'open-memory', 'open-agents', 'open-instructions'];
     await window.evaluate(() => history.pushState({}, '', '/memory'));
-    await expect.poll(() => tickedMenuItems(app, PAGE_ITEMS)).toEqual(['open-memory']);
-    await window.evaluate(() => history.pushState({}, '', '/memory/M1'));
-    await expect.poll(() => tickedMenuItems(app, PAGE_ITEMS)).toEqual(['open-memory']);
-    await window.evaluate(() => history.pushState({}, '', '/settings'));
-    await expect.poll(() => tickedMenuItems(app, PAGE_ITEMS)).toEqual([]);
-
-    // A full load, as a reload is.
-    await window.goto(`${server.url}/build`);
-    await expect(window).toHaveTitle('Build');
-    await expect.poll(() => tickedMenuItems(app, PAGE_ITEMS)).toEqual(['open-build']);
+    expect(await tickedMenuItems(app, FILE_ITEMS)).toEqual([]);
   });
 
   test('View › Appearance restyles the page and the window chrome, and keeps the choice across launches (UA-521)', async () => {
@@ -165,34 +147,7 @@ test.describe('Mac app shell, CI mode', () => {
     expect(await themeSource(second.app)).toBe('system');
   });
 
-  test('Open Chat and Open Build go back to the conversation the page remembers for each (UA-341)', async () => {
-    server.route('GET /chat', () => ({ html: appPage('Chat') }));
-    launched = await launchApp({ startUrl: `${server.url}/chat` });
-    const { app, window } = launched;
-    await expect(window).toHaveTitle('Chat');
-    const before = await loadedAt(window);
-    // As the web app keeps them, per tab; the Build one here is Chat's, so it isn't followed.
-    await window.evaluate(() => {
-      sessionStorage.setItem('unbiase:lastConversationPath:chat', '/chat/C1');
-      sessionStorage.setItem('unbiase:lastConversationPath:build', '/chat/C1');
-    });
-
-    await clickMenuItem(app, 'open-build');
-    await expect(window).toHaveTitle('/build');
-    await clickMenuItem(app, 'open-chat');
-    await expect(window).toHaveTitle('/chat/C1');
-    expect(window.url()).toBe(`${server.url}/chat/C1`);
-    expect(await loadedAt(window)).toBe(before);
-    expect(server.requestsTo('/chat/C1')).toEqual([]);
-
-    await window.evaluate(() => sessionStorage.setItem('unbiase:lastConversationPath:build', '/build/B1'));
-    await clickMenuItem(app, 'open-build');
-    await expect(window).toHaveTitle('/build/B1');
-    expect(await loadedAt(window)).toBe(before);
-    expect(await pageGlobals(window)).toEqual(['undefined', 'undefined', 'undefined', 'undefined']);
-  });
-
-  test('New starts afresh on its page: New Chat skips the conversation the page remembers, the others open their form (UA-562)', async () => {
+  test('New Build Session and New Chat Session skip the conversation the page remembers; My Memory, My Agents and My System Prompts open their lists', async () => {
     server.route('GET /chat', () => ({ html: appPage('Chat') }));
     launched = await launchApp({ startUrl: `${server.url}/chat` });
     const { app, window } = launched;
@@ -207,11 +162,7 @@ test.describe('Mac app shell, CI mode', () => {
     await expect(window).toHaveTitle('/build');
     await clickMenuItem(app, 'new-chat');
     await expect(window).toHaveTitle('/chat');
-    await clickMenuItem(app, 'open-chat');
-    await expect(window).toHaveTitle('/chat/C1');
-    await clickMenuItem(app, 'new-chat');
-    await expect(window).toHaveTitle('/chat');
-    for (const [id, path] of [['new-memory', '/memory/new'], ['new-agents', '/agents/new'], ['new-instructions', '/instructions/new']]) {
+    for (const [id, path] of [['open-memory', '/memory'], ['open-agents', '/agents'], ['open-instructions', '/instructions']]) {
       await clickMenuItem(app, id);
       await expect(window).toHaveTitle(path);
     }
@@ -219,7 +170,7 @@ test.describe('Mac app shell, CI mode', () => {
     expect(server.requestsTo('/chat')).toHaveLength(1);
   });
 
-  test("Open Build loads the page when the window isn't on the web app, such as the error page", async () => {
+  test("New Build Session loads the page when the window isn't on the web app, such as the error page", async () => {
     const { url, port } = server;
     await server.stop();
     launched = await launchApp({ startUrl: `${url}/` });
@@ -228,7 +179,7 @@ test.describe('Mac app shell, CI mode', () => {
     server.route('GET /build', () => ({ html: appPage('Build') }));
     await server.start(port);
 
-    await clickMenuItem(app, 'open-build');
+    await clickMenuItem(app, 'new-build');
     await expect(window).toHaveTitle('Build');
     expect(window.url()).toBe(`${url}/build`);
     const [build] = server.requestsTo('/build');
@@ -253,7 +204,7 @@ test.describe('Mac app shell, CI mode', () => {
     await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.getTitle() === 'Chat')!.isVisible())).toBe(!hidden);
   });
 
-  test('closing its only window leaves the app in the menu bar, and Open Build opens a new one', async () => {
+  test('closing its only window leaves the app in the menu bar, and New Build Session opens a new one', async () => {
     server.route('GET /build', () => ({ html: appPage('Build') }));
     launched = await launchApp({ startUrl: `${server.url}/`, env: { GENFLOWLY_TEST_HEARTBEAT_MS: '500' } });
     const { app } = launched;
@@ -270,7 +221,7 @@ test.describe('Mac app shell, CI mode', () => {
     const heartbeats = server.runnerCalls().heartbeats.length;
     await expect.poll(() => server.runnerCalls().heartbeats.length, { timeout: 15_000 }).toBeGreaterThan(heartbeats + 1);
     expect((await runnerState(app)).kind).toBe('connected');
-    await clickMenuItem(app, 'open-build');
+    await clickMenuItem(app, 'new-build');
     const reopened = await windowTitled(app, 'Build');
     expect(reopened.url()).toBe(`${server.url}/build`);
     expect(await app.evaluate(() => (globalThis as { __quitStarted?: boolean }).__quitStarted ?? false)).toBe(false);

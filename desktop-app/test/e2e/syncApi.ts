@@ -13,7 +13,7 @@ import { syncStatus } from './webBuild';
  */
 
 /** Settings › Mac app › Account, where Sync now lives. */
-export const ACCOUNT_PAGE = `${APP_SCHEME_ORIGIN}/settings/mac-app/account`;
+export const ACCOUNT_PAGE = `${APP_SCHEME_ORIGIN}/settings/profile/account`;
 
 /** Mounts the fake sync server's routes and the account's routes on the fake server, for `user`. */
 export function mountApi(server: FakeServer, sync: FakeSyncServer, user: HostUser & { email: string }): void {

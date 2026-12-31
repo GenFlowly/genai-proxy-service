@@ -16,7 +16,18 @@ export function useServiceWorkerUpdate() {
             setRegistration((event as SwUpdateAvailableEvent).detail ?? null)
         }
         window.addEventListener(SW_UPDATE_AVAILABLE_EVENT, handleUpdate)
-        return () => window.removeEventListener(SW_UPDATE_AVAILABLE_EVENT, handleUpdate)
+        // The event tells only of a worker that installs while this listens. One that was already waiting,
+        // since an earlier visit or since before sign-in, is read from the registration.
+        let listening = true
+        navigator.serviceWorker?.getRegistration?.()
+            .then((current) => {
+                if (listening && current?.waiting && navigator.serviceWorker.controller) setRegistration(current)
+            })
+            .catch((error) => console.error('Service worker registration could not be read:', error))
+        return () => {
+            listening = false
+            window.removeEventListener(SW_UPDATE_AVAILABLE_EVENT, handleUpdate)
+        }
     }, [])
 
     useEffect(() => {

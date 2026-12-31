@@ -392,9 +392,19 @@ enum MarkdownParser {
         try $cache.withValue(Cache(), operation: body)
     }
 
+    static func withOwnCache<T>(_ body: () async throws -> T) async rethrows -> T {
+        try await $cache.withValue(Cache(), operation: body)
+    }
+
     private final class Box {
         let segments: [MarkdownSegment]
-        init(_ s: [MarkdownSegment]) { segments = s }
+        /// The `KaTeXRenderer.revision` the text was built at, when an inline formula in it is a
+        /// stand-in for one KaTeX hadn't drawn yet.
+        let awaitsMathAt: Int?
+        init(_ s: [MarkdownSegment], awaitsMathAt: Int?) {
+            segments = s
+            self.awaitsMathAt = awaitsMathAt
+        }
     }
 
     /// What an image with no alt text shows as its link: where it is, without the query.
@@ -427,29 +437,32 @@ enum MarkdownParser {
         }.joined(separator: "\n")
     }
 
-    static func segments(for markdown: String, options: Options = Options()) -> [MarkdownSegment] {
-        segments(for: markdown, options: options, mathLayout: nil)
+    /// `mathRevision` is `KaTeXRenderer.revision`: text built with a stand-in for an inline
+    /// formula KaTeX hadn't drawn yet is built again when it changes; other text never is.
+    static func segments(for markdown: String, options: Options = Options(), mathRevision: Int = 0) -> [MarkdownSegment] {
+        segments(for: markdown, options: options, mathLayout: nil, mathRevision: mathRevision)
     }
 
     /// `mathLayout`: whether the document this one starts holds math, which lets every line in
     /// it grow; nil when it is the whole document.
-    private static func segments(for markdown: String, options: Options, mathLayout: Bool?) -> [MarkdownSegment] {
+    private static func segments(for markdown: String, options: Options, mathLayout: Bool?, mathRevision: Int) -> [MarkdownSegment] {
         let math = mathLayout.map { $0 ? "M" : "m" } ?? ""
         let key = "\(options.capitalizeFirstLetter ? 1 : 0)\(options.tightFirstHeading ? 1 : 0)\(options.reader ? 1 : 0)\(options.panel ? 1 : 0)\(options.listIndent)|\(options.turnTextSize ?? 0)\(math)|\(DSFont.textScale.factor)|\(markdown)" as NSString
-        if let hit = cache.entries.object(forKey: key) { return hit.segments }
-        let result = splitBuild(markdown, options: options, mathLayout: mathLayout) ?? build(markdown, options: options, mathLayout: mathLayout)
-        cache.entries.setObject(Box(result), forKey: key)
+        if let hit = cache.entries.object(forKey: key), hit.awaitsMathAt == nil || hit.awaitsMathAt == mathRevision { return hit.segments }
+        let standInsBefore = MathRenderer.standInCount
+        let result = splitBuild(markdown, options: options, mathLayout: mathLayout, mathRevision: mathRevision) ?? build(markdown, options: options, mathLayout: mathLayout)
+        cache.entries.setObject(Box(result, awaitsMathAt: MathRenderer.standInCount != standInsBefore ? mathRevision : nil), forKey: key)
         return result
     }
 
     /// A streamed reply is parsed again on every update. Everything before its last finished
     /// table, code block or display math is parsed once and cached on its own, so those
     /// segments come back as the same objects and only the text after them is parsed again.
-    private static func splitBuild(_ markdown: String, options: Options, mathLayout: Bool?) -> [MarkdownSegment]? {
+    private static func splitBuild(_ markdown: String, options: Options, mathLayout: Bool?, mathRevision: Int) -> [MarkdownSegment]? {
         guard !options.capitalizeFirstLetter, !markdown.contains("]:"),
               let split = stableSplit(markdown) else { return nil }
         let hasMath = mathLayout ?? !extractMath(markdown).1.isEmpty
-        var head = segments(for: String(markdown[..<split]), options: options, mathLayout: hasMath)
+        var head = segments(for: String(markdown[..<split]), options: options, mathLayout: hasMath, mathRevision: mathRevision)
         let gap: CGFloat
         switch head.last {
         case .table, .code: gap = 24
@@ -1337,8 +1350,7 @@ enum MarkdownParser {
         for match in regex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
             out.append(NSAttributedString(string: ns.substring(with: NSRange(location: cursor, length: match.range.location - cursor)), attributes: attributes))
             if let index = Int(ns.substring(with: match.range(at: 1))), index < maths.count {
-                // The reading setting's `.katex { font-size: 1.1em }`
-                out.append(MathRenderer.inlineAttachment(latex: maths[index], fontSize: style.size(typography) * (typography.reader ? 1.1 : 1), color: style.color(typography)))
+                out.append(MathRenderer.inlineAttachment(latex: maths[index], fontSize: MathRenderer.inlineSize(textSize: style.size(typography), reader: typography.reader), color: style.color(typography)))
             }
             cursor = match.range.location + match.range.length
         }

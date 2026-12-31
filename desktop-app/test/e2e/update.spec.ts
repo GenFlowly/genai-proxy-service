@@ -106,8 +106,9 @@ test.describe('Updates, CI mode', () => {
     const { app } = launched;
     await expect.poll(() => updateKind(app), { timeout: 15_000 }).toBe('available');
     expect((await updates(app)).state).toEqual({ kind: 'available', currentVersion: VERSION, version: NEXT, notes: 'Faster runs.', dismissed: false });
-    expect(await appMenuItem(app, 'check-for-updates')).toEqual({ label: 'Check for Updates…', enabled: true });
-    expect(await appMenuItem(app, 'update')).toEqual({ label: `Update to ${NEXT}…`, enabled: true });
+    // The app menu's one update item says so in place of Check for Updates…; the menu bar's keeps its own line.
+    expect(await appMenuItem(app, 'check-for-updates')).toBeNull();
+    expect(await appMenuItem(app, 'update')).toEqual({ label: `Update Available: ${NEXT}…`, enabled: true });
     const tray = await trayMenu(app);
     expect(tray.items.find((item) => item.id === 'update')).toEqual({ id: 'update', label: `Update to ${NEXT}…`, enabled: true });
     expect(tray.items.find((item) => item.id === 'update-state')?.label).toBe(`Update available: ${NEXT}`);
@@ -183,7 +184,7 @@ test.describe('Updates, CI mode', () => {
 
     await bridge(window, 'updateAction', 'later');
     expect(await bridge(window, 'updateState')).toEqual({ ...available, dismissed: true });
-    expect(await appMenuItem(app, 'update')).toEqual({ label: `Update to ${NEXT}…`, enabled: true });
+    expect(await appMenuItem(app, 'update')).toEqual({ label: `Update Available: ${NEXT}…`, enabled: true });
     expect((await trayMenu(app)).items.find((item) => item.id === 'update')?.label).toBe(`Update to ${NEXT}…`);
     expect((await updates(app)).calls).toEqual({ setFeedURL: [], checkForUpdates: 0, quitAndInstall: 0 });
 
@@ -213,6 +214,7 @@ test.describe('Updates, CI mode', () => {
     await expect.poll(() => heard(window)).toEqual([{ kind: 'up-to-date', currentVersion: VERSION }]);
     expect(await bridge(window, 'updateState')).toEqual({ kind: 'idle', currentVersion: VERSION });
     expect(await appMenuItem(app, 'update')).toBeNull();
+    expect(await appMenuItem(app, 'check-for-updates')).toEqual({ label: 'Check for Updates…', enabled: true });
   });
 
   test("a zip that doesn't match the feed's SHA-256, or a feed that gives none, is a failed update Squirrel never gets (UA-711)", async () => {
@@ -326,7 +328,7 @@ test.describe('Updates, CI mode', () => {
     await expect(dialog.getByText(`Unbiase Code ${NEXT} or later is needed to run coding agents on this Mac. You have ${VERSION}.`)).toBeVisible();
     const tray = await trayMenu(app);
     expect(tray.items.slice(0, 7).map((item) => item.label)).toEqual([
-      'Signed in as Test account', 'Sign Out', 'separator', 'Update required', `Version ${NEXT} or later is needed to run coding agents`, 'separator', 'Update and Restart…',
+      'Signed in as Test account', 'Log Out', 'separator', 'Update required', `Version ${NEXT} or later is needed to run coding agents`, 'separator', 'Update and Restart…',
     ]);
     expect(await appMenuItem(app, 'update')).toEqual({ label: 'Update and Restart…', enabled: true });
     expect(await bridge(window, 'updateState')).toEqual({

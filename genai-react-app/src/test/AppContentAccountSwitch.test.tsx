@@ -8,7 +8,7 @@ import AppContent from '../AppContent'
 import { AuthProvider, useAuth } from '../context/AuthContext'
 import { queryClient } from '../queryClient'
 import DeleteMemoryDialog from '../pages/MemoryPage/components/DeleteMemoryDialog'
-import { MacAccountSettings } from '../pages/SettingsPage/components/macApp/MacAccountSettings'
+import { MacAccountCards } from '../pages/SettingsPage/components/macApp/MacAccountCards'
 import { FakeHostIdentityBridge, installIdentityBridge, removeMacBridge } from '../pages/SettingsPage/settingsTestUtils'
 import { deleteMemory } from '../services/memoriesService'
 import { resumeRun } from '../services/resumeRunService'
@@ -42,7 +42,7 @@ function MockMemoryPage() {
     return <div data-testid={`memory-page-of-${useAuth().user?.sub}`}><DeleteMemoryDialog memory={MEMORY} from={MEMORY.placements[0]} onClose={() => undefined} /></div>
 }
 function MockSettingsPage() {
-    return <div data-testid={`settings-page-of-${useAuth().user?.sub}`}><MacAccountSettings /></div>
+    return <div data-testid={`settings-page-of-${useAuth().user?.sub}`}><MacAccountCards /></div>
 }
 
 /** The answers to the changes asked for, in their order, each given when the test says so. */

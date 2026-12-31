@@ -252,6 +252,12 @@ struct AI_WrapperApp: App {
                         conversation.conversationId = "mock"
                         conversation.blocks = DebugFixtures.shortConversation
                     }
+                    if CommandLine.arguments.contains("--mock-math-conversation") {
+                        router.navigate(.chat)
+                        conversation.conversationTitle = "Knowledge distillation math"
+                        conversation.conversationId = "mock"
+                        conversation.blocks = DebugFixtures.mathConversation
+                    }
                     if CommandLine.arguments.contains("--mock-two-turns") {
                         router.navigate(.chat)
                         conversation.conversationTitle = "Sorting algorithms compared"

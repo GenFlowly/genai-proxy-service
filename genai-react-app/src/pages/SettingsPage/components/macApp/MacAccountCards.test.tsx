@@ -1,7 +1,7 @@
 import React from 'react'
 import { act, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MacAccountSettings, syncErrorText } from './MacAccountSettings'
+import { MacAccountCards, syncErrorText } from './MacAccountCards'
 import { useToast } from '../../../../context/ToastContext'
 import { installIdentityBridge, installMacBridge, removeMacBridge, renderSettingsPage } from '../../settingsTestUtils'
 import type { HostIdentity, MacPartition, MacSyncBridge, MacSyncStatus } from '../../../../utils/macBridge'
@@ -45,7 +45,7 @@ function install(identity: HostIdentity, status: MacSyncStatus | null = IDLE, pa
     return { bridge, sync, pushStatus: (next: MacSyncStatus) => statusHandlers.forEach(handler => handler(next)) }
 }
 
-describe('MacAccountSettings', () => {
+describe('MacAccountCards', () => {
     const showToast = jest.fn()
 
     beforeEach(() => {
@@ -57,10 +57,9 @@ describe('MacAccountSettings', () => {
 
     test('as This Mac: the identity, Sign in, what is not synced with Sync disabled, and no sync card', async () => {
         install(LOCAL, { ...IDLE, account: null, phase: 'signedOut', online: false, lastSyncAt: null, local: { conversations: 3, agents: 1, jobs: 2, instructions: 0, parts: 0 } }, [])
-        renderSettingsPage(<MacAccountSettings />)
+        renderSettingsPage(<MacAccountCards />)
 
         expect(await screen.findByTestId('mac-account-name')).toHaveTextContent('This Mac')
-        expect(screen.getByRole('heading', { level: 1, name: 'Account' })).toBeInTheDocument()
         expect(screen.getByTestId('mac-account-sign-in')).toBeInTheDocument()
         expect(screen.queryByTestId('mac-account-sign-out')).not.toBeInTheDocument()
         expect(screen.getByTestId('mac-account-local-row')).toHaveTextContent('3 conversations and 1 agent on this Mac not synced with an account')
@@ -73,7 +72,7 @@ describe('MacAccountSettings', () => {
 
     test('Sign in asks the Mac app, and the page follows the identity it then announces', async () => {
         const { bridge } = install(LOCAL, { ...IDLE, account: null, phase: 'signedOut' }, [])
-        renderSettingsPage(<MacAccountSettings />)
+        renderSettingsPage(<MacAccountCards />)
 
         await userEvent.click(await screen.findByTestId('mac-account-sign-in'))
         expect(bridge.signIn).toHaveBeenCalledTimes(1)
@@ -87,7 +86,7 @@ describe('MacAccountSettings', () => {
 
     test('signed in: name, email and picture, the Signed in pill, the sync card with last sync, pending and no error, Sync now', async () => {
         const { sync } = install(SIGNED_IN, { ...IDLE, pendingCount: 2 })
-        renderSettingsPage(<MacAccountSettings />)
+        renderSettingsPage(<MacAccountCards />)
 
         expect(await screen.findByTestId('mac-account-name')).toHaveTextContent('Neel K')
         expect(screen.getByTestId('mac-account-signed-in')).toHaveTextContent('Signed in')
@@ -108,7 +107,7 @@ describe('MacAccountSettings', () => {
 
     test('a sync status the Mac app sends later replaces the shown one, with the error as the app’s wording', async () => {
         const { pushStatus } = install(SIGNED_IN)
-        renderSettingsPage(<MacAccountSettings />)
+        renderSettingsPage(<MacAccountCards />)
         await screen.findByTestId('mac-account-sync')
 
         pushStatus({ ...IDLE, phase: 'backoff', pendingCount: 5, lastError: 'SYNC_SERVER_ERROR' })
@@ -127,7 +126,7 @@ describe('MacAccountSettings', () => {
         let answer: (partitions: MacPartition[]) => void = () => undefined
         const partitions = jest.fn(() => new Promise<MacPartition[]>(resolve => { answer = resolve }))
         const { pushStatus } = install(SIGNED_IN, { ...IDLE, phase: 'syncing' }, [], { partitions })
-        renderSettingsPage(<MacAccountSettings />)
+        renderSettingsPage(<MacAccountCards />)
         await waitFor(() => expect(partitions).toHaveBeenCalled())
 
         act(() => pushStatus(IDLE))
@@ -140,7 +139,7 @@ describe('MacAccountSettings', () => {
     test('Sign out says which keys left this Mac when the Mac app reports some, and nothing otherwise (UA-636)', async () => {
         const { bridge } = install(SIGNED_IN)
         bridge.signOut.mockResolvedValue({ keysRemoved: 2 })
-        renderSettingsPage(<MacAccountSettings />)
+        renderSettingsPage(<MacAccountCards />)
 
         await userEvent.click(await screen.findByTestId('mac-account-sign-out'))
         await waitFor(() => expect(bridge.signOut).toHaveBeenCalled())
@@ -155,7 +154,7 @@ describe('MacAccountSettings', () => {
 
     test('cached: the Offline pill, Sync now disabled, and a last sync that was never', async () => {
         install(CACHED, { ...IDLE, phase: 'offline', online: false, lastSyncAt: null, pendingCount: 3 })
-        renderSettingsPage(<MacAccountSettings />)
+        renderSettingsPage(<MacAccountCards />)
 
         expect(await screen.findByTestId('mac-account-offline')).toHaveTextContent('Offline')
         expect(screen.getByTestId('mac-account-phase')).toHaveTextContent('Offline')
@@ -169,7 +168,7 @@ describe('MacAccountSettings', () => {
         const { sync } = install(SIGNED_IN, { ...IDLE, local: { conversations: 2, agents: 1, jobs: 0, instructions: 0, parts: 0 } })
         const offerAttach = jest.fn().mockResolvedValueOnce(undefined).mockRejectedValue(new Error("Error invoking remote method 'unbiase:offer-attach': Error: ENGINE_STARTING"))
         ;(window as { unbiaseCode?: Partial<MacSyncBridge> }).unbiaseCode!.offerAttach = offerAttach
-        renderSettingsPage(<MacAccountSettings />)
+        renderSettingsPage(<MacAccountCards />)
 
         await userEvent.click(await screen.findByTestId('mac-account-attach'))
         expect(offerAttach).toHaveBeenCalledTimes(1)
@@ -184,7 +183,7 @@ describe('MacAccountSettings', () => {
         install(SIGNED_IN, { ...IDLE, local: { ...IDLE.local, vendorKeys: 1 } })
         const offerAttach = jest.fn().mockResolvedValue(undefined)
         ;(window as { unbiaseCode?: Partial<MacSyncBridge> }).unbiaseCode!.offerAttach = offerAttach
-        renderSettingsPage(<MacAccountSettings />)
+        renderSettingsPage(<MacAccountCards />)
 
         expect(await screen.findByTestId('mac-account-local-row')).toHaveTextContent('1 key on this Mac not synced with an account')
         await userEvent.click(screen.getByTestId('mac-account-attach'))
@@ -195,7 +194,7 @@ describe('MacAccountSettings', () => {
         const { sync } = install(SIGNED_IN, { ...IDLE, local: { conversations: 2, agents: 1, jobs: 0, instructions: 0, parts: 0 } })
         sync.syncStatus = jest.fn().mockResolvedValueOnce({ ...IDLE, local: { conversations: 2, agents: 1, jobs: 0, instructions: 0, parts: 0 } }).mockResolvedValue(IDLE)
         ;(window as { unbiaseCode?: Partial<MacSyncBridge> }).unbiaseCode!.syncStatus = sync.syncStatus
-        renderSettingsPage(<MacAccountSettings />)
+        renderSettingsPage(<MacAccountCards />)
 
         const row = await screen.findByTestId('mac-account-local-row')
         expect(row).toHaveTextContent('2 conversations and 1 agent on this Mac not synced with an account')
@@ -211,7 +210,7 @@ describe('MacAccountSettings', () => {
         const { sync } = install(SIGNED_IN, { ...IDLE, local: { conversations: 2, agents: 1, jobs: 0, instructions: 0, parts: 0 } })
         sync.attachLocalData.mockRejectedValueOnce(new Error("Error invoking remote method 'unbiase:attach-local-data': Error: PARTITION_BUSY"))
             .mockRejectedValueOnce(new Error('Something else'))
-        renderSettingsPage(<MacAccountSettings />)
+        renderSettingsPage(<MacAccountCards />)
 
         await userEvent.click(await screen.findByTestId('mac-account-attach'))
         await waitFor(() => expect(showToast).toHaveBeenCalledWith('Runs are still going on this Mac. Let them finish or stop them, then try again.', { acrossAccounts: true }))
@@ -224,7 +223,7 @@ describe('MacAccountSettings', () => {
         const { sync } = install(SIGNED_IN, { ...IDLE, local: onlyConnectors })
         sync.syncStatus = jest.fn().mockResolvedValueOnce({ ...IDLE, local: onlyConnectors }).mockResolvedValue(IDLE)
         ;(window as { unbiaseCode?: Partial<MacSyncBridge> }).unbiaseCode!.syncStatus = sync.syncStatus
-        const { unmount } = renderSettingsPage(<MacAccountSettings />)
+        const { unmount } = renderSettingsPage(<MacAccountCards />)
 
         const row = await screen.findByTestId('mac-account-local-row')
         expect(row).toHaveTextContent('2 connectors on this Mac not synced with an account')
@@ -234,7 +233,7 @@ describe('MacAccountSettings', () => {
         unmount()
 
         install(SIGNED_IN, { ...IDLE, local: { conversations: 1, agents: 0, jobs: 1, instructions: 2, parts: 0, connectors: 1 } })
-        renderSettingsPage(<MacAccountSettings />)
+        renderSettingsPage(<MacAccountCards />)
         const mixed = await screen.findByTestId('mac-account-local-row')
         expect(mixed).toHaveTextContent('1 conversation, 2 instructions and 1 connector on this Mac not synced with an account')
         expect(mixed).toHaveTextContent('1 run with it')
@@ -244,7 +243,7 @@ describe('MacAccountSettings', () => {
         const { sync } = install(SIGNED_IN, IDLE, [PARTITION, OTHER])
         sync.partitions = jest.fn().mockResolvedValueOnce([PARTITION, OTHER]).mockResolvedValue([PARTITION])
         ;(window as { unbiaseCode?: Partial<MacSyncBridge> }).unbiaseCode!.partitions = sync.partitions
-        renderSettingsPage(<MacAccountSettings />)
+        renderSettingsPage(<MacAccountCards />)
 
         expect(await screen.findByTestId('mac-account-partition-cus_1')).toHaveTextContent('Current')
         expect(screen.getByTestId('mac-account-partition-cus_1')).toHaveTextContent('4 conversations, 5 projects, 1 agents, 3 instructions, 1 parts, 2 runs')
@@ -264,7 +263,7 @@ describe('MacAccountSettings', () => {
 
     test('an account the Mac app has no counts for right now is listed and removed without numbers', async () => {
         const { sync } = install(SIGNED_IN, IDLE, [{ ...OTHER, counts: null }])
-        renderSettingsPage(<MacAccountSettings />)
+        renderSettingsPage(<MacAccountCards />)
 
         expect(await screen.findByTestId('mac-account-partition-cus_2')).toHaveTextContent('Someone Else')
         expect(screen.getByTestId('mac-account-partition-cus_2')).not.toHaveTextContent('conversations')
@@ -278,7 +277,7 @@ describe('MacAccountSettings', () => {
 
     test('an account removed while the engine can’t start: the page says that the engine’s part goes later', async () => {
         install(SIGNED_IN, IDLE, [OTHER], { removeAccountData: jest.fn().mockResolvedValue({ later: true }) })
-        renderSettingsPage(<MacAccountSettings />)
+        renderSettingsPage(<MacAccountCards />)
         await userEvent.click(await screen.findByTestId('mac-account-remove-cus_2'))
         await userEvent.click(screen.getByTestId('mac-account-remove-confirm'))
         await waitFor(() => expect(showToast).toHaveBeenCalledWith('Removed. What the engine keeps is deleted as soon as it starts again.', { acrossAccounts: true }))
@@ -286,7 +285,7 @@ describe('MacAccountSettings', () => {
 
     test('removing the account in use warns of the sign-out; a detached account shows the gone notice', async () => {
         install(SIGNED_IN, { ...IDLE, detached: true })
-        renderSettingsPage(<MacAccountSettings />)
+        renderSettingsPage(<MacAccountCards />)
 
         expect(await screen.findByTestId('mac-account-detached')).toHaveTextContent('This account is gone from the server. Its data stays on this Mac until you remove it.')
         expect(screen.getByTestId('mac-account-gone-cus_1')).toHaveTextContent('Gone from the server')
@@ -298,7 +297,7 @@ describe('MacAccountSettings', () => {
         const { sync } = install(SIGNED_IN, { ...IDLE, pendingCount: 1 })
         sync.syncNow = jest.fn().mockRejectedValue(new Error('Refused'))
         ;(window as { unbiaseCode?: Partial<MacSyncBridge> }).unbiaseCode!.syncNow = sync.syncNow
-        renderSettingsPage(<MacAccountSettings />)
+        renderSettingsPage(<MacAccountCards />)
 
         await userEvent.click(await screen.findByTestId('mac-account-sync-now'))
 
@@ -309,31 +308,17 @@ describe('MacAccountSettings', () => {
     test('when the Mac app cannot be read, says so with Try again', async () => {
         const { bridge } = install(SIGNED_IN)
         bridge.identity.mockRejectedValueOnce(new Error('gone')).mockResolvedValue(SIGNED_IN)
-        renderSettingsPage(<MacAccountSettings />)
+        renderSettingsPage(<MacAccountCards />)
 
         expect(await screen.findByTestId('mac-account-error')).toHaveTextContent('Couldn\'t read the account on this Mac.')
         await userEvent.click(screen.getByTestId('mac-account-retry'))
         expect(await screen.findByTestId('mac-account-name')).toHaveTextContent('Neel K')
     })
 
-    test('in a Mac app older than host identities, asks for an update', async () => {
+    test('in a Mac app older than host identities, shows nothing', () => {
         installMacBridge()
-        renderSettingsPage(<MacAccountSettings />)
-        expect(await screen.findByTestId('mac-account-update')).toHaveTextContent('Update Unbiase Code to see your account here.')
-    })
-
-    test('Export diagnostics asks the Mac app, which saves the zip where the person picks, and says so (UA-627)', async () => {
-        const { bridge } = install(LOCAL, { ...IDLE, account: null, phase: 'signedOut' }, [])
-        const exportDiagnostics = jest.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false)
-        Object.assign(bridge, { exportDiagnostics })
-        renderSettingsPage(<MacAccountSettings />)
-
-        await userEvent.click(await screen.findByTestId('mac-account-export-diagnostics'))
-        await waitFor(() => expect(showToast).toHaveBeenCalledWith('Diagnostics saved. Finder shows the file.', { duration: 6000 }))
-        showToast.mockClear()
-        await userEvent.click(screen.getByTestId('mac-account-export-diagnostics'))
-        await waitFor(() => expect(exportDiagnostics).toHaveBeenCalledTimes(2))
-        expect(showToast).not.toHaveBeenCalled()
+        renderSettingsPage(<MacAccountCards />)
+        expect(screen.queryAllByTestId(/^mac-account/)).toHaveLength(0)
     })
 
     test('an unknown error code is shown as the code itself', () => {

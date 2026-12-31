@@ -63,7 +63,7 @@ test.describe('crash reports and Export diagnostics (UA-627), CI mode, against a
     fs.rmSync(folder, { recursive: true, force: true });
   });
 
-  test("the page's errors and a crashed page reach Sentry scrubbed, the switch stops them, and the export is a clean zip", async () => {
+  test("the page's errors and a crashed page reach Sentry scrubbed, the switch stops them, and the export is a clean zip, from the page and from Help › Export Diagnostics…", async () => {
     const d = plant('e2e');
     const port = (ingest.address() as AddressInfo).port;
     launched = await launchApp({ startUrl: `${server.url}/`, env: { GENFLOWLY_SENTRY_DSN: `http://public@127.0.0.1:${port}/1`, GENFLOWLY_TEST_FOLDER: folder } });
@@ -111,6 +111,18 @@ test.describe('crash reports and Export diagnostics (UA-627), CI mode, against a
     expect(scan(d, { files })).toEqual([]);
     expect(files.filter((f) => fs.readFileSync(f, 'utf8').includes(PROMPT))).toEqual([]);
     expect(fs.readFileSync(path.join(unzipped, 'engine.log'), 'utf8').trim().split('\n')).toHaveLength(3);
+
+    fs.rmSync(unzipped, { recursive: true, force: true });
+    fs.rmSync(path.join(folder, zip));
+    const helpItem = await app.evaluate(({ Menu }) => {
+      const item = Menu.getApplicationMenu()?.getMenuItemById('export-diagnostics');
+      if (!item) return null;
+      const label = item.label;
+      item.click();
+      return label;
+    });
+    expect(helpItem).toBe('Export Diagnostics…');
+    await expect.poll(() => fs.readdirSync(folder).filter((name) => name.endsWith('.zip')), { timeout: 15_000 }).toEqual([zip]);
 
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => !w.isDestroyed())?.webContents.forcefullyCrashRenderer());
     await expect.poll(() => eventsOf(received).map((e) => e.message), { timeout: 30_000 }).toContain('RENDERER_GONE');
