@@ -69,6 +69,28 @@ ENGLISH: dict[str, str] = {
     "TOOL_KEY_PLACE_NOT_ALLOWED": (
         "{placeholder} stands where a key can't go. Put it in a header, or in a query parameter named for a key, such as api_key."
     ),
+    # The Mac app's connector gateway didn't make the call (hosts/mac/connector_net.py).
+    "CONNECTOR_ADDRESS_NOT_ALLOWED": (
+        "{address} leads to a private address and wasn't allowed on this Mac. "
+        "Try again, and choose Allow in the window the Mac app opens."
+    ),
+    "CONNECTOR_KEY_NOT_ALLOWED": (
+        "The connector's key wasn't sent to {address}, because that wasn't allowed on this Mac. "
+        "Try again, and choose Allow in the window the Mac app opens."
+    ),
+    "CONNECTOR_ADDRESS_DENIED": (
+        "The person at this Mac chose Deny for {address}, so they aren't asked about it again until {until}. "
+        "They can choose \"Ask again\" in Settings › Connectors on this Mac before then."
+    ),
+    "CONNECTOR_KEY_DENIED": (
+        "The person at this Mac chose Deny for sending this connector's key to {address}, so they aren't asked "
+        "about it again until {until}. They can choose \"Ask again\" in Settings › Connectors on this Mac before then."
+    ),
+    "CONNECTOR_KEY_NOT_ON_MAC": (
+        "This connector's key isn't on this Mac, or it changed while the call was made. "
+        "Add it again in Settings › Connectors, then try again."
+    ),
+    "CONNECTOR_ACCOUNT_NOT_IN_USE": "The connector wasn't called: the app is no longer signed in to the account it belongs to.",
     # A tool's request template couldn't be rendered.
     "TEMPLATE_ARGUMENT_MISSING": "'{name}' is not present in the call arguments",
     "TEMPLATE_CREDENTIAL_MISSING": "'{name}' is not present in the stored credentials",
