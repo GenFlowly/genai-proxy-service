@@ -34,25 +34,6 @@ export class EcrStack extends cdk.Stack {
             lifecycleRules: [{ maxImageCount: 3 }],
         };
 
-        // The images of the Lambdas that this app no longer has. The stacks those belong to
-        // (encoding-service-LambdaStack, -StepFunctionsV2Stack) exist until a person deletes them, and import
-        // these repositories: CloudFormation refuses to drop an export that is in use. Once both stacks are
-        // deleted, this list goes, and the repositories with it.
-        for (const [id, name] of [
-            ['IngestionLambdaRepo', 'ingestion'],
-            ['ParseAndChunkLambdaRepo', 'parse-and-chunk'],
-            ['StoreEmbeddingsLambdaRepo', 'store-embeddings'],
-            ['CreateAndStoreLambdaRepo', 'create-and-store'],
-            ['CreateCollectionsLambdaRepo', 'create-collections'],
-        ]) {
-            const retired = new Repository(this, id, {
-                repositoryName: `${RESOURCE_NAMES.ENCODING_SERVICE}-${props.stage}-${name}-repo`,
-                ...repositoryOptions,
-            });
-            this.exportValue(retired.repositoryArn);
-            this.exportValue(retired.repositoryName);
-        }
-
         // Unified index Lambdas (indexer, workers, schema, heartbeat): one image
         this.indexRepo = new Repository(this, 'IndexLambdaRepo', {
             repositoryName: `${RESOURCE_NAMES.ENCODING_SERVICE}-${props.stage}-index-repo`,
