@@ -2400,10 +2400,22 @@ struct InstructionListSourceTests {
         InstructionResponse(id: "I1", version: number, name: "Name", instruction: "text")
     }
 
+    /// A store of nobody. A new one starts with the account and the lists the shared cache remembers, and another test may
+    /// have put one there: nothing waits in here, so none sees the cache without it.
     private func makeStore() -> AuthStore {
-        let store = AuthStore(auth0: Auth0Service(vault: EmptyVault(), send: { _ in throw URLError(.notConnectedToInternet) }))
-        store.customerInstructions = []
-        return store
+        let key = StorageSuffix.customerIdGlobal
+        let remembered = CacheStore.shared.readString(key)
+        CacheStore.shared.writeString(nil, key: key)
+        defer { CacheStore.shared.writeString(remembered, key: key) }
+        return AuthStore(auth0: Auth0Service(vault: EmptyVault(), send: { _ in throw URLError(.notConnectedToInternet) }))
+    }
+
+    @Test func aListThatAnotherTestLeftInTheCacheIsNotThisStores() {
+        let remembered = CacheStore.shared.readString(StorageSuffix.customerIdGlobal)
+        CacheStore.shared.writeString("CU-LIST", key: StorageSuffix.customerIdGlobal)
+        defer { CacheStore.shared.writeString(remembered, key: StorageSuffix.customerIdGlobal) }
+        #expect(makeStore().customerId == nil)
+        #expect(CacheStore.shared.readString(StorageSuffix.customerIdGlobal) == "CU-LIST")
     }
 
     private func used(_ number: Int, chats: Int) -> InstructionResponse {
