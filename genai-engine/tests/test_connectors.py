@@ -360,5 +360,26 @@ class McpDiscoverTests(unittest.IsolatedAsyncioTestCase):
             await signed_call(discover_mcp, McpDiscoverRequest(customer_id="", server_url="https://x"))
 
 
+class ListMcpToolsTests(unittest.IsolatedAsyncioTestCase):
+    """The server's name as the SDK gives it: mcp 2.x's Client has `server_info` itself."""
+
+    async def test_the_servers_name_is_read_from_the_sdks_client(self):
+        from contextlib import asynccontextmanager
+        from types import SimpleNamespace
+
+        from graph_tools.providers import mcp_tool
+
+        @asynccontextmanager
+        async def session(url, headers, timeout, *, customer_id):
+            async def list_tools():
+                return SimpleNamespace(tools=[SimpleNamespace(name="search", description="Search.", input_schema={"type": "object"})])
+
+            yield SimpleNamespace(server_info=SimpleNamespace(name="Notion"), list_tools=list_tools)
+
+        with patch.object(mcp_tool, "mcp_session", session):
+            name, tools = await connectors._list_mcp_tools("https://mcp.notion.com/mcp", {}, [], "c1")
+        self.assertEqual((name, [t.name for t in tools]), ("Notion", ["search"]))
+
+
 if __name__ == "__main__":
     unittest.main()

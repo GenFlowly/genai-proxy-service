@@ -277,8 +277,8 @@ async def _list_mcp_tools(server_url: str, headers: dict, secrets: list[str], cu
     async with mcp_session(server_url, headers, MCP_TIMEOUT_SECONDS, customer_id=customer_id) as client:
         listed = await client.list_tools()
         server_name = ""
-        initialize_result = getattr(client, "initialize_result", None)
-        server_info = getattr(initialize_result, "server_info", None) if initialize_result else None
+        # The SDK's Client has it since mcp 2.0; before, its initialize_result did.
+        server_info = getattr(client, "server_info", None) or getattr(getattr(client, "initialize_result", None), "server_info", None)
         if server_info is not None:
             server_name = getattr(server_info, "name", "") or ""
 
