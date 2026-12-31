@@ -5,15 +5,16 @@ import os from 'os';
 import path from 'path';
 import { hostToken } from '../../src/facade/types';
 import { plant, scan } from '../helpers/secretScan';
-import { closeApp, launchApp, LaunchedApp, localServerDialog, pressRun, screenshot, screenshotOnFailure, screenshotsDir, secretDialog, windowTitled } from './app';
-import { fakeCliEnv, hasWebBuild, logLines, pageReady, recordFrames, rows, runDialogTitle, splashGone, startTurn, turnFrames, UNREACHABLE_API, WEB_BUILD, WEB_BUILD_HELP } from './webBuild';
+import { closeApp, launchApp, LaunchedApp, localServerDialog, pressRun, realEngineEnv, screenshot, screenshotOnFailure, screenshotsDir, secretDialog, windowTitled } from './app';
+import { fakeCliEnv, hasWebBuild, logLines, pageReady, pastFirstRun, recordFrames, rows, runDialogTitle, splashGone, startTurn, turnFrames, UNREACHABLE_API, WEB_BUILD, WEB_BUILD_HELP } from './webBuild';
 
 /*
  * P-UA-41's live checks as This Mac (UA-568, UA-570, UA-571), run by hand with E2E_CONNECTORS_LIVE=1:
  * the real Mac web build, no account and our API unreachable, a real public MCP server by its
  * address (DeepWiki, which needs no key), and one real Claude Code run on Haiku that calls it. The
- * level check runs the real Claude Code adapter over the fake CLI, so it spends nothing. Hidden
- * throughout; the profile is a scratch one (E2E_CONNECTORS_PROFILE, else a temporary folder).
+ * level check runs the real Claude Code adapter over the fake CLI, so it spends nothing. The real
+ * engine in its sandbox discovers, imports and calls through the app's connector gateway (UA-962..965).
+ * Hidden throughout; the profile is a scratch one (E2E_CONNECTORS_PROFILE, else a temporary folder).
  */
 
 const DEEPWIKI = 'https://mcp.deepwiki.com/mcp';
@@ -42,6 +43,8 @@ test.describe('Connectors as This Mac, live (P-UA-41)', () => {
   test.describe.configure({ mode: 'serial' });
   test.skip(process.env.E2E_CONNECTORS_LIVE !== '1', 'set E2E_CONNECTORS_LIVE=1');
   test.skip(!hasWebBuild(), WEB_BUILD_HELP);
+  const engine = realEngineEnv();
+  test.skip(!engine, 'needs the Mac venv');
 
   const decoys = plant('live secret');
   const shots = () => process.env.GENFLOWLY_SCREENSHOTS_DIR ?? screenshotsDir(test.info());
@@ -71,8 +74,11 @@ test.describe('Connectors as This Mac, live (P-UA-41)', () => {
   test.afterAll(() => fs.rmSync(repo, { recursive: true, force: true }));
 
   async function launch(env: Record<string, string>): Promise<LaunchedApp> {
-    launched = await launchApp({ userDataDir: profile, env: { GENFLOWLY_WEB_BUILD_DIR: WEB_BUILD, GENFLOWLY_API_ORIGIN: UNREACHABLE_API, GENFLOWLY_TEST_FOLDER: repo, ...env } });
+    launched = await launchApp({ userDataDir: profile, env: { ...engine!, GENFLOWLY_WEB_BUILD_DIR: WEB_BUILD, GENFLOWLY_API_ORIGIN: UNREACHABLE_API, GENFLOWLY_TEST_FOLDER: repo, ...env } });
+    const { app } = launched;
+    await expect.poll(() => app.evaluate(() => (globalThis as unknown as { __unbiaseRunner?: { engine(): { state: { kind: string } } | null } }).__unbiaseRunner!.engine()?.state.kind), { timeout: 120_000 }).toBe('ready');
     await pageReady(launched.window);
+    await pastFirstRun(launched.app, launched.window, true);
     return launched;
   }
 
@@ -135,7 +141,7 @@ test.describe('Connectors as This Mac, live (P-UA-41)', () => {
       name: 'UA-570 live: DeepWiki on Haiku', maxIterations: 1, entryPoint: 'new-1', category: 'CODE',
       edges: JSON.stringify({ edges: [{ from: 'new-1', to: '__end__' }] }),
       layout: JSON.stringify({ positions: { 'new-1': { x: 10, y: 20 }, __end__: { x: 10, y: 200 } } }),
-      nodes: [{ tempId: 'new-1', nodeType: 'CODING_AGENT', name: 'Ask DeepWiki', config: JSON.stringify({ agent: 'claude-code', model: 'haiku', workspace: 'ua570-live', input_template: '{original_query}' }) }],
+      nodes: [{ tempId: 'new-1', nodeType: 'CODING_AGENT', name: 'Ask DeepWiki', config: JSON.stringify({ agent: 'claude-code', model: 'haiku', workspace: 'ua570-live', input_template: '{original_query}', output_key: 'generated_response' }) }],
     });
     expect([200, 201]).toContain(created.status);
     agentId = (created.body as { graphId: string }).graphId;
