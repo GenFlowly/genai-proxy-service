@@ -404,6 +404,40 @@ describe('the context pack (UA-391)', () => {
     }
   });
 
+  it("hands the run what it takes from the person's own coding agent, worked out for the run's CLI and folder, and its review pass nothing of theirs (P-UA-57)", async () => {
+    const asked: [string, string][] = [];
+    const connections = { deniedServerNames: ['grafana'], chrome: true, folderTrusted: true };
+    const t = setup([job()], {}, {}, {
+      agentConnections: (agent, folder) => {
+        asked.push([agent, folder]);
+        return connections;
+      },
+      learned: { dir: () => path.join(os.tmpdir(), `learned-${Date.now()}`), instruction: () => 'Notes.', snapshot: () => null, check: () => null },
+      reviewRuns: () => true,
+    });
+    t.adapter.reviews = true;
+    try {
+      t.loop.start();
+      await until(() => t.starts.length === 2);
+      expect(t.starts.map((start) => start.agentConnections)).toEqual([connections, undefined]);
+      expect(t.starts[1].review).toBe(true);
+      expect(asked).toEqual([[t.adapter.id, t.repo]]);
+    } finally {
+      t.cleanup();
+    }
+  });
+
+  it("starts a run with nothing of the person's own when nothing is worked out for it", async () => {
+    const t = setup([job()], {}, {}, { agentConnections: () => undefined });
+    try {
+      t.loop.start();
+      await until(() => t.finished.length === 1);
+      expect(t.starts[0]).not.toHaveProperty('agentConnections');
+    } finally {
+      t.cleanup();
+    }
+  });
+
   it('skips the review when the switch is off, and when the CLI has no learned folder', async () => {
     const seen: string[] = [];
     const t = setup([job(), job({ jobId: 'job_2' })], {}, {}, {
