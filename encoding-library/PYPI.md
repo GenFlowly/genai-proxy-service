@@ -3,9 +3,7 @@
 Chunking, embedding, and hybrid search (words and meaning together) for Python 3.11 and later. The core needs only
 `httpx` and `tiktoken`. Every database and vendor is an adapter, and its driver is an extra.
 
-```sh
-pip install "genflowly-encoding-library[sqlite]"
-```
+Name the extras you need when you install it, for example `[sqlite]` for the example below.
 
 | Extra | What it adds |
 | -- | -- |
