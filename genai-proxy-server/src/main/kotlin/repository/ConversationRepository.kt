@@ -819,7 +819,7 @@ class ConversationRepository(
     private suspend fun ownersRow(conversationId: String, rows: List<Map<String, AttributeValue>>, askedBy: String): Map<String, AttributeValue>? {
         if (rows.size <= 1) return rows.firstOrNull()
         rows.firstOrNull { it.containsKey(PARENT_CONVERSATION_ID_KEY) }?.let { return it }
-        // While one of the accounts deletes the conversation, its first message is another one at every moment.
+        // While one of the accounts deletes the conversation, the first message is the last to go (PurgeRepository.deleteMessages).
         val author = firstAuthor(conversationId, askedBy, remember = rows.none { it.containsKey(ARCHIVED_AT_KEY) }) ?: return null
         return rows.firstOrNull { it[CUSTOMER_ID_KEY]?.s() == author }
     }

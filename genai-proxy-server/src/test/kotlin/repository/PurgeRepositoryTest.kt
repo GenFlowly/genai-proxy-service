@@ -122,11 +122,25 @@ class PurgeRepositoryTest {
             deletedKeys(DynamoDBConstants.SHARED_CONVERSATIONS_TABLE).map { it.getValue("sharedWithCustomerId").s() }
         )
         val messages = writes.filter { it.requestItems().containsKey(DynamoDBConstants.MESSAGE_TABLE) }
-        assertEquals(listOf(25, 5), messages.map { it.requestItems().getValue(DynamoDBConstants.MESSAGE_TABLE).size })
+        assertEquals(listOf(25, 4, 1), messages.map { it.requestItems().getValue(DynamoDBConstants.MESSAGE_TABLE).size })
         assertEquals(
             listOf(mapOf("customerId" to s("CU1"), "conversationId" to s("C1"))),
             deletedKeys(DynamoDBConstants.CONVERSATION_TABLE)
         )
+    }
+
+    @Test
+    fun `the message the server received first is deleted last, in a write of its own`() = runTest {
+        // The ids and the order of the rows say nothing about when the server received a message.
+        pages["${DynamoDBConstants.MESSAGE_TABLE}/"] = listOf((1..30).map {
+            mapOf("conversationId" to s("C1"), "messageId" to s("M$it"), "updatedAt" to s("2026-12-28T10:00:${if (it == 7) "00" else (it + 10).toString()}Z"))
+        })
+
+        assertEquals(30, repo.deleteMessages("C1"))
+
+        val deleted = writes.map { write -> write.requestItems().getValue(DynamoDBConstants.MESSAGE_TABLE).map { it.deleteRequest().key().getValue("messageId").s() } }
+        assertEquals(listOf(25, 4, 1), deleted.map { it.size })
+        assertEquals(listOf("M7"), deleted.last())
     }
 
     @Test
