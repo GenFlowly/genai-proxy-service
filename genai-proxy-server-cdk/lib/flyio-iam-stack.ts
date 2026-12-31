@@ -22,13 +22,11 @@ export const ADMIN_AUDIT_LOG_TABLE = 'AdminAuditLog';
 // Each Fly user holds one access key per generation listed for its stage, and Parameter Store
 // carries the newest one. A rotation takes two deploys so the apps never hold a deleted
 // key: first add a generation (the apps move to its key while the old key still works), then
-// drop the old generation. Generation 1 is CloudFormation's own access key; from 2 on
-// lambda/fly_secrets makes them.
-const LAST_CLOUDFORMATION_GENERATION = 1;
+// drop the old generation. Numbers only go up.
 export const FLY_ACCESS_KEY_GENERATIONS: Record<STAGES, number[]> = {
-    [STAGES.BETA]: [1, 2],
-    [STAGES.GAMMA]: [1, 2],
-    [STAGES.PROD]: [1, 2],
+    [STAGES.BETA]: [2],
+    [STAGES.GAMMA]: [2],
+    [STAGES.PROD]: [2],
 };
 
 export interface FlyioIamStackProps extends cdk.StackProps {
@@ -268,9 +266,6 @@ export class FlyioIamStack extends cdk.Stack {
         if (generations.length < 1 || generations.length > 2 || generations.some((g) => !Number.isInteger(g) || g < 1)) {
             throw new Error('Each Fly user holds one or two access key generations, numbered from 1');
         }
-        if (Math.max(...generations) <= LAST_CLOUDFORMATION_GENERATION) {
-            throw new Error('The newest access key generation is one that lambda/fly_secrets makes');
-        }
         const names = flySecretNames(props.stage);
         const flySecrets = new FlySecrets(this, 'FlySecrets', {
             stage: props.stage,
@@ -281,9 +276,7 @@ export class FlyioIamStack extends cdk.Stack {
         const keysOf = (user: iam.User, id: string, parameterName: string) => {
             let previous: Construct | undefined;
             for (const generation of generations) {
-                const key: Construct = generation <= LAST_CLOUDFORMATION_GENERATION
-                    ? new iam.AccessKey(this, `${id}G${generation}`, { user })
-                    : flySecrets.accessKey(`${id}G${generation}`, user, generation, parameterName);
+                const key = flySecrets.accessKey(`${id}G${generation}`, user, generation, parameterName);
                 // The newest is stored last.
                 if (previous) key.node.addDependency(previous);
                 previous = key;

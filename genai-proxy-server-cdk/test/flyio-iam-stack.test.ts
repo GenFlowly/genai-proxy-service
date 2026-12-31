@@ -188,23 +188,15 @@ for (const stage of STAGES_UNDER_TEST) {
     assert.equal(checked, dynamo.dynamoDbTableList.length - 1);
   });
 
-  const made = (t: any, user: string) => ({
-    byCloudFormation: resourcesOfType(t, 'AWS::IAM::AccessKey').filter(([, k]) => k.Properties.UserName.Ref === user).map(([id]) => id),
-    byLambda: resourcesOfType(t, 'Custom::FlyAccessKey').filter(([, k]) => k.Properties.UserName.Ref === user).map(([, k]) => Number(k.Properties.Generation)),
-  });
-
-  test(`${stage}: each Fly user keeps the key its app runs with while the one in Parameter Store is new (UA-678)`, () => {
-    assert.deepEqual(FLY_ACCESS_KEY_GENERATIONS[stage], [1, 2]);
-    for (const [user, key] of [['FlyioServiceUser', 'FlyioUserAccessKeyG1'], ['RetrievalServerUser', 'RetrievalServerAccessKeyG1']]) {
-      const { byCloudFormation, byLambda } = made(template, userId(user));
-      assert.deepEqual(byCloudFormation.map((id) => id.slice(0, -8)), [key]);
-      assert.deepEqual(byLambda, [2]);
-    }
+  test(`${stage}: each Fly user holds one key, and CloudFormation makes none of them, so none is in a stack's state (UA-678)`, () => {
+    assert.deepEqual(FLY_ACCESS_KEY_GENERATIONS[stage], [2]);
+    assert.deepEqual(resourcesOfType(template, 'AWS::IAM::AccessKey'), []);
+    const keys = resourcesOfType(template, 'Custom::FlyAccessKey').map(([, k]) => [k.Properties.UserName.Ref, Number(k.Properties.Generation)]);
+    assert.deepEqual(keys.sort(), [[userId('FlyioServiceUser'), 2], [userId('RetrievalServerUser'), 2]].sort());
   });
 
   test(`${stage}: the newest generation is stored last (UA-678)`, () => {
     const rotated = toJson(buildStacks(stage, { accessKeyGenerations: [3, 2] }).iam);
-    assert.deepEqual(resourcesOfType(rotated, 'AWS::IAM::AccessKey'), []);
     const keys = resourcesOfType(rotated, 'Custom::FlyAccessKey');
     for (const [, key] of keys.filter(([, k]) => k.Properties.Generation === 3)) {
       const [older] = keys.find(([, k]) => k.Properties.Generation === 2 && k.Properties.ParameterName === key.Properties.ParameterName)!;
@@ -215,6 +207,5 @@ for (const stage of STAGES_UNDER_TEST) {
   test(`${stage}: a third key generation is refused, since IAM allows two keys per user (UA-678)`, () => {
     assert.throws(() => buildStacks(stage, { accessKeyGenerations: [1, 2, 3] }), /one or two access key generations/);
     assert.throws(() => buildStacks(stage, { accessKeyGenerations: [] }), /one or two access key generations/);
-    assert.throws(() => buildStacks(stage, { accessKeyGenerations: [1] }), /fly_secrets makes/);
   });
 }
