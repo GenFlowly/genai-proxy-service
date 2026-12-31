@@ -21,7 +21,7 @@ class InstructionPersonaFallbackTest {
     private val executor = mockk<GenerationAgentExecutor>()
     private val service = InstructionService(
         repository, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
-        mockk(relaxed = true), executor, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
+        mockk(relaxed = true), executor, mockk(relaxed = true), mockk(relaxed = true),
         entitlementServiceWith(), mockk(relaxed = true), ContentFilter(emptyList())
     )
     private val saved = slot<Instruction>()

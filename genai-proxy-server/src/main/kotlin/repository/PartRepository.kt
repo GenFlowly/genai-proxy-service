@@ -10,6 +10,7 @@ import com.genflowly.DynamoDBConstants.PART_NAME_KEY
 import com.genflowly.DynamoDBConstants.PART_TABLE
 import com.genflowly.DynamoDBConstants.PART_TEXT_KEY
 import com.genflowly.DynamoDBConstants.PART_VERSION_KEY
+import com.genflowly.DynamoDBConstants.SYNC_UPDATED_AT_KEY
 import com.genflowly.config.ItemLimits
 import com.genflowly.models.Part
 import com.genflowly.utils.HeapWeight
@@ -141,7 +142,7 @@ class PartRepository(
             PART_CREATOR_KEY to s(part.creator),
             PART_NAME_KEY to s(part.name),
             PART_TEXT_KEY to s(part.text),
-        ) + listOfNotNull(part.syncClientId?.let { ITEM_SYNC_CLIENT_ID_KEY to s(it) })
+        ) + listOfNotNull(part.syncClientId?.let { ITEM_SYNC_CLIENT_ID_KEY to s(it) }, part.syncUpdatedAt?.let { SYNC_UPDATED_AT_KEY to s(it) })
     )
 
     private fun partOf(item: Map<String, AttributeValue>): Part? {
@@ -155,6 +156,7 @@ class PartRepository(
             updatedAt = item["updatedAt"]?.s(),
             syncedWithVectorDb = item[SYNCED_KEY]?.bool() == true,
             syncClientId = item[ITEM_SYNC_CLIENT_ID_KEY]?.s(),
+            syncUpdatedAt = item[SYNC_UPDATED_AT_KEY]?.s(),
         )
     }
 

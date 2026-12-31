@@ -9,10 +9,11 @@ import struct
 import sys
 import time
 import unittest
+from pathlib import Path
 
 import httpx
 
-from hosts.mac import auth
+from hosts.mac import auth, exit_codes
 from hosts.mac.tests.harness import (
     IDENTITY, MODELS_DIR, FakeHost, Script, Sidecar, cleanup, short_dir, stream_turn,
 )
@@ -207,12 +208,18 @@ class SidecarTest(unittest.TestCase):
 
 
 class LaunchTest(unittest.TestCase):
+    def test_the_exit_codes_are_the_apps_and_none_is_sandbox_execs(self):
+        apps = json.loads((Path(__file__).parent / "fixtures" / "exit_codes.json").read_text())
+        ours = {name: value for name, value in vars(exit_codes).items() if name.isupper()}
+        self.assertEqual(ours, apps)
+        self.assertEqual([v for v in ours.values() if 64 <= v <= 78], [])
+
     def test_a_different_engine_version_is_refused(self):
         base = short_dir("eng")
         try:
             sidecar = Sidecar(base)
             out = sidecar.run(sidecar.launch_line(engineVersion="0.0.0-other"))
-            self.assertEqual(out.returncode, 65, out.stderr)
+            self.assertEqual(out.returncode, exit_codes.VERSION, out.stderr)
             self.assertFalse(os.path.exists(sidecar.api_socket))
         finally:
             cleanup(base)
@@ -231,12 +238,12 @@ class LaunchTest(unittest.TestCase):
             conn.execute("UPDATE engine_meta SET value = '999' WHERE key = 'schema_version'")
             conn.commit()
             conn.close()
-            self.assertEqual(sidecar.run(sidecar.launch_line()).returncode, 66)
+            self.assertEqual(sidecar.run(sidecar.launch_line()).returncode, exit_codes.SCHEMA_TOO_NEW)
             os.unlink(path)
             with open(sidecar.api_socket, "w") as f:
                 f.write("not a socket")
             out = sidecar.run(sidecar.launch_line())
-            self.assertEqual(out.returncode, 70, out.stderr)
+            self.assertEqual(out.returncode, exit_codes.STARTUP, out.stderr)
         finally:
             cleanup(base)
 
@@ -244,8 +251,8 @@ class LaunchTest(unittest.TestCase):
         base = short_dir("eng")
         self.addCleanup(cleanup, base)
         sidecar = Sidecar(base)
-        self.assertEqual(sidecar.run("not json\n").returncode, 64)
-        self.assertEqual(sidecar.run(json.dumps({"token": "x"}) + "\n").returncode, 64)
+        self.assertEqual(sidecar.run("not json\n").returncode, exit_codes.BAD_LAUNCH)
+        self.assertEqual(sidecar.run(json.dumps({"token": "x"}) + "\n").returncode, exit_codes.BAD_LAUNCH)
 
     def test_a_second_engine_on_the_same_data_folder_is_refused(self):
         base = short_dir("eng")
@@ -257,7 +264,7 @@ class LaunchTest(unittest.TestCase):
             second = Sidecar(base)
             second.api_socket = str(second.socket_dir / "api2.sock")
             out = second.run(second.launch_line())
-            self.assertEqual(out.returncode, 75, out.stderr)
+            self.assertEqual(out.returncode, exit_codes.LOCKED, out.stderr)
         finally:
             first.stop()
             host.stop()

@@ -11,12 +11,11 @@ import time
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from hosts.mac import at_work, auth, routes, turns
+from hosts.mac import at_work, auth, exit_codes, routes, turns
 
 logger = logging.getLogger(__name__)
 
 RETRY_AFTER_MS = 1000
-EXIT_BOOT_FAILED = 70  # __main__.EXIT_STARTUP
 SAVED_WAIT_S = 10
 # Below what the app waits for it (desktop-app/src/engine/partitions.ts).
 ERASE_WAIT_S = 30
@@ -61,13 +60,14 @@ def create_app(token: bytes, *, boot=None, shutdown=None, version: str) -> auth.
     @app.get("/engine/health")
     async def health():
         import durable_runtime
-        from hosts.mac import search
+        from hosts.mac import removals, search
 
         return {
             "version": version,
             "ready": _ready(),
             "modelLoaded": search.model_ready(),
             "pendingRuns": await durable_runtime.pending_runs() if _ready() else 0,
+            **({"removalOpen": True} if removals.is_open() else {}),
             **({"error": state.boot_error} if state.boot_error else {}),
         }
 
@@ -87,7 +87,7 @@ def create_app(token: bytes, *, boot=None, shutdown=None, version: str) -> auth.
     async def remove_partition(account_id: str):
         if not _partition_id(account_id):
             return JSONResponse({"code": "INVALID_BODY"}, status_code=400)
-        return await _partition_change(lambda store: store.remove_partition(account_id), around=lambda: _leaving(account_id), after=_erase)
+        return await _partition_change(lambda store: _remove(store, account_id), around=lambda: _leaving(account_id), after=_erase)
 
     @app.get("/engine/partitions/erased")
     async def erased():
@@ -241,6 +241,15 @@ async def _nothing_writes_for(partition: str) -> bool:
     return await durable_runtime.pending_runs() == 0
 
 
+def _remove(store, account_id: str) -> dict:
+    from hosts.mac import config, removals
+
+    out = store.remove_partition(account_id)
+    if (launch := config.current()) is not None:
+        removals.settle(store, launch.data_dir, account_id)
+    return out
+
+
 def _erase() -> None:
     """The deleted rows leave the file as well, which the app waits for once it is signed out (`/engine/partitions/erased`)."""
     from hosts.mac import cleanup
@@ -288,4 +297,4 @@ async def _boot(boot, state: State) -> None:
     except Exception as e:
         state.boot_error = type(e).__name__
         logger.exception("The engine could not start; exiting so the supervisor restarts it")
-        asyncio.get_running_loop().call_later(0.5, os._exit, EXIT_BOOT_FAILED)
+        asyncio.get_running_loop().call_later(0.5, os._exit, exit_codes.STARTUP)

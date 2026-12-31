@@ -97,7 +97,6 @@ class MemoryExtractionService(
     private val memoryRepository: MemoryRepository,
     private val memoryService: MemoryService,
     private val conversationService: ConversationService,
-    private val memoryVectorService: MemoryVectorService,
     private val appScope: AppScope,
     private val costCalculationService: CostCalculationService,
     /**
@@ -759,7 +758,6 @@ class MemoryExtractionService(
                     sourceId = source.sourceId,
                     cause = cause(MemoryChangeType.LEARNED, op, source, runId),
                 )
-                memoryVectorService.encode(customerId, memory)
                 addedMemories.add(memory)
                 true
             }
@@ -769,9 +767,6 @@ class MemoryExtractionService(
             val text = op.text?.trim()?.let(::fitMemoryText)
             if (target == null || text.isNullOrBlank() || text == target.text) false
             else if (memoryRepository.updateMemoryText(customerId, target, text, cause(MemoryChangeType.UPDATED, op, source, runId))) {
-                // /encode-memory deletes the memory_key's prior vectors before
-                // inserting, so the re-encode replaces rather than duplicates.
-                memoryVectorService.encode(customerId, target.copy(text = text))
                 true
             } else false
         }
@@ -809,13 +804,6 @@ class MemoryExtractionService(
             reason = op.reason?.trim()?.take(MAX_REASON_CHARS)?.takeIf { it.isNotEmpty() },
             runId = runId,
         )
-
-    /**
-     * Re-embeds a memory's current text. Returns false when the memory no
-     * longer exists. Throws when the embed fails.
-     */
-    suspend fun retryMemoryVector(customerId: String, memoryId: String): Boolean =
-        memoryVectorService.retry(customerId, memoryId)
 
     /**
      * Parses the agent's operations JSON, THROWING on blank or unparseable

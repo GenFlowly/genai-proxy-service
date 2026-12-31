@@ -126,7 +126,10 @@ class InstructionRoutesTest(ItemRoutes):
         created = self.ok("POST", "/part/draft", json={"name": "New"})
         listed = self.ok("GET", "/parts")["parts"]
         self.assertEqual([(created["id"], 0)], [(p["id"], p["version"]) for p in listed])
-        self.ok("DELETE", f"/versioning/parts/{created['id']}/draft")
+        unnamed = self.call("DELETE", f"/versioning/parts/{created['id']}/draft")
+        self.assertEqual((409, "VERSION_DRAFT_CHANGED"), (unnamed.status_code, unnamed.json()["code"]))
+        rev = self.ok("GET", f"/versioning/parts/{created['id']}/draft")["draft"]["rev"]
+        self.ok("DELETE", f"/versioning/parts/{created['id']}/draft?rev={rev}")
         self.assertEqual([], self.ok("GET", "/parts")["parts"])
 
     def test_usage_recent_and_templates(self):

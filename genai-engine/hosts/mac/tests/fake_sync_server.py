@@ -23,7 +23,8 @@ It is reached as the sidecar reaches the proxy, through the app:
 harness.FakeCloud calls `respond`. It answers Chat rows only when asked with
 `spaces`, and the memory operations only when asked with `kinds=memoryOps` (one
 CREATE per live memory the first time, the cursor remembering with a trailing
-`m`); a push's
+`m`). A pull from the start leaves out what the account no longer has, and says
+nothing of it (the cursor's `h`: up to which change that is); a push's
 `memoryOps` apply once by id in the order they happened, a later change winning
 (UA-632), and its `usage` rows add to the rollup once each by the Mac's number
 (UA-639).
@@ -235,7 +236,7 @@ class FakeSyncServer:
             part_id = id or f"PRT-{uuid.uuid4()}"
             item = self.parts.get(part_id) or {"id": part_id, "clientId": None, "deletedAt": None, "creator": creator, "role": role,
                                                 "creatorName": creator_name, "visibility": visibility, "versions": []}
-            item.update({"name": name, "updatedAt": stamp})
+            item.update({"name": name, "updatedAt": stamp, "editedAt": stamp})
             item["versions"].append({"name": name, "text": text})
             self.parts[part_id] = item
             self._record("parts", part_id)
@@ -502,15 +503,16 @@ class FakeSyncServer:
             if method == "GET":
                 since = query.get("since")
                 had_history = bool(since) and since.endswith("m")
-                seq = since[:-1] if had_history else since
-                if seq is not None and not seq.isdigit():
+                at = re.fullmatch(r"(\d+)(?:h(\d+))?m?", since) if since else None
+                if since and at is None:
                     return 400, {"code": "SYNC_CURSOR_INVALID"}
+                seq, history_to = (int(at[1]), int(at[2] or 0)) if at else (0, self.seq)
                 spaces = set((query.get("spaces") or "build").split(","))
                 kinds = {k.strip() for k in (query.get("kinds") or "").split(",") if k.strip()}
                 unknown = next((k for k in kinds if k not in KINDS), None)
                 if unknown is not None:
                     return 400, {"code": "SYNC_KIND_INVALID", "params": {"kind": unknown}}
-                return 200, self._pull_page(int(seq) if seq else 0, int(query.get("limit") or DEFAULT_LIMIT),
+                return 200, self._pull_page(seq, history_to, int(query.get("limit") or DEFAULT_LIMIT),
                                             query.get("settingsHash"), spaces, kinds, had_history)
             if len(text) > MAX_BYTES:
                 return 413, {"code": "SYNC_TOO_LARGE"}
@@ -586,11 +588,12 @@ class FakeSyncServer:
         return kept
 
     def _apply_push(self, body: dict, device_id: Optional[str] = None) -> dict:
-        from hosts.mac.sync.rows import after
+        from hosts.mac.sync.rows import _instant, after
 
         rejected: list[dict] = []
         clamped: list[dict] = []
-        body = {table: self._not_refused(table, sent, rejected) for table, sent in body.items()}
+        cloud_times = body.get("cloudTimes") is True
+        body = {table: self._not_refused(table, sent, rejected) for table, sent in body.items() if table != "cloudTimes"}
         part_ids: dict[str, str] = {}
         instruction_ids: dict[str, str] = {}
         agent_ids: dict[str, str] = {}
@@ -616,6 +619,13 @@ class FakeSyncServer:
             rejected.append({"table": table, "id": row["id"], "code": "SYNC_UNKNOWN_PARENT", "params": {"id": row["id"]}})
             return True
 
+        def times(updated_at: str, existing: dict) -> dict:
+            """When a pushed edit counts from, and the time a pull shows it with: later than the version's before it."""
+            if not cloud_times:
+                return {}
+            made = min(_instant(updated_at), _instant(self.now_iso()))
+            return {"editedAt": iso(made.timestamp()), "updatedAt": iso(max(made, _instant(existing["updatedAt"])).timestamp() + 0.001)}
+
         for row in rows("parts"):
             existing = known(self.parts, str(row["id"]))
             if overtaken("parts", row, existing):
@@ -635,8 +645,9 @@ class FakeSyncServer:
                                          "creator": FAKE_ACCOUNT, "role": "OWNER", "creatorName": None, "visibility": "private",
                                          "versions": [{"name": name, "text": snapshot["text"]}]}
                 self._record("parts", server_id)
-            elif after(updated_at, existing["updatedAt"]) and existing["versions"][-1] != {"name": name, "text": snapshot["text"]}:
-                self.put_part(id=existing["id"], name=name, text=snapshot["text"], updated_at=self.now_iso())
+            elif after(updated_at, existing.get("editedAt") or existing["updatedAt"]) and existing["versions"][-1] != {"name": name, "text": snapshot["text"]}:
+                taken = times(updated_at, existing)
+                self.put_part(id=existing["id"], name=name, text=snapshot["text"], updated_at=self.now_iso()).update(taken)
             if server_id != row["id"]:
                 part_ids[str(row["id"])] = server_id
         for row in rows("instructions"):
@@ -686,7 +697,8 @@ class FakeSyncServer:
                 if not existing:
                     self.instructions[server_id] = {"id": server_id, "clientId": str(row["id"]), "updatedAt": "", "deletedAt": None, "name": name,
                                                     "creator": FAKE_ACCOUNT, "role": "OWNER", "creatorName": None, "versions": []}
-                self.put_instruction(id=server_id, name=name, blocks=blocks, updated_at=self.now_iso())
+                taken = times(updated_at, existing) if existing and not pinned_past else {}
+                self.put_instruction(id=server_id, name=name, blocks=blocks, updated_at=self.now_iso()).update(taken)
             if server_id != row["id"]:
                 instruction_ids[str(row["id"])] = server_id
             if pinned_past:
@@ -949,7 +961,11 @@ class FakeSyncServer:
         self.usage_seq[device_id] = last
         return last
 
-    def _pull_page(self, since: int, limit_asked: int, settings_hash: Optional[str], spaces: set, kinds: Optional[set] = None,
+    def _not_in_history(self, table: str, item_id: str) -> bool:
+        """What BuildSyncService.historyItems and memoryHistory leave out: deletions, and what became of a memory."""
+        return table == "memoryOps" or table in ("agents", "parts", "instructions") and bool(getattr(self, table)[item_id].get("deletedAt"))
+
+    def _pull_page(self, since: int, history_to: int, limit_asked: int, settings_hash: Optional[str], spaces: set, kinds: Optional[set] = None,
                    had_history: bool = False) -> dict:
         limit = min(max(1, limit_asked or DEFAULT_LIMIT), MAX_LIMIT)
         ops = "memoryOps" in (kinds or set())
@@ -968,7 +984,9 @@ class FakeSyncServer:
                         "text": memory["text"], "placements": memory["placements"], "kind": memory["kind"],
                         **({"category": memory["category"]} if memory.get("category") else {}),
                         **({"sourceType": memory["sourceType"]} if memory.get("sourceType") else {})})
-        for _, table, item_id in due:
+        for seq, table, item_id in due:
+            if seq <= history_to and self._not_in_history(table, item_id):
+                continue
             if table == "conversations":
                 row = self.conversations[item_id]
                 if row.get("space", "build") not in spaces:
@@ -1009,7 +1027,8 @@ class FakeSyncServer:
                 page["memoryOps"].append({k: v for k, v in self.memory_ops[item_id].items() if k != "seq"})
         last = due[-1][0] if due else since
         settings = self.settings()
-        return {"cursor": str(last) + ("m" if ops or had_history else ""), "hasMore": any(c[0] > last and (ops or c[1] != "memoryOps") for c in self.changes),
+        in_history = f"h{history_to}" if last < history_to else ""
+        return {"cursor": str(last) + in_history + ("m" if ops or had_history else ""), "hasMore": any(c[0] > last and (ops or c[1] != "memoryOps") for c in self.changes),
                 **page, **({"settings": settings} if settings["hash"] != settings_hash else {})}
 
 

@@ -48,12 +48,11 @@ class RequestLimitsTest {
         application {
             configureRequestErrors()
             configureCors(allowedOrigins = setOf(web))
-            configureRequestBodyLimits(1024, mapOf("/sync" to 4096))
+            configureRequestBodyLimits(1024)
             if (limiter != null) configureRateLimits(3, limiter)
         }
         routing {
             post("/notes") { call.respondText(call.receive<Note>().text.length.toString()) }
-            post("/sync") { call.respondText(call.receiveText().length.toString()) }
             post("/guarded") {
                 try {
                     call.respondText(call.receive<Note>().text)
@@ -94,13 +93,6 @@ class RequestLimitsTest {
         }
         client.post("/notes") { setBody(streamed) }.assertTooLarge()
         client.post("/guarded") { setBody(streamed) }.assertTooLarge()
-    }
-
-    @Test
-    fun `a route with its own limit takes a larger body`() = testApplication {
-        app()
-        assertEquals("3000", client.post("/sync") { setBody("y".repeat(3000)) }.bodyAsText())
-        client.post("/sync") { setBody("y".repeat(5000)) }.assertTooLarge()
     }
 
     @Test

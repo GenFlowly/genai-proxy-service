@@ -63,6 +63,13 @@ class DockerfileCopiesTest(unittest.TestCase):
         self.assertEqual(missing, {}, "imported by shipped code but not copied in the Dockerfile")
 
 
+class TokenTableTest(unittest.TestCase):
+    def test_the_server_is_told_where_the_image_has_the_token_table(self):
+        lines = (ROOT / "Dockerfile").read_text().splitlines()
+        folder = next(line.split()[2] for line in lines if line.startswith("COPY encoding-library/tiktoken_cache/"))
+        self.assertIn(f"ENV RAG_TIKTOKEN_CACHE_DIR={folder.rstrip('/')}", lines)
+
+
 class BuildContextTest(unittest.TestCase):
     def test_the_context_is_named_folders_without_secrets_or_the_mac_host(self):
         rules = [line for line in (ROOT.parent / ".dockerignore").read_text().splitlines() if line and not line.startswith("#")]

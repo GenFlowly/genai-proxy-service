@@ -9,8 +9,7 @@ import com.genflowly.models.api.MemorySourceType
 import com.genflowly.models.api.SearchResultItem
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.SearchAnswer
-import com.genflowly.providers.SearchNotConfiguredException
-import com.genflowly.providers.SearchSetupReason
+import com.genflowly.providers.SearchUnavailableException
 import com.genflowly.providers.SearchVectorHit
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.MemoryRepository
@@ -40,7 +39,7 @@ class UnifiedSearchServiceTest {
     private val service = UnifiedSearchService(
         retrieval, conversations, memories,
         CustomerEntitlementService(
-            mockk { coEvery { getEntitlements(any()) } answers { entitlements } }, mockk(), mockk(), path = EmbeddingPath(byTheIndex = false)
+            mockk { coEvery { getEntitlements(any()) } answers { entitlements } }, mockk(), mockk()
         ),
         instructions = mockk(), parts = mockk(),
     )
@@ -75,13 +74,12 @@ class UnifiedSearchServiceTest {
     }
 
     @Test
-    fun `every kind the engine can return has a rule, but for notes, which no app has, and emails, which no table has`() {
-        val named = Regex("KNOWN_TYPE_TOKENS = \\(([^)]*)\\)")
-        for (list in listOf("../genai-engine/ports/cloud/vectors.py", "../encoding-library/src/encoding_library/utils/vector_db.py")) {
-            val kinds = named.find(File(list).readText())!!.groupValues[1].split(',').map { it.trim().trim('"') }.filter { it.isNotEmpty() }
+    fun `every kind the engine can return has a rule`() {
+        val list = "../genai-engine/hosts/cloud/routes/search.py"
+        val named = Regex("(?m)^KINDS = \\{([^}]*)\\}").find(File(list).readText())!!.groupValues[1]
+        val kinds = Regex("\"(\\w+)\":").findAll(named).map { it.groupValues[1] }.toSet()
 
-            assertEquals(kinds.toSet() - "notes" - "email", service.kinds, "A kind in $list needs its rule in UnifiedSearchService")
-        }
+        assertEquals(kinds, service.kinds.toSet(), "A kind in $list needs its rule in UnifiedSearchService")
     }
 
     @Test
@@ -173,10 +171,10 @@ class UnifiedSearchServiceTest {
     }
 
     @Test
-    fun `what the engine can't search without is passed on, never answered as nothing found`() = runTest {
+    fun `a search that couldn't run is passed on, never answered as nothing found`() = runTest {
         entitlements = CustomerEntitlements()
-        coEvery { retrieval.search(any(), any(), any(), any()) } throws SearchNotConfiguredException(SearchSetupReason.VECTOR_DB, "No vector DB")
+        coEvery { retrieval.search(any(), any(), any(), any()) } throws SearchUnavailableException(503, "Search failed: 503")
 
-        assertEquals(SearchSetupReason.VECTOR_DB, assertThrows<SearchNotConfiguredException> { service.search("CU1", "x", 10) }.reason)
+        assertThrows<SearchUnavailableException> { service.search("CU1", "x", 10) }
     }
 }

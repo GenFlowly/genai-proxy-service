@@ -25,8 +25,8 @@
       "kms": {
         "-": ["Decrypt"]
       },
-      "secretsmanager": {
-        "-": ["GetSecretValue"]
+      "ssm": {
+        "-": ["GetParameter"]
       },
       "sqs": {
         "-": ["ChangeMessageVisibility", "SendMessage"]
@@ -41,7 +41,7 @@
         "PARTS_TABLE": ["Query"],
         "CUSTOMER_PREFERENCES_TABLE": ["GetItem"],
         "CUSTOMER_API_KEY_TABLE": ["GetItem"],
-        "CUSTOMER_VECTOR_DB_CONFIG_TABLE": ["GetItem"],
+        "CUSTOMER_VECTOR_DB_CONFIG_TABLE": ["GetItem", "Scan"],
         "EMBEDDING_MODEL_REGISTRY_TABLE": ["GetItem"],
         "AI_MODEL_CATALOG_TABLE": ["GetItem"],
         "SYSTEM_API_KEYS_TABLE/kindIndex": ["Query"],
@@ -54,8 +54,11 @@
       "kms": {
         "-": ["Decrypt"]
       },
-      "secretsmanager": {
-        "-": ["GetSecretValue"]
+      "ssm": {
+        "-": ["GetParameter"]
+      },
+      "sqs": {
+        "-": ["DeleteMessage", "ReceiveMessage", "SendMessage"]
       }
     },
     "poll": {
@@ -80,8 +83,8 @@
       "kms": {
         "-": ["Decrypt"]
       },
-      "secretsmanager": {
-        "-": ["GetSecretValue"]
+      "ssm": {
+        "-": ["GetParameter"]
       }
     },
     "embed": {
@@ -106,8 +109,8 @@
       "kms": {
         "-": ["Decrypt"]
       },
-      "secretsmanager": {
-        "-": ["GetSecretValue"]
+      "ssm": {
+        "-": ["GetParameter"]
       }
     },
     "status": {

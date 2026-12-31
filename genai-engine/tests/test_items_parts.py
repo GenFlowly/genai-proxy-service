@@ -124,7 +124,8 @@ class PartsTest(unittest.TestCase):
 
     def test_discarding_a_new_parts_draft_deletes_it(self):
         started = parts.start_draft(self.storage, ME, {})
-        versions.discard_draft(self.storage, ME, parts.TYPE, started["id"])
+        rev = versions.draft(self.storage, ME, parts.TYPE, started["id"])["draft"]["rev"]
+        versions.discard_draft(self.storage, ME, parts.TYPE, started["id"], str(rev))
         self.assertEqual([], parts.listing(self.storage, ME)["parts"])
 
     def test_its_creator_deletes_every_version_draft_and_followers_row(self):

@@ -10,7 +10,7 @@ platform key or assigns a platform cluster.
 """
 import logging
 import os
-from typing import Any, Callable, Mapping, Optional
+from typing import Any, Callable, Iterator, Mapping, Optional
 
 from encoding_library.adapters.dynamo_registry import FAMILIES
 from encoding_library.adapters.zilliz import ZillizVectors
@@ -67,11 +67,13 @@ class ClusterFailed(CustomersOwnFailure):
 
 class TargetUnreadable(RuntimeError):
     """What the customer embeds with could not be read now. `model_id` is the
-    model it would most likely be; the message is the failure's class."""
+    model it would most likely be; the message is the failure's class.
+    `for_good`: what is stored is broken, and no later try reads it."""
 
     def __init__(self, model_id: str, failure: Exception):
         super().__init__(type(failure).__name__)
         self.model_id = model_id
+        self.for_good = _is_broken(failure)
 
 
 # What says of a stored value, and not of KMS or the tables, that it cannot be read: no later try would end differently.
@@ -79,12 +81,16 @@ class TargetUnreadable(RuntimeError):
 _NEVER_READABLE = frozenset({"InvalidCiphertextException", "InvalidTag"})
 
 
-def _count_unreadable(error: Exception) -> None:
-    """One customer's broken value, or a failure of ours: the alarm for the one must not hide the other's."""
-    broken = isinstance(error, (SettingUnreadable, ValueError)) or code_of(error) in _NEVER_READABLE
+def _is_broken(error: Exception) -> bool:
+    """Whether the failure is of the one customer's stored value, and not of ours."""
     if isinstance(error, SealedValueError) and not os.environ.get("SEALING_KMS_KEY_ID", "").strip():
-        broken = False
-    count("index_settings_unreadable_total", source="customer" if broken else "service", code=code_of(error))
+        return False
+    return isinstance(error, (SettingUnreadable, ValueError)) or code_of(error) in _NEVER_READABLE
+
+
+def _count_unreadable(error: Exception) -> None:
+    """One customer's broken value, or a failure of ours: the count of the one must not hide the other's."""
+    count("index_settings_unreadable_total", source="customer" if _is_broken(error) else "service", code=code_of(error))
 
 
 def dynamodb():
@@ -170,12 +176,16 @@ def target(customer_id: str) -> Optional[EmbedTarget]:
 
 def target_to_save(customer_id: str) -> Optional[EmbedTarget]:
     """target() for a save. When the key cannot be read now, a target without
-    one: the words are written and the item waits for its vectors. Whether the
-    older items stay is not known then, so nothing queues them."""
+    one: the words are written and the item waits for its vectors."""
     try:
         return target(customer_id)
     except TargetUnreadable as unreadable:
-        return EmbedTarget(unreadable.model_id, older_stay=True)
+        return without_key(unreadable)
+
+
+def without_key(unreadable: TargetUnreadable) -> EmbedTarget:
+    """Whether the older items stay is not known without the key, so nothing queues them."""
+    return EmbedTarget(unreadable.model_id, older_stay=True)
 
 
 def stored_targets(customer_id: str) -> tuple[list[EmbedTarget], Optional[Exception]]:
@@ -207,7 +217,7 @@ class CustomerVectors(ZillizVectors):
     platform cluster they were assigned to before they connected their own."""
 
     def __init__(self, timeout_seconds: float):
-        super().__init__(self._own_client, timeout_seconds=timeout_seconds, own_cluster=True)
+        super().__init__(self._own_client, timeout_seconds=timeout_seconds)
         self._seconds = timeout_seconds
 
     @staticmethod
@@ -258,6 +268,30 @@ class CustomerVectors(ZillizVectors):
         for keys in self._in_each(partition, lambda vectors: vectors.keys(partition, kind, parent=parent)):
             found.update(keys)
         return found
+
+
+def with_own_cluster() -> Iterator[tuple[str, str]]:
+    """(customer, the stored address, which is sealed) of each who has a cluster of their own."""
+    request: dict[str, Any] = {
+        "TableName": os.environ.get("CUSTOMER_VECTOR_DB_CONFIG_TABLE", "CustomerVectorDBConfig"),
+        "ProjectionExpression": "#customer, #endpoint", "FilterExpression": "attribute_exists(#endpoint)",
+        "ExpressionAttributeNames": {"#customer": "customerId", "#endpoint": "endpoint"}}
+    while True:
+        page = dynamodb().scan(**request)
+        for row in page["Items"]:
+            yield row["customerId"]["S"], row["endpoint"].get("S", "")
+        if not page.get("LastEvaluatedKey"):
+            return
+        request["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+
+
+def own_vectors(customer_id: str, timeout_seconds: float) -> ZillizVectors:
+    """The customer's own cluster alone, for work that is none of their usage."""
+    def connect(_):
+        endpoint, token = get_zilliz_credentials(customer_id)
+        return vector_db._own_client(customer_id, endpoint, token, record_usage=False)
+
+    return ZillizVectors(connect, timeout_seconds=timeout_seconds)
 
 
 # --- usage -------------------------------------------------------------------

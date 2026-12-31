@@ -55,7 +55,7 @@ class ConversationShareRoutesTest {
     private val profiles = mockk<CustomerProfileService>(relaxed = true)
     private val management = ConversationManagementService(
         ConversationService(conversationRepo, shareRepo, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), ContentFilter(emptyList())),
-        conversationRepo, shareRepo, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
+        conversationRepo, shareRepo, mockk(relaxed = true), mockk(relaxed = true),
         mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), com.genflowly.di.AppScope(), mockk(relaxed = true), ContentFilter(emptyList())
     )
 

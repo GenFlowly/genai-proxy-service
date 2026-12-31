@@ -416,8 +416,6 @@
             "chooseModel": "Choose a model"
         },
         "search": {
-            "notSetUpVectorDb": "Search isn't set up. Connect a vector DB to search.",
-            "notSetUpEmbeddingKey": "Search isn't set up. Add an embedding key to search.",
             "openSettings": "Open Settings"
         },
         "deleteConfirm": {
@@ -2748,6 +2746,7 @@
             "removeConfirm": "Remove",
             "removing": "Removing…",
             "cancel": "Cancel",
+            "removedLaterToast": "Removed. What the engine keeps is deleted as soon as it starts again.",
             "removedToast": "Removed from this Mac.",
             "keysRemovedToast": "Your keys for {{account}} were removed from this Mac.",
             "updateRequiredTo": "Update Unbiase Code to {{version}} or later to sync.",
@@ -2756,7 +2755,8 @@
                 "SYNC_SERVER_ERROR": "Unbiase AI had a problem. Trying again later.",
                 "SYNC_UNAUTHORIZED": "The sign-in was refused. Signing in again.",
                 "SYNC_REFUSED": "Unbiase AI refused the sync.",
-                "DESKTOP_UPDATE_REQUIRED": "Update Unbiase Code to sync."
+                "DESKTOP_UPDATE_REQUIRED": "Update Unbiase Code to sync.",
+                "REMOVALS_UNREADABLE": "This account can't be removed until the engine has started. Try again then."
             },
             "attachDialog": {
                 "title": "Sync this Mac?",
@@ -3305,6 +3305,11 @@
         "ADMIN_VECTOR_DB_CLUSTER_NOT_EMPTY": "This cluster still holds {{rows}} row(s), so it can't be retired",
         "ADMIN_PURGE_JOB_NOT_WAIVABLE": "No open deletion job here is waiting on an unreachable vector DB, so there are no vectors to waive",
         "ADMIN_PURGE_JOB_REASON_INVALID": "Give a reason of 1 to {{max}} characters",
+        "ADMIN_INDEX_STATUS_UNAVAILABLE": "The index can't be asked right now. Try again shortly.",
+        "ADMIN_INDEX_NOT_IN_USE": "The index isn't in use here, so nothing can be reindexed",
+        "ADMIN_INDEX_KIND_UNKNOWN": "Unknown kind of item. Valid: {{validKinds}}",
+        "ADMIN_REINDEX_OLDER_ITEMS_UNDECIDED": "This customer's embedding model moved to another family, and they haven't chosen to embed their older items again. Only they can.",
+        "ADMIN_REINDEX_TOO_SOON": "This customer was reindexed less than {{minutes}} minutes ago, and that may still run",
         "ADMIN_VECTOR_DB_CLUSTER_UNCHECKED": "This cluster can't be checked for rows right now, so it can't be retired yet. Try again shortly.",
         "AGENT_SYSTEM_READ_ONLY": "Agent '{{graphId}}' is a shared System agent and is read-only — fork it to edit.",
         "AGENT_NAME_BLANK": "name must not be blank",
@@ -3651,12 +3656,6 @@
 
         "SYNC_BAD_ID": "'{{id}}' in {{table}} isn't an id the Mac app makes (a UUID).",
         "SYNC_TOO_LARGE": "A sync push can carry at most {{maxRows}} rows per table and {{maxBytes}} MB in all.",
-        "SYNC_EMBEDDING_MODEL_MISMATCH": "These vectors were made with {{model}}, but the account embeds with {{expected}}. The Mac re-embeds and pushes again.",
-        "SYNC_VECTORS_TOO_MANY": "A vectors push can carry at most {{maxRows}} rows.",
-        "VECTORS_TOO_MANY_ROWS": "A vectors push or delete can carry at most {{max}} rows.",
-        "VECTOR_DB_NOT_CONFIGURED": "Connect a vector database in Settings first.",
-        "EMBEDDING_KEY_MISSING": "Add an embedding key in Settings first.",
-        "VECTORS_COLLECTION_STALE": "Your search index was made with another version of the embedding model, so new items can't be added to it.",
         "SYNC_CURSOR_INVALID": "The sync cursor isn't one of this account's. Start the pull again.",
         "SYNC_BAD_ROW": "A {{table}} row is missing {{field}} or carries it in a shape the server doesn't read.",
         "SYNC_UNKNOWN_PARENT": "Message '{{id}}' names a parent the server doesn't have yet. Pull first, then push it again.",
@@ -3684,6 +3683,7 @@
         "ADMIN_ACCOUNT_REQUIRED": "Admin panel requires a @{{domain}} account",
         "AI_DATA_CONSENT_REQUIRED": "Reload the app and agree to how your data is shared to continue.",
         "REQUEST_TOO_LARGE": "The request is too large.",
+        "ITEM_TOO_LARGE": "This is too long to save. Make it shorter and try again.",
         "RATE_LIMITED": "Too many requests. Try again shortly.",
         "SERVER_BUSY": "The server is busy. Try again shortly.",
         "REQUEST_TIMEOUT": "The request arrived too slowly. Try again.",
@@ -3945,9 +3945,7 @@
         "VOICE_WEBHOOK_UNSUPPORTED": "Voice calls don't post to a tool webhook. Send tool outputs as call events instead.",
         "ENGINE_REQUEST_FAILED": "The request couldn't be completed. Try again.",
         "ENGINE_GRAPH_FAILED": "The agent couldn't finish this request. Try again.",
-        "SEARCH_EMBEDDING_KEY_MISSING": "Search needs an embedding provider key. Add one in Settings.",
         "SEARCH_UNAVAILABLE": "Search didn't work this time. Try again.",
-        "SEARCH_VECTOR_DB_NOT_CONFIGURED": "Search needs a vector database. Set one up in Settings.",
         "VECTOR_DB_ENDPOINT_REFUSED": "Your vector database's address ({{host}}) can't be used: it must be a public https address on port 443 or 19530.",
         "VOICE_AI_DATA_CONSENT_REQUIRED": "Agree to how your data is shared in the app to continue.",
         "VOICE_INIT_NOT_TEXT": "Expected a session.init text frame",
@@ -4479,6 +4477,8 @@
             "starting": "Starting the engine…",
             "failed": "The engine couldn't start.",
             "tooNew": "This Mac's data is from a newer Unbiase Code. Update the app to open it.",
+            "removalFailed": "The engine couldn't start: the data of an account you removed couldn't be deleted yet. The disk may be full. Free up some space, then try again.",
+            "removalOpen": "The data of an account you removed is still on this Mac. Sign in to that account, then remove it again in Settings.",
             "exportDiagnostics": "Export diagnostics",
             "retry": "Try again",
             "diagnosticsSaved": "Diagnostics saved. Finder shows the file."

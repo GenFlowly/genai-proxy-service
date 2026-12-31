@@ -8,9 +8,9 @@ Pinned here:
 
   * consent gating: memory_enabled=false → inert, no data access at all
   * the CORE block format is unchanged (continuity with the Kotlin-era block)
-  * EPISODIC recall joins vector hits back to DynamoDB by memory_key: shown-CORE
-    duplicates and stale vectors (deleted memories) are dropped, the score
-    floor gates, best-score-per-key dedup applies, and top_k caps the block
+  * EPISODIC recall joins the index's hits back to DynamoDB by memory_key:
+    shown-CORE duplicates and deleted memories are dropped, the score floor
+    gates, and top_k caps the block
   * ranking blends a bounded recency boost into the cosine; the floor stays on
     the RAW cosine, and recall_recency_weight: 0 restores pure-cosine order
   * CORE past max_memories is demoted to recall-eligible — never silently lost
@@ -22,7 +22,8 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
 from graph.nodes import memory as memory_mod
-from graph.nodes.memory import _is_memory_collection, _parse_timestamp, _recency_boost, memory
+from graph.nodes.memory import _parse_timestamp, _recency_boost, memory
+from tests.index_hits import hits as found
 
 
 def _mem(key: str, kind: str, text: str, updated: str = "2026-01-01T00:00:00Z") -> dict:
@@ -46,45 +47,16 @@ def _state(**overrides) -> dict:
     return state
 
 
-class _FakeMilvus:
-    """Records search calls; returns the hits it was constructed with."""
-
-    def __init__(self, hits: list[dict]):
-        self._hits = hits
-        self.search_calls: list[dict] = []
-
-    def search(self, **kwargs):
-        self.search_calls.append(kwargs)
-        return [self._hits]
-
-
-def _hit(key: str, score: float) -> dict:
-    return {"id": key, "distance": score, "entity": {"memory_key": key}}
-
-
-_COLLECTIONS = {("model-type", "model-name"): ["cust-1_memory_m"]}
-
-
 class MemoryNodeTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         memory_mod._memory_cache.clear()
-        memory_mod._collection_cache.clear()
 
-    async def _run(self, state, memories, hits=None, milvus_error=None):
-        """Run the node with all external seams patched; returns (result, fake_client)."""
-        client = _FakeMilvus(hits or [])
-        milvus = MagicMock(return_value=client)
-        if milvus_error:
-            milvus = MagicMock(side_effect=milvus_error)
-        with (
-            patch.object(memory_mod, "_get_cached_memories", return_value=memories),
-            patch.object(memory_mod, "_milvus_client", milvus),
-            patch.object(memory_mod, "_memory_collections", return_value=_COLLECTIONS),
-            patch.object(memory_mod, "_embed_query", return_value=[0.1, 0.2]),
-        ):
+    async def _run(self, state, memories, hits=None, error=None):
+        """The node's result, and the index's search as it was asked."""
+        search = MagicMock(side_effect=error) if error else found(hits or {})
+        with patch.object(memory_mod, "_get_cached_memories", return_value=memories), patch("ports.cloud.rag.search", search):
             result = await memory("NODE1")(state)
-        self._milvus = milvus
-        return result, client
+        return result, search
 
     async def test_disabled_is_inert(self):
         loader = MagicMock()
@@ -98,7 +70,7 @@ class MemoryNodeTests(unittest.IsolatedAsyncioTestCase):
             _mem("MEM#a", "CORE", "Works as an engineer.", "2026-01-02T00:00:00Z"),
             _mem("MEM#b", "CORE", "Is named Alex.", "2026-01-01T00:00:00Z"),
         ]
-        result, _ = await self._run(_state(), memories)
+        result, search = await self._run(_state(), memories)
 
         block = result["memories_block"]
         self.assertIn("## What you know about this user", block)
@@ -106,8 +78,8 @@ class MemoryNodeTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(block.index("- Works as an engineer."), block.index("- Is named Alex."))
         self.assertNotIn("Possibly relevant", block)
         self.assertEqual(result["scratch"]["memory_stats"], {"core": 2, "recalled": 0})
-        # No EPISODIC memories stored → the vector store is never touched
-        self._milvus.assert_not_called()
+        # No EPISODIC memories stored → the index is never asked
+        search.assert_not_called()
 
     async def test_recall_joins_hits_back_to_ddb(self):
         memories = [
@@ -116,14 +88,14 @@ class MemoryNodeTests(unittest.IsolatedAsyncioTestCase):
             _mem("MEM#c", "EPISODIC", "Is building an AI agent platform."),
             _mem("MEM#d", "EPISODIC", "Their lawn is 600 square feet."),
         ]
-        hits = [
-            _hit("MEM#core", 0.95),  # CORE — already injected, dropped
-            _hit("MEM#stale", 0.90),  # deleted memory, vector left behind — dropped
-            _hit("MEM#b", 0.80),
-            _hit("MEM#c", 0.50),  # exactly at the floor — kept
-            _hit("MEM#d", 0.30),  # below the 0.5 floor — dropped
-        ]
-        result, client = await self._run(_state(), memories, hits=hits)
+        hits = {
+            "MEM#core": 0.95,  # CORE — already injected, dropped
+            "MEM#stale": 0.90,  # deleted memory, vector left behind — dropped
+            "MEM#b": 0.80,
+            "MEM#c": 0.50,  # exactly at the floor — kept
+            "MEM#d": 0.30,  # below the 0.5 floor — dropped
+        }
+        result, search = await self._run(_state(), memories, hits=hits)
 
         block = result["memories_block"]
         self.assertIn("## Possibly relevant background for this message", block)
@@ -134,20 +106,19 @@ class MemoryNodeTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(block.index("quitting their job"), block.index("AI agent platform"))
         self.assertEqual(result["scratch"]["memory_stats"], {"core": 1, "recalled": 2})
 
-        search = client.search_calls[0]
-        self.assertEqual(search["collection_name"], "cust-1_memory_m")
-        self.assertEqual(search["output_fields"], ["memory_key"])
+        search.assert_called_once()
+        self.assertEqual(search.call_args.args, ("cust-1", _state()["original_query"]))
+        self.assertEqual((search.call_args.kwargs["use"], search.call_args.kwargs["kinds"]), ("recall", ["memory"]))
 
-    async def test_best_score_dedup_and_top_k_cap(self):
+    async def test_top_k_caps(self):
         memories = [_mem(f"MEM#{i}", "EPISODIC", f"Fact {i}.") for i in range(5)]
-        hits = [
-            _hit("MEM#0", 0.50),
-            _hit("MEM#0", 0.90),  # same memory, better chunk — one entry, score 0.9
-            _hit("MEM#1", 0.80),
-            _hit("MEM#2", 0.70),
-            _hit("MEM#3", 0.60),
-            _hit("MEM#4", 0.55),  # fifth distinct hit — beyond default top_k=4
-        ]
+        hits = {
+            "MEM#0": 0.90,
+            "MEM#1": 0.80,
+            "MEM#2": 0.70,
+            "MEM#3": 0.60,
+            "MEM#4": 0.55,  # fifth distinct hit — beyond default top_k=4
+        }
         result, _ = await self._run(_state(), memories, hits=hits)
 
         block = result["memories_block"]
@@ -161,12 +132,12 @@ class MemoryNodeTests(unittest.IsolatedAsyncioTestCase):
             _mem("MEM#old-strong", "EPISODIC", "Old strong fact.", _iso_days_ago(365)),
             _mem("MEM#new-weak", "EPISODIC", "New weak fact.", _iso_days_ago(0)),
         ]
-        hits = [
-            _hit("MEM#old-tie", 0.70),
-            _hit("MEM#new-tie", 0.70),   # same cosine, a year fresher → ranks above
-            _hit("MEM#old-strong", 0.92),  # max boost (+0.2) cannot overtake this
-            _hit("MEM#new-weak", 0.60),
-        ]
+        hits = {
+            "MEM#old-tie": 0.70,
+            "MEM#new-tie": 0.70,   # same cosine, a year fresher → ranks above
+            "MEM#old-strong": 0.92,  # max boost (+0.2) cannot overtake this
+            "MEM#new-weak": 0.60,
+        }
         result, _ = await self._run(_state(), memories, hits=hits)
 
         recalled = [l for l in result["memories_block"].splitlines() if l.startswith("- ")]
@@ -181,7 +152,7 @@ class MemoryNodeTests(unittest.IsolatedAsyncioTestCase):
             _mem("MEM#old", "EPISODIC", "Old fact.", _iso_days_ago(365)),
             _mem("MEM#new", "EPISODIC", "New fact.", _iso_days_ago(0)),
         ]
-        hits = [_hit("MEM#old", 0.70), _hit("MEM#new", 0.65)]
+        hits = {"MEM#old": 0.70, "MEM#new": 0.65}
         state = _state(node_configs={"NODE1": {"recall_recency_weight": 0}})
         result, _ = await self._run(state, memories, hits=hits)
 
@@ -191,7 +162,7 @@ class MemoryNodeTests(unittest.IsolatedAsyncioTestCase):
     async def test_floor_gates_on_raw_cosine_not_the_boosted_score(self):
         memories = [_mem("MEM#fresh", "EPISODIC", "Fresh noise.", _iso_days_ago(0))]
         # 0.45 raw is under the 0.5 floor; the +0.2 recency boost must not rescue it
-        result, _ = await self._run(_state(), memories, hits=[_hit("MEM#fresh", 0.45)])
+        result, _ = await self._run(_state(), memories, hits={"MEM#fresh": 0.45})
         self.assertEqual(result, {})
 
     async def test_core_overflow_is_demoted_to_recall_not_dropped(self):
@@ -199,10 +170,10 @@ class MemoryNodeTests(unittest.IsolatedAsyncioTestCase):
             _mem("MEM#new-core", "CORE", "Newest core fact.", _iso_days_ago(1)),
             _mem("MEM#old-core", "CORE", "Oldest core fact.", _iso_days_ago(300)),
         ]
-        hits = [
-            _hit("MEM#new-core", 0.95),  # injected above — still dropped from recall
-            _hit("MEM#old-core", 0.90),  # over the cap — now recall-eligible
-        ]
+        hits = {
+            "MEM#new-core": 0.95,  # injected above — still dropped from recall
+            "MEM#old-core": 0.90,  # over the cap — now recall-eligible
+        }
         state = _state(node_configs={"NODE1": {"max_memories": 1}})
         result, _ = await self._run(state, memories, hits=hits)
 
@@ -224,7 +195,7 @@ class MemoryNodeTests(unittest.IsolatedAsyncioTestCase):
         ]
         counted = []
         with patch.object(memory_mod, "count", lambda name, *a, **k: counted.append(name)):
-            result, _ = await self._run(_state(), memories, milvus_error=RuntimeError("zilliz down"))
+            result, _ = await self._run(_state(), memories, error=RuntimeError("the index is away"))
 
         block = result["memories_block"]
         self.assertIn("- Works as an engineer.", block)
@@ -238,14 +209,14 @@ class MemoryNodeTests(unittest.IsolatedAsyncioTestCase):
             _mem("MEM#b", "EPISODIC", "Is building an AI agent platform."),
         ]
         state = _state(node_configs={"NODE1": {"recall_top_k": 0}})
-        result, _ = await self._run(state, memories, hits=[_hit("MEM#b", 0.9)])
+        result, search = await self._run(state, memories, hits={"MEM#b": 0.9})
 
         self.assertNotIn("Possibly relevant", result["memories_block"])
-        self._milvus.assert_not_called()
+        search.assert_not_called()
 
     async def test_recall_without_core_still_injects(self):
         memories = [_mem("MEM#b", "EPISODIC", "Is building an AI agent platform.")]
-        result, _ = await self._run(_state(), memories, hits=[_hit("MEM#b", 0.9)])
+        result, _ = await self._run(_state(), memories, hits={"MEM#b": 0.9})
 
         block = result["memories_block"]
         self.assertNotIn("## What you know about this user", block)
@@ -257,10 +228,10 @@ class MemoryNodeTests(unittest.IsolatedAsyncioTestCase):
             _mem("MEM#a", "CORE", "Works as an engineer."),
             _mem("MEM#b", "EPISODIC", "Is building an AI agent platform."),
         ]
-        result, _ = await self._run(_state(original_query="  "), memories, hits=[_hit("MEM#b", 0.9)])
+        result, search = await self._run(_state(original_query="  "), memories, hits={"MEM#b": 0.9})
 
         self.assertNotIn("Possibly relevant", result["memories_block"])
-        self._milvus.assert_not_called()
+        search.assert_not_called()
 
     async def test_nothing_stored_returns_empty_update(self):
         result, _ = await self._run(_state(), [])
@@ -311,18 +282,6 @@ class RecencyHelperTests(unittest.TestCase):
         )
 
 
-class MemoryCollectionFilterTests(unittest.TestCase):
-    def test_matches_only_shared_memory_collections(self):
-        self.assertTrue(_is_memory_collection("memory_voyage_4_large"))
-        self.assertTrue(_is_memory_collection("memory"))
-        self.assertFalse(_is_memory_collection("memorybank_x"))
-        self.assertFalse(_is_memory_collection("notes_voyage_4_large"))
-        # Legacy per-customer collections are no longer read paths; tenancy
-        # lives in the shared collection's customer_id partition key.
-        self.assertFalse(_is_memory_collection("cust-1_memory_voyage3"))
-        self.assertFalse(_is_memory_collection("cust-1"))
-
-
 class SplitBlockTests(unittest.IsolatedAsyncioTestCase):
     """The node writes the CORE and recalled sections apart, so the answering
     step can keep the stable CORE part in the cached system prompt and send
@@ -336,7 +295,7 @@ class SplitBlockTests(unittest.IsolatedAsyncioTestCase):
             _mem("MEM#core", "CORE", "Works as an engineer."),
             _mem("MEM#b", "EPISODIC", "Is building an AI agent platform."),
         ]
-        result, _ = await self._run(_state(), memories, hits=[_hit("MEM#b", 0.8)])
+        result, _ = await self._run(_state(), memories, hits={"MEM#b": 0.8})
 
         core, recalled = result["core_memories_block"], result["recalled_memories_block"]
         self.assertIn("## What you know about this user", core)
@@ -352,7 +311,7 @@ class SplitBlockTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_only_recalled_leaves_an_empty_core_part(self):
         memories = [_mem("MEM#b", "EPISODIC", "Is building an AI agent platform.")]
-        result, _ = await self._run(_state(), memories, hits=[_hit("MEM#b", 0.8)])
+        result, _ = await self._run(_state(), memories, hits={"MEM#b": 0.8})
         self.assertEqual(result["core_memories_block"], "")
         self.assertEqual(result["recalled_memories_block"], result["memories_block"])
 

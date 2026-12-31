@@ -1,51 +1,39 @@
 """The unified index of the cloud engine: encoding_library's Rag over Postgres
 (the words), each customer's own cluster (the vectors) and DynamoDB (the
-records). The engine only reads it: it indexes nothing and embeds questions
-only.
+records). Every search of the cloud is answered by it, and by nothing else:
+POST /search, search_knowledge_base and search_memories, and the MEMORY node's
+recall. The engine only reads it: it indexes nothing, and it embeds questions
+and the texts a step compares (embed_texts), never an item.
 
-Two lists of uses (`search`: POST /search, `tool`: search_knowledge_base and
-search_memories, `recall`: the MEMORY node) say what it is for in a deployment:
-
-* RAG_SEARCH_USES: these are answered by it.
-* RAG_COMPARE_USES: these are answered as before. Beside the answer, and never
-  before it, the same question is asked here and the two are compared in
-  numbers. It takes no part of the answer's time, and embeds nothing: it uses
-  the vectors the answer was made with, so no vendor is paid twice.
-
-Without either, nothing here is built or imported. A use that is named is
-answered as before until the index was built and its text table answered once.
-What is in the way is logged as rag_not_ready when the server starts, and again
-when it changes; a database that is away or has no table yet is asked again
-every CHECK_AGAIN_SECONDS. Nobody who asks for a search waits for any of it.
-From then on a store that fails is an error of the search: it is never "nothing
+Until its text table has answered once, and while its database is away, a
+search fails at once with NOT_READY: nobody who asks waits for a database that
+does not answer. It is asked again every CHECK_AGAIN_SECONDS, on a thread, and
+what is in the way is logged as rag_not_ready when the server starts and when
+it changes. A store that fails is an error of the search: it is never "nothing
 found".
 
 Who may see what is the caller's to say: a customer's own partition, and the
 items it names by the customer who holds them (Shared).
 """
+import functools
 import logging
 import os
+import re
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Collection, Mapping, NamedTuple, Optional, Sequence
 from urllib.parse import urlsplit
 
-from encoding_library.observability import count
+from encoding_library.observability import count, gauge
 from ports.cloud.lazy import cloud_module
 
 logger = logging.getLogger(__name__)
 
 SEARCH, TOOL, RECALL = "search", "tool", "recall"
-USES = (SEARCH, TOOL, RECALL)
-ANSWERS, COMPARES = "RAG_SEARCH_USES", "RAG_COMPARE_USES"
 
 CONVERSATION, MEMORY, INSTRUCTION, PART = "conversation", "memory", "instruction", "part"
 KINDS = (CONVERSATION, MEMORY, INSTRUCTION, PART)
-
-# What a collection that says of no model holds (model_registry.resolve_model's default).
-UNDESCRIBED_MODEL = "voyage/voyage-4-large"
 
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _SUPABASE = (".supabase.com", ".supabase.co")
@@ -84,46 +72,6 @@ class Answer:
     part_failed: bool = False
 
 
-class Before(NamedTuple):
-    """A result of the search in use today, for compare(). `cosine` is None
-    when words found it; `model` is the name of the one it was found in."""
-    kind: str
-    key: str
-    cosine: Optional[float]
-    model: str = ""
-
-
-# --- the switch ----------------------------------------------------------------
-def _named(variable: str) -> list[str]:
-    return [name.strip().lower() for name in os.environ.get(variable, "").split(",") if name.strip()]
-
-
-def answers(use: str) -> bool:
-    """Whether this deployment answers a use from the unified index now. Reads no store and builds nothing."""
-    return use in _named(ANSWERS) and _ready(ANSWERS) is not None
-
-
-def compares(use: str) -> bool:
-    return use in _named(COMPARES) and use not in _named(ANSWERS) and _ready(COMPARES) is not None
-
-
-def check() -> None:
-    """Builds what the switched-on uses need, asks its text table for a row,
-    and logs what came of it. Blocks: the server runs it on a thread when it
-    starts. Never raises."""
-    for variable in (ANSWERS, COMPARES):
-        uses = _named(variable)
-        if any(use not in USES for use in uses):
-            _not_ready(variable, "unknown_use")
-        if uses:
-            _switch(variable).check()
-
-
-def _not_ready(variable: str, code: str) -> None:
-    count("rag_not_ready_total", source=variable, code=code)
-    logger.error("rag_not_ready variable=%s code=%s: these uses are answered as before", variable, code)
-
-
 # The code of a search of which a part failed and the rest found nothing.
 BY_MEANING_FAILED = "search_by_meaning_failed"
 
@@ -143,25 +91,32 @@ def code_of(error: Exception) -> str:
 
 
 # --- the index -------------------------------------------------------------------
-_lock = threading.Lock()
-CHECK_AGAIN_SECONDS = 60.0
+CHECK_AGAIN_SECONDS = 15.0
+# How long a connection to the database may take. Someone waits for it.
+CONNECT_SECONDS = 3
+# The code of a search that was not begun, for the index is not set up or its database is away.
+NOT_READY = "not_ready"
+# 1 while the search database gives no answer, 0 else, so also while there is none; an alert rule reads it
+# (observability/grafana/alerts).
+DATABASE_UNREACHABLE = "rag_database_unreachable"
 # What the server says of a text index whose table or schema is not there.
 TABLE_MISSING = "text_table_missing"
 _NO_SUCH_TABLE = frozenset({"postgres_failed_42P01", "postgres_failed_3F000"})
+# What the text index says when no connection to the database could be had.
+_NO_DATABASE = re.compile(r"postgres_unavailable|postgres_failed(_57P0.|_08...)?")
 
 
-class _Switch:
-    """The index behind one of the two variables. The one that compares has
-    its own connections, so that it never holds one an answer waits for."""
+class _Index:
+    """This process's index, and whether its database answers."""
 
-    def __init__(self, variable: str):
-        self._variable = variable
+    def __init__(self):
         self._checking = threading.Lock()
+        self._starting = threading.Lock()
         self._built: Any = None
         self._again_at: Optional[float] = 0.0
         self._said: Optional[str] = None
         self._thread: Optional[threading.Thread] = None
-        # Set once, when the text index has answered.
+        # None until the text index has answered, and while its database is away.
         self.rag: Any = None
 
     def check(self) -> None:
@@ -172,29 +127,46 @@ class _Switch:
                 if self._built is None:
                     # What the environment lacks it lacks until the next start.
                     self._again_at = None
-                    self._built = _build(compare=self._variable == COMPARES)
+                    self._built = _build()
                 self._again_at = time.monotonic() + CHECK_AGAIN_SECONDS
                 self._built.text.version(_NOBODY, CONVERSATION, _NOBODY)
+                _require_own_stage(self._built.config.postgres_dsn)
             except Exception as e:
                 code = code_of(e)
                 self._say(TABLE_MISSING if code in _NO_SUCH_TABLE else code)
                 return
             self.rag = self._built
-            logger.info("rag_ready variable=%s uses=%s", self._variable, ",".join(_named(self._variable)))
+            self._said = None
+            logger.warning("rag_ready")
 
-    def check_soon(self) -> None:
-        """check() on a thread, when it is time for it and none runs."""
-        if self._again_at is None or time.monotonic() < self._again_at or self._checking.locked():
-            return
-        with _lock:
-            if self._thread is None or not self._thread.is_alive():
-                self._thread = threading.Thread(target=self.check, name="unified-search-check", daemon=True)
-                self._thread.start()
+    def ready(self):
+        """The Rag, or None; then it is asked for again on a thread, when it is time for it and none runs."""
+        if self.rag is None and self._again_at is not None and time.monotonic() >= self._again_at:
+            with self._starting:
+                if self._thread is None or not self._thread.is_alive():
+                    self._thread = threading.Thread(target=self.check, name="rag-check", daemon=True)
+                    self._thread.start()
+        return self.rag
+
+    def unreachable(self) -> bool:
+        """Whether the database gave no answer when it was last asked. False while the stage has none.
+
+        Whoever reads this has it asked again, so that it is known to be back without a search."""
+        return self.ready() is None and bool(_NO_DATABASE.fullmatch(self._said or ""))
+
+    def failed(self, error: Exception) -> None:
+        """After a search that `error` ended: without a database the ones after it do not wait for one."""
+        code = code_of(error)
+        if _NO_DATABASE.fullmatch(code):
+            self._again_at = time.monotonic() + CHECK_AGAIN_SECONDS
+            self.rag = None
+            self._say(code)
 
     def _say(self, code: str) -> None:
         if code != self._said:
             self._said = code
-            _not_ready(self._variable, code)
+            count("rag_not_ready_total", code=code)
+            logger.error("rag_not_ready code=%s: searches fail until this is mended", code)
 
     def close(self) -> None:
         if self._thread is not None:
@@ -204,32 +176,24 @@ class _Switch:
                 self._built.text.close()
 
 
-_switches: dict[str, _Switch] = {}
+_index = _Index()
 
 
-def _switch(variable: str) -> _Switch:
-    with _lock:
-        return _switches.setdefault(variable, _Switch(variable))
-
-
-def _ready(variable: str):
-    switch = _switch(variable)
-    if switch.rag is None:
-        switch.check_soon()
-    return switch.rag
+def check() -> None:
+    """Builds the index and asks its text table for a row, and logs what came
+    of it. Blocks: the server runs it on a thread when it starts. Never raises."""
+    gauge(DATABASE_UNREACHABLE, lambda: float(_index.unreachable()))
+    _index.check()
 
 
 def reset() -> None:
     """For the tests."""
-    global _comparing
-    with _lock:
-        switches, comparing = list(_switches.values()), _comparing
-        _switches.clear()
-        _comparing = None
-    if comparing is not None:
-        comparing.pool.shutdown(wait=True)
-    for switch in switches:
-        switch.close()
+    global _index
+    before, _index = _index, _Index()
+    before.close()
+    _vendors.cache_clear()
+    _tokens.cache_clear()
+    _registry.cache_clear()
 
 
 def _quiet_logs() -> None:
@@ -272,8 +236,31 @@ def _dsn() -> Optional[str]:
         local = False
     if not local:
         _require_transaction_pooler(dsn)
-    return tls_checked_url(dsn, required=not local, root_cert_pem=os.environ.get("RAG_POSTGRES_SSL_ROOT_CERT"),
-                           name="RAG_POSTGRES_DSN", cert_name="RAG_POSTGRES_SSL_ROOT_CERT")
+    return tls_checked_url(dsn, required=not local, root_cert_pem=os.environ.get("DATABASE_SSL_ROOT_CERT"),
+                           name="RAG_POSTGRES_DSN", cert_name="DATABASE_SSL_ROOT_CERT")
+
+
+class NotOurIndex(RuntimeError):
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+def _require_own_stage(dsn: str) -> None:
+    """The Lambdas of this stage have signed in to the index (encoding-server/postgres/grants.sql). An address that was
+    given to the wrong stage has none of theirs, and what it holds is other people's words. An index on this machine
+    has no Lambdas."""
+    if urlsplit(dsn).hostname in _LOCAL_HOSTS:
+        return
+    psycopg = cloud_module("psycopg", "the unified search")
+    try:
+        with psycopg.connect(dsn, connect_timeout=CONNECT_SECONDS, prepare_threshold=None) as conn:
+            conn.execute("SELECT set_config('statement_timeout', '10s', true)")
+            found = conn.execute("SELECT 1 FROM rag.rag_sign_ins WHERE stage = %s LIMIT 1", (os.environ.get("APP_ENV", ""),)).fetchone()
+    except psycopg.Error as e:
+        raise NotOurIndex(f"postgres_failed_{e.sqlstate or 'connection'}") from None
+    if found is None:
+        raise NotOurIndex("index_of_another_stage")
 
 
 def _tables():
@@ -292,43 +279,58 @@ def _dynamodb(seconds: float):
         config=Config(connect_timeout=seconds, read_timeout=seconds, retries={"total_max_attempts": 3}))
 
 
-def _open_text(config, compare: bool):
+def _open_text(config):
     from encoding_library.adapters.postgres_text import PostgresText
 
-    limits = {"statement_timeout_ms": int(_compare_seconds() * 1000)} if compare else {}
-    return PostgresText.from_dsn(config.postgres_dsn, max_connections=config.postgres_max_connections,
+    return PostgresText.from_dsn(config.postgres_dsn, connect_timeout=CONNECT_SECONDS,
+                                 max_connections=config.postgres_max_connections,
                                  wait_seconds=config.postgres_wait_seconds, idle_seconds=config.postgres_idle_seconds,
-                                 max_age_seconds=config.postgres_max_age_seconds, **limits)
+                                 max_age_seconds=config.postgres_max_age_seconds)
 
 
-def _build(compare: bool):
+@functools.lru_cache(maxsize=1)
+def _vendors() -> Mapping[str, Any]:
     from encoding_library.adapters import openai, voyage
-    from encoding_library.adapters.dynamo_records import DynamoRecords
+    from encoding_library.core.net.safe_client import DirectTransport
+
+    transport, tokens = DirectTransport({voyage.NAME: voyage.BASE_URL, openai.NAME: openai.BASE_URL}), _tokens()
+    return {voyage.NAME: voyage.VoyageVendor(transport, tokens=tokens), openai.NAME: openai.OpenAIVendor(transport, tokens=tokens)}
+
+
+@functools.lru_cache(maxsize=1)
+def _tokens():
+    """How many tokens a text has, counted with the encoding the image has (Dockerfile)."""
+    from encoding_library.core.embed.estimate import TokenEstimate
+
+    return TokenEstimate(os.environ.get("RAG_TIKTOKEN_CACHE_DIR") or None)
+
+
+@functools.lru_cache(maxsize=1)
+def _registry():
     from encoding_library.adapters.dynamo_registry import DynamoRegistry
+    from encoding_library.core.config import RagConfig
+
+    return DynamoRegistry(os.environ.get("EMBEDDING_MODEL_REGISTRY_TABLE", "EmbeddingModelRegistry"),
+                          client=_dynamodb(RagConfig.aws_timeout_from_env()))
+
+
+def _build():
+    from encoding_library.adapters.dynamo_records import DynamoRecords
     from encoding_library.adapters.zilliz import ZillizVectors
     from encoding_library.core import metrics
     from encoding_library.core.config import ConfigError, RagConfig
-    from encoding_library.core.net.safe_client import DirectTransport
     from encoding_library.core.rag import Rag
 
     config = RagConfig.from_env({**os.environ, "RAG_POSTGRES_DSN": _dsn() or ""})
     if (config.text_index, config.vectors, config.records) != ("postgres", "zilliz", "dynamo"):
         raise ConfigError("the engine's stores are RAG_TEXT_INDEX=postgres, RAG_VECTORS=zilliz and RAG_RECORDS=dynamo")
-    if compare:
-        seconds = _compare_seconds()
-        config = config.with_overrides(postgres_max_connections=_compare_parallel(), postgres_wait_seconds=seconds,
-                                       vector_timeout_seconds=min(seconds, config.vector_timeout_seconds))
     _quiet_logs()
     metrics.set_sink(metrics.ObservabilitySink(), host=config.metrics_host or "engine")
-    dynamodb = _dynamodb(config.aws_timeout_seconds)
-    transport = DirectTransport({voyage.NAME: voyage.BASE_URL, openai.NAME: openai.BASE_URL})
     rag = Rag(
-        config, text=_open_text(config, compare),
-        vectors=ZillizVectors(_client_for, timeout_seconds=config.vector_timeout_seconds, undescribed_model=UNDESCRIBED_MODEL),
-        records=DynamoRecords(_tables(), client=dynamodb, kinds=KINDS),
-        vendors={} if compare else {voyage.NAME: voyage.VoyageVendor(transport),
-                                    openai.NAME: openai.OpenAIVendor(transport)},
-        registry=DynamoRegistry(os.environ.get("EMBEDDING_MODEL_REGISTRY_TABLE", "EmbeddingModelRegistry"), client=dynamodb),
+        config, text=_open_text(config),
+        vectors=ZillizVectors(_client_for, timeout_seconds=config.vector_timeout_seconds),
+        records=DynamoRecords(_tables(), client=_dynamodb(config.aws_timeout_seconds), kinds=KINDS),
+        vendors=_vendors(), registry=_registry(),
         may_embed=lambda partition, kind: False, on_usage=_record_usage)
     for kind in KINDS:
         rag.register_kind(kind)
@@ -390,8 +392,11 @@ def _embed_target(customer_id: str, vendor: str, model: str):
 def _target(customer_id: str):
     """The model the customer's items are embedded with now, and their own key
     for it; None without a key or a cluster of their own."""
-    if not _has_cluster(customer_id):
-        return None
+    return _account_target(customer_id) if _has_cluster(customer_id) else None
+
+
+def _account_target(customer_id: str):
+    """The account's embedding model and their own key for it; None without a key."""
     for vendor, model in _models(customer_id):
         target = _embed_target(customer_id, vendor, model)
         if target is not None:
@@ -407,7 +412,7 @@ def _earlier(customer_id: str, spec):
 
 
 def _record_usage(customer_id: str, spec, tokens: Optional[int], calls: int, input_type: str) -> None:
-    """The question's tokens on the customer's usage, at the model's list price."""
+    """The tokens on the customer's usage, at the model's list price."""
     from encoding_library.utils import usage_tracking
     from encoding_library.utils.embedding_pricing import get_embedding_cost_per_mtok
 
@@ -422,6 +427,36 @@ def _record_usage(customer_id: str, spec, tokens: Optional[int], calls: int, inp
             logger.warning("rag_usage_not_recorded code=%s", code_of(e))
 
     usage_tracking.submit_usage_write(record)
+
+
+# --- texts outside the index --------------------------------------------------------
+class NoKey(Exception):
+    """The account has no embedding key of its own."""
+
+
+def embed_texts(customer_id: str, texts: Sequence[str]) -> tuple[str, Sequence[Sequence[float]]]:
+    """(the model's name, a unit vector for each text): texts to compare with
+    each other, embedded with the account's model and own key and kept
+    nowhere. One over the model's window is cut to it. Blocks: call it through
+    graph.off_loop.search. Raises NoKey, or the vendor's EmbeddingError."""
+    from encoding_library.core.embed.calls import cut_to
+    from encoding_library.core.embed.protocol import INPUT_DOCUMENT
+    from graph import off_loop
+
+    target = _account_target(customer_id)
+    if target is None:
+        raise NoKey()
+    spec, tokens = _registry().spec(target.model_id), _tokens()
+    cut = [cut_to(text, spec.max_tokens, tokens=tokens) for text in texts]
+    off_loop.check()
+    try:
+        embedded = _vendors()[spec.vendor].embed(cut, spec=spec, key=target.key, input_type=INPUT_DOCUMENT)
+    except Exception as e:
+        if (answered := getattr(e, "answered", None)) is not None:
+            _record_usage(customer_id, spec, answered.tokens, answered.calls, INPUT_DOCUMENT)
+        raise
+    _record_usage(customer_id, spec, embedded.tokens, embedded.calls, INPUT_DOCUMENT)
+    return spec.name, embedded.vectors
 
 
 # --- the search --------------------------------------------------------------------
@@ -446,17 +481,19 @@ def search(customer_id: str, query: str, *, use: str, kinds: Sequence[str], top_
 
     if not (query or "").strip():
         return Answer([])
-    rag = _ready(ANSWERS)
+    index = _index
+    rag = index.ready()
     if rag is None:
-        raise SearchFailed("not_ready")
+        raise SearchFailed(NOT_READY)
     try:
         target, unreadable = _readable_target(customer_id, use)
         answer = _ask(rag, customer_id, query, use=use, kinds=kinds, top_n=top_n, parents=parents, shared=shared, only=only,
                       floor=floor, default_floor=default_floor, per_conversation=per_conversation, keep=keep, spare=spare,
-                      target=target, earlier=_earlier)
+                      target=target)
     except off_loop.SearchOutOfTime:
         raise
     except Exception as e:
+        index.failed(e)
         raise SearchFailed(code_of(e)) from None
     if unreadable:
         answer = replace(answer, part_failed=True)
@@ -479,12 +516,12 @@ def _readable_target(customer_id: str, use: str) -> tuple[Any, bool]:
         return None, True
 
 
-def _ask(rag, customer_id: str, query: str, *, use, kinds, top_n, target, earlier, embedded=None, parents=None, shared=None,
+def _ask(rag, customer_id: str, query: str, *, use, kinds, top_n, target, parents=None, shared=None,
          only=None, floor=None, default_floor=None, per_conversation=False, keep=None, spare=0) -> Answer:
     result = rag.search([customer_id] if only is None else [], query, kinds=list(kinds), parents=parents, top_n=top_n + spare,
                         policy=_policy(rag.config, use, floor, default_floor, per_conversation),
                         targets={customer_id: target} if target is not None else {}, grants=shared if only is None else only,
-                        earlier=earlier, embedded=embedded, searcher=customer_id)
+                        earlier=_earlier, searcher=customer_id)
     found = [_found(item, hit) for item, hit in zip(result.items, result.hits)]
     return Answer([one for one in found if keep is None or keep(one)][:top_n], result.mode, result.part_failed)
 
@@ -499,124 +536,3 @@ def _policy(config, use: str, floor: Optional[float], default_floor: Optional[fl
 def _found(item, hit) -> Found:
     return Found(item.partition, item.kind, item.key, hit.parent, item.title or "", hit.text, item.snippet, item.score,
                  item.match, item.created_at or "", item.meta)
-
-
-# --- the comparison ------------------------------------------------------------------
-@dataclass(frozen=True)
-class _Comparing:
-    pool: ThreadPoolExecutor
-    free: threading.BoundedSemaphore
-
-
-_comparing: Optional[_Comparing] = None
-
-
-def _number(variable: str, default: float, least: float) -> float:
-    try:
-        return max(least, float(os.environ.get(variable, "").strip() or default))
-    except ValueError:
-        return default
-
-
-def _compare_seconds() -> float:
-    return _number("RAG_COMPARE_SECONDS", 5.0, 0.1)
-
-
-def _compare_parallel() -> int:
-    return int(_number("RAG_COMPARE_PARALLEL", 2, 1))
-
-
-def _compare_slots() -> _Comparing:
-    global _comparing
-    with _lock:
-        if _comparing is None:
-            most = _compare_parallel()
-            _comparing = _Comparing(ThreadPoolExecutor(most, thread_name_prefix="rag-compare"),
-                                    threading.BoundedSemaphore(most))
-        return _comparing
-
-
-def compare(customer_id: str, query: str, before: Sequence[Before], *, use: str,
-            embedded: Mapping[str, Sequence[float]], **asked) -> None:
-    """Asks the unified index what was just answered without it, on a thread of
-    its own, and counts how the two differ. Returns at once and never raises.
-    One that finds every thread busy is left out and counted.
-
-    `before` is the answer, best first. `embedded` holds the question's vectors
-    by model (`voyage/voyage-4-large`): a model that is not among them is not
-    searched. `asked`: what search() would be given."""
-    if not compares(use):
-        return
-    try:
-        slots = _compare_slots()
-        if not slots.free.acquire(blocking=False):
-            count("rag_compare_total", policy=use, result="skipped", code="")
-            return
-        try:
-            slots.pool.submit(_compare, slots, customer_id, query, list(before), use, dict(embedded), asked)
-        except BaseException:
-            slots.free.release()
-            raise
-    except Exception as e:
-        logger.warning("rag_compare_not_started code=%s", code_of(e))
-
-
-def _compare(slots: _Comparing, customer_id: str, query: str, before: list[Before], use: str,
-             embedded: dict[str, Sequence[float]], asked: dict) -> None:
-    from encoding_library.core.net.time_limit import time_limit
-
-    until = time.monotonic() + _compare_seconds()
-    try:
-        with time_limit(lambda: until - time.monotonic()):
-            _count_differences(_ready(COMPARES), customer_id, query, before, use, embedded, asked)
-        count("rag_compare_total", policy=use, result="ok" if time.monotonic() < until else "late", code="")
-    except Exception as e:
-        count("rag_compare_total", policy=use, result="failed", code=code_of(e))
-        logger.warning("rag_compare_failed use=%s code=%s", use, code_of(e))
-    finally:
-        slots.free.release()
-
-
-def _count_differences(rag, customer_id: str, query: str, before: list[Before], use: str,
-                       embedded: dict[str, Sequence[float]], asked: dict) -> None:
-    """rag_compare_hits_total{policy, result} over the results of both:
-
-    kept         in both
-    below_floor  only in today's: its cosine is under the floor of its model
-    lost         only in today's, for any other reason
-    added        only in the new ones
-
-    rag_compare_first_total{policy, result}: the same of today's first result."""
-    from encoding_library.core.types import EmbedTarget
-
-    def with_vector(_partition, spec):
-        return EmbedTarget(spec.id) if spec.id in embedded else None
-
-    model = next(iter(embedded), None)
-    answer = _ask(rag, customer_id, query, use=use, **asked, target=EmbedTarget(model) if model else None,
-                  earlier=with_vector, embedded=embedded)
-    per_conversation = asked.get("per_conversation", False)
-    policy = _policy(rag.config, use, asked.get("floor"), asked.get("default_floor"), per_conversation)
-    floors = {spec.name: policy.floor_for(rag.config, spec) for spec in map(rag.spec, embedded)}
-    now = {(found.kind, _shown_key(found, per_conversation)) for found in answer.found}
-    outcomes = {"kept": 0, "below_floor": 0, "lost": 0}
-    for place, hit in enumerate(before):
-        if (hit.kind, hit.key) in now:
-            outcome = "kept"
-        elif hit.cosine is not None and hit.cosine < floors.get(hit.model, 0.0):
-            outcome = "below_floor"
-        else:
-            outcome = "lost"
-        outcomes[outcome] += 1
-        if place == 0:
-            count("rag_compare_first_total", policy=use, result=outcome)
-    outcomes["added"] = len(now - {(hit.kind, hit.key) for hit in before})
-    for outcome, times in outcomes.items():
-        if times:
-            count("rag_compare_hits_total", times, policy=use, result=outcome)
-    logger.info("rag_compare use=%s mode=%s before=%d %s", use, answer.mode, len(before),
-                " ".join(f"{outcome}={times}" for outcome, times in outcomes.items()))
-
-
-def _shown_key(found: Found, per_conversation: bool) -> str:
-    return found.parent if per_conversation and found.kind == CONVERSATION and found.parent else found.key

@@ -208,7 +208,7 @@ class SourceTests(unittest.IsolatedAsyncioTestCase):
         # title alone (no empty "()" where the url would be).
         tool = _Recorder("search_knowledge_base", sources=[
             Source(title="Trip plan", url="", content="Lisbon in May", origin="knowledge",
-                   ref={"type": "note", "key": "note-1"}),
+                   ref={"type": "conversation", "key": "conv-1"}),
             Source(title="", url="", origin="knowledge",
                    ref={"type": "conversation", "key": "conv-1", "messageId": "msg-1"}),
         ])
@@ -225,7 +225,7 @@ class SourceTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("()", msg)
         self.assertEqual(out["tool_sources"], [
             {"index": 1, "title": "Trip plan", "url": "", "origin": "knowledge",
-             "ref": {"type": "note", "key": "note-1"}},
+             "ref": {"type": "conversation", "key": "conv-1"}},
             {"index": 2, "title": "", "url": "", "origin": "knowledge",
              "ref": {"type": "conversation", "key": "conv-1", "messageId": "msg-1"}},
             {"index": 3, "title": "W", "url": "https://w", "origin": "web"},

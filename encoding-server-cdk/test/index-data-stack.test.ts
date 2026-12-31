@@ -1,20 +1,19 @@
 // What the index's write path keeps: its queue table as the library's adapter
-// expects it, and an events queue only two identities can send to.
+// expects it, and an events queue only the proxy, the indexer and the sweeper can send to.
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as cdk from 'aws-cdk-lib';
-import { Annotations, Match, Template } from 'aws-cdk-lib/assertions';
+import { Template } from 'aws-cdk-lib/assertions';
 import { STAGES } from '@genflowly/cdk-commons';
 import { IndexDataStack, indexNames } from '../lib/index-data-stack';
 
 const ACCOUNT = '111111111111';
 const env = { account: ACCOUNT, region: 'us-east-1' };
-const OPERATOR = `arn:aws:iam::${ACCOUNT}:role/operator`;
 
-const synth = (stage: STAGES, operatorPrincipalArn?: string) => {
-  const stack = new IndexDataStack(new cdk.App(), 'IndexData', { stage, env, operatorPrincipalArn });
+const synth = (stage: STAGES) => {
+  const stack = new IndexDataStack(new cdk.App(), 'IndexData', { stage, env });
   const resources = Template.fromStack(stack).toJSON().Resources as Record<string, any>;
   const ofType = (type: string) => Object.values(resources).filter((r) => r.Type === type);
   return { stack, resources, ofType };
@@ -73,15 +72,11 @@ for (const stage of [STAGES.BETA, STAGES.PROD]) {
     assert.equal(dlq.properties.MessageRetentionPeriod, 14 * 24 * 3600);
   });
 
-  test(`${stage}: the Postgres secrets are made without a value, and no template or output holds one`, () => {
-    const secrets = ofType('AWS::SecretsManager::Secret');
-    assert.deepEqual(secrets.map((s) => s.Properties.Name).sort(), [names.postgresOwnerSecret, names.postgresWriterSecret]);
-    for (const secret of secrets) {
-      assert.deepEqual(Object.keys(secret.Properties).sort(), ['Description', 'Name']);
-      assert.equal(secret.DeletionPolicy, 'RetainExceptOnCreate');
-    }
-    const outputs = Template.fromStack(stack).toJSON().Outputs;
-    assert.deepEqual(Object.keys(outputs), ['IndexEventsQueueUrl']);
+  test(`${stage}: the stack makes its queues and its table, and nothing that costs by the month or mails anybody`, () => {
+    assert.deepEqual([...new Set(Object.values(resources).map((r) => r.Type))].sort(),
+      ['AWS::DynamoDB::Table', 'AWS::SQS::Queue', 'AWS::SQS::QueuePolicy']);
+    assert.deepEqual(Object.keys(Template.fromStack(stack).toJSON().Outputs), ['IndexEventsQueueUrl']);
+    assert.equal(stack.dependencies.length, 0);
   });
 
   const denials = (queueId: string) =>
@@ -89,7 +84,7 @@ for (const stage of [STAGES.BETA, STAGES.PROD]) {
       .filter((p) => p.Properties.Queues.some((q: any) => q.Ref === queueId))
       .flatMap((p) => p.Properties.PolicyDocument.Statement);
 
-  test(`${stage}: only the proxy and the indexer may send an event, and nobody writes to the dead letter queue`, () => {
+  test(`${stage}: only the proxy, the indexer and the sweeper may send an event, and nobody writes to the dead letter queue`, () => {
     const partition = { Ref: 'AWS::Partition' };
     const arn = (rest: string) => ({ 'Fn::Join': ['', ['arn:', partition, `:iam::${ACCOUNT}:${rest}`]] });
     const send = (queueId: string) => denials(queueId).filter((s: any) => s.Sid === 'OnlyTheseMaySend');
@@ -98,7 +93,7 @@ for (const stage of [STAGES.BETA, STAGES.PROD]) {
     assert.deepEqual(onEvents.Principal, { AWS: '*' });
     assert.equal(onEvents.Action, 'sqs:SendMessage');
     assert.deepEqual(onEvents.Condition, { ArnNotEquals: { 'aws:PrincipalArn': [
-      arn(`user/gen-ai-proxy-service-${stage}-flyio-user`), arn(`role/${names.indexerRole}`),
+      arn(`user/gen-ai-proxy-service-${stage}-flyio-user`), arn(`role/${names.indexerRole}`), arn(`role/${names.sweepRole}`),
     ] } });
     const [onDlq] = send(dlq.id);
     assert.equal(onDlq.Effect, 'Deny');
@@ -109,44 +104,4 @@ for (const stage of [STAGES.BETA, STAGES.PROD]) {
       assert.ok(denials(id).some((s: any) => s.Condition?.Bool?.['aws:SecureTransport'] === 'false'), 'TLS only');
     }
   });
-
-  test(`${stage}: a failed event and an old one page the pipeline's topic`, () => {
-    const alarms = ofType('AWS::CloudWatch::Alarm').map((a) => a.Properties);
-    assert.equal(alarms.length, 2);
-    const dead = alarms.find((a) => a.MetricName);
-    assert.deepEqual([dead?.MetricName, dead?.Threshold, dead?.ComparisonOperator],
-      ['ApproximateNumberOfMessagesVisible', 1, 'GreaterThanOrEqualToThreshold']);
-    // A deletion's second pass, held back for 15 minutes, is no reason for an alarm.
-    const old = alarms.find((a) => a.Metrics);
-    assert.deepEqual([old?.Threshold, old?.ComparisonOperator], [600, 'GreaterThanThreshold']);
-    const metrics = Object.fromEntries(old?.Metrics.map((m: any) =>
-      [m.Id, m.Expression ?? [m.MetricStat.Metric.MetricName, m.MetricStat.Stat, m.MetricStat.Period]]));
-    assert.deepEqual(metrics, {
-      expr_1: 'IF(ready > 0, age, 0)',
-      ready: ['ApproximateNumberOfMessagesVisible', 'Minimum', 300],
-      age: ['ApproximateAgeOfOldestMessage', 'Maximum', 300],
-    });
-    for (const alarm of alarms) {
-      assert.match(JSON.stringify(alarm.AlarmActions), new RegExp(`:sns:us-east-1:${ACCOUNT}:encoding-service-${stage}-pipeline-alerts"`));
-    }
-    const pipeline = readFileSync(join(__dirname, '../lib/stepfunctions-v2-stack.ts'), 'utf8');
-    assert.match(pipeline, /topicName: `\$\{RESOURCE_NAMES\.ENCODING_SERVICE\}-\$\{props\.stage\}-pipeline-alerts`/);
-    assert.equal(stack.dependencies.length, 0);
-  });
 }
-
-test('a deploy that names no operator says so', () => {
-  const warnings = (operator?: string) =>
-    Annotations.fromStack(synth(STAGES.PROD, operator).stack).findWarning('*', Match.stringLikeRegexp('INDEX_EVENTS_OPERATOR_ARN'));
-  assert.equal(warnings().length, 1);
-  assert.equal(warnings(OPERATOR).length, 0);
-});
-
-test('the operator who redrives the dead letter queue is one more sender, when named', () => {
-  const { ofType } = synth(STAGES.PROD, OPERATOR);
-  const senders = ofType('AWS::SQS::QueuePolicy')
-    .flatMap((p) => p.Properties.PolicyDocument.Statement)
-    .flatMap((s: any) => s.Condition?.ArnNotEquals?.['aws:PrincipalArn'] ?? []);
-  assert.equal(senders.length, 3);
-  assert.equal(senders[2], OPERATOR);
-});

@@ -1,17 +1,17 @@
 """Makes the text index's tables, on every deploy: the custom resource of
-encoding-server-cdk's IndexLambdaStack calls it, and the owner may, by hand.
-Nothing else does, and no request reaches it.
+encoding-server-cdk's IndexLambdaStack calls it. Nothing else does, and no
+request reaches it.
 
-It signs in as the tables' owner (postgres/setup.sql), whose secret only this
-Lambda's role reads, and gives the writing and the searching role their rights
-(postgres/grants.sql).
+It signs in as the Lambdas' role, which owns the tables (postgres/setup.sql),
+and gives the searching role its rights (postgres/grants.sql).
 
-A secret without a value is no failure: the deploy goes on and says so, and
-the next one, or a call by hand, makes the tables. Any other failure fails the
-deploy, by its code. While the stack rolls back nothing is done: older code
-does not know a newer table, and a failure here would leave the stack stuck.
+A parameter that is not there is no failure: the deploy goes on and says so,
+and the next one makes the tables. Any other failure fails the deploy, by its
+code. While the stack rolls back nothing is done: older code does not know a
+newer table, and a failure here would leave the stack stuck.
 """
 import logging
+import time
 from pathlib import Path
 
 from encoding_library.adapters.postgres_text import PostgresText
@@ -28,6 +28,9 @@ logger = logging.getLogger(__name__)
 GRANTS = Path(__file__).resolve().parent.parent / "postgres" / "grants.sql"
 # A migration of a large table takes longer than any search may.
 STATEMENT_TIMEOUT_MS = 5 * 60 * 1000
+# The deploy that gives this Lambda its rights calls it seconds later, before IAM applies them everywhere.
+GRANT_ATTEMPTS = 10
+GRANT_WAIT_SECONDS = 6
 
 
 def _rolling_back(event) -> bool:
@@ -48,6 +51,17 @@ def _grant(dsn: str) -> None:
             conn.execute(GRANTS.read_text())
     except psycopg.Error as e:
         raise TextIndexError(f"postgres_grants_failed_{e.sqlstate or 'connection'}") from None
+
+
+def _dsn() -> str:
+    for attempt in range(GRANT_ATTEMPTS):
+        try:
+            return index_text.load_config().postgres_dsn
+        except Exception as e:
+            code = (getattr(e, "response", None) or {}).get("Error", {}).get("Code")
+            if code != "AccessDeniedException" or attempt == GRANT_ATTEMPTS - 1:
+                raise
+            time.sleep(GRANT_WAIT_SECONDS)
 
 
 def ensure_schema(dsn: str) -> None:
@@ -72,7 +86,7 @@ def handler(event, context):
     if _rolling_back(event):
         return _result("rolling_back")
     try:
-        dsn = index_text.load_config().postgres_dsn
+        dsn = _dsn()
     except index_text.NotConfigured:
         return _result("not_configured")
     ensure_schema(dsn)

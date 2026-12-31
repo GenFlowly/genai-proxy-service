@@ -100,7 +100,7 @@ class PurgeEscalation(
 
     companion object {
         private const val HOW_TO_WAIVE = "If the cluster is gone for good, an admin can waive the vectors: " +
-            "POST /api/v1/admin/customers/{customerId}/purge-jobs/{type}/waive-vectors (?itemId= for one conversation or note) with a reason."
+            "POST /api/v1/admin/customers/{customerId}/purge-jobs/{type}/waive-vectors (?itemId= for one conversation) with a reason."
         const val INDEX_NOT_DONE = "index_not_done: the search index has not finished deleting the customer; the job keeps asking and keeps the vector DB credentials"
 
         /** The warnings after which an admin may waive the vectors. */

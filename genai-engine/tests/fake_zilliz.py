@@ -7,7 +7,6 @@ import math
 import threading
 import zlib
 
-from ports.cloud import vectors as cloud_vectors
 from tests import row_filter
 
 # What Milvus makes of a collection with a partition key, unless it is told another number.
@@ -95,7 +94,11 @@ class FakeMilvus:
         return collection_name in self.collections
 
     def describe_collection(self, collection_name, timeout=None):
-        return {"description": self._held(collection_name)["description"]}
+        held = self._held(collection_name)
+        fields = held["schema"].fields if held.get("schema") is not None else ()
+        return {"description": held["description"], "fields": [
+            {"name": f.name, "type": f.dtype, "params": dict(f.params or {}), **({"is_primary": True} if f.is_primary else {}),
+             **({"is_partition_key": True} if f.is_partition_key else {})} for f in fields]}
 
     def create_collection(self, collection_name, schema=None, index_params=None, timeout=None):
         with self._lock:
@@ -155,7 +158,7 @@ class FakeMilvus:
             self.calls.append(("insert", collection_name, len(data)))
             return {"insert_count": len(data)}
 
-    def delete(self, collection_name, filter=None, timeout=None):
+    def delete(self, collection_name, filter=None, timeout=None, consistency_level=None):
         with self._lock:
             rows = self._held(collection_name)["rows"]
             matches = [self._key(row) for row in rows.values() if row_filter.matches(row, filter)]
@@ -199,7 +202,3 @@ class FakeMilvus:
             rows = {self._key(row): row for row in self._matching(collection_name, filter)}.values()
             hits = [{"id": r["id"], "distance": _cosine(data[0], r["vector"]), "entity": self._fields(r, output_fields or ())} for r in rows]
             return [sorted(hits, key=lambda h: -h["distance"])[:limit]]
-
-
-def fake_vectors(client: FakeMilvus) -> cloud_vectors.ZillizVectors:
-    return cloud_vectors.ZillizVectors(client_for=lambda customer_id: client)

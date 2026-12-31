@@ -5,7 +5,7 @@ import '@testing-library/jest-dom';
 import InstructionPickerModal from '../../../../components/common/InstructionPickerModal/InstructionPickerModal';
 import { MemoryRouter } from 'react-router';
 import * as instructionService from '../../../../services/instructionService';
-import { SearchError } from '../../../../services/searchError';
+import { ServerMessageError } from '../../../../utils/serverMessage';
 import { loadRecentInstructionsCache, saveRecentInstructionsCache, clearRecentInstructionsCache } from '../../../../components/common/InstructionPickerModal/recentInstructionsCache';
 
 const mockAuth = { isAuthenticated: true, isSignedOut: false };
@@ -128,27 +128,6 @@ describe('InstructionPickerModal', () => {
         expect(screen.getByText('Physics Wave Expert')).toBeInTheDocument();
     });
 
-    test('says when search is not set up and links to the Settings page for it', async () => {
-        jest.spyOn(console, 'error').mockImplementation(() => {});
-        mockSearch.mockRejectedValue(new SearchError('409', 409, 'SEARCH_NOT_CONFIGURED', 'VECTOR_DB_NOT_CONFIGURED'));
-        const onClose = jest.fn();
-        render(
-            <MemoryRouter>
-                <InstructionPickerModal isOpen onClose={onClose} onSelect={jest.fn()} />
-            </MemoryRouter>
-        );
-
-        await userEvent.type(screen.getByTestId('instruction-picker-search'), 'tax');
-
-        const notice = await screen.findByTestId('instruction-picker-not-set-up');
-        expect(notice).toHaveTextContent("Search isn't set up. Connect a vector DB to search.");
-        expect(screen.queryByText('Failed to load instructions. Please try again.')).not.toBeInTheDocument();
-        const link = screen.getByRole('link', { name: 'Open Settings' });
-        expect(link).toHaveAttribute('href', '/settings/byok/vector-db');
-        await userEvent.click(link);
-        expect(onClose).toHaveBeenCalled();
-    });
-
     test('a search by keyword shows its results and what a key adds; the recent ones say nothing', async () => {
         mockSearch.mockResolvedValue({ instructions: [searchedInstruction], notice: 'SEARCH_KEYWORD_ONLY' });
         const onClose = jest.fn();
@@ -170,14 +149,42 @@ describe('InstructionPickerModal', () => {
         expect(onClose).toHaveBeenCalled();
     });
 
-    test('a search that failed for another reason keeps the generic error', async () => {
+    test('a search that failed says so, and not that nothing matches', async () => {
         jest.spyOn(console, 'error').mockImplementation(() => {});
-        mockSearch.mockRejectedValue(new SearchError('502', 502, 'SEARCH_UNAVAILABLE'));
+        mockSearch.mockRejectedValue(new ServerMessageError('502', 502, 'SEARCH_UNAVAILABLE'));
         render(<InstructionPickerModal isOpen onClose={jest.fn()} onSelect={jest.fn()} />);
 
         await userEvent.type(screen.getByTestId('instruction-picker-search'), 'tax');
 
-        expect(await screen.findByText('Failed to load instructions. Please try again.')).toBeInTheDocument();
-        expect(screen.queryByTestId('instruction-picker-not-set-up')).not.toBeInTheDocument();
+        expect(await screen.findByText('Search failed. Try again.')).toBeInTheDocument();
+        expect(screen.queryByText('No instructions match your search.')).not.toBeInTheDocument();
+    });
+
+    test('the recent instructions come back once a query whose search failed is cleared', async () => {
+        jest.spyOn(console, 'error').mockImplementation(() => {});
+        mockGetRecent.mockResolvedValue({ instructions: [recentInstruction] });
+        mockSearch.mockRejectedValue(new ServerMessageError('502', 502, 'SEARCH_UNAVAILABLE'));
+        render(<InstructionPickerModal isOpen onClose={jest.fn()} onSelect={jest.fn()} />);
+        expect(await screen.findByText('Physics Wave Expert')).toBeInTheDocument();
+
+        await userEvent.type(screen.getByTestId('instruction-picker-search'), 'tax');
+        expect(await screen.findByText('Search failed. Try again.')).toBeInTheDocument();
+        await userEvent.clear(screen.getByTestId('instruction-picker-search'));
+
+        expect(screen.getByText('Physics Wave Expert')).toBeInTheDocument();
+        expect(screen.queryByText('Search failed. Try again.')).not.toBeInTheDocument();
+    });
+
+    test('a query that is cleared while its search runs leaves no loading state', async () => {
+        mockGetRecent.mockResolvedValue({ instructions: [] });
+        mockSearch.mockReturnValue(new Promise(() => {}));
+        render(<InstructionPickerModal isOpen onClose={jest.fn()} onSelect={jest.fn()} />);
+        await waitFor(() => expect(screen.queryByText('Loading…')).not.toBeInTheDocument());
+
+        await userEvent.type(screen.getByTestId('instruction-picker-search'), 'tax');
+        expect(await screen.findByText('Loading…')).toBeInTheDocument();
+        await userEvent.clear(screen.getByTestId('instruction-picker-search'));
+
+        expect(screen.queryByText('Loading…')).not.toBeInTheDocument();
     });
 });

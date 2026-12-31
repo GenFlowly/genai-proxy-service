@@ -5,10 +5,11 @@ import socket
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
-from tests.index_stack import IndexCase, sealed
+from tests.index_stack import PARAMETER, IndexCase, sealed
 from tests.test_index_events_lambda import one_of_each
 
 HOUR = 3600.0
@@ -139,7 +140,7 @@ class PollTest(WorkersCase):
         self.finish(customer)
         self.work("poll")
 
-        self.assertEqual([("memory_voyage_4_large", f"MEM#00{n}") for n in range(3)], self.vectors(customer))
+        self.assertEqual([("memory of voyage-4", f"MEM#00{n}") for n in range(3)], self.vectors(customer))
         self.assertEqual([], self.queued(customer))
         rag = index_rag.index()
         hits = rag.vectors.search(customer, rag.spec("voyage/voyage-4-large"), hash_vector("A kettle, the 1th.", 1024),
@@ -167,7 +168,7 @@ class PollTest(WorkersCase):
         self.source.delete("memory", {"customerId": customer, "memoryId": "MEM#000"})
         self.finish(customer)
         self.work("poll")
-        self.assertEqual([("memory_voyage_4_large", "MEM#001")], self.vectors(customer))
+        self.assertEqual([("memory of voyage-4", "MEM#001")], self.vectors(customer))
         self.assertEqual((["MEM#001"], []), (self.words(customer), self.queued(customer)))
 
     def test_a_no_given_while_the_job_runs_keeps_its_vectors_out(self):
@@ -226,8 +227,91 @@ class EmbedTest(WorkersCase):
         self.vendors.accounts[self.key_of(customer)] = account
         self.later(HOUR)
         self.work("embed")
-        self.assertEqual([("instructions_voyage_4_large", "I-1")], self.vectors(customer))
+        self.assertEqual([("instruction of voyage-4", "I-1")], self.vectors(customer))
         self.assertEqual([], self.queued(customer))
+
+
+class ReturnsTest(WorkersCase):
+    """The sweep sends dead letters to the queue again."""
+
+    def died(self, occurred, sent, customer="CU-dead", **more) -> dict:
+        """An event that occurred and was last sent so many hours ago."""
+        now = time.time()
+        message = self.event("upsert", customer, "memory", f"MEM#{len(self.dead)}",
+                             occurredAt=datetime.fromtimestamp(now - occurred * HOUR, timezone.utc).isoformat(), **more)
+        self.dies(message, sent=now - sent * HOUR)
+        return message
+
+    def test_an_event_returns_after_six_hours_and_then_after_twice_the_wait_each_time(self):
+        due = [self.died(6.1, 6.1), self.died(15, 7.6), self.died(13 * 24, 13 * 24)]
+        early = [self.died(5, 5), self.died(15, 7.4), self.died(100, 49)]
+        self.assertEqual("done", self.work("sweep")["result"])
+        self.assertEqual([(message, 0) for message in due], self.sent)
+        self.assertEqual(["CU-dead"] * 3, self.groups)
+        self.assertEqual(early, [json.loads(letter["body"]) for letter in self.dead.values()])
+        self.assertEqual(3, self.counted("index_events_returned_total"))
+
+    def test_one_that_goes_on_failing_returns_seven_times_at_most(self):
+        from services import index_returns
+
+        returns, sent, now = 0, 0.0, 0.0
+        while now < 60 * 24 * HOUR:
+            now += HOUR / 2
+            if index_returns.due(0.0, sent, now):
+                returns, sent = returns + 1, now
+        self.assertIn(returns, (5, 6, 7))
+        self.assertLess(sent, index_returns.OLDEST)
+
+    def test_what_is_too_old_or_not_readable_stays_for_a_person(self):
+        self.died(15 * 24, 30)
+        self.dies("not json", sent=time.time() - 30 * HOUR)
+        self.dies({"v": 2, "event": "upsert"}, sent=time.time() - 30 * HOUR)
+        self.work("sweep")
+        self.assertEqual(([], 3), (self.sent, len(self.dead)))
+
+    def test_many_return_in_one_run(self):
+        for _ in range(25):
+            self.died(7, 7)
+        self.work("sweep")
+        self.assertEqual((25, {}), (len(self.sent), self.dead))
+
+    def test_nothing_returns_while_the_index_does_not_answer(self):
+        from handlers.index_workers_lambda import WorkerFailed
+
+        self.died(7, 7)
+        value = self.parameters.pop(PARAMETER)
+        self.new_process()
+        self.assertEqual("not_configured", self.work("sweep")["result"])
+        self.parameters[PARAMETER] = json.dumps({"dsn": self.postgres.dsn("rag_writer") + " port=9"})
+        self.new_process()
+        with self.assertRaises(WorkerFailed):
+            self.work("sweep")
+        self.assertEqual(([], 1), (self.sent, len(self.dead)))
+        self.parameters[PARAMETER] = value
+        self.new_process()
+        self.work("sweep")
+        self.assertEqual((1, {}), (len(self.sent), self.dead))
+
+    def test_only_the_sweep_returns_them(self):
+        self.died(7, 7)
+        self.work("poll")
+        self.work("embed")
+        self.assertEqual(([], 1), (self.sent, len(self.dead)))
+
+    def test_a_queue_that_fails_stops_no_sweep_and_loses_nothing(self):
+        customer = self.customer()
+        self.memories(customer, 1)
+        self.died(7, 7)
+        for operation in ("ReceiveMessage", "SendMessage"):
+            with self.subTest(operation):
+                broken = self.breaks(operation, service="sqs")
+                for letter in self.dead.values():
+                    letter["hidden_until"] = 0.0
+                self.assertEqual("done", self.work("sweep")["result"])
+                self.assertEqual(([], 1), (self.sent, len(self.dead)))
+                del self.broken[broken]
+        self.assertEqual({"submitted": 1}, self.states(customer))
+        self.assertEqual(2, self.counted("index_events_return_failed_total"))
 
 
 class RunTest(WorkersCase):
@@ -241,8 +325,25 @@ class RunTest(WorkersCase):
         self.work("sweep")
         self.assertEqual({"submitted": 2}, self.states(customer))
 
-    def test_before_the_secret_has_a_value_there_is_nothing_to_do(self):
-        self.secrets.clear()
+    def test_every_run_notes_that_the_stage_writes_to_this_database(self):
+        for name in ("sweep", "poll", "embed"):
+            self.postgres.run("rag_writer", "DELETE FROM rag.rag_sign_ins")
+            self.work(name)
+            self.assertEqual([("development", "worker")], self.postgres.run("rag_reader", "SELECT stage, who FROM rag.rag_sign_ins"))
+            self.assertEqual([], self.sent)
+
+    def test_a_sign_in_that_cannot_be_noted_stops_no_run(self):
+        from services import index_text
+
+        self.memories(customer := self.customer(), 1)
+        with mock.patch.object(index_text, "sign_in", side_effect=RuntimeError("a secret")), \
+                self.assertLogs("handlers.index_workers_lambda", "WARNING") as logs:
+            self.assertEqual("done", self.work("sweep")["result"])
+        self.assertEqual({"submitted": 1}, self.states(customer))
+        self.assertNotIn("a secret", "".join(logs.output))
+
+    def test_before_the_parameter_is_there_there_is_nothing_to_do(self):
+        self.parameters.clear()
         for name in ("sweep", "poll", "embed"):
             self.assertEqual({"result": "not_configured"}, self.work(name))
 
@@ -283,12 +384,12 @@ class RunTest(WorkersCase):
         self.work("poll")
         self.assertEqual({}, voyage.files)
 
-    def test_a_run_is_counted_under_the_labels_its_alarm_names(self):
-        """The alarm of a worker that never gets through asks for exactly these (encoding-server-cdk)."""
+    def test_a_run_is_counted_under_the_labels_its_chart_names(self):
+        """The chart of the workers' runs asks for exactly these (observability/grafana)."""
         for name, operation in (("sweep", "sweep"), ("poll", "poll"), ("embed", "embed_pending")):
             self.work(name)
             self.assertIn({"operation": operation, "result": "done", "service": "encoding-server"}, self.runs_counted())
-        self.secrets.clear()
+        self.parameters.clear()
         self.new_process()
         self.work("sweep")
         self.assertIn({"operation": "sweep", "result": "not_configured", "service": "encoding-server"}, self.runs_counted())
@@ -319,7 +420,7 @@ class RunTest(WorkersCase):
         self.preferences(customer, indexChats="yes")
 
     def test_what_a_customer_has_stored_and_nobody_can_ever_read_is_counted_apart(self):
-        """The alarm for the one must stay free to tell of a failure that meets everybody."""
+        """The count for the one must stay free to tell of a failure that meets everybody."""
         ann, ben = self.customer(), self.customer()
         for customer in (ann, ben):
             self.save(one_of_each(customer)[0])
@@ -334,7 +435,7 @@ class RunTest(WorkersCase):
         self.assertEqual([{"pending": 1}] * 2, [self.states(ann), self.states(ben)])
 
     def test_a_sealed_key_no_lambda_can_open_for_a_reason_of_ours_is_counted_as_ours(self):
-        """Every customer's sealed key is refused then, and theirs would be the wrong alarm."""
+        """Every customer's sealed key is refused then, and theirs would be the wrong count."""
         import botocore.exceptions
         from encoding_library.utils.sealed_keys import vendor_key_aad
         from test_sealed_keys import seal
@@ -371,8 +472,8 @@ class RunTest(WorkersCase):
         self.work("sweep")
         self.assertEqual({"submitted": 1}, self.states(customer))
 
-    def test_a_setting_that_stays_broken_is_counted_often_enough_for_one_alarm(self):
-        """The alarm is on for three hours after a count: a longer silence would end it, and the next count mail again."""
+    def test_a_setting_that_stays_broken_is_counted_once_in_a_while(self):
+        """A chart of the last three hours always shows it."""
         clock = self.clock()
         for spoil in (self.break_the_key, self.break_the_consent):
             with self.subTest(spoil.__name__):
@@ -398,15 +499,15 @@ class RunTest(WorkersCase):
 
         customer = self.customer()
         self.memories(customer, 2)
-        before, value = self.queue(customer), self.secrets["writer-secret"]
-        self.secrets["writer-secret"] = json.dumps({"dsn": make_conninfo(json.loads(value)["dsn"], user="nobody")})
+        before, value = self.queue(customer), self.parameters[PARAMETER]
+        self.parameters[PARAMETER] = json.dumps({"dsn": make_conninfo(json.loads(value)["dsn"], user="nobody")})
         self.new_process()
         for name in ("sweep", "poll", "embed"):
             with self.assertRaisesRegex(WorkerFailed, "^postgres_unavailable$"):
                 self.work(name)
         self.assertEqual(before, self.queue(customer))
 
-        self.secrets["writer-secret"] = value
+        self.parameters[PARAMETER] = value
         self.work("sweep")
         self.assertEqual({"submitted": 2}, self.states(customer))
 
@@ -414,12 +515,12 @@ class RunTest(WorkersCase):
         from psycopg.conninfo import make_conninfo
         from services import index_rag
 
-        customer, value = self.customer(), self.secrets["writer-secret"]
+        customer, value = self.customer(), self.parameters[PARAMETER]
         self.memories(customer, 2)
-        self.secrets["writer-secret"] = json.dumps({"dsn": make_conninfo(json.loads(value)["dsn"], user="nobody")})
+        self.parameters[PARAMETER] = json.dumps({"dsn": make_conninfo(json.loads(value)["dsn"], user="nobody")})
         self.new_process()
         index_rag.index()
-        self.secrets["writer-secret"] = value
+        self.parameters[PARAMETER] = value
         self.work("sweep")
         self.assertEqual({"submitted": 2}, self.states(customer))
 
@@ -451,7 +552,7 @@ class RunTest(WorkersCase):
                             self.work("sweep")
                             self.finish(customer)
                             self.work("poll")
-                    self.assertEqual([("memory_voyage_4_large", f"MEM#00{n}") for n in range(3)], self.vectors(customer))
+                    self.assertEqual([("memory of voyage-4", f"MEM#00{n}") for n in range(3)], self.vectors(customer))
                     self.assertEqual([], self.queued(customer))
 
     def test_no_log_names_a_customer_an_item_or_a_word(self):

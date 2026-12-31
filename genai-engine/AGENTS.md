@@ -17,7 +17,7 @@ everything a model or tool returns as hostile. `development.md` is the developer
   HMAC per-launch token). `hosts/mac/README.md` is its contract with the Electron app.
 - `encoding_library` is the repository's `encoding-library/`: the cloud image installs it from there,
   `requirements.txt` picks its extras, and no cloud requirement or lock names it as a distribution
-  (`tools/ci/check-installs.py`). The Mac's lock still names the published package.
+  (`tools/ci/check-installs.py`).
 
 ## Service identity (F-02)
 

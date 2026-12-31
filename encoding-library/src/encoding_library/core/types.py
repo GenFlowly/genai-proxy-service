@@ -170,7 +170,8 @@ class EmbedTarget:
 
     `older_stay`: the partition came to this model from one of another space
     and has not said that its older items are embedded again. Nothing queues
-    them then; an item that is saved is embedded as always."""
+    them then; an item that is saved is embedded as always, one that the host
+    only looks at again (`looked_at` of `ingest`) keeps the vectors it has."""
     model_id: str
     key: Optional[str] = None
     older_stay: bool = False

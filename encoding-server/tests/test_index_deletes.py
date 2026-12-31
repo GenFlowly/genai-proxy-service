@@ -416,6 +416,86 @@ class IndexedChatsTest(DeletesCase):
         self.assertNotIn("first", self.keys(self.ann))
 
 
+class LateIndexedChatsTest(DeletesCase):
+    """"Delete my indexed chats" that comes after the customer has gone on."""
+    ASKED, BEFORE, AFTER = "2026-12-24T08:00:00Z", "2026-12-23T08:00:00Z", "2026-12-25T08:00:00Z"
+
+    def chat(self, key, conversation, created):
+        from conformance import library
+
+        return library.exchange(self.ann, conversation, key, f"Which teapot, {key}?", "The blue one.", created=created)
+
+    def setUp(self):
+        super().setUp()
+        self.save(self.chat("old", "C-old", self.BEFORE), self.chat("new-1", "C-new-1", self.AFTER),
+                  self.chat("new-2", "C-new-2", self.AFTER))
+        self.vectors_of_all(self.ann)
+        self.assertLessEqual({"old", "new-1", "new-2"}, self.keys(self.ann))
+        self.sent.clear()
+        self.event_late = self.event("delete-vectors", self.ann, "conversation", occurredAt=self.ASKED)
+
+    def deliver_what_was_sent(self):
+        turns = 0
+        while self.sent:
+            turns += 1
+            self.assertLess(turns, 50, "a list goes on and on")
+            self.assertEqual([], self.deliver(self.sent.pop(0)[0]))
+
+    def upserts(self):
+        return [(message["itemKey"], message["parentKey"]) for message, _ in self.sent if message["event"] == "upsert"]
+
+    def chats(self):
+        return self.keys(self.ann) - {"MEM#1", "instruction", "part"}
+
+    def test_newer_chats_get_their_vectors_back_and_the_others_do_not(self):
+        words = self.words(self.ann)
+        self.assertEqual([], self.deliver(self.event_late))
+        self.assertEqual(set(), self.chats())
+        self.assertEqual([("new-1", "C-new-1"), ("new-2", "C-new-2")], self.upserts())
+        self.assertEqual({"upsert", "delete-vectors"}, {message["event"] for message, _ in self.sent})
+        self.deliver_what_was_sent()
+        self.vectors_of_all(self.ann)
+        self.assertEqual({"new-1", "new-2"}, self.chats())
+        self.assertEqual((words, *self.bens[:2]), (self.words(self.ann), *self.state(self.ben)[:2]))
+
+    def test_without_consent_no_chat_is_embedded(self):
+        self.preferences(self.ann, indexChats=False)
+        self.assertEqual([], self.deliver(self.event_late))
+        self.deliver_what_was_sent()
+        self.vectors_of_all(self.ann)
+        self.assertEqual((set(), []), (self.chats(), self.queued(self.ann)))
+
+    def test_a_try_that_failed_is_made_up_for_by_the_next(self):
+        broken = self.breaks("Query", self.source.tables.messages)
+        self.assertEqual(["m0"], self.deliver(self.event_late))
+        self.assertEqual((set(), []), (self.chats(), self.upserts()))
+        del self.broken[broken]
+        self.assertEqual([], self.deliver(self.event_late))
+        self.deliver_what_was_sent()
+        self.vectors_of_all(self.ann)
+        self.assertEqual({"new-1", "new-2"}, self.chats())
+
+    def test_a_long_list_goes_on_and_its_next_page_deletes_nothing(self):
+        with mock.patch.multiple("services.index_reindex", ITEMS_PER_SECOND=1, PAGE_SECONDS=1):
+            self.assertEqual([], self.deliver(self.event_late))
+            self.assertEqual([("new-1", "C-new-1")], self.upserts())
+            following, = [message for message, _ in self.sent if "after" in message]
+            self.sent.remove(next(sent for sent in self.sent if sent[0] is following))
+            self.deliver_what_was_sent()
+            self.vectors_of_all(self.ann)
+            self.assertEqual({"new-1"}, self.chats())
+            self.assertEqual([], self.deliver(following))
+            self.assertIn("new-1", self.chats())
+            self.deliver_what_was_sent()
+        self.vectors_of_all(self.ann)
+        self.assertEqual({"new-1", "new-2"}, self.chats())
+
+    def test_a_chat_whose_time_nobody_can_read_counts_as_an_old_one(self):
+        self.store(self.chat("new-1", "C-new-1", "yesterday"))
+        self.assertEqual([], self.deliver(self.event_late))
+        self.assertEqual([("new-2", "C-new-2")], self.upserts())
+
+
 class CustomerTest(DeletesCase):
     def delete(self, customer):
         self.forget_records(customer)
@@ -1102,12 +1182,12 @@ class ClustersTest(ClustersCase):
 
 
 class ManyCollectionsTest(ClustersCase):
-    """A customer who has used four models has sixteen collections, here on each of two clusters: the parts have
-    earlier ones of their own."""
+    """A customer who has used four models: on each of two clusters the three collections by size, and the sixteen of
+    before those."""
     MODELS = ("voyage/voyage-4-large", "voyage/voyage-4", "openai/text-embedding-3-small", "openai/text-embedding-3-large")
 
     def setUp(self):
-        from encoding_library.adapters import zilliz
+        import engine_rows
         from encoding_library.core.index.vectors import VectorRow
         from services import index_rag
 
@@ -1121,11 +1201,15 @@ class ManyCollectionsTest(ClustersCase):
                         entry.key, 0, [1.0] + [0.0] * (spec.dims - 1), version=1, text="old", parent=entry.parent)])
         clusters = [cluster for host, cluster in self.clusters.items()
                     if self.host_of(self.customer_of_all) in host[0] or PLATFORM_HOST in host[0]]
-        earlier = zilliz.ZillizKind("parts", "part_key", versioned=True)
-        for cluster, spec in itertools.product(clusters, map(rag.spec, self.MODELS)):
-            schema, index_params = zilliz.schema_for(cluster, earlier, spec.dims, "")
-            cluster.create_collection(zilliz.collection_name(earlier, spec.name), schema=schema, index_params=index_params)
-        self.assertEqual(32, sum(len(cluster.list_collections()) for cluster in clusters))
+        for cluster, spec, entry in itertools.product(clusters, map(rag.spec, self.MODELS), self.items(self.customer_of_all)):
+            name = engine_rows.lambda_write(cluster, entry.kind, spec.name, spec.dims, engine_rows.lambda_rows(
+                entry.kind, entry.key, [("old", [1.0] + [0.0] * (spec.dims - 1))], customer_id=self.customer_of_all, title="",
+                client="", created_at="", parent=entry.parent or "", version=1), vendor=spec.vendor)
+            earlier = name.replace("instructions_", "parts_")
+            if not cluster.has_collection(earlier):
+                schema, index_params = engine_rows.lambda_collection(cluster, "part", spec.dims)
+                cluster.create_collection(earlier, schema=schema, index_params=index_params)
+        self.assertEqual(2 * (3 + 16), sum(len(cluster.list_collections()) for cluster in clusters))
 
     def test_no_event_outlasts_the_lambda(self):
         from handlers.index_events_lambda import SPARE_SECONDS

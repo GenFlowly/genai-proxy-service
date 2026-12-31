@@ -1,21 +1,20 @@
-"""POST /search from the unified index: the same answer to the proxy as today's
-collections give, beside them and against them (tests/search_fixture.py)."""
+"""POST /search from the unified index."""
 import asyncio
 import json
 import logging
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
-from encoding_library.core import RagConfig
 from encoding_library.core.net.time_limit import seconds_left
 from fastapi import HTTPException
 from ports.cloud import rag as unified_index
 from routes.search import SearchRequest, search
 from tests import search_fixture
-from tests.search_fixture import DIMS, ME, MINE, SHARED, THEIRS, THEM, TODAY, ask_today, hash_vector, words_of
+from tests.search_fixture import DIMS, ME, MINE, THEIRS, THEM, EXPECTED, hash_vector, words_of
 from tests.service_auth_support import signed_call
-from tests.unified_index import FailingText, Index, Vendor
+from tests.unified_index import FailingText, Index, Vendor, not_ready
 
 FROM = {"instructions": {ME: ["INS-1", "INS-2", "INS-3", "INS-4"], THEM: ["INS-91"]},
         "parts": {ME: ["PRT-1", "PRT-2", "PRT-3"], THEM: ["PRT-91"]}}
@@ -45,38 +44,32 @@ def keys(answer) -> list[tuple[str, str]]:
     return [(r["type"], r["key"]) for r in answer["results"]]
 
 
-class TodayTest(unittest.TestCase):
-    def test_with_the_switch_off_every_answer_is_the_recorded_one(self):
-        self.assertEqual(search_fixture.answers_today(), json.loads(TODAY.read_text()))
-
-
-class AgainstTodayTest(unittest.TestCase):
-    """What today's search finds for a reason, a word of the question, the
-    index finds too; what it leaves out is said here."""
+class ExpectedTest(unittest.TestCase):
+    """What there is a reason to find, a word of the question, is found."""
 
     TEXTS = {(search_fixture.wire_type(kind), parent or key): text for kind, key, parent, _, text in reversed(MINE + THEIRS)}
 
     def setUp(self):
-        self.today = json.loads(TODAY.read_text())
-        self.index = fixture_index().installed(self, answers="search")
+        self.expected = json.loads(EXPECTED.read_text())
+        self.index = fixture_index().installed(self)
 
-    def both(self, how):
-        """(question, what was found today, what is found now): items of the account's own and shared ones."""
-        for query, today in self.today[how].items():
+    def found(self, how):
+        """(question, what has to be found, what is found): items of the account's own and shared ones."""
+        for query, expected in self.expected[how].items():
             now = keys(ask(query, types=["conversation", "memory"], top_n=20))
-            for data_type in SHARED:
-                now += keys(ask(query, types=[data_type], allowed_keys=SHARED, allowed_from=FROM, top_n=20))
-            yield query, today, set(now)
+            for data_type in FROM:
+                now += keys(ask(query, types=[data_type], allowed_from=FROM, top_n=20))
+            yield query, expected, set(now)
 
-    def test_by_words_both_find_the_same(self):
-        for query, today, now in self.both("by_words"):
-            self.assertEqual({(data_type, key) for data_type, key, _, _ in today}, now, query)
+    def test_by_words_just_that_is_found(self):
+        for query, expected, now in self.found("by_words"):
+            self.assertEqual({(data_type, key) for data_type, key, _, _ in expected}, now, query)
         self.assertEqual(self.index.vendor.asked, [])
 
     def test_with_a_key_only_what_is_under_the_floor_and_lacks_a_word_is_lost(self):
         self.index.key_for(ME)
-        for query, today, now in self.both("with_key"):
-            for data_type, key, _, cosine in today:
+        for query, expected, now in self.found("with_key"):
+            for data_type, key, _, cosine in expected:
                 if (data_type, key) in now:
                     continue
                 self.assertLess(cosine, 0.6, (query, key))
@@ -84,13 +77,13 @@ class AgainstTodayTest(unittest.TestCase):
 
     def test_nothing_of_another_customer_but_what_they_shared(self):
         self.index.key_for(ME)
-        for query, _, now in self.both("with_key"):
+        for query, _, now in self.found("with_key"):
             self.assertEqual({key for _, key in now} & {"CON-91", "MEM#91", "INS-92"}, set(), query)
 
 
 class RouteTest(unittest.TestCase):
     def setUp(self):
-        self.index = fixture_index().installed(self, answers="search")
+        self.index = fixture_index().installed(self)
         self.index.key_for(ME)
 
     def test_a_result_has_the_shape_the_proxy_reads(self):
@@ -98,7 +91,8 @@ class RouteTest(unittest.TestCase):
         first = answer["results"][0]
         self.assertEqual((answer["mode"], first["type"], first["key"], first["match"], first["score"], first["matched_chunks"]),
                          ("hybrid", "conversation", "CON-1", "keyword", None, 1))
-        self.assertEqual(set(first), set(ask_today_shape()))
+        self.assertEqual(set(first), {"type", "key", "score", "snippet", "title", "created_at", "client", "matched_chunks",
+                                      "source_collection", "match"})
 
     def test_an_instruction_and_a_part_come_with_their_chunk_as_it_was_indexed(self):
         body = "Sail to Lisbon and " + "then on along the coast " * 30 + "home."
@@ -112,37 +106,39 @@ class RouteTest(unittest.TestCase):
         self.assertEqual(found.count(("conversation", "CON-1")), 1)
 
     def test_an_allow_list_holds_for_the_customers_own_items_too(self):
-        listed = {"allowed_keys": {"instructions": ["INS-91"]}, "allowed_from": {"instructions": {THEM: ["INS-91"]}}}
-        self.assertEqual(keys(ask(types=["instructions"], **listed)), [("instructions", "INS-91")])
-        self.assertEqual({key for _, key in keys(ask(types=["instructions"], allowed_keys=SHARED, allowed_from=FROM))},
-                         {"INS-1", "INS-91"})
+        self.assertEqual(keys(ask(types=["instructions"], allowed_from={"instructions": {THEM: ["INS-91"]}})), [("instructions", "INS-91")])
+        self.assertEqual({key for _, key in keys(ask(types=["instructions"], allowed_from=FROM))}, {"INS-1", "INS-91"})
 
-    def test_a_key_is_found_only_when_both_lists_have_it_and_in_its_holders_partition(self):
-        for allowed, held in ((["INS-91"], {THEM: ["INS-91", "INS-92"]}), (["INS-91", "INS-92"], {THEM: ["INS-91"]})):
-            answer = ask(types=["instructions"], allowed_keys={"instructions": allowed}, allowed_from={"instructions": held})
-            self.assertEqual(keys(answer), [("instructions", "INS-91")])
-        for held in ({ME: ["INS-91"]}, {"": ["INS-91"]}, {}, {THEM: [""]}):
-            answer = ask(types=["instructions"], allowed_keys={"instructions": ["INS-91", ""]}, allowed_from={"instructions": held})
-            self.assertEqual(keys(answer), [], held)
+    def test_a_key_is_found_in_its_holders_partition_only(self):
+        for held in ({ME: ["INS-91"]}, {"": ["INS-91"]}, {}, {THEM: [""]}, {THEM: ["INS-1"]}):
+            self.assertEqual(keys(ask(types=["instructions"], allowed_from={"instructions": held})), [], held)
 
     def test_an_empty_allow_list_is_nothing_and_embeds_nothing(self):
-        for listed in ({"parts": []}, {"parts": [""]}):
-            self.assertEqual(ask(types=["parts"], allowed_keys=listed, allowed_from={"parts": {ME: ["PRT-1"]}}), {"results": []})
+        for held in ({}, {ME: []}, {ME: [""]}):
+            self.assertEqual(ask(types=["parts"], allowed_from={"parts": held}), {"results": []})
         self.assertEqual(self.index.vendor.asked, [])
 
-    def test_a_proxy_that_does_not_say_who_holds_the_items_is_answered_from_the_collections(self):
-        for asked in ({"types": ["instructions"], "allowed_keys": SHARED},
-                      {"types": ["instructions"], "allowed_keys": SHARED, "allowed_from": {"parts": {ME: ["PRT-1"]}}},
-                      {"types": ["instructions", "memory"], "allowed_keys": SHARED, "allowed_from": FROM}):
-            answer = ask_today("review the diff", **asked)
-            self.assertIn(("instructions", "INS-91"), {(r["type"], r["key"]) for r in answer})
+    def test_what_the_index_cannot_answer_whole_is_refused(self):
+        for asked in ({"types": ["memory", "secrets"]}, {"types": ["instructions", "memory"], "allowed_from": FROM}):
+            with self.subTest(asked), self.assertRaises(HTTPException) as refused:
+                ask(**asked)
+            self.assertEqual((refused.exception.status_code, refused.exception.detail["code"]), (400, "INVALID_BODY"))
         self.assertEqual(self.index.vendor.asked, [])
 
-    def test_an_unknown_type_is_refused_and_one_without_an_index_finds_nothing(self):
-        with self.assertRaises(HTTPException) as refused:
-            ask(types=["memory", "secrets"])
-        self.assertEqual((refused.exception.status_code, refused.exception.detail["code"]), (400, "INVALID_BODY"))
-        self.assertEqual(ask(types=["notes", "email"]), {"results": []})
+    def test_a_key_that_is_no_unicode_is_refused(self):
+        for asked in ({"query": "\ud83d"}, {"allowed_from": {"parts": {ME: ["\ud83d"]}}}, {"allowed_from": {"parts": {"\ud83d": ["PRT-1"]}}}):
+            with self.assertRaises(HTTPException) as refused:
+                ask(**{"types": ["parts"], **asked})
+            self.assertEqual(refused.exception.status_code, 400)
+
+    def test_without_its_database_a_search_is_a_503_at_once(self):
+        not_ready(self)
+        started = time.monotonic()
+        with self.assertRaises(HTTPException) as failed, self.assertLogs("routes.search", logging.ERROR) as logs:
+            ask("a private question")
+        self.assertLess(time.monotonic() - started, 1)
+        self.assertEqual((failed.exception.status_code, failed.exception.detail), (503, {"code": "SEARCH_UNAVAILABLE"}))
+        self.assertNotIn("private", "".join(logs.output))
 
     def test_an_account_without_a_key_is_told_so_by_the_mode(self):
         self.index.targets.clear()
@@ -156,8 +152,8 @@ class RouteTest(unittest.TestCase):
         self.assertFalse(ask("Biscuit")["part_failed"])
 
     def test_a_failure_is_a_500_and_says_nothing_of_the_question(self):
-        Index(text=FailingText()).installed(self, answers="search")
-        with self.assertRaises(HTTPException) as failed, self.assertLogs("routes.unified_search", logging.ERROR) as logs:
+        Index(text=FailingText()).installed(self)
+        with self.assertRaises(HTTPException) as failed, self.assertLogs("routes.search", logging.ERROR) as logs:
             ask("a private question")
         self.assertEqual((failed.exception.status_code, failed.exception.detail), (500, "Search failed"))
         self.assertNotIn("private", "".join(logs.output))
@@ -182,31 +178,6 @@ class RouteTest(unittest.TestCase):
         with patch.object(unified_index, "search", lambda *a, **k: seen.append(threading.current_thread()) or real(*a, **k)):
             ask()
         self.assertIsNot(seen[0], threading.main_thread())
-
-
-def ask_today_shape() -> dict:
-    with patch.dict("os.environ", {unified_index.ANSWERS: ""}):
-        return ask_today("blood pressure")[0]
-
-
-class BesideTodayTest(unittest.TestCase):
-    """The comparison, through the route."""
-
-    def test_the_answer_is_todays_and_the_vectors_are_its_own(self):
-        seen = []
-        index = fixture_index(RagConfig(floors={"search": 0.2})).installed(self, compares="search")
-        with patch.object(unified_index, "count", lambda name, value=1, **labels: seen.append((name, value, labels))):
-            answer = ask_today("review the diff", top_n=10, allowed_keys=SHARED)
-            self.assertEqual([[r["type"], r["key"]] for r in answer],
-                             [r[:2] for r in json.loads(TODAY.read_text())["with_key"]["review the diff"]])
-            self.assertIsNone(unified_index._comparing)
-            ask_today("review the diff", types=["instructions"], allowed_keys=SHARED, allowed_from=FROM)
-            unified_index._comparing.pool.shutdown(wait=True)
-        self.assertEqual({labels["result"]: value for name, value, labels in seen if name == "rag_compare_hits_total"},
-                         {"kept": 2, "below_floor": 3})
-        self.assertEqual([labels for name, _, labels in seen if name == "rag_compare_total"],
-                         [{"policy": "search", "result": "ok", "code": ""}])
-        self.assertEqual(index.vendor.asked, [])
 
 
 if __name__ == "__main__":

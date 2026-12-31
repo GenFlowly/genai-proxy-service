@@ -89,6 +89,8 @@ dependencies {
     implementation("software.amazon.awssdk:sns")
     // Tells the keyword and vector index what changed
     implementation("software.amazon.awssdk:sqs")
+    // Asks the index how a customer's items stand (admin panel)
+    implementation("software.amazon.awssdk:lambda")
     // Core HTTP client (Netty works well in Ktor)
     implementation("software.amazon.awssdk:url-connection-client")
 

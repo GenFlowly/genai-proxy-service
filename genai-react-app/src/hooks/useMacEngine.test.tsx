@@ -136,6 +136,17 @@ describe('useMacEngine', () => {
         expect(screen.getByRole('status')).toHaveTextContent("This Mac's data is from a newer Unbiase Code. Update the app to open it.")
     })
 
+    it("says that a removed account's data couldn't be deleted yet, with Try again, and once it runs that it is still here", async () => {
+        const { send } = installEngine({ kind: 'failed', code: 'ENGINE_REMOVAL_FAILED' })
+        await renderHook()
+        expect(screen.getByRole('status')).toHaveTextContent(/data of an account you removed couldn't be deleted yet\. The disk may be full\./)
+        expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+        send({ kind: 'ready', version: '1.0.0', removalOpen: true })
+        expect(screen.getByRole('status')).toHaveTextContent('The data of an account you removed is still on this Mac.')
+        send({ kind: 'ready', version: '1.0.0' })
+        expect(screen.queryByRole('status')).toBeNull()
+    })
+
     it('offers Export diagnostics once it cannot run, and says the file is saved', async () => {
         const { bridge } = installEngine({ kind: 'failed', code: 'ENGINE_CRASHED' })
         await renderHook()

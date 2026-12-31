@@ -108,7 +108,7 @@ class ProjectSpaceTest {
 
     private val conversationService = mockk<ConversationService>()
     private val management = ConversationManagementService(
-        conversationService, conversationRepo, mockk(relaxed = true), projectRepo, mockk(relaxed = true),
+        conversationService, conversationRepo, mockk(relaxed = true), projectRepo,
         mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
         com.genflowly.di.AppScope(), mockk(relaxed = true), ContentFilter(emptyList())
     )

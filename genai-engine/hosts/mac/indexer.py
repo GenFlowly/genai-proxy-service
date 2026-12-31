@@ -11,7 +11,6 @@ from typing import Iterable, Optional
 from encoding_library.core.config import MODE_BATCH
 from encoding_library.core.types import ChunkRef, EmbedTarget
 
-from hosts.mac import legacy_index
 from hosts.mac.db import index_due
 from hosts.mac.rag import ACCOUNT_KINDS, AGENT_DATA, AGENT_DATA_KINDS, KINDS
 from hosts.mac.threads import in_thread
@@ -30,6 +29,8 @@ FAILED_WAIT_SECONDS = 5
 MOST_FAILED_WAIT_SECONDS = 3600
 PAGE = 500
 
+_REPLIES = ("SELECT pk FROM items WHERE account_id = ? AND tbl = 'Message'"
+            " AND json_extract(body, '$.previousMessageId') = ?")
 _KIND_OF_TABLE = {"Message": "conversation", "CustomerMemory": "memory", "Instructions": "instruction",
                   "Parts": "part", "CustomerParts": "part"}
 
@@ -44,7 +45,7 @@ def error_code(error: BaseException) -> str:
 
 
 def replies_to(db, account_id: str, message_id: str) -> list[str]:
-    return [r[0] for r in db.conn().execute(legacy_index.REPLIES, (account_id, message_id)).fetchall()]
+    return [r[0] for r in db.conn().execute(_REPLIES, (account_id, message_id)).fetchall()]
 
 
 class Indexer:
@@ -164,7 +165,7 @@ class Indexer:
         on where it was cut off, since what is done is found equal."""
         totals = {"changed": 0, "removed": 0, "failed": 0}
         for account_id in self.index.accounts():
-            # The chats last: they take the longest, and until then the earlier index answers for them.
+            # The chats last: they take the longest, and what the others hold is found meanwhile.
             for kind in sorted(ACCOUNT_KINDS, key=lambda kind: kind == "conversation"):
                 try:
                     self._reconcile_kind(account_id, kind, totals)
@@ -196,14 +197,8 @@ class Indexer:
             if self._stopped:
                 return
             self._sync(account_id, kind, key, totals, "changed")
-        for key in (set(held) | legacy_index.keys(self.index.db, account_id, kind)) - present:
+        for key in set(held) - present:
             self._sync(account_id, kind, key, totals, "removed")
-
-    def _complete(self) -> bool:
-        """Whether the word index holds every item of every account."""
-        return not self.failed and all(
-            {doc.key for doc in self.rag.records.iter_docs(account_id, kind)} <= set(self.index.versions(account_id, kind))
-            for account_id in self.index.accounts() for kind in ACCOUNT_KINDS)
 
     # --- the loop --------------------------------------------------------------
     def start(self) -> None:
@@ -374,8 +369,6 @@ class Indexer:
             self._compare_later()
         elif not self._stopped and self._compare_at is None:
             self._failed_passes, self.last_error = 0, None
-        if not self._stopped and legacy_index.present(self.index.db) and self._complete():
-            legacy_index.complete(self.index.db, ACCOUNT_KINDS)
 
     async def _run(self) -> None:
         in_vain = 0

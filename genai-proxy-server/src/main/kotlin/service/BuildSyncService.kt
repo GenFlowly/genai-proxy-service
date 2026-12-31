@@ -89,6 +89,7 @@ import com.genflowly.repository.SyncPosition
 import com.genflowly.repository.UsageSyncRepository
 import com.genflowly.repository.dynamoNumber
 import com.genflowly.repository.isFailedDatabaseCall
+import com.genflowly.repository.hasTooLongKeyForDynamoDb
 import com.genflowly.repository.isTooLargeForDynamoDb
 import com.genflowly.utils.SharedMessageView
 import com.genflowly.utils.StoredTextScrub
@@ -281,6 +282,8 @@ class BuildSyncService(
         val usage = rows(USAGE)
         /** A Mac that speaks memory operations sends the table, empty or not: it has the memory history. */
         val speaksMemoryOps = body.containsKey(MEMORY_OPS)
+        /** Whether this Mac's times are the cloud's (`cloudTimes`); else its clock may be off by any amount. */
+        val inCloudTime = (body["cloudTimes"] as? JsonPrimitive)?.takeUnless { it.isString }?.contentOrNull == "true"
     }
 
     /** The ids [push]'s tombstones of [table] name. */
@@ -288,7 +291,7 @@ class BuildSyncService(
         push.tombstones.filter { it.string("table") == table }.mapNotNull { it.string("id") }.toSet()
 
     /** One push's bookkeeping. */
-    private inner class PushContext(val customerId: String, val bearerToken: String?, agentIds: Map<String, String>) {
+    private inner class PushContext(val customerId: String, val inCloudTime: Boolean, agentIds: Map<String, String>) {
         val now: Instant = clock()
         val rejected = mutableListOf<Rejected>()
         val clamped = mutableListOf<Clamped>()
@@ -320,6 +323,20 @@ class BuildSyncService(
             return now.toString()
         }
 
+        /**
+         * When an edit pushed as made at [madeAt] was made, for the item the sync showed with [shown] until now: never after
+         * now, and shown later than both, so that every Mac takes it. Null for a Mac whose times aren't the cloud's: its edit
+         * counts from its arrival.
+         */
+        fun pushedEdit(table: String, id: String, madeAt: String, shown: String?): PushedEdit? {
+            if (!inCloudTime) return null
+            val edited = minOf(Instant.parse(madeAt), clock())
+            val before = shown?.let { runCatching { Instant.parse(it) }.getOrNull() }
+            val shownAt = maxOf(edited, before ?: edited).plusMillis(1).toString()
+            if (!Instant.parse(shownAt).isAfter(Instant.parse(madeAt)) && clamped.none { it.table == table && it.id == id }) clamped += Clamped(table, id, shownAt)
+            return PushedEdit(edited.toString(), shownAt)
+        }
+
         fun reject(table: String, id: String, code: ServerMessage, vararg params: Pair<String, String>) {
             rejected += Rejected(table, id, code, params.toMap())
         }
@@ -329,15 +346,13 @@ class BuildSyncService(
 
     /**
      * Applies [body]'s rows for [customerId] and answers the cursor to pull from, the id maps,
-     * the rows refused and the clocks clamped. A part or an instruction a push creates is indexed
-     * for search on [bearerToken], the caller's, as any create is; a win over a known one isn't,
-     * as a re-render isn't.
+     * the rows refused and the clocks clamped.
      * @throws com.genflowly.messages.InvalidInputException SYNC_BAD_ID when a row's id isn't one the Mac makes; nothing is applied then.
      */
-    suspend fun push(customerId: String, body: JsonObject, bearerToken: String? = null, deviceId: String? = null): PushResult {
+    suspend fun push(customerId: String, body: JsonObject, deviceId: String? = null): PushResult {
         val push = Push(body)
         validateIds(push)
-        val context = PushContext(customerId, bearerToken, agentIdsByClientId(customerId))
+        val context = PushContext(customerId, push.inCloudTime, agentIdsByClientId(customerId))
 
         val deletedParts = push.tombstones.filter { it.string("table") == PARTS }.mapNotNull { it.string("id") }.toSet()
         val deletedInstructions = push.tombstones.filter { it.string("table") == INSTRUCTIONS }.mapNotNull { it.string("id") }.toSet()
@@ -487,7 +502,7 @@ class BuildSyncService(
 
     private suspend fun applyAgent(context: PushContext, id: String, updatedAt: String, text: String, format: String?) {
         try {
-            agentSpecs.importing(context.customerId, text, format, null) { request ->
+            agentSpecs.importing(context.customerId, text, format) { request ->
                 // Every step kind runs on the Mac (I-9), so any agent syncs; a Coding agent step makes it a Code agent.
                 val category = AgentCategory.of(request.nodes.map { it.nodeType }, request.category ?: AgentCategory.CONVERSATION.name)
                 var stored = false
@@ -501,8 +516,7 @@ class BuildSyncService(
                     },
                     update = update@{ graphId ->
                         val published = graphService.publishedAgent(graphId) ?: return@update
-                        val serverAt = published.updatedAt?.let { runCatching { Instant.parse(it) }.getOrNull() }
-                        if (serverAt != null && !Instant.parse(updatedAt).isAfter(serverAt)) return@update
+                        if (!wins(updatedAt, published.syncUpdatedAt)) return@update
                         val snapshot = EditorGraph(
                             name = request.name,
                             category = category,
@@ -515,6 +529,7 @@ class BuildSyncService(
                         val plan = graphService.planAgentCommit(
                             context.customerId, graphId, published, snapshot, version = published.version + 1,
                             isDefault = published.row[GRAPH_IS_DEFAULT_KEY]?.bool() ?: false,
+                            syncUpdatedAt = context.pushedEdit(AGENTS, id, updatedAt, published.syncUpdatedAt)?.shownAt,
                         )
                         if (!graphService.commitAgent(context.customerId, plan, published, VersionReason.IMPORTED, refusedIsConflict = false)) {
                             conflict(VersionMessage.VERSION_DRAFT_CHANGED)
@@ -548,7 +563,7 @@ class BuildSyncService(
 
     /**
      * Runs [block] for a pushed row, refusing that row alone: with the code of a coded failure, or with
-     * SYNC_ROW_TOO_LARGE when the database takes nothing of its size. The Mac never sends such a row again, so any
+     * SYNC_ROW_TOO_LARGE when the database takes nothing of its size, or of the length of an id it names. The Mac never sends such a row again, so any
      * other failure, and a refusal that trying again later helps, is the whole push's. An item that other commits kept
      * overtaking is refused with SYNC_UNKNOWN_PARENT, which the Mac answers by sending that row again after its next
      * pull, whatever kind it is, while every other row goes on. A refused tombstone is final whatever its code: the Mac
@@ -565,7 +580,7 @@ class BuildSyncService(
                 e is ConflictException && e.serverMessage == VersionMessage.VERSION_DRAFT_CHANGED && table != TOMBSTONES ->
                     context.reject(table, id, SyncMessage.SYNC_UNKNOWN_PARENT, "id" to id)
                 e is HasServerMessage -> context.reject(table, id, e.serverMessage, *e.params.toList().toTypedArray())
-                e.isTooLargeForDynamoDb() -> context.reject(table, id, SyncMessage.SYNC_ROW_TOO_LARGE, "table" to table, "id" to id)
+                e.isTooLargeForDynamoDb() || e.hasTooLongKeyForDynamoDb() -> context.reject(table, id, SyncMessage.SYNC_ROW_TOO_LARGE, "table" to table, "id" to id)
                 else -> throw e
             }
         }
@@ -575,8 +590,8 @@ class BuildSyncService(
      * The parts: a Mac id nothing was made from becomes a new part (v1
      * CREATED), whose server id goes back in `partIds`; a known one changes
      * only for its creator or an EDIT sharee (else SYNC_FORBIDDEN), and only
-     * when the push's `updatedAt` is later than its latest version: one
-     * IMPORTED version, re-rendered into the instructions that follow it.
+     * when the push's `updatedAt` is later than its last edit, which counts from
+     * when it was made ([PushContext.pushedEdit]): one IMPORTED version, re-rendered into the instructions that follow it.
      */
     private suspend fun applyParts(context: PushContext, rows: List<JsonObject>) {
         val parts = parts ?: return
@@ -591,15 +606,20 @@ class BuildSyncService(
                 context.parts.apply(
                     id,
                     create = {
-                        parts.createPart(context.customerId, name, draft.text, bearerToken = context.bearerToken, syncClientId = id).id
+                        parts.createPart(context.customerId, name, draft.text, syncClientId = id).id
                             .also { logger.info { "Build sync: created part $it from the Mac's $id for ${context.customerId}" } }
                     },
                     update = { partId -> ontoNewest update@{
                         val (latest, access) = parts.latestFor(context.customerId, partId)
                             ?: return@update context.reject(PARTS, id, SyncMessage.SYNC_FORBIDDEN, "id" to id, "table" to PARTS)
                         if (!access.role.canEdit) return@update context.reject(PARTS, id, SyncMessage.SYNC_FORBIDDEN, "id" to id, "table" to PARTS)
-                        if (!wins(updatedAt, latest.createdAt)) return@update
-                        versioning?.commitSystem(context.customerId, VersionedType.PART, partId, latest.version, PartSnapshot(name, draft.text).toJson(), VersionReason.IMPORTED)
+                        if (!wins(updatedAt, latest.createdAt) && !winsOverEdit(updatedAt, VersionedType.PART, partId, latest.version, latest.createdAt)) return@update
+                        val pushed = PartSnapshot(name, draft.text)
+                        if (pushed == PartSnapshot.of(latest)) return@update
+                        versioning?.commitSystem(
+                            context.customerId, VersionedType.PART, partId, latest.version, pushed.toJson(), VersionReason.IMPORTED,
+                            pushed = context.pushedEdit(PARTS, id, updatedAt, latest.syncUpdatedAt ?: latest.createdAt),
+                        )
                     } },
                 )
             }
@@ -626,9 +646,10 @@ class BuildSyncService(
             val draft = snapshotOf(row)?.let { runCatching { InstructionSnapshot.from(it) }.getOrNull() }
             if (draft == null) { context.reject(INSTRUCTIONS, id, SyncMessage.SYNC_BAD_ROW, "table" to INSTRUCTIONS, "field" to "snapshot"); continue }
             val name = row.string("name") ?: draft.name
+            fun boxChanged(blocks: List<InstructionBlock>) =
+                draft.content.zip(blocks).any { (pushed, box) -> pushed is PartBlock && (box as? PartBlock)?.copy(partId = pushed.partId) != pushed }
             fun taken(blocks: List<InstructionBlock>, at: String?) {
-                val boxChanged = draft.content.zip(blocks).any { (pushed, box) -> pushed is PartBlock && (box as? PartBlock)?.copy(partId = pushed.partId) != pushed }
-                if (boxChanged && at != null) context.clamped += Clamped(INSTRUCTIONS, id, at)
+                if (boxChanged(blocks) && at != null) context.clamped += Clamped(INSTRUCTIONS, id, at)
             }
             refusing(context, INSTRUCTIONS, id) {
                 context.instructions.apply(
@@ -636,7 +657,7 @@ class BuildSyncService(
                     create = create@{
                         val blocks = takenBlocks(context, id, draft.content, published = null) ?: return@create null
                         instructions.createInstructionWithGeneratedPersona(
-                            context.customerId, name, "", null, bearerToken = context.bearerToken, blocks = blocks, syncClientId = id,
+                            context.customerId, name, "", null, blocks = blocks, syncClientId = id,
                         ).id.also {
                             taken(blocks, context.now.toString())
                             logger.info { "Build sync: created instruction $it from the Mac's $id for ${context.customerId}" }
@@ -646,11 +667,15 @@ class BuildSyncService(
                         val (latest, role) = instructions.latestFor(context.customerId, instructionId)
                             ?: return@update context.reject(INSTRUCTIONS, id, SyncMessage.SYNC_FORBIDDEN, "id" to id, "table" to INSTRUCTIONS)
                         if (!role.canEdit) return@update context.reject(INSTRUCTIONS, id, SyncMessage.SYNC_FORBIDDEN, "id" to id, "table" to INSTRUCTIONS)
-                        if (!wins(updatedAt, latest.createdAt) && !winsOverEdit(updatedAt, latest)) return@update
+                        if (!wins(updatedAt, latest.createdAt) && !winsOverEdit(updatedAt, VersionedType.INSTRUCTION, instructionId, latest.version ?: 1, latest.createdAt)) return@update
                         val blocks = takenBlocks(context, id, draft.content, published = latest) ?: return@update
                         val pushed = InstructionSnapshot(name, blocks = blocks)
-                        if (pushed.comparable() == InstructionSnapshot.of(latest).comparable()) return@update taken(blocks, latest.createdAt)
-                        versioning?.commitSystem(context.customerId, VersionedType.INSTRUCTION, instructionId, latest.version ?: 1, pushed.toJson(), VersionReason.IMPORTED)
+                        if (pushed.comparable() == InstructionSnapshot.of(latest).comparable()) return@update taken(blocks, latest.syncUpdatedAt ?: latest.createdAt)
+                        // What the server changed of it is newer than the edit: it counts from now.
+                        val edit = if (boxChanged(blocks)) null else context.pushedEdit(INSTRUCTIONS, id, updatedAt, latest.syncUpdatedAt ?: latest.createdAt)
+                        versioning?.commitSystem(
+                            context.customerId, VersionedType.INSTRUCTION, instructionId, latest.version ?: 1, pushed.toJson(), VersionReason.IMPORTED, pushed = edit,
+                        )
                         taken(blocks, context.now.toString())
                     } },
                 )
@@ -713,9 +738,9 @@ class BuildSyncService(
         return Instant.parse(pushedAt).isAfter(server)
     }
 
-    /** Whether an instruction pushed as changed at [pushedAt] wins over the last edit of [latest], below what its parts' changes made of it. */
-    private suspend fun winsOverEdit(pushedAt: String, latest: Instruction): Boolean =
-        versioning != null && wins(pushedAt, versioning.editedAt(VersionedType.INSTRUCTION, latest.id, latest.version ?: 1, latest.createdAt))
+    /** Whether an item pushed as changed at [pushedAt] wins over the last edit of its [version], made at [madeAt]: when that edit was made, not when it came, and below what a part's changes made of it. */
+    private suspend fun winsOverEdit(pushedAt: String, type: VersionedType, id: String, version: Int, madeAt: String?): Boolean =
+        versioning != null && wins(pushedAt, versioning.editedAt(type, id, version, madeAt))
 
     private suspend fun applyTombstones(context: PushContext, rows: List<JsonObject>) {
         for (row in rows) {
@@ -1812,7 +1837,7 @@ class BuildSyncService(
                 put("version", part.version)
                 put("role", role.name)
                 put("creatorName", this@BuildSyncService.parts?.usernameOf(part.creator, names))
-                put("updatedAt", part.createdAt)
+                put("updatedAt", part.syncUpdatedAt ?: part.createdAt)
                 put("snapshot", PartSnapshot.of(part).toJson())
             }
             parts[part.id] = row
@@ -1832,7 +1857,7 @@ class BuildSyncService(
                 put("version", row.version ?: 1)
                 put("role", role.name)
                 put("creatorName", this@BuildSyncService.parts?.usernameOf(row.creator, names))
-                put("updatedAt", row.createdAt)
+                put("updatedAt", row.syncUpdatedAt ?: row.createdAt)
                 put("snapshot", InstructionSnapshot.of(row).toJson())
             }
             instructions[row.id] = json
@@ -1951,7 +1976,7 @@ class BuildSyncService(
             agents.put(buildJsonObject {
                 put("id", id)
                 put("clientId", row[GRAPH_SYNC_CLIENT_ID_KEY]?.s())
-                put("updatedAt", row["updatedAt"]?.s() ?: row["createdAt"]?.s())
+                put("updatedAt", row[SYNC_UPDATED_AT_KEY]?.s() ?: row["updatedAt"]?.s() ?: row["createdAt"]?.s())
                 put("spec", spec)
             })
         }

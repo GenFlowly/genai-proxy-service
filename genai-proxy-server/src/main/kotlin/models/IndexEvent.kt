@@ -13,7 +13,7 @@ enum class IndexEventType(val wire: String) {
     DELETE_VECTORS("delete-vectors"),
     DELETE_CUSTOMER("delete-customer"),
     QUEUE_MISSING("queue-missing"),
-    /** Every item of the customer is looked at again. Only a customer's own request sends one. */
+    /** Every item of the customer, or of one kind, is looked at again: a customer's own request ([com.genflowly.service.OlderItems]) or an admin's. */
     REINDEX("reindex"),
 }
 

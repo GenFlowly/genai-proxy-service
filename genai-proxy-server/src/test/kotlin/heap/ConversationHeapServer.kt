@@ -87,7 +87,7 @@ fun main(args: Array<String>) {
     val turns = orchestratorOver(service, conversations, reads, runMs = 0, engine = engine::answer)
     val projects = ProjectRepository(ddb, logger)
     val management = ConversationManagementService(
-        service, conversations, ShareRepository(ddb, logger), projects, mockk(relaxed = true), mockk(relaxed = true), mockk(), mockk(), mockk(relaxed = true), mockk(),
+        service, conversations, ShareRepository(ddb, logger), projects, mockk(relaxed = true), mockk(), mockk(), mockk(relaxed = true), mockk(),
         mockk(relaxed = true), ContentFilter(emptyList()), reads = reads,
     )
     val agents = AgentSpecFixture()

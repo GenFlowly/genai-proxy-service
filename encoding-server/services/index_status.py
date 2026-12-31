@@ -10,6 +10,9 @@ id as the partition key. Each worker leaves one row of its own:
   at      when its last run ended, as 2026-12-27T17:00:00Z
   result  done, stopped, failed or not_configured, as index_worker_runs_total
   code    why it failed
+
+A copy of the customer's older vectors that gets no further (index_copy) is
+told among the holds.
 """
 import os
 from datetime import datetime, timezone
@@ -86,6 +89,16 @@ def _rows(customer_id: str):
         request["ExclusiveStartKey"] = page["LastEvaluatedKey"]
 
 
+def _hold(row: dict) -> dict:
+    return {"code": row.get("code", {}).get("S", ""), "waits": int(row["waits"]["N"]),
+            "until": _time(float(row["until"]["N"]))}
+
+
+def copy_key(customer_id: str) -> dict:
+    """Of the row that tells how the copy of the customer's older vectors stands (index_copy)."""
+    return {"pk": {"S": f"copy#{customer_id}"}, "sk": {"S": "copy"}}
+
+
 def _config() -> RagConfig:
     """How long an item may wait, as the workers have it. Where the index is, is not asked."""
     names = ("RAG_TYPE_MODES", "RAG_DEFAULT_MODE", "RAG_BATCH_CUTOFF_HOURS")
@@ -107,8 +120,7 @@ def of_customer(request: Any, now: float) -> dict:
     holds = []
     for row in _rows(customer_id):
         if "until" in row:
-            holds.append({"code": row.get("code", {}).get("S", ""), "waits": int(row["waits"]["N"]),
-                          "until": _time(float(row["until"]["N"]))})
+            holds.append(_hold(row))
         if "kind" not in row:
             continue
         kind, state, queued_at = row["kind"]["S"], row["state"]["S"], float(row["queuedAt"]["N"])
@@ -121,5 +133,8 @@ def of_customer(request: Any, now: float) -> dict:
         oldest[kind] = min(queued_at, oldest.get(kind, queued_at))
     for kind, queued_at in oldest.items():
         kinds[kind]["oldestAt"] = _time(queued_at)
+    copy = _client().get_item(TableName=_table(), Key=copy_key(customer_id), ConsistentRead=True).get("Item", {})
+    if "code" in copy and copy["code"]["S"] not in {hold["code"] for hold in holds}:
+        holds.append(_hold(copy))
     return {"v": VERSION, "at": _time(now), "kinds": kinds, "holds": holds,
             "workers": {operation: _last_run(operation) for operation in WORKERS}}

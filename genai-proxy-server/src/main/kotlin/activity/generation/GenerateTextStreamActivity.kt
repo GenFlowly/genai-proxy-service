@@ -4,7 +4,6 @@ import com.genflowly.ResponseHeaders
 import com.genflowly.Routes
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.utils.authenticatedAzp
-import com.genflowly.utils.bearerToken
 import com.genflowly.utils.turnRunnerId
 import com.genflowly.utils.developerApiKeyId
 import com.genflowly.utils.ensureAiDataConsent
@@ -149,15 +148,12 @@ fun Route.registerGenerateTextStreamRoutes(
                     }
                     val expected = if (request.testRun) null else exchangeSideEffects.expectReply(customerId, engineTurn.conversationId, engineTurn.responseMessageId)
                     // A client that left early leaves the reply in the making: the index looks for it by itself.
-                    if (call.relayFrames(engineTurn.frames)) expected?.let(exchangeSideEffects::replySaved)
+                    if (call.relayFrames(engineTurn.frames) && engineTurn.replyStored) expected?.let(exchangeSideEffects::replySaved)
                     // The engine wrote both messages; learning and indexing read them as the Kotlin path's.
                     if (!request.testRun && engineTurn.conversationId.isNotBlank()) exchangeSideEffects.launchAsync(
                         customerId = customerId,
                         conversationId = engineTurn.conversationId,
-                        client = request.client,
-                        userText = request.prompt.prompt,
                         responseMessageId = engineTurn.responseMessageId,
-                        bearerToken = call.bearerToken(),
                         learnFromConversation = request.learnFromConversation,
                         turnMessageId = engineTurn.messageId.takeIf { it.isNotBlank() },
                         expectedResponses = request.turnResponseCount?.takeIf { it > 0 },
@@ -237,10 +233,7 @@ fun Route.registerGenerateTextStreamRoutes(
                 if (!request.testRun) exchangeSideEffects.launchAsync(
                     customerId = customerId,
                     conversationId = streamResult.conversationId,
-                    client = request.client,
-                    userText = request.prompt.prompt,
                     responseMessageId = streamResult.responseMessageId,
-                    bearerToken = call.bearerToken(),
                     learnFromConversation = request.learnFromConversation,
                     turnMessageId = streamResult.messageId.takeIf { it.isNotBlank() },
                     expectedResponses = request.turnResponseCount?.takeIf { it > 0 },

@@ -210,6 +210,20 @@ class VersioningTest(unittest.TestCase):
         versions.discard_draft(self.storage, ME, TYPE, "DRAFTY", str(started["draft"]["rev"]))
         self.assertEqual(["DRAFTY"], self.stub.discards)
 
+    def test_a_discard_that_names_no_draft_leaves_the_one_there_is(self):
+        """What a window sends that knows of no draft, while another one has just started one (UA-876)."""
+        self.assertIsNone(versions.discard_draft(self.storage, ME, TYPE, "ITEM-1")["draft"])
+        self.stub.items["DRAFTY"] = {"version": 0, "text": "", "owner": ME}
+        versions.start_draft(self.storage, ME, TYPE, "DRAFTY", text("hello"))
+        self.typed(None, 0)
+        for item in ("ITEM-1", "DRAFTY"):
+            before = versions.draft(self.storage, ME, TYPE, item)
+            for rev in (None, ""):
+                e = self.refused(versions.discard_draft, self.storage, ME, TYPE, item, rev)
+                self.assertEqual((409, "VERSION_DRAFT_CHANGED"), (e.status, e.code))
+            self.assertEqual(before, versions.draft(self.storage, ME, TYPE, item))
+        self.assertEqual([], self.stub.discards)
+
     def test_the_first_commit_of_a_new_item_is_created(self):
         self.stub.items["DRAFTY"] = {"version": 0, "text": "", "owner": ME}
         versions.start_draft(self.storage, ME, TYPE, "DRAFTY", text("hello"))

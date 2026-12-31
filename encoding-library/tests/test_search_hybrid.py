@@ -10,6 +10,7 @@ from encoding_library.adapters.memory import HashVendor, MemoryRecords, MemoryTe
 from encoding_library.core import metrics
 from encoding_library.core.config import POLICY_RECALL, POLICY_SEARCH, POLICY_TOOL, RagConfig
 from encoding_library.core.embed.protocol import INPUT_QUERY, EmbeddingError, EmbedResult
+from encoding_library.core.net.time_limit import OutOfTime, seconds_left, time_limit
 from encoding_library.core.rag import Rag, embed_everything
 from encoding_library.core.registry import ModelSpec, StaticRegistry
 from encoding_library.core.search import hybrid as hybrid_module
@@ -565,6 +566,44 @@ class PartFailedTest(HybridCase):
             self.assertEqual(self.outcome(rag=self.failing(EmbeddingError("key_missing"))), ([], MODE_HYBRID, False))
         self.vendor.online = self.rag.vendors["other"].online = False
         self.assertEqual(self.outcome(), ([], MODE_KEYWORD_ONLY, False))
+
+
+class HangingTest(HybridCase):
+    """A vendor or a store that never answers uses up the time it is given."""
+    def setUp(self):
+        super().setUp()
+        self.now = 0.0
+        self.add(P1, "words", "blood pressure log", cosines=[0.9])
+
+    def hangs(self, *_, **__):
+        self.now += max(0.0, seconds_left())
+        raise OutOfTime("hash", cut=True)
+
+    def within(self, seconds, **kw):
+        self.now = 0.0
+        with time_limit(lambda: seconds - self.now), self.assertLogs(hybrid_module.logger, level="WARNING"):
+            result = self.search(**kw)
+        self.assertGreater(seconds - self.now, 0.0, "nothing is left to answer in")
+        return result
+
+    def test_what_the_words_found_is_answered_in_time(self):
+        for owner, name in ((self.vendor, "embed"), (self.vectors, "search"), (self.vectors, "models")):
+            for seconds in (3.0, 6.0, 20.0):
+                with self.subTest(hangs=name, seconds=seconds), mock.patch.object(owner, name, self.hangs):
+                    result = self.within(seconds, earlier=earlier_b)
+                    self.assertEqual((self.keys(result), result.part_failed), (["words"], True))
+                    self.assertGreaterEqual(seconds - self.now, hybrid_module.WORDS_SECONDS)
+
+    def test_an_older_items_text_that_never_comes_costs_the_others_nothing(self):
+        self.records = MemoryRecords()
+        self.rag = self.make_rag()
+        for key, text in (("words", "blood pressure log"), ("older", "from before the index")):
+            self.records.put(Doc(P1, "memory", key, text), None)
+        self.vectors.upsert(P1, "memory", SPEC, [VectorRow("older", 0, near(QUERY, 0.8), text="from before the index")])
+        with mock.patch.object(self.vectors, "texts", self.hangs):
+            result = self.within(6.0)
+        self.assertEqual((sorted(self.keys(result)), result.part_failed), (["older", "words"], True))
+        self.assertGreaterEqual(6.0 - self.now, hybrid_module.ANSWER_SECONDS)
 
 
 class EmptyQueryTest(HybridCase):

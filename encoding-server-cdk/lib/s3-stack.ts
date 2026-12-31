@@ -51,6 +51,12 @@ export class S3Stack extends cdk.Stack {
             ],
         });
 
+        // Nothing writes to either bucket any more; they stay for what they hold. encoding-service-LambdaStack
+        // imports the second one until a person deletes that stack, and CloudFormation refuses to drop an export
+        // that is in use.
+        this.exportValue(this.customerDocumentsBucket.bucketArn);
+        this.exportValue(this.customerDocumentsBucket.bucketName);
+
         new CfnOutput(this, `${RESOURCE_NAMES.ENCODING_SERVICE}-${props.stage}-bucket-output`, {
             value: this.rawEmailBucket.bucketName,
         });

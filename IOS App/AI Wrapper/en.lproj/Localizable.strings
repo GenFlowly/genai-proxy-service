@@ -288,8 +288,6 @@
 "common.pillButtonGroup.toggleOption" = "Toggle {{label}}";
 "common.vendorModelSelect.chooseModel" = "Choose a model";
 "common.vendorModelSelect.noModelsAvailable" = "No models available";
-"common.search.notSetUpVectorDb" = "Search isn't set up. Connect a vector DB to search.";
-"common.search.notSetUpEmbeddingKey" = "Search isn't set up. Add an embedding key to search.";
 "common.search.openSettings" = "Open Settings";
 "conversation.activity.panelLabel" = "Agent activity";
 "conversation.activity.header.thinking" = "Thinking";
@@ -2465,6 +2463,11 @@
 "serverMessages.ADMIN_VECTOR_DB_CLUSTER_NOT_EMPTY" = "This cluster still holds {{rows}} row(s), so it can't be retired";
 "serverMessages.ADMIN_PURGE_JOB_NOT_WAIVABLE" = "No open deletion job here is waiting on an unreachable vector DB, so there are no vectors to waive";
 "serverMessages.ADMIN_PURGE_JOB_REASON_INVALID" = "Give a reason of 1 to {{max}} characters";
+"serverMessages.ADMIN_INDEX_STATUS_UNAVAILABLE" = "The index can't be asked right now. Try again shortly.";
+"serverMessages.ADMIN_INDEX_NOT_IN_USE" = "The index isn't in use here, so nothing can be reindexed";
+"serverMessages.ADMIN_INDEX_KIND_UNKNOWN" = "Unknown kind of item. Valid: {{validKinds}}";
+"serverMessages.ADMIN_REINDEX_OLDER_ITEMS_UNDECIDED" = "This customer's embedding model moved to another family, and they haven't chosen to embed their older items again. Only they can.";
+"serverMessages.ADMIN_REINDEX_TOO_SOON" = "This customer was reindexed less than {{minutes}} minutes ago, and that may still run";
 "serverMessages.ADMIN_VECTOR_DB_CLUSTER_UNCHECKED" = "This cluster can't be checked for rows right now, so it can't be retired yet. Try again shortly.";
 "serverMessages.AGENT_SYSTEM_READ_ONLY" = "Agent '{{graphId}}' is a shared System agent and is read-only — fork it to edit.";
 "serverMessages.AGENT_NAME_BLANK" = "name must not be blank";
@@ -2811,12 +2814,6 @@
 
 "serverMessages.SYNC_BAD_ID" = "'{{id}}' in {{table}} isn't an id the Mac app makes (a UUID).";
 "serverMessages.SYNC_TOO_LARGE" = "A sync push can carry at most {{maxRows}} rows per table and {{maxBytes}} MB in all.";
-"serverMessages.SYNC_EMBEDDING_MODEL_MISMATCH" = "These vectors were made with {{model}}, but the account embeds with {{expected}}. The Mac re-embeds and pushes again.";
-"serverMessages.SYNC_VECTORS_TOO_MANY" = "A vectors push can carry at most {{maxRows}} rows.";
-"serverMessages.VECTORS_TOO_MANY_ROWS" = "A vectors push or delete can carry at most {{max}} rows.";
-"serverMessages.VECTOR_DB_NOT_CONFIGURED" = "Connect a vector database in Settings first.";
-"serverMessages.EMBEDDING_KEY_MISSING" = "Add an embedding key in Settings first.";
-"serverMessages.VECTORS_COLLECTION_STALE" = "Your search index was made with another version of the embedding model, so new items can't be added to it.";
 "serverMessages.SYNC_CURSOR_INVALID" = "The sync cursor isn't one of this account's. Start the pull again.";
 "serverMessages.SYNC_BAD_ROW" = "A {{table}} row is missing {{field}} or carries it in a shape the server doesn't read.";
 "serverMessages.SYNC_UNKNOWN_PARENT" = "Message '{{id}}' names a parent the server doesn't have yet. Pull first, then push it again.";
@@ -2844,6 +2841,7 @@
 "serverMessages.ADMIN_ACCOUNT_REQUIRED" = "Admin panel requires a @{{domain}} account";
 "serverMessages.AI_DATA_CONSENT_REQUIRED" = "Reload the app and agree to how your data is shared to continue.";
 "serverMessages.REQUEST_TOO_LARGE" = "The request is too large.";
+"serverMessages.ITEM_TOO_LARGE" = "This is too long to save. Make it shorter and try again.";
 "serverMessages.RATE_LIMITED" = "Too many requests. Try again shortly.";
 "serverMessages.SERVER_BUSY" = "The server is busy. Try again shortly.";
 "serverMessages.REQUEST_TIMEOUT" = "The request arrived too slowly. Try again.";
@@ -3105,9 +3103,7 @@
 "serverMessages.VOICE_WEBHOOK_UNSUPPORTED" = "Voice calls don't post to a tool webhook. Send tool outputs as call events instead.";
 "serverMessages.ENGINE_REQUEST_FAILED" = "The request couldn't be completed. Try again.";
 "serverMessages.ENGINE_GRAPH_FAILED" = "The agent couldn't finish this request. Try again.";
-"serverMessages.SEARCH_EMBEDDING_KEY_MISSING" = "Search needs an embedding provider key. Add one in Settings.";
 "serverMessages.SEARCH_UNAVAILABLE" = "Search didn't work this time. Try again.";
-"serverMessages.SEARCH_VECTOR_DB_NOT_CONFIGURED" = "Search needs a vector database. Set one up in Settings.";
 "serverMessages.VECTOR_DB_ENDPOINT_REFUSED" = "Your vector database's address ({{host}}) can't be used: it must be a public https address on port 443 or 19530.";
 "serverMessages.VOICE_AI_DATA_CONSENT_REQUIRED" = "Agree to how your data is shared in the app to continue.";
 "serverMessages.VOICE_INIT_NOT_TEXT" = "Expected a session.init text frame";

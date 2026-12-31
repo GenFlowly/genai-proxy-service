@@ -44,7 +44,7 @@ class ConversationDeleteTest {
     private val contentDeletion = mockk<ContentDeletionService>(relaxed = true)
     private val service = ConversationManagementService(
         conversationService, conversationRepo, shareRepo,
-        mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
+        mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
         mockk(relaxed = true), contentDeletion, com.genflowly.di.AppScope(), mockk(relaxed = true), ContentFilter(emptyList())
     )
 

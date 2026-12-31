@@ -709,8 +709,8 @@ export interface MacSyncBridge extends HostIdentityBridge {
     attachLocalData(): Promise<{ rows: number }>
     /** Not now: the offer goes away until the next sign-in. */
     dismissAttachOffer(): Promise<void>
-    /** Deletes an account's data from this Mac, that account's alone. */
-    removeAccountData(accountId: string): Promise<void>
+    /** Deletes an account's data from this Mac, that account's alone. `later`: the engine can't start, and its part goes once it does. */
+    removeAccountData(accountId: string): Promise<{ later: boolean } | void>
     partitions(): Promise<MacPartition[]>
     /** Calls the handler with each new status; returns the unsubscribe. */
     onSyncStatus(handler: (status: MacSyncStatus) => void): () => void
@@ -755,7 +755,8 @@ export type MacEngineState =
     | { kind: 'off' }
     | { kind: 'installing'; received: number; total: number | null }
     | { kind: 'starting' }
-    | { kind: 'ready'; version: string }
+    /** `removalOpen`: a removed account's data couldn't be deleted when the engine started. */
+    | { kind: 'ready'; version: string; removalOpen?: true }
     | { kind: 'degraded'; restarts: number }
     | { kind: 'failed'; code: string }
 

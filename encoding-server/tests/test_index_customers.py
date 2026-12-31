@@ -150,6 +150,7 @@ class TargetTest(CustomerCase):
                     self.target()
                 self.assertEqual(("OSError", "voyage/voyage-4-large"), (str(raised.exception), raised.exception.model_id))
                 self.assertIsNone(raised.exception.__cause__)
+                self.assertFalse(raised.exception.for_good)
 
 
 class VectorsTest(CustomerCase):
@@ -169,7 +170,7 @@ class VectorsTest(CustomerCase):
                  lambda customer_id, cluster, record_usage: self.connect(cluster, customer_id)),
                 (ZillizVectors, "delete", lambda vectors, partition, kind=None, **which: self.ask(vectors, which, 2)),
                 (ZillizVectors, "keys", lambda vectors, partition, kind, **which: self.ask(vectors, which, {
-                    f"{vectors._client_for(partition)}-item": None}))):
+                    f"{vectors._requests.client_for(partition)}-item": None}))):
             patch = mock.patch.object(target, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -181,7 +182,7 @@ class VectorsTest(CustomerCase):
         return cluster
 
     def ask(self, vectors, which, answer):
-        cluster = vectors._client_for(CUSTOMER)
+        cluster = vectors._requests.client_for(CUSTOMER)
         self.reached.append((cluster, which))
         if (cluster, "ask") in self.away:
             raise self.away[cluster, "ask"]
@@ -203,21 +204,22 @@ class VectorsTest(CustomerCase):
         self.assertTrue(all(read["ConsistentRead"] and read["Key"] == {"customerId": {"S": CUSTOMER}} for read in self.reads))
 
     def test_rows_of_an_earlier_text_go_from_the_customers_own_cluster_and_from_no_shared_one(self):
+        from conformance.fake_milvus import FakeMilvus
+        from encoding_library.adapters.dynamo_registry import hosted_spec
         from encoding_library.core.index.vectors import CurrentText
+        from encoding_library.core.types import VectorRow
 
-        cluster = mock.Mock()
-        cluster.list_collections.return_value = ["memory_text_embedding_3_small", "memory_voyage_4_large"]
-        cluster.query.return_value = [{"id": "n_0", "memory_key": "n", "note_value": "before"}]
-        cluster.delete.return_value = {"delete_count": 1}
+        cluster, now, before = FakeMilvus(), hosted_spec("voyage/voyage-4"), hosted_spec("openai/text-embedding-3-small")
         self.stored = self.BOTH
         platform = mock.Mock(side_effect=AssertionError("the platform's cluster"))
         with mock.patch.object(self.module.vector_db, "_own_client", lambda *_, **__: cluster), \
                 mock.patch.object(self.module.vector_db, "_platform_client", platform):
-            self.assertEqual(1, self.module.CustomerVectors(10.0).delete_outdated(
-                CUSTOMER, "memory", {"n": CurrentText(2, ["now"])}, besides="voyage/voyage-4-large", sure=lambda: True))
-        (sent,), = [cluster.delete.call_args_list]
-        self.assertEqual(("memory_text_embedding_3_small", f'customer_id == "{CUSTOMER}" and (id in ["n_0"])'),
-                         (sent.kwargs["collection_name"], sent.kwargs["filter"]))
+            vectors = self.module.CustomerVectors(10.0)
+            for spec in (now, before):
+                vectors.upsert(CUSTOMER, "memory", spec, [VectorRow("n", 0, [1.0] * spec.dims, 1, "before")])
+            self.assertEqual(1, vectors.delete_outdated(
+                CUSTOMER, "memory", {"n": CurrentText(2, ["now"])}, besides=now, sure=lambda: True))
+            self.assertEqual((1, 0), (vectors.count(CUSTOMER, now), vectors.count(CUSTOMER, before)))
 
     def test_one_that_is_away_keeps_no_other_from_being_cleared_and_then_raises(self):
         for away, other in (("own", "platform-1"), ("platform-1", "own")):
@@ -288,7 +290,7 @@ class OwnClusterTest(CustomerCase):
         return mock.Mock()
 
     def client(self):
-        return self.module.CustomerVectors(10.0)._client_for(CUSTOMER)
+        return self.module.CustomerVectors(10.0)._requests.client_for(CUSTOMER)
 
     def test_a_cached_assignment_is_not_the_customers_own_cluster(self):
         self.module.platform_vector_db._assignments.put(CUSTOMER, self.PLATFORM)

@@ -13,7 +13,6 @@ import com.genflowly.di.AppScope
 import com.genflowly.messages.ConversationRefusedException
 import com.genflowly.models.ApiKeyPrincipal
 import com.genflowly.models.BatchGenerateTextResponse
-import com.genflowly.models.retrieval.StreamChunk
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.providers.EngineAnswerLostException
 import com.genflowly.providers.EngineStream
@@ -41,9 +40,9 @@ import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.routing.routing
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
+import io.mockk.clearMocks
 import io.mockk.coEvery
 import io.mockk.coVerify
-import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.serialization.json.Json
@@ -71,8 +70,9 @@ class EnginePathRoutesTest {
     private val engine = mockk<EngineTurnsClient>()
     private val relay = EngineTurnRelay(engine, runs)
     private val memoryExtraction = mockk<com.genflowly.service.MemoryExtractionService>(relaxed = true)
-    private val indexing = mockk<com.genflowly.service.ConversationIndexingService>(relaxed = true)
-    private val sideEffects = ExchangeSideEffects(memoryExtraction, indexing, AppScope())
+    private val conversations = mockk<com.genflowly.service.ConversationService>(relaxed = true)
+    private val index = mockk<com.genflowly.service.IndexEvents>(relaxed = true)
+    private val sideEffects = ExchangeSideEffects(memoryExtraction, AppScope(), index)
     private var engineRunStarts = true
 
     private val requestJson = """
@@ -119,7 +119,7 @@ class EnginePathRoutesTest {
                 registerGenerateTextStreamRoutes(orchestrator, mockk(relaxed = true), sideEffects, enginePath = switch, engineRelay = relay)
                 registerGenerateTextRoutes(orchestrator, mockk(relaxed = true), sideEffects, enginePath = switch, engineRelay = relay)
                 registerCancelGenerationRoute(orchestrator, mockk(relaxed = true), relay)
-                registerRunRoutes(runs, profiles, mockk(relaxed = true), relay)
+                registerRunRoutes(runs, profiles, conversations, relay, exchangeSideEffects = sideEffects)
             }
         }
     }
@@ -151,7 +151,7 @@ class EnginePathRoutesTest {
         assertEquals("RESP-E", response.headers["X-Response-Message-Id"])
         assertEquals(null, response.headers["X-Engine-Run-Id"])
         kotlinPathRan(0)
-        io.mockk.verify(timeout = 5_000) { indexing.indexExchangeAsync(customer, "CONV-E", "web", "hi", "RESP-E", "gfy_test") }
+        io.mockk.verify(timeout = 5_000) { index.expectReply(any(), "CONV-E", "RESP-E") }
     }
 
     @Test
@@ -253,6 +253,35 @@ class EnginePathRoutesTest {
     }
 
     @Test
+    fun `the index is told that a reply is stored only when the engine says so, on either route`() = testApplication {
+        app(onEngine)
+        fun toldOf(expected: Int, stored: Int) {
+            coVerify(exactly = expected) { index.expectReply(any(), "CONV-E", "RESP-E") }
+            coVerify(exactly = stored) { index.saved(any()) }
+            clearMocks(index, answers = false)
+        }
+        fun stream(end: String) = coEvery { engine.streamTurn(any(), any()) } returns EngineStream(
+            mapOf("X-Conversation-Id" to "CONV-E", "X-Response-Message-Id" to "RESP-E", "X-Engine-Run-Id" to "eng_CU-1_x"), flowOf(end),
+        )
+        turn().bodyAsText()
+        toldOf(expected = 1, stored = 1)
+        stream("{\"t\":\"done\",\"status\":\"error\",\"c\":\"TURN_REPLY_NOT_SAVED\"}\n")
+        turn().bodyAsText()
+        toldOf(expected = 1, stored = 0)
+        stream("{\"t\":\"c\",\"v\":\"broken off\"}\n")
+        turn().bodyAsText()
+        toldOf(expected = 1, stored = 0)
+
+        val reply = "\"text\":\"hi\",\"conversationId\":\"CONV-E\",\"messageId\":\"RESP-E\""
+        coEvery { engine.completeTurn(any(), any()) } returns "{\"results\":[{$reply}]}"
+        turnWithoutAStream()
+        toldOf(expected = 1, stored = 1)
+        coEvery { engine.completeTurn(any(), any()) } returns "{\"results\":[{$reply,\"code\":\"TURN_REPLY_NOT_SAVED\"}]}"
+        turnWithoutAStream()
+        toldOf(expected = 1, stored = 0)
+    }
+
+    @Test
     fun `an engine run reattaches and resumes for its owner only`() = testApplication {
         val mine = EngineRuns.newRunId(customer)
         val theirs = EngineRuns.newRunId("CU-2")
@@ -266,6 +295,29 @@ class EnginePathRoutesTest {
         assertEquals(HttpStatusCode.OK, resumed.status)
         assertEquals(HttpStatusCode.NotFound, client.post("/api/v1/runs/$theirs/resume") { bearerAuth("gfy_test"); setBody("{}") }.status)
         coVerify(exactly = 1) { runs.resumeRun(customer, mine, "{}") }
+    }
+
+    @Test
+    fun `whoever watches a run to its end has the index told of its reply`() = testApplication {
+        val mine = EngineRuns.newRunId(customer)
+        app(onEngine, session = true)
+        coEvery { conversations.replyOfRun(any(), any(), any()) } returns null
+        coEvery { conversations.replyOfRun(customer, "CONV-E", mine) } returns "RESP-E"
+        suspend fun watch(end: String, conversation: String = "?conversationId=CONV-E") {
+            coEvery { engine.reattach(any(), any(), any()) } returns EngineStream(emptyMap(), flowOf(end))
+            assertEquals(HttpStatusCode.OK, client.get("/api/v1/runs/$mine/stream$conversation") { bearerAuth("gfy_test") }.also { it.bodyAsText() }.status)
+        }
+        fun told(times: Int) {
+            coVerify(exactly = times) { index.expectReply(any(), "CONV-E", "RESP-E") }
+            coVerify(exactly = times) { index.saved(any()) }
+        }
+        watch("{\"t\":\"c\",\"v\":\"broken off\"}\n")
+        watch("{\"t\":\"done\",\"status\":\"error\"}\n")
+        watch("{\"t\":\"done\",\"status\":\"ok\"}\n", conversation = "")
+        watch("{\"t\":\"done\",\"status\":\"ok\"}\n", conversation = "?conversationId=another")
+        told(0)
+        watch("{\"t\":\"done\",\"status\":\"ok\"}\n")
+        told(1)
     }
 
     /** The real checks: the orchestrator's own validation, with a real GenerationRequestValidator. */

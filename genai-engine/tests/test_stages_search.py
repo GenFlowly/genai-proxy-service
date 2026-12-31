@@ -1,5 +1,5 @@
-"""What answers a search on the deployed stages: the engine is started with each stage's own settings (fly.toml,
-fly.production.toml, and the secrets the deploy workflows give it), and says what it answers from.
+"""What a search says on the deployed stages before their database is set up: the engine is started with each stage's
+own settings (fly.toml, fly.production.toml) and answers at once, with the error the proxy knows.
 
 Run with `python -m unittest tests.test_stages_search`."""
 import json
@@ -10,39 +10,39 @@ import sys
 import tomllib
 import unittest
 
-from tests import search_fixture
-from tests.test_deploys_agree import given
-
 ENGINE = pathlib.Path(__file__).resolve().parents[1]
-STAGES = {"fly.toml": "dev-proxy-server.yml", "fly.production.toml": "prod-proxy-server.yml"}
-# Where the index is, for the engine to read. Neither says that anything is answered from it.
-ADDRESS = {"RAG_POSTGRES_DSN": "postgresql://rag_reader@127.0.0.1:1/rag", "RAG_POSTGRES_SSL_ROOT_CERT": "a CA's PEM"}
+# Where the index is, for the engine to read. No server answers there.
+ADDRESS = {"RAG_POSTGRES_DSN": "postgresql://rag_reader@127.0.0.1:1/rag", "DATABASE_SSL_ROOT_CERT": "a CA's PEM"}
 
 _STARTED = """
-import asyncio, json, sys, threading
+import asyncio, json, sys, threading, time
 from unittest.mock import AsyncMock, patch
+from fastapi import HTTPException
 sys.path.insert(0, "hosts/cloud")
 import app
 from ports.cloud import rag
-from tests import search_fixture
+from routes.search import SearchRequest, search
+from tests.service_auth_support import signed_call
 
 checked = threading.Event()
 check = rag.check
 async def served():
     async with app.lifespan(app.app):
         await asyncio.to_thread(checked.wait, 60)
-        return await asyncio.to_thread(search_fixture.answers_today)
+        started = time.monotonic()
+        try:
+            await signed_call(search, SearchRequest(customer_id="CU1", query="tram"))
+        except HTTPException as failed:
+            return [failed.status_code, failed.detail, time.monotonic() - started]
 
 with patch.object(app, "durable_runtime", AsyncMock()), patch.object(app, "_warm_platform_keys"), \\
-        patch.object(rag, "check", lambda: (check(), checked.set())), patch.object(rag, "_build", side_effect=AssertionError("built")):
-    answers = asyncio.run(served())
-print(json.dumps({"checked": checked.is_set(), "uses": [use for use in rag.USES if rag.answers(use) or rag.compares(use)],
-                  "driver": "psycopg_pool" in sys.modules, "answers": answers}))
+        patch.object(rag, "check", lambda: (check(), checked.set())):
+    print(json.dumps(asyncio.run(served())))
 """
 
 
 class StagesSearchTest(unittest.TestCase):
-    def started(self, config: str, secrets: dict[str, str]) -> tuple[dict, str]:
+    def started(self, config: str, secrets: dict[str, str]) -> tuple[list, str]:
         """The engine as the stage starts it: its secrets are there by name, and none that this machine has is."""
         env = {name: value for name, value in os.environ.items() if not name.startswith(("RAG_", "DATABASE_", "ENGINE_SERVICE_"))}
         env.update(tomllib.loads((ENGINE / config).read_text())["env"])
@@ -51,17 +51,14 @@ class StagesSearchTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr[-2000:])
         return json.loads(done.stdout.strip().splitlines()[-1]), done.stdout + done.stderr
 
-    def test_a_stage_answers_as_before_with_and_without_the_address_of_the_unified_index(self):
-        today = json.loads(search_fixture.TODAY.read_text())
-        for config, workflow in STAGES.items():
-            names = {name.split()[1] for name in set().union(*given(workflow).values())}
-            self.assertEqual({name for name in names if name.startswith("RAG_")}, set(ADDRESS))
-            for secrets in ({}, ADDRESS):
+    def test_a_stage_without_its_database_starts_and_says_that_search_is_unavailable(self):
+        for config in ("fly.toml", "fly.production.toml"):
+            for secrets, says in (({}, "rag_not_ready code=ConfigError"), (ADDRESS, "rag_not_ready code=postgres_unavailable")):
                 with self.subTest(config, secrets=sorted(secrets)):
-                    started, output = self.started(config, secrets)
-                    self.assertEqual((started["checked"], started["uses"], started["driver"]), (True, [], False))
-                    self.assertEqual(started["answers"], today)
-                    self.assertNotIn("rag_not_ready", output)
+                    (status, detail, seconds), output = self.started(config, secrets)
+                    self.assertEqual((status, detail), (503, {"code": "SEARCH_UNAVAILABLE"}))
+                    self.assertLess(seconds, 1)
+                    self.assertIn(says, output)
 
 
 if __name__ == "__main__":

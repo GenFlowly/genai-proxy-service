@@ -15,7 +15,6 @@ import com.genflowly.service.BuildSyncService
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.DesktopReleaseService
 import com.genflowly.utils.PageCursor
-import com.genflowly.utils.bearerToken
 import com.genflowly.utils.desktopRunnerId
 import com.genflowly.utils.requireAuthenticatedCustomerId
 import io.github.smiley4.ktoropenapi.get
@@ -80,7 +79,8 @@ fun Route.registerBuildSyncRoutes(
                 "adds each row to the account's usage rollup once, by the Mac's number (seq) and its runner id in the User-Agent " +
                 "(refused as SYNC_BAD_ROW on deviceId without one). Answers { cursor, agentIds, partIds, " +
                 "instructionIds, connectorIds, rejected[{table, id, code, params}], clamped[{table, id, updatedAt}], usageSeq? (the " +
-                "last usage row of this Mac the cloud has) }; the same body twice changes nothing more."
+                "last usage row of this Mac the cloud has) }; cloudTimes: true says that every updatedAt was made with our clock's time, and an " +
+                "edit of a part, an instruction or an agent then counts from it, not from its arrival; the same body twice changes nothing more."
         }) {
             val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
             val text = call.receiveText()
@@ -89,7 +89,7 @@ fun Route.registerBuildSyncRoutes(
                 ?: return@post call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_BODY)
             if (BuildSyncService.TABLES.any { ((body[it] as? JsonArray)?.size ?: 0) > MAX_SYNC_ROWS_PER_TABLE }) return@post call.respondTooLarge()
             val result = try {
-                sync.push(customerId, body, call.bearerToken(), desktopRunnerId(call.request.headers[HttpHeaders.UserAgent]))
+                sync.push(customerId, body, desktopRunnerId(call.request.headers[HttpHeaders.UserAgent]))
             } catch (e: InvalidInputException) {
                 return@post call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
             }

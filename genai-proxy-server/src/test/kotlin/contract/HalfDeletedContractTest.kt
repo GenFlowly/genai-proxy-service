@@ -118,7 +118,7 @@ class HalfDeletedContractTest {
         private val followers = PartFollowerRepository(ddb)
         val parts = PartService(lists.partRepository, lists.shares, mockk(relaxed = true), ContentFilter(emptyList()), null, lists.versions, followers = followers, syncChanges = feed)
         val instructions = InstructionService(
-            lists.instructionRepository, lists.shares, mockk(relaxed = true), SharedUsersResolver(lists.shares, CustomerProfileRepository(ddb, logger)), mockk(), mockk(), mockk(), mockk(relaxed = true),
+            lists.instructionRepository, lists.shares, mockk(relaxed = true), SharedUsersResolver(lists.shares, CustomerProfileRepository(ddb, logger)), mockk(), mockk(), mockk(relaxed = true),
             com.genflowly.di.AppScope(), mockk(relaxed = true), mockk(relaxed = true), ContentFilter(emptyList()), lists.versions, parts, followers, syncChanges = feed,
         )
         val agents = GraphService(graphs, lists.instructionRepository, mockk(relaxed = true), mockk(relaxed = true), versions = lists.versions, buildSync = sequence, reads = reads)

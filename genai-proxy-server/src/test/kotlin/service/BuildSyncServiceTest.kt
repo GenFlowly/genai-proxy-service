@@ -128,7 +128,7 @@ class BuildSyncServiceTest {
     private val cache = FakeCacheVersions()
     private val memoryOps = MemoryOpLog(ddb, sequence)
     private val memories = MemoryRepository(ddb, logger, EntityVersionRepository(ddb, logger), ops = memoryOps)
-    private val memoryService = MemoryService(memories, mockk(), mockk(relaxed = true), mockk(relaxed = true), projects, mockk(relaxed = true), com.genflowly.di.AppScope())
+    private val memoryService = MemoryService(memories, mockk(), mockk(relaxed = true), projects, mockk(relaxed = true), com.genflowly.di.AppScope())
     private val usage = UsageSyncRepository(ddb)
     private var now: Instant = Instant.now()
     private val service = BuildSyncService(
@@ -771,6 +771,36 @@ class BuildSyncServiceTest {
         assertEquals("CODE", f.graphs[graphId]!!["category"]?.s())
         assertEquals(listOf(1, 2), f.versionStore.versions.filter { it.first == "AGENT#$graphId" }.map { it.second.version })
         assertEquals(1, f.graphs.size)
+    }
+
+    @Test
+    fun `an agent's edit counts from when it was made, for a Mac whose times are the cloud's (UA-857)`() = runBlocking {
+        val graphId = service.push(cid, body("agents" to listOf(agent(a1, at(1))))).agentIds.getValue(a1)
+        fun web(name: String, madeAt: String) { f.graphs[graphId] = f.graphs.getValue(graphId) - "syncUpdatedAt" + mapOf("name" to name, "updatedAt" to madeAt).mapValues { AttributeValue.builder().s(it.value).build() } }
+        suspend fun edit(name: String, madeAt: String, corrected: Boolean = true) =
+            service.push(cid, JsonObject(body("agents" to listOf(agent(a1, madeAt, codingSpec(name)))) + if (corrected) mapOf("cloudTimes" to kotlinx.serialization.json.JsonPrimitive(true)) else emptyMap()))
+        suspend fun shown() = service.pull(cid, null, 50)["agents"]!!.jsonArray.single().jsonObject["updatedAt"]!!.jsonPrimitive.content
+        fun name() = f.graphs.getValue(graphId)["name"]?.s()
+
+        web("The first", at(0))
+        edit("Made second", at(20))
+        assertEquals(Instant.parse(at(20)).plusMillis(1).toString(), shown())
+        edit("Made first", at(10))
+        assertEquals("Made second", name())
+        edit("Made third", at(30))
+        assertEquals("Made third" to Instant.parse(at(30)).plusMillis(1).toString(), name() to shown())
+
+        val clamped = edit("From the future", Instant.now().plusSeconds(60).toString()).clamped.single()
+        assertEquals("From the future" to clamped.updatedAt, name() to shown())
+        assertTrue(Instant.parse(shown()) <= Instant.now().plusMillis(1))
+
+        web("The first", at(0))
+        val before = Instant.now()
+        edit("An older Mac's", at(20), corrected = false)
+        assertEquals("An older Mac's", name())
+        assertTrue(Instant.parse(shown()) >= before)
+        edit("Made before that came", at(30))
+        assertEquals("An older Mac's", name())
     }
 
     @Test

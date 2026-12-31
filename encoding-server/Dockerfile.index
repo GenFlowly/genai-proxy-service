@@ -1,6 +1,6 @@
 # Built from the repository's root: docker build -f encoding-server/Dockerfile.index .
 # (.dockerignore there keeps the context to what these images copy.)
-# The unified index's Lambdas: the indexer, the scheduled workers and the one that makes the tables.
+# The unified index's Lambdas: the indexer, the scheduled workers, the one that makes the tables and the daily heartbeat.
 # Build stage
 # The base is pinned by its multi-arch index digest, in both stages; bump it with
 # docker buildx imagetools inspect public.ecr.aws/lambda/python:3.12.
@@ -31,23 +31,26 @@ COPY encoding-server/handlers/index_events_lambda.py ${LAMBDA_TASK_ROOT}/handler
 COPY encoding-server/handlers/index_schema_lambda.py ${LAMBDA_TASK_ROOT}/handlers/index_schema_lambda.py
 COPY encoding-server/handlers/index_status_lambda.py ${LAMBDA_TASK_ROOT}/handlers/index_status_lambda.py
 COPY encoding-server/handlers/index_workers_lambda.py ${LAMBDA_TASK_ROOT}/handlers/index_workers_lambda.py
+COPY encoding-server/handlers/zilliz_heartbeat_lambda.py ${LAMBDA_TASK_ROOT}/handlers/zilliz_heartbeat_lambda.py
 COPY encoding-server/services/content_logging.py ${LAMBDA_TASK_ROOT}/services/content_logging.py
 COPY encoding-server/services/index_actions.py ${LAMBDA_TASK_ROOT}/services/index_actions.py
 COPY encoding-server/services/index_aws.py ${LAMBDA_TASK_ROOT}/services/index_aws.py
 COPY encoding-server/services/index_codes.py ${LAMBDA_TASK_ROOT}/services/index_codes.py
+COPY encoding-server/services/index_copy.py ${LAMBDA_TASK_ROOT}/services/index_copy.py
 COPY encoding-server/services/index_customers.py ${LAMBDA_TASK_ROOT}/services/index_customers.py
 COPY encoding-server/services/index_deletes.py ${LAMBDA_TASK_ROOT}/services/index_deletes.py
 COPY encoding-server/services/index_events.py ${LAMBDA_TASK_ROOT}/services/index_events.py
 COPY encoding-server/services/index_progress.py ${LAMBDA_TASK_ROOT}/services/index_progress.py
 COPY encoding-server/services/index_rag.py ${LAMBDA_TASK_ROOT}/services/index_rag.py
 COPY encoding-server/services/index_reindex.py ${LAMBDA_TASK_ROOT}/services/index_reindex.py
+COPY encoding-server/services/index_returns.py ${LAMBDA_TASK_ROOT}/services/index_returns.py
 COPY encoding-server/services/index_status.py ${LAMBDA_TASK_ROOT}/services/index_status.py
 COPY encoding-server/services/index_text.py ${LAMBDA_TASK_ROOT}/services/index_text.py
 COPY encoding-server/services/vector_db_endpoints.py ${LAMBDA_TASK_ROOT}/services/vector_db_endpoints.py
 COPY encoding-server/postgres/grants.sql ${LAMBDA_TASK_ROOT}/postgres/grants.sql
 
 # What a Lambda imports late, found here and not in its first run.
-RUN --network=none AWS_DEFAULT_REGION=us-east-1 PYTHONDONTWRITEBYTECODE=1 python -c "import psycopg, pymilvus, handlers.index_events_lambda, handlers.index_workers_lambda, handlers.index_status_lambda, handlers.index_schema_lambda as schema; assert schema.GRANTS.is_file()"
+RUN --network=none AWS_DEFAULT_REGION=us-east-1 PYTHONDONTWRITEBYTECODE=1 python -c "import psycopg, pymilvus, handlers.index_events_lambda, handlers.index_workers_lambda, handlers.index_status_lambda, handlers.zilliz_heartbeat_lambda, handlers.index_schema_lambda as schema; assert schema.GRANTS.is_file()"
 
 # The other Lambdas of this image name their handler in the CDK `cmd` field.
 CMD [ "handlers.index_events_lambda.handler" ]

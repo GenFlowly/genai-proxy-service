@@ -256,9 +256,9 @@ class TreeTest(unittest.TestCase):
 REINTRODUCED = [
     (".github/workflows/dev-proxy-server.yml", "python-version-file: .python-version", "python-version: '3.11'", "workflow python-version"),
     ("genai-engine/Dockerfile", "FROM python:3.12-slim@", "FROM python:3.11-slim@", "python image"),
-    ("encoding-server/requirements.lock.txt", "--python-version 3.12", "--python-version 3.11", "--python-version"),
+    ("encoding-server/requirements-index.lock.txt", "--python-version 3.12", "--python-version 3.11", "--python-version"),
     ("genai-engine/requirements.lock.txt", "--python-version 3.12", "--python-version 3.11", "--python-version"),
-    ("encoding-server/Dockerfile.ingestion", "FROM public.ecr.aws/lambda/python:3.12", "FROM public.ecr.aws/lambda/python:3.11", "python image"),
+    ("encoding-server/Dockerfile.index", "FROM public.ecr.aws/lambda/python:3.12", "FROM public.ecr.aws/lambda/python:3.11", "python image"),
     ("genai-proxy-server-cdk/lib/constants.ts", "Runtime.PYTHON_3_12", "Runtime.PYTHON_3_11", "CDK runtime"),
     ("tools/security/requirements.lock", "--python-version 3.12", "--python-version 3.11", "--python-version"),
 ]

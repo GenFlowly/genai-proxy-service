@@ -32,7 +32,6 @@ from encoding_library.core.registry import UnknownModel
 from encoding_library.core.search.policy import GRANULARITY_CHUNK, Policy, recall_policy, search_policy, tool_policy
 from encoding_library.core.types import ChunkRef, Doc, EmbedTarget, Hit
 
-from hosts.mac import legacy_index
 from hosts.mac.db import INDEX_DUE
 from hosts.mac.embedding import Models
 from hosts.mac.indexer import PAGE, Indexer, error_code, replies_to
@@ -87,8 +86,9 @@ class Index:
 
     def earlier_models(self, partition: str) -> list[str]:
         """The models that embedded items of the partition before, but for those whose vectors its own model finds."""
-        current = self.models.spec(self.models.of(partition))
-        return [model for model in self.rag.vectors.models(partition, besides=[self.models.of(partition)])
+        own = self.models.of(partition)
+        current = self.models.spec(own)
+        return [model for model in self.rag.vectors.models(partition, besides=[current] if current else []) if model != own
                 if current is None or (spec := self.models.spec(model)) is None or spec.space != current.space]
 
     def _asks_with(self, partition: str) -> Optional[EmbedTarget]:
@@ -132,8 +132,6 @@ class Index:
         if doc is None:
             if held:
                 self.rag.delete(partition, kind, key)
-            if not self.shows(ChunkRef(partition, kind, key, 0)):
-                legacy_index.forget(self.db, partition, kind, key)
             return bool(held)
         # A sync can bring a row back to an earlier version, and a chat can move between Chat and Build without a new
         # one: over either the library would keep what it has.
@@ -195,7 +193,6 @@ class Index:
         gone = set(self.versions(AGENT_DATA, kind)) - set(keys)
         for key in gone:
             self.rag.delete(AGENT_DATA, kind, key)
-        legacy_index.complete(self.db, [kind])
         return len(gone)
 
     # --- search ----------------------------------------------------------------
@@ -214,11 +211,7 @@ class Index:
                                     searcher=partition, **asked)
         else:
             found = self.rag.search([partition], query, kinds=kinds, scopes=scopes, parents=parents, **asked)
-        hits = self._shown(list(found.hits))
-        if among is None and len(hits) < top_n:
-            hits += self._shown(legacy_index.find(self, query, partition, kinds=kinds, scopes=scopes, parents=parents,
-                                                  limit=top_n - len(hits)))
-        return Found(hits, found.mode, found.part_failed)
+        return Found(self._shown(list(found.hits)), found.mode, found.part_failed)
 
     def floor(self, partition: str, least: float) -> float:
         """The caller's floor, or the model's own where that is higher: each model's cosines lie elsewhere."""
@@ -268,7 +261,7 @@ class Index:
 
     def _embedded(self, partition: str, kind: str) -> int:
         spec = self.models.spec(self.models.of(partition))
-        same = [spec, *(other for model in self.rag.vectors.models(partition, kinds=[kind], besides=[spec.id])
+        same = [spec, *(other for model in self.rag.vectors.models(partition, kinds=[kind], besides=[spec])
                         if (other := self.models.spec(model)) and other.space == spec.space)] if spec else []
         return sum(self.rag.vectors.count(partition, each, kind) for each in same)
 
@@ -291,6 +284,11 @@ class LocalSearchPort:
                 out.add(row["previousMessageId"])
         return out
 
+    def _unanswered(self, account_id: str, message_id: str) -> bool:
+        """A question is found under its own id until it has a reply. It tells the model nothing, and the first of
+        them is the one that is being answered."""
+        return (self.storage.get_item(account_id, "Message", {"messageId": message_id}) or {}).get("role") == "user"
+
     def knowledge(self, account_id, query, *, top_n, min_score, exclude_message_ids=(), conversation_keys=None):
         from graph.visibility import unique_texts
 
@@ -309,7 +307,7 @@ class LocalSearchPort:
             if hit.parent not in titles:
                 row = self.storage.get_item(account_id, "Conversation", {"conversationId": hit.parent})
                 titles[hit.parent] = None if row is None or is_deleted(row) else (row.get("title") or "")
-            if titles[hit.parent] is None:
+            if titles[hit.parent] is None or self._unanswered(account_id, hit.ref.key):
                 continue
             result = {"id": f"{hit.ref.key}#{hit.ref.n}", "distance": hit.cosine if hit.cosine is not None else 0.0,
                       "entity": {"note_value": hit.text, "conversation_key": hit.parent, "message_key": hit.ref.key},
@@ -342,7 +340,6 @@ _indexer: Optional[Indexer] = None
 def install(database, rag, storage) -> Index:
     """Opens the index on the store; storage writes reach the indexer from now on."""
     global _index, _indexer
-    legacy_index.open_index(database)
     _index = Index(rag, database)
     _indexer = Indexer(_index)
     storage.add_listener(item_changed)

@@ -21,7 +21,7 @@ class OlderItems(
 ) {
     /** Call it before anything changes the account's embedding model. The first family noted stays, however many changes follow. */
     suspend fun noteFamily(customerId: String) {
-        if (!entitlements.indexEmbeds) return
+        if (!index.on) return
         val family = models.resolve(customerId, asOfNow = true)?.family ?: return
         profiles.noteEmbeddedFamily(customerId, family)
     }
@@ -48,7 +48,7 @@ class OlderItems(
     }
 
     private suspend fun moveOf(customerId: String): Pair<String, AccountEmbeddingModel>? {
-        if (!entitlements.indexEmbeds) return null
+        if (!index.on) return null
         val from = profiles.embeddedFamily(customerId) ?: return null
         return models.resolve(customerId, asOfNow = true)?.takeIf { it.family != from }?.let { from to it }
     }

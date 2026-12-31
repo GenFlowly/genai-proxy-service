@@ -21,8 +21,7 @@ import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
 
 /**
  * What [com.genflowly.config.IndexedWrites] saw and [IndexEvents] still has to send. A save leaves its event here and goes
- * on: nothing waits for the queue. Kept in memory, at most [CAPACITY]; where the index doesn't embed what is saved ([on],
- * from [EmbeddingPath]) nothing is.
+ * on: nothing waits for the queue. Kept in memory, at most [CAPACITY]; without a queue ([on]) nothing is.
  */
 class IndexSaves(val on: Boolean) {
     private val waiting = Channel<IndexEvent>(CAPACITY)
@@ -54,12 +53,17 @@ class IndexSaves(val on: Boolean) {
  */
 class IndexEvents(
     private val saves: IndexSaves,
-    /** Null where the stage has no index: nothing is stored or sent. */
+    /** Null on a developer's machine: nothing is stored or sent. */
     private val queue: IndexEventQueue?,
     private val jobs: PurgeJobRepository,
     private val appScope: AppScope,
     /** Whether the customer has still to say if items of another model are embedded again ([OlderItems.undecided]). */
     private val undecided: suspend (String) -> Boolean = { false },
+    /**
+     * Whether a run that writes this reply (owner, conversation, reply) hasn't ended. Its entry in the conversation goes only
+     * once the reply is stored, or never will be.
+     */
+    private val beingWritten: suspend (String, String, String) -> Boolean = { _, _, _ -> false },
     private val clock: () -> Instant = Instant::now,
 ) : PurgeJobHandler {
     private val logger = LoggerFactory.getLogger(IndexEvents::class.java)
@@ -67,7 +71,7 @@ class IndexEvents(
     val on: Boolean get() = queue != null
 
     fun start() {
-        if (queue == null) return logger.info("INDEX_EVENTS_QUEUE is not set: the index is told of nothing")
+        if (queue == null) return logger.info("There is no INDEX_EVENTS_QUEUE: the index is told of nothing")
         appScope.launch {
             while (true) {
                 val events = listOf(saves.next()) + saves.more(BATCH - 1)
@@ -137,7 +141,10 @@ class IndexEvents(
         return deleted
     }
 
-    /** Says that a reply is being written elsewhere: when nobody calls [saved] with it, the sweep has the index look for it. */
+    /**
+     * Says that a reply is being written elsewhere: when nobody calls [saved] with it, the sweep has the index look for it,
+     * every half hour at least while its run goes on ([LONGEST_RUN] at most) and once after that.
+     */
     fun expectReply(owner: suspend () -> String?, conversationId: String, replyId: String): ExpectedReply? {
         if (!saves.on || conversationId.isBlank() || replyId.isBlank()) return null
         val reply = ExpectedReply()
@@ -169,13 +176,22 @@ class IndexEvents(
         @Volatile internal var job: PurgeJob? = null
     }
 
-    /** One attempt of the sweep at a stored event. The queue being away is no error of the job's. */
+    /**
+     * One attempt of the sweep at a stored event. The queue being away is no error of the job's, and neither is having none:
+     * the event waits.
+     */
     override suspend fun run(job: PurgeJob): PurgeOutcome {
         val event = job.itemId?.let { IndexEvent.of(job.customerId, it, job.requestedAt) } ?: return PurgeOutcome.Done
         if (withheld(event)) return PurgeOutcome.Done
+        // Asked before the event goes: a reply that is stored in between is looked for again.
+        val more = replyToCome(event)
         val left = queue?.send(listOf(event)) ?: listOf(event)
-        return if (left.isEmpty()) PurgeOutcome.Done
-        else PurgeOutcome.WaitUntil(clock().plusSeconds(PurgeJobRunner.retryDelaySeconds(job.attempts)))
+        val wait = Duration.ofSeconds(PurgeJobRunner.retryDelaySeconds(job.attempts))
+        return when {
+            left.isNotEmpty() -> PurgeOutcome.WaitUntil(clock().plus(wait))
+            more -> PurgeOutcome.WaitUntil(clock().plus(minOf(wait, PurgeJobRunner.LEASE)))
+            else -> PurgeOutcome.Done
+        }
     }
 
     private suspend fun store(event: IndexEvent, dueIn: Duration): PurgeJob {
@@ -198,8 +214,16 @@ class IndexEvents(
         if (withheld || queue?.send(listOf(event))?.isEmpty() == true) dropped(job)
     }
 
-    /** `queue-missing` also queues what has vectors of another family, at the customer's cost: theirs to decide. */
-    private suspend fun withheld(event: IndexEvent): Boolean = event.type == IndexEventType.QUEUE_MISSING && undecided(event.customerId)
+    /** These also embed what has vectors of another family, at the customer's cost: theirs to decide. */
+    private suspend fun withheld(event: IndexEvent): Boolean =
+        (event.type == IndexEventType.QUEUE_MISSING || event.type == IndexEventType.REINDEX) && undecided(event.customerId)
+
+    /** Longer than any run lasts, with all the answers it may wait for: a run still named after that never took itself out. */
+    private suspend fun replyToCome(event: IndexEvent): Boolean {
+        if (event.occurredAt.plus(LONGEST_RUN) < clock()) return false
+        if (event.type != IndexEventType.UPSERT || event.kind != IndexKind.CONVERSATION) return false
+        return beingWritten(event.customerId, event.parentKey ?: return false, event.itemKey ?: return false)
+    }
 
     private suspend fun dropped(job: PurgeJob) {
         try {
@@ -221,6 +245,7 @@ class IndexEvents(
 
     private companion object {
         const val BATCH = 100
+        val LONGEST_RUN: Duration = Duration.ofDays(7)
         val RETRY_IN: Duration = Duration.ofMinutes(1)
         val STOP_WITHIN: Duration = Duration.ofSeconds(5)
     }

@@ -19,7 +19,7 @@ from typing import Callable
 import httpx
 
 from hosts.mac.clock import AHEAD_HEADER
-from hosts.mac.tests import sandbox
+from hosts.mac.tests import loop_writes, sandbox
 
 ROOT = Path(__file__).resolve().parents[3]
 SCRATCH = Path(os.environ.get("ENGINE_TEST_TMP") or tempfile.gettempdir())
@@ -584,7 +584,9 @@ class Sidecar:
         return json.dumps(line) + "\n"
 
     def command(self) -> list[str]:
-        return sandbox.command([sys.executable, "-m", "hosts.mac"], engine=self.root, data=self.data_dir, models=self.models_dir,
+        # Another tree (an earlier engine, a package) is run as it is.
+        run = ["-c", loop_writes.SIDECAR] if self.root == ROOT else ["-m", "hosts.mac"]
+        return sandbox.command([sys.executable, *run], engine=self.root, data=self.data_dir, models=self.models_dir,
                                sockets=self.socket_dir)
 
     def spawn(self, line: str | None = None) -> subprocess.Popen:
@@ -654,6 +656,7 @@ class Sidecar:
             reaper = self._reapers.pop()
             reaper.stdin.close()
             reaper.wait()
+        loop_writes.of_sidecar(self.logs())
 
     def logs(self) -> str:
         return "\n".join((self.base / f"sidecar-{i}.log").read_text() for i in range(1, self.starts + 1)

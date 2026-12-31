@@ -4,7 +4,7 @@ import os from 'os';
 import path from 'path';
 import { feedAgentData } from '../../src/agent-data/searchFeed';
 import { AgentDataStore } from '../../src/agent-data/store';
-import { EngineCaller, EngineSearch } from '../../src/engine/search';
+import { EngineCaller, EngineSearch, searchCounters } from '../../src/engine/search';
 import { EngineLink, relayHandler, ROUTE_UNKNOWN } from '../../src/facade/relay';
 import type { EngineRequest } from '../../src/engine/unixHttp';
 import { fakeRequest } from '../facade/handlers/fakeRequest';
@@ -42,6 +42,15 @@ describe('search through the engine sidecar (UA-620)', () => {
     expect(status.chunks.byKind).toEqual({ turn: { indexed: 4, total: 5 }, note: { indexed: 1, total: 1 }, message: { indexed: 2, total: 4 } });
     expect(status.model).toMatchObject({ id: MODEL.id, ready: true, active: true, origin: 'bundled' });
     expect(status.phase).toBe('embedding');
+  });
+
+  it("reads the engine's counters for the diagnostics, and has none from an earlier engine or one that doesn't answer", async () => {
+    const counters = [{ name: 'rag_search_requests_total', labels: { host: 'mac' }, value: 3 }];
+    const from = (answers: Parameters<typeof fakeEngine>[0]) => searchCounters(fakeEngine(answers).caller);
+    expect(await from({ 'GET /engine/search/status': () => ({ ...SIDECAR_STATUS(), counters }) })).toEqual(counters);
+    expect(await from({ 'GET /engine/search/status': () => SIDECAR_STATUS() })).toBeNull();
+    expect(await from({})).toBeNull();
+    expect(await searchCounters({ request: () => Promise.reject(new Error('not running')) })).toBeNull();
   });
 
   it('keeps the pause reasons here and sends them again to a sidecar that lost them', async () => {

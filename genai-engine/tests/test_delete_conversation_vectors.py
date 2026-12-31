@@ -6,9 +6,9 @@ from unittest.mock import patch
 
 from fastapi import HTTPException
 
-import routes.notes as notes_module
+import routes.vector_deletions as deletions
 from encoding_library.utils.vector_db import TenantGuardedClient, VectorDBNotConfigured
-from routes.notes import DeleteConversationVectorsRequest, delete_conversation_vectors
+from routes.vector_deletions import DeleteConversationVectorsRequest, delete_conversation_vectors
 from tests.service_auth_support import signed_call
 
 
@@ -30,7 +30,7 @@ class _FakeMilvus:
 
 class DeleteConversationVectorsTests(unittest.TestCase):
     def _run(self, client, conversation_key="conv-1"):
-        with patch.object(notes_module, "get_milvus_clients_for_delete", return_value=[client]):
+        with patch.object(deletions, "get_milvus_clients_for_delete", return_value=[client]):
             return signed_call(delete_conversation_vectors,
                 DeleteConversationVectorsRequest(customer_id="CU1", conversation_key=conversation_key)
             )
@@ -59,7 +59,7 @@ class DeleteConversationVectorsTests(unittest.TestCase):
         self.assertIn('conversation_key == "x\\" or customer_id != \\""', client.deletes[0][1])
 
     def test_no_vector_db_means_nothing_to_delete(self):
-        with patch.object(notes_module, "get_milvus_clients_for_delete", side_effect=VectorDBNotConfigured("none")):
+        with patch.object(deletions, "get_milvus_clients_for_delete", side_effect=VectorDBNotConfigured("none")):
             result = signed_call(delete_conversation_vectors,
                 DeleteConversationVectorsRequest(customer_id="CU1", conversation_key="conv-1")
             )
@@ -76,7 +76,7 @@ class DeleteConversationVectorsTests(unittest.TestCase):
         platform = _FakeMilvus(["conversation_voyage_4_large", "CU1_conversation_old"])
         guarded = TenantGuardedClient(platform, "CU1", "SAKcluster000001")
 
-        with patch.object(notes_module, "get_milvus_clients_for_delete", return_value=[guarded]):
+        with patch.object(deletions, "get_milvus_clients_for_delete", return_value=[guarded]):
             result = signed_call(delete_conversation_vectors,
                 DeleteConversationVectorsRequest(customer_id="CU1", conversation_key="conv-1")
             )

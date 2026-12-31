@@ -14,7 +14,6 @@ import io.ktor.server.auth.jwt.JWTPrincipal
 import io.ktor.server.auth.principal
 import io.ktor.server.request.ApplicationReceivePipeline
 import io.ktor.server.request.contentLength
-import io.ktor.server.request.path
 import io.ktor.server.response.ApplicationSendPipeline
 import io.ktor.util.AttributeKey
 import io.ktor.utils.io.ByteReadChannel
@@ -64,8 +63,7 @@ private fun ApplicationCall.bodyClient(): String =
         ?: "ip:${rateLimitClient()}"
 
 /**
- * No route reads a body larger than [defaultLimit] bytes (REQUEST_BODY_LIMIT_BYTES), or than its
- * own entry in [routeLimits] (exact paths). A declared Content-Length over the limit is answered
+ * No route reads a body larger than [defaultLimit] bytes (REQUEST_BODY_LIMIT_BYTES). A declared Content-Length over the limit is answered
  * 413 REQUEST_TOO_LARGE before routing. The body itself is read only when the route reads it,
  * after authentication, a chunk at a time:
  * - past the limit it is refused 413 REQUEST_TOO_LARGE;
@@ -79,15 +77,12 @@ private fun ApplicationCall.bodyClient(): String =
  */
 fun Application.configureRequestBodyLimits(
     defaultLimit: Long,
-    routeLimits: Map<String, Long> = emptyMap(),
     budget: RequestBodyBudget? = null,
     timeouts: BodyReadTimeouts = BodyReadTimeouts(),
 ) {
-    fun limitOf(call: ApplicationCall): Long = routeLimits[call.request.path()] ?: defaultLimit
-
     intercept(ApplicationCallPipeline.Plugins) {
         val declared = call.request.contentLength()
-        if (declared != null && declared > limitOf(call)) {
+        if (declared != null && declared > defaultLimit) {
             call.respondMessage(HttpStatusCode.PayloadTooLarge, GeneralMessage.REQUEST_TOO_LARGE)
             finish()
             return@intercept
@@ -106,7 +101,7 @@ fun Application.configureRequestBodyLimits(
 
     receivePipeline.intercept(ApplicationReceivePipeline.Before) { body ->
         val channel = body as? ByteReadChannel ?: return@intercept
-        val limit = limitOf(call)
+        val limit = defaultLimit
         val held = budget?.let { Held(call.bodyClient()).also { held -> call.attributes.put(HeldKey, held) } }
         val bytes = ByteArrayOutputStream()
         val chunk = ByteArray(READ_CHUNK_BYTES)

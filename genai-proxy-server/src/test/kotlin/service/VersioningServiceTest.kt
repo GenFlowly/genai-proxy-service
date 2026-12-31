@@ -56,7 +56,7 @@ class VersioningServiceTest {
             return text(value.content)
         }
 
-        override suspend fun publish(authorId: String, id: String, published: Published?, snapshot: JsonElement, version: Int, bearerToken: String?) =
+        override suspend fun publish(authorId: String, id: String, published: Published?, snapshot: JsonElement, version: Int) =
             Publication(emptyList(), snapshot, afterCommit = {
                 this@VersioningServiceTest.published += snapshot.jsonObject.getValue("text").let { (it as JsonPrimitive).content }
             })
@@ -94,7 +94,7 @@ class VersioningServiceTest {
         coEvery { repo.deleteDraft(any(), any(), any(), anyNullable()) } answers {
             val expected = arg<Long?>(3)
             val draft = drafts[thirdArg()]
-            if (expected != null && draft?.rev != expected) false else { drafts.remove(thirdArg<String>()); true }
+            if (draft?.rev != expected) false else { drafts.remove(thirdArg<String>()); true }
         }
         coEvery { repo.draftDelete(any(), any(), any(), any()) } returns mockk<TransactWriteItem>()
         coEvery { repo.commitVersion(any(), any(), any(), any(), any(), anyNullable()) } answers {

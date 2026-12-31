@@ -1,7 +1,6 @@
 package com.genflowly.models
 
 import com.genflowly.config.IndexConfig
-import com.genflowly.service.EmbeddingPath
 import java.io.File
 import java.time.Instant
 import kotlin.test.Test
@@ -34,13 +33,11 @@ class IndexEventTest {
         "a key was added or the model changed: every kind" to IndexEvent(IndexEventType.QUEUE_MISSING, customer, occurredAt = at),
         "index my chats was turned on: one kind" to IndexEvent(IndexEventType.QUEUE_MISSING, customer, IndexKind.CONVERSATION, occurredAt = at),
         "the customer asks for their older items to be embedded again: every kind" to IndexEvent(IndexEventType.REINDEX, customer, occurredAt = at),
+        "an admin asks for a reindex: one kind" to IndexEvent(IndexEventType.REINDEX, customer, IndexKind.CONVERSATION, occurredAt = at),
     )
 
-    /** What the proxy may send and has no reason to: single exchanges are never deleted, a chat never leaves the archive, and nobody reindexes one kind. */
-    private val notSent = setOf(
-        "one exchange of a conversation was deleted", "an admin asks for a reindex: one kind",
-        "a chat is taken out of the archive: a reindex of its exchanges",
-    )
+    /** What the proxy may send and has no reason to: single exchanges are never deleted. */
+    private val notSent = setOf("one exchange of a conversation was deleted")
 
     @Test
     fun `every message the proxy sends is one the indexer takes`() {
@@ -74,27 +71,25 @@ class IndexEventTest {
     }
 
     @Test
-    fun `a stage without the queue's address has no index, and one with half its settings doesn't start`() {
-        val set = mapOf("INDEX_EVENTS_QUEUE" to " events ", "INDEX_QUEUE_TABLE" to "table", "AWS_REGION" to "us-east-1", "AWS_ACCOUNT_ID" to "111111111111")
-        val on = IndexConfig("https://sqs.us-east-1.amazonaws.com/111111111111/events", "table")
+    fun `a server with a queue tells the index, and one with half its settings doesn't start`() {
+        val set = mapOf("INDEX_EVENTS_QUEUE" to " events ", "INDEX_QUEUE_TABLE" to "table", "INDEX_STATUS_FUNCTION" to "status", "AWS_REGION" to "us-east-1", "AWS_ACCOUNT_ID" to "111111111111")
+        val on = IndexConfig("https://sqs.us-east-1.amazonaws.com/111111111111/events", "table", "status")
         assertEquals(on, IndexConfig.fromEnv(set::get))
         assertNull(IndexConfig.fromEnv { null })
         assertNull(IndexConfig.fromEnv((set + ("INDEX_EVENTS_QUEUE" to ""))::get))
-        for (name in set.keys - "INDEX_EVENTS_QUEUE") assertFailsWith<IllegalStateException>(name) { IndexConfig.fromEnv((set - name)::get) }
-
-        val back = IndexConfig.fromEnv((set + ("INDEX_SAVES" to "off"))::get)
-        assertEquals(on.copy(takesSaves = false), back)
-        assertEquals(listOf(true, false, false), listOf(on, back, null).map { EmbeddingPath(it).byTheIndex }, "the collections take over, and the queue still hears of deletions")
-        assertFailsWith<IllegalStateException> { IndexConfig.fromEnv((set + ("INDEX_SAVES" to "of"))::get) }
+        assertEquals(on.copy(statusFunction = null), IndexConfig.fromEnv((set - "INDEX_STATUS_FUNCTION")::get), "only the admin's card needs it")
+        for (name in listOf("INDEX_QUEUE_TABLE", "AWS_REGION", "AWS_ACCOUNT_ID")) assertFailsWith<IllegalStateException>(name) { IndexConfig.fromEnv((set - name)::get) }
     }
 
-    /** A stage names its own queue or none; the names are those of encoding-server-cdk/lib/index-data-stack.ts. */
+    /** A stage names its own queue; the names are those of index-data-stack.ts and index-lambda-stack.ts in encoding-server-cdk/lib. */
     @Test
-    fun `each stage's file names its own queue and table`() {
+    fun `each stage's file names its own queue and table, and has no switch`() {
         for ((stage, file) in mapOf("development" to "fly.toml", "production" to "fly.production.toml")) {
             val set = Regex("""(?m)^  (INDEX_\w+) = "(.*)"$""").findAll(File(file).readText()).associate { it.groupValues[1] to it.groupValues[2] }
-            assertTrue(set["INDEX_EVENTS_QUEUE"] in setOf("", "encoding-service-$stage-index-events"), file)
+            assertEquals(setOf("INDEX_EVENTS_QUEUE", "INDEX_QUEUE_TABLE", "INDEX_STATUS_FUNCTION"), set.keys, file)
+            assertEquals("encoding-service-$stage-index-events", set["INDEX_EVENTS_QUEUE"], file)
             assertEquals("encoding-service-$stage-embedding-queue", set["INDEX_QUEUE_TABLE"], file)
+            assertEquals("encoding-service-$stage-index-status-lambda", set["INDEX_STATUS_FUNCTION"], file)
         }
     }
 }

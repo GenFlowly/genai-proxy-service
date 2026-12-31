@@ -167,6 +167,33 @@ class DraftNumbersContractTest {
         assertEquals(mine, versioning.draft(me, PART, id))
     }
 
+    /** What an app that knows of no draft sends, while another device has just started one (UA-876). */
+    @Test
+    fun `a discard that names no draft leaves the one there is, and is fine when there is none`() = runBlocking {
+        val id = newPart()
+        assertEquals(null, versioning.discardDraft(me, PART, id, null).draft)
+        val rev = type(id, SAVES).last()
+        val laptops = versioning.draft(me, PART, id)
+
+        val e = assertFailsWith<ConflictException> { versioning.discardDraft(me, PART, id, null) }
+        assertEquals(VersionMessage.VERSION_DRAFT_CHANGED, e.serverMessage)
+        assertFailsWith<NotFoundException> { versioning.discardDraft(stranger, PART, id, null) }
+
+        assertEquals(laptops, versioning.draft(me, PART, id))
+        assertEquals(null, versioning.discardDraft(me, PART, id, rev).draft)
+        assertEquals(null, versioning.discardDraft(me, PART, id, null).draft)
+    }
+
+    @Test
+    fun `a discard that names no draft leaves a new part that is only a draft`() = runBlocking {
+        val id = "PRT-new"
+        versioning.startDraft(me, PART, id, PartSnapshot("Citations", "one").toJson())
+
+        assertFailsWith<ConflictException> { versioning.discardDraft(me, PART, id, null) }
+
+        assertEquals("one", PartSnapshot.from(versioning.draft(me, PART, id).snapshot!!).text)
+    }
+
     /** The web and admin apps read a JSON number exactly only below 2^53. */
     @Test
     fun `every save has a number of its own that the apps read exactly`() = runBlocking {

@@ -1,6 +1,6 @@
 name: Production Encoding Server
 
-# Deploys the encoding server images + CDK stacks.
+# Deploys the index Lambdas' image + CDK stacks.
 # Self-triggered: runs only when the encoding service, the library its images install
 # from this checkout (encoding-library/) or this workflow changes.
 on:
@@ -69,22 +69,22 @@ jobs:
         working-directory: ${{ env.ENCODING_CDK_PATH }}
         run: npm test
 
-      # Unit tests before any image or stack is deployed (plan 1.1); the
-      # vector store is faked, so they need no AWS access or network.
+      # Unit tests before any image or stack is deployed (plan 1.1). Those that need a Postgres and a
+      # DynamoDB are skipped here: index-lambdas-tests.yml runs them.
       - name: Set up Python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version-file: .python-version
           cache: 'pip'
           cache-dependency-path: |
-            encoding-server/requirements.lock.txt
+            encoding-server/requirements-index.lock.txt
             encoding-library/requirements-build.lock.txt
             tools/ci/requirements-lint.lock.txt
 
       - name: Test encoding server
         working-directory: encoding-server
         run: |
-          pip install --require-hashes --no-deps --only-binary=:all: -r requirements.lock.txt
+          pip install --require-hashes --no-deps --only-binary=:all: -r requirements-index.lock.txt
           # The library from this checkout, built with its hash-pinned backend: nothing of it from an index.
           pip install --require-hashes --no-deps --only-binary=:all: -r ../encoding-library/requirements-build.lock.txt
           pip install --no-index --no-build-isolation --no-deps ../encoding-library
@@ -114,7 +114,7 @@ jobs:
           role-duration-seconds: 7200
           aws-region: ${{ env.AWS_REGION }}
 
-      # The ECR stack grants this principal pull and push on its repositories
+      # The ECR stack grants this principal pull and push on the index's repository
       # (encoding-server-cdk/lib/ecr-stack.ts), which takes an IAM user or role
       # ARN: under OIDC the caller is an assumed-role session, so the role's own
       # ARN is used.
@@ -133,57 +133,10 @@ jobs:
         run: |
           echo "Deploying ECR stack to create repositories..."
           node_modules/.bin/cdk deploy encoding-service-EcrStack --require-approval never
-        env:
-          INGESTION_IMAGE_TAG: "placeholder"
-          PARSE_AND_CHUNK_IMAGE_TAG: "placeholder"
-          STORE_EMBEDDINGS_IMAGE_TAG: "placeholder"
-          CREATE_AND_STORE_IMAGE_TAG: "placeholder"
-          CREATE_COLLECTIONS_IMAGE_TAG: "placeholder"
-          INDEX_IMAGE_TAG: "placeholder"
 
-      - name: Get ECR Repository URIs
+      - name: Get ECR Repository URI
         id: get-ecr-uri
         run: |
-          INGESTION_ECR_URI=$(aws cloudformation describe-stacks \
-            --stack-name encoding-service-EcrStack \
-            --query "Stacks[0].Outputs[?OutputKey=='IngestionRepoUri'].OutputValue" \
-            --output text)
-          echo "INGESTION_ECR_URI=$INGESTION_ECR_URI" >> $GITHUB_ENV
-          echo "INGESTION_ECR_REPO=$(basename $INGESTION_ECR_URI)" >> $GITHUB_ENV
-          echo "Using Ingestion Lambda ECR: $INGESTION_ECR_URI"
-
-          PARSE_AND_CHUNK_ECR_URI=$(aws cloudformation describe-stacks \
-            --stack-name encoding-service-EcrStack \
-            --query "Stacks[0].Outputs[?OutputKey=='ParseAndChunkRepoUri'].OutputValue" \
-            --output text)
-          echo "PARSE_AND_CHUNK_ECR_URI=$PARSE_AND_CHUNK_ECR_URI" >> $GITHUB_ENV
-          echo "PARSE_AND_CHUNK_ECR_REPO=$(basename $PARSE_AND_CHUNK_ECR_URI)" >> $GITHUB_ENV
-          echo "Using Parse and Chunk Lambda ECR: $PARSE_AND_CHUNK_ECR_URI"
-
-          STORE_EMBEDDINGS_ECR_URI=$(aws cloudformation describe-stacks \
-            --stack-name encoding-service-EcrStack \
-            --query "Stacks[0].Outputs[?OutputKey=='StoreEmbeddingsRepoUri'].OutputValue" \
-            --output text)
-          echo "STORE_EMBEDDINGS_ECR_URI=$STORE_EMBEDDINGS_ECR_URI" >> $GITHUB_ENV
-          echo "STORE_EMBEDDINGS_ECR_REPO=$(basename $STORE_EMBEDDINGS_ECR_URI)" >> $GITHUB_ENV
-          echo "Using Store Embeddings Lambda ECR: $STORE_EMBEDDINGS_ECR_URI"
-
-          CREATE_AND_STORE_ECR_URI=$(aws cloudformation describe-stacks \
-            --stack-name encoding-service-EcrStack \
-            --query "Stacks[0].Outputs[?OutputKey=='CreateAndStoreRepoUri'].OutputValue" \
-            --output text)
-          echo "CREATE_AND_STORE_ECR_URI=$CREATE_AND_STORE_ECR_URI" >> $GITHUB_ENV
-          echo "CREATE_AND_STORE_ECR_REPO=$(basename $CREATE_AND_STORE_ECR_URI)" >> $GITHUB_ENV
-          echo "Using Create And Store Lambda ECR: $CREATE_AND_STORE_ECR_URI"
-
-          CREATE_COLLECTIONS_ECR_URI=$(aws cloudformation describe-stacks \
-            --stack-name encoding-service-EcrStack \
-            --query "Stacks[0].Outputs[?OutputKey=='CreateCollectionsRepoUri'].OutputValue" \
-            --output text)
-          echo "CREATE_COLLECTIONS_ECR_URI=$CREATE_COLLECTIONS_ECR_URI" >> $GITHUB_ENV
-          echo "CREATE_COLLECTIONS_ECR_REPO=$(basename $CREATE_COLLECTIONS_ECR_URI)" >> $GITHUB_ENV
-          echo "Using Create Collections Lambda ECR: $CREATE_COLLECTIONS_ECR_URI"
-
           INDEX_ECR_URI=$(aws cloudformation describe-stacks \
             --stack-name encoding-service-EcrStack \
             --query "Stacks[0].Outputs[?OutputKey=='IndexRepoUri'].OutputValue" \
@@ -192,230 +145,12 @@ jobs:
           echo "INDEX_ECR_REPO=$(basename $INDEX_ECR_URI)" >> $GITHUB_ENV
           echo "Using Index Lambda ECR: $INDEX_ECR_URI"
 
-
       - name: Login to Amazon ECR
         id: login-ecr
         uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2.2.1
 
-      # The images build from the repository's root (.dockerignore there names what they may copy).
-      - name: Build ingestion Lambda Docker image
-        env:
-          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
-        run: |
-          IMAGE_TAG=${GITHUB_SHA::7}
-          docker build -f encoding-server/Dockerfile.ingestion -t ingestion-lambda:$IMAGE_TAG .
-          docker tag ingestion-lambda:$IMAGE_TAG $ECR_REGISTRY/$INGESTION_ECR_REPO:ingestion-$IMAGE_TAG
-          docker tag ingestion-lambda:$IMAGE_TAG $ECR_REGISTRY/$INGESTION_ECR_REPO:ingestion-latest
-          echo "INGESTION_IMAGE_URI=$ECR_REGISTRY/$INGESTION_ECR_REPO:ingestion-$IMAGE_TAG" >> $GITHUB_ENV
-          echo "INGESTION_IMAGE_TAG=ingestion-$IMAGE_TAG" >> $GITHUB_ENV
-
-      # Report only: the scan never holds the deploy (UA-717).
-      - name: Scan ingestion Lambda image
-        continue-on-error: true
-        timeout-minutes: 10
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          image-ref: ${{ env.INGESTION_IMAGE_URI }}
-          version: v0.76.2
-          scanners: vuln
-          severity: CRITICAL,HIGH
-          format: json
-          output: ${{ runner.temp }}/trivy-ingestion.json
-          exit-code: '0'
-          timeout: 8m
-
-      - name: Push ingestion Lambda Docker image to ECR
-        env:
-          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
-        run: |
-          docker push $INGESTION_IMAGE_URI
-          docker push $ECR_REGISTRY/$INGESTION_ECR_REPO:ingestion-latest
-          echo "Pushed ingestion Lambda: $INGESTION_IMAGE_URI and ingestion-latest"
-          docker rmi $INGESTION_IMAGE_URI
-          docker rmi $ECR_REGISTRY/$INGESTION_ECR_REPO:ingestion-latest
-          docker rmi ingestion-lambda:${GITHUB_SHA::7}
-          docker system prune -f
-
-      - name: Build Parse And Chunk Lambda Docker image
-        env:
-          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
-        run: |
-          IMAGE_TAG=${GITHUB_SHA::7}
-          docker build -f encoding-server/Dockerfile.parse_and_chunk -t parse-and-chunk-lambda:$IMAGE_TAG .
-          docker tag parse-and-chunk-lambda:$IMAGE_TAG $ECR_REGISTRY/$PARSE_AND_CHUNK_ECR_REPO:parse-and-chunk-$IMAGE_TAG
-          docker tag parse-and-chunk-lambda:$IMAGE_TAG $ECR_REGISTRY/$PARSE_AND_CHUNK_ECR_REPO:parse-and-chunk-latest
-          echo "PARSE_AND_CHUNK_IMAGE_URI=$ECR_REGISTRY/$PARSE_AND_CHUNK_ECR_REPO:parse-and-chunk-$IMAGE_TAG" >> $GITHUB_ENV
-          echo "PARSE_AND_CHUNK_IMAGE_TAG=parse-and-chunk-$IMAGE_TAG" >> $GITHUB_ENV
-
-      # Report only: the scan never holds the deploy (UA-717).
-      - name: Scan Parse And Chunk Lambda image
-        continue-on-error: true
-        timeout-minutes: 10
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          image-ref: ${{ env.PARSE_AND_CHUNK_IMAGE_URI }}
-          version: v0.76.2
-          scanners: vuln
-          severity: CRITICAL,HIGH
-          format: json
-          output: ${{ runner.temp }}/trivy-parse-and-chunk.json
-          exit-code: '0'
-          timeout: 8m
-
-      - name: Push Parse And Chunk Lambda Docker image to ECR
-        env:
-          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
-        run: |
-          docker push $PARSE_AND_CHUNK_IMAGE_URI
-          docker push $ECR_REGISTRY/$PARSE_AND_CHUNK_ECR_REPO:parse-and-chunk-latest
-          echo "Pushed Parse And Chunk Lambda: $PARSE_AND_CHUNK_IMAGE_URI and parse-and-chunk-latest"
-          docker rmi $PARSE_AND_CHUNK_IMAGE_URI
-          docker rmi $ECR_REGISTRY/$PARSE_AND_CHUNK_ECR_REPO:parse-and-chunk-latest
-          docker rmi parse-and-chunk-lambda:${GITHUB_SHA::7}
-          docker system prune -f
-
-      - name: Build Zilliz Base Docker image
-        run: |
-          docker build -f encoding-server/Dockerfile.milvus_base -t milvus-base:latest .
-
-      - name: Build Store Embeddings Lambda Docker image
-        env:
-          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
-        run: |
-          IMAGE_TAG=${GITHUB_SHA::7}
-          docker build -f encoding-server/Dockerfile.store_embeddings -t store-embeddings-lambda:$IMAGE_TAG .
-          docker tag store-embeddings-lambda:$IMAGE_TAG $ECR_REGISTRY/$STORE_EMBEDDINGS_ECR_REPO:store-embeddings-$IMAGE_TAG
-          docker tag store-embeddings-lambda:$IMAGE_TAG $ECR_REGISTRY/$STORE_EMBEDDINGS_ECR_REPO:store-embeddings-latest
-          echo "STORE_EMBEDDINGS_IMAGE_URI=$ECR_REGISTRY/$STORE_EMBEDDINGS_ECR_REPO:store-embeddings-$IMAGE_TAG" >> $GITHUB_ENV
-          echo "STORE_EMBEDDINGS_IMAGE_TAG=store-embeddings-$IMAGE_TAG" >> $GITHUB_ENV
-
-      # Report only: the scan never holds the deploy (UA-717).
-      - name: Scan Store Embeddings Lambda image
-        continue-on-error: true
-        timeout-minutes: 10
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          image-ref: ${{ env.STORE_EMBEDDINGS_IMAGE_URI }}
-          version: v0.76.2
-          scanners: vuln
-          severity: CRITICAL,HIGH
-          format: json
-          output: ${{ runner.temp }}/trivy-store-embeddings.json
-          exit-code: '0'
-          timeout: 8m
-
-      - name: Push Store Embeddings Lambda Docker image to ECR
-        env:
-          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
-        run: |
-          docker push $STORE_EMBEDDINGS_IMAGE_URI
-          docker push $ECR_REGISTRY/$STORE_EMBEDDINGS_ECR_REPO:store-embeddings-latest
-          echo "Pushed Store Embeddings Lambda: $STORE_EMBEDDINGS_IMAGE_URI and store-embeddings-latest"
-          docker rmi $STORE_EMBEDDINGS_IMAGE_URI
-          docker rmi $ECR_REGISTRY/$STORE_EMBEDDINGS_ECR_REPO:store-embeddings-latest
-          docker rmi store-embeddings-lambda:${GITHUB_SHA::7}
-          docker system prune -f
-
-      - name: Build Create And Store Lambda Docker image
-        env:
-          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
-        run: |
-          IMAGE_TAG=${GITHUB_SHA::7}
-          docker build -f encoding-server/Dockerfile.create_and_store -t create-and-store-lambda:$IMAGE_TAG .
-          docker tag create-and-store-lambda:$IMAGE_TAG $ECR_REGISTRY/$CREATE_AND_STORE_ECR_REPO:create-and-store-$IMAGE_TAG
-          docker tag create-and-store-lambda:$IMAGE_TAG $ECR_REGISTRY/$CREATE_AND_STORE_ECR_REPO:create-and-store-latest
-          echo "CREATE_AND_STORE_IMAGE_URI=$ECR_REGISTRY/$CREATE_AND_STORE_ECR_REPO:create-and-store-$IMAGE_TAG" >> $GITHUB_ENV
-          echo "CREATE_AND_STORE_IMAGE_TAG=create-and-store-$IMAGE_TAG" >> $GITHUB_ENV
-
-      # Report only: the scan never holds the deploy (UA-717).
-      - name: Scan Create And Store Lambda image
-        continue-on-error: true
-        timeout-minutes: 10
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          image-ref: ${{ env.CREATE_AND_STORE_IMAGE_URI }}
-          version: v0.76.2
-          scanners: vuln
-          severity: CRITICAL,HIGH
-          format: json
-          output: ${{ runner.temp }}/trivy-create-and-store.json
-          exit-code: '0'
-          timeout: 8m
-
-      - name: Push Create And Store Lambda Docker image to ECR
-        env:
-          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
-        run: |
-          docker push $CREATE_AND_STORE_IMAGE_URI
-          docker push $ECR_REGISTRY/$CREATE_AND_STORE_ECR_REPO:create-and-store-latest
-          echo "Pushed Create And Store Lambda: $CREATE_AND_STORE_IMAGE_URI and create-and-store-latest"
-          docker rmi $CREATE_AND_STORE_IMAGE_URI
-          docker rmi $ECR_REGISTRY/$CREATE_AND_STORE_ECR_REPO:create-and-store-latest
-          docker rmi create-and-store-lambda:${GITHUB_SHA::7}
-          docker system prune -f
-
-      - name: Build Create Collections Lambda Docker image
-        env:
-          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
-        run: |
-          IMAGE_TAG=${GITHUB_SHA::7}
-          docker build -f encoding-server/Dockerfile.create_collections -t create-collections-lambda:$IMAGE_TAG .
-          docker tag create-collections-lambda:$IMAGE_TAG $ECR_REGISTRY/$CREATE_COLLECTIONS_ECR_REPO:create-collections-$IMAGE_TAG
-          docker tag create-collections-lambda:$IMAGE_TAG $ECR_REGISTRY/$CREATE_COLLECTIONS_ECR_REPO:create-collections-latest
-          echo "CREATE_COLLECTIONS_IMAGE_URI=$ECR_REGISTRY/$CREATE_COLLECTIONS_ECR_REPO:create-collections-$IMAGE_TAG" >> $GITHUB_ENV
-          echo "CREATE_COLLECTIONS_IMAGE_TAG=create-collections-$IMAGE_TAG" >> $GITHUB_ENV
-
-      # Report only: the scan never holds the deploy (UA-717).
-      - name: Scan Create Collections Lambda image
-        continue-on-error: true
-        timeout-minutes: 10
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          image-ref: ${{ env.CREATE_COLLECTIONS_IMAGE_URI }}
-          version: v0.76.2
-          scanners: vuln
-          severity: CRITICAL,HIGH
-          format: json
-          output: ${{ runner.temp }}/trivy-create-collections.json
-          exit-code: '0'
-          timeout: 8m
-
-      - name: Push Create Collections Lambda Docker image to ECR
-        env:
-          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
-        run: |
-          docker push $CREATE_COLLECTIONS_IMAGE_URI
-          docker push $ECR_REGISTRY/$CREATE_COLLECTIONS_ECR_REPO:create-collections-latest
-          echo "Pushed Create Collections Lambda: $CREATE_COLLECTIONS_IMAGE_URI and create-collections-latest"
-          docker rmi $CREATE_COLLECTIONS_IMAGE_URI
-          docker rmi $ECR_REGISTRY/$CREATE_COLLECTIONS_ECR_REPO:create-collections-latest
-          docker rmi create-collections-lambda:${GITHUB_SHA::7}
-          docker system prune -f
-
-      - name: Deploy S3Stack, SqsStack, LambdaStack, StepFunctionsV2Stack, ApiGatewayStack
-        working-directory: ${{ env.ENCODING_CDK_PATH }}
-        env:
-          INGESTION_IMAGE_TAG: ${{ env.INGESTION_IMAGE_TAG }}
-          PARSE_AND_CHUNK_IMAGE_TAG: ${{ env.PARSE_AND_CHUNK_IMAGE_TAG }}
-          STORE_EMBEDDINGS_IMAGE_TAG: ${{ env.STORE_EMBEDDINGS_IMAGE_TAG }}
-          CREATE_AND_STORE_IMAGE_TAG: ${{ env.CREATE_AND_STORE_IMAGE_TAG }}
-          CREATE_COLLECTIONS_IMAGE_TAG: ${{ env.CREATE_COLLECTIONS_IMAGE_TAG }}
-          AUTH0_SPA_DOMAIN: ${{ secrets.AUTH0_SPA_DOMAIN }}
-          ADMIN_EMAILS: ${{ secrets.ADMIN_EMAILS }}
-          # The Auth0 client ids of the web app and the admin panel, as the proxy has
-          # them: the ingest-notes and create-collections Lambdas resolve a caller's
-          # account by (sub, the app its azp names) (UA-709).
-          AUTH0_REACT_APP_CLIENT_IDS: ${{ secrets.AUTH0_REACT_APP_CLIENT_IDS }}
-          AUTH0_ADMIN_PANEL_CLIENT_IDS: ${{ secrets.AUTH0_ADMIN_PANEL_CLIENT_IDS }}
-          CUSTOMER_PROFILE_TABLE_NAME: "CustomerProfile"
-        run: node_modules/.bin/cdk deploy encoding-service-S3Stack encoding-service-SqsStack encoding-service-LambdaStack encoding-service-StepFunctionsV2Stack encoding-service-ApiGatewayStack --require-approval never
-
-      # The unified index's write path (UA-757 to UA-764), its image too, after everything that serves
-      # today: a failure from here on leaves that as it was deployed. The stage's owner switches it on
-      # with the variable INDEX_EVENTS_OPERATOR_ARN (encoding-server/postgres/README.md); without it
-      # these steps are skipped and none of its stacks is deployed.
+      # The image builds from the repository's root (.dockerignore there names what it may copy).
       - name: Build Index Lambda Docker image
-        if: vars.INDEX_EVENTS_OPERATOR_ARN != ''
         env:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
         run: |
@@ -428,7 +163,6 @@ jobs:
 
       # Report only: the scan never holds the deploy (UA-717).
       - name: Scan Index Lambda image
-        if: vars.INDEX_EVENTS_OPERATOR_ARN != ''
         continue-on-error: true
         timeout-minutes: 10
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
@@ -443,7 +177,6 @@ jobs:
           timeout: 8m
 
       - name: Push Index Lambda Docker image to ECR
-        if: vars.INDEX_EVENTS_OPERATOR_ARN != ''
         env:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
         run: |
@@ -455,18 +188,25 @@ jobs:
           docker rmi index-lambda:${GITHUB_SHA::7}
           docker system prune -f
 
-      # Without a value in the Postgres secrets this succeeds, and the index stays off
-      # (encoding-server/postgres/README.md).
-      - name: Deploy IndexDataStack, IndexLambdaStack
-        if: vars.INDEX_EVENTS_OPERATOR_ARN != ''
+      # S3Stack holds the documents' buckets; nothing here writes to them.
+      - name: Deploy S3Stack, IndexDataStack, IndexLambdaStack
         working-directory: ${{ env.ENCODING_CDK_PATH }}
         env:
           INDEX_IMAGE_TAG: ${{ env.INDEX_IMAGE_TAG }}
-          # The person who may move messages back from the dead letter queue.
-          INDEX_EVENTS_OPERATOR_ARN: ${{ vars.INDEX_EVENTS_OPERATOR_ARN }}
           # As the proxy has it; unset, both use the same defaults.
           EMBEDDING_DEFAULT_MODELS: ${{ vars.EMBEDDING_DEFAULT_MODELS }}
-        run: node_modules/.bin/cdk deploy encoding-service-IndexDataStack encoding-service-IndexLambdaStack --require-approval never
+        run: node_modules/.bin/cdk deploy encoding-service-S3Stack encoding-service-IndexDataStack encoding-service-IndexLambdaStack --require-approval never
+
+      # Without the parameter that holds its Postgres the deploy succeeds, and the stage has no search.
+      - name: Say whether the index has its database
+        run: |
+          RESULT=$(aws cloudformation describe-stacks \
+            --stack-name encoding-service-IndexLambdaStack \
+            --query "Stacks[0].Outputs[?OutputKey=='IndexSchemaResult'].OutputValue" \
+            --output text)
+          if [ "$RESULT" != "ready" ]; then
+            echo "::warning title=No search on production::The index has no database yet (${RESULT:-no answer}). Nothing is searched, recalled or embedded until encoding-server/postgres/README.md is done for this stage."
+          fi
 
       # How many CRITICAL and HIGH findings each image has, on the run's summary. The run is public, so
       # the findings themselves stay off it; scan an image locally with trivy to see them.

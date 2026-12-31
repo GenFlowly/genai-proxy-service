@@ -28,7 +28,7 @@ def handler(event, context):
     try:
         return index_status.of_customer(event, time.time())
     except index_status.BadRequest as e:
-        # The caller's mistake is no failed run, and raises no alarm.
+        # The caller's mistake is no failed run.
         return {"v": index_status.VERSION, "refused": e.code}
     except Exception as e:
         # AWS gives the message to the caller and to the log.

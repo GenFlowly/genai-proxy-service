@@ -20,7 +20,10 @@
         "label": "Prometheus datasource",
         "type": "datasource",
         "query": "prometheus",
-        "current": {},
+        "current": {
+          "text": "BackendServices",
+          "value": "efxh0fxauccg0b"
+        },
         "hide": 0
       },
       {

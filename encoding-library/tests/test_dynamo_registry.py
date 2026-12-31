@@ -1,5 +1,5 @@
-"""DynamoRegistry: the models and chunk sizes the Lambdas use today, from the
-same rows, and the one schema a Mac manifest shares with a row."""
+"""DynamoRegistry: the models customers' vectors are made with, their chunk
+sizes with and without a row, and the one schema a Mac manifest shares with a row."""
 import threading
 import unittest
 import uuid
@@ -12,7 +12,6 @@ from encoding_library.core import metrics
 from encoding_library.core.registry import (
     ChunkParams, ModelSpec, StaticRegistry, UnknownModel, spec_from_manifest, split_model_id,
 )
-from encoding_library.utils import model_registry
 
 MODEL = "voyage/voyage-4-large"
 
@@ -233,8 +232,8 @@ class SpecTest(_Counted):
 
 
 @unittest.skipUnless(fx.dynamo_endpoint(), fx.SKIP_REASON)
-class ParityTest(_Counted):
-    """Against the table as encoding-server-cdk/lib/lambda-stack.ts defines it, in DynamoDB Local."""
+class HostedModelsTest(_Counted):
+    """Against a table with the keys of the stages' own, in DynamoDB Local."""
 
     @classmethod
     def setUpClass(cls):
@@ -253,31 +252,22 @@ class ParityTest(_Counted):
         self.client.put_item(TableName=self.table, Item={**key, **row(**attributes)})
         self.addCleanup(self.client.delete_item, TableName=self.table, Key=key)
 
-    def todays_params(self, model_id) -> tuple[int, int]:
-        """utils.model_registry.get_chunking_params over the same table; its client is the local one."""
-        with mock.patch.dict("os.environ", {model_registry.MODEL_REGISTRY_TABLE_ENV: self.table}), \
-                mock.patch.dict(model_registry._chunking_params_cache, clear=True), \
-                mock.patch("boto3.client", return_value=self.client):
-            return model_registry.get_chunking_params(*split_model_id(model_id))
+    # Collections in customers' clusters have these widths.
+    DIMS = {"voyage/voyage-4-large": 1024, "voyage/voyage-4": 1024, "voyage/voyage-context-4": 1024,
+            "openai/text-embedding-3-small": 1536, "openai/text-embedding-3-large": 3072,
+            "openai/text-embedding-ada-002": 1536}
 
-    def hosted_today(self) -> dict[str, int]:
-        return {f"{vendor}/{name}": dims for (vendor, name), dims in model_registry.EMBEDDING_MODEL_DIMENSIONS.items()
-                if vendor != model_registry.DEFAULT_MODEL_TYPE}
-
-    def test_every_hosted_model_has_todays_dims_and_chunk_sizes(self):
-        """utils/model_registry.EMBEDDING_MODEL_DIMENSIONS and get_chunking_params, with and without a row."""
-        hosted = self.hosted_today()
+    def test_every_hosted_model_has_its_dims_and_the_chunk_sizes_of_its_row_or_the_default(self):
+        hosted = self.DIMS
         self.assertEqual(set(hosted), set(HOSTED_MODELS))
         for n, (model_id, dims) in enumerate(sorted(hosted.items())):
             with self.subTest(model_id=model_id):
                 spec = DynamoRegistry(self.table, client=self.client).spec(model_id)
                 self.assertEqual(spec.dims, dims)
                 self.assertEqual((spec.chunk_size_tokens, spec.chunk_overlap_tokens), (1000, 200))
-                self.assertEqual(self.todays_params(model_id), (1000, 200))
                 self.seed(model_id, chunkSize=700 + n, chunkOverlap=70 + n)
                 spec = DynamoRegistry(self.table, client=self.client).spec(model_id)
                 self.assertEqual((spec.dims, spec.chunk_size_tokens, spec.chunk_overlap_tokens), (dims, 700 + n, 70 + n))
-                self.assertEqual(self.todays_params(model_id), (700 + n, 70 + n))
 
     def test_a_row_with_one_of_the_two_sizes(self):
         for attributes, expected in (({"chunkSize": 800}, (800, 200)), ({"chunkOverlap": 120}, (1000, 120))):
@@ -285,7 +275,6 @@ class ParityTest(_Counted):
                 self.seed("voyage/voyage-4", **attributes)
                 spec = DynamoRegistry(self.table, client=self.client).spec("voyage/voyage-4")
                 self.assertEqual((spec.chunk_size_tokens, spec.chunk_overlap_tokens), expected)
-                self.assertEqual(self.todays_params("voyage/voyage-4"), expected)
 
     def test_a_manifest_and_a_row_describe_a_model_alike(self):
         """The one schema: spec_from_manifest over a Mac manifest, and the row with the same facts."""

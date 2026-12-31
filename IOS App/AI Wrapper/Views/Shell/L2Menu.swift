@@ -139,7 +139,6 @@ extension MobileMenuBody where Results == EmptyView {
 /// rows, or a directory card. The request goes out once typing pauses.
 struct MenuSearchResults: View {
     @EnvironmentObject var auth: AuthStore
-    @EnvironmentObject var router: AppRouter
     let query: String
     let types: [String]
     let untitledLabel: String
@@ -148,7 +147,6 @@ struct MenuSearchResults: View {
 
     private enum Phase: Equatable {
         case loading, failed
-        case notSetUp(SearchSetupReason)
         case loaded([SearchResultItem])
     }
 
@@ -169,11 +167,6 @@ struct MenuSearchResults: View {
                 .padding(4)
             case .failed:
                 message(L("layout.mobileMenu.searchFailed"))
-            case .notSetUp(let reason):
-                VStack(spacing: 0) {
-                    message(reason.message)
-                    openSettingsButton(reason)
-                }
             case .loaded(let results) where results.isEmpty:
                 message(L("layout.mobileMenu.noSearchResults"))
             case .loaded(let results) where variant == .history:
@@ -236,23 +229,8 @@ struct MenuSearchResults: View {
         } catch is CancellationError {
             return
         } catch {
-            phase = SearchSetupReason(error).map(Phase.notSetUp) ?? .failed
+            phase = .failed
         }
-    }
-
-    private func openSettingsButton(_ reason: SearchSetupReason) -> some View {
-        Button { router.navigate(.settings(reason.settingsSection)) } label: {
-            Text(L("common.search.openSettings"))
-                .webText(arial: 13.6)
-                .foregroundStyle(AppTheme.textMuted)
-                .frame(maxWidth: .infinity)
-                .padding(10.4)
-                .overlay(WebDashedBorder(color: AppTheme.border, cornerRadius: DSRadius.sm))
-        }
-        .buttonStyle(WebPressStyle())
-        .accessibilityIdentifier("menu-search-open-settings")
-        .padding(.horizontal, 4)
-        .padding(.bottom, 8)
     }
 
     private func message(_ text: String) -> some View {

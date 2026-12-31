@@ -80,7 +80,7 @@ class InstructionPersonaBackfillContractTest {
     private val holds = BackgroundRunHolds { now }
     private val service = InstructionService(
         instructions, shares, mockk(relaxed = true), SharedUsersResolver(shares, mockk(relaxed = true)), mockk(relaxed = true), executor,
-        mockk(relaxed = true), mockk(relaxed = true), scope, entitlementServiceWith(), blocks, ContentFilter(emptyList()), versions,
+        mockk(relaxed = true), scope, entitlementServiceWith(), blocks, ContentFilter(emptyList()), versions,
         holds = holds,
     )
 

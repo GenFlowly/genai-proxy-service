@@ -3,6 +3,8 @@ import { describeError, LogFields } from '../runner/log';
 import type { VendorKeyName } from '../runner/secrets';
 import type { Partition } from '../store/buildStore';
 import { SyncError, UnsureError } from '../sync/syncError';
+import { dropUnreadCopy } from './buildImport';
+import { noteRemoval } from './removals';
 import type { EngineReply, EngineRequest } from './unixHttp';
 
 /** What the sidecar holds for a partition, as its `GET /engine/partitions/{id}/counts` says. Keys are Electron's. */
@@ -28,6 +30,8 @@ export interface EnginePartitions {
   attach(from: Partition, to: Partition): Promise<{ rows: number }>;
   /** The rows go; from then on the sidecar takes nobody as signed in to the partition's account until the app was signed out of it. */
   remove(partition: Partition): Promise<void>;
+  /** While the sidecar can't run (ENGINE_FAILED), its next start is left to delete the rows, before anything else. False, and nothing noted, at any other time. @throws REMOVALS_UNREADABLE, with nothing changed. */
+  removeLater(partition: Partition): boolean;
   /** Waits until removed rows can't be read in the sidecar's file any more, for a while at most: what is left then goes later. */
   erased(): Promise<void>;
   /** `withinMs` bounds the whole answer, a sidecar that is starting included. */
@@ -80,7 +84,7 @@ function within<T>(answer: Promise<T>, ms: number): Promise<T> {
   });
 }
 
-export function enginePartitions(deps: EnginePartitionsDeps): EnginePartitions {
+export function enginePartitions(deps: EnginePartitionsDeps & { dataDir: string }): EnginePartitions {
   const call = async (what: string, request: EngineRequest, readyMs = PARTITION_READY_MS): Promise<Record<string, unknown>> => {
     if (!(await deps.link.ready(readyMs))) {
       const gate = deps.link.gate();
@@ -109,7 +113,15 @@ export function enginePartitions(deps: EnginePartitionsDeps): EnginePartitions {
     },
     remove: async (partition) => {
       await call('remove', { method: 'DELETE', path: `/engine/partitions/${encodeURIComponent(partition)}` });
+      dropUnreadCopy(deps.dataDir);
       deps.log('engine partition removed', { partition });
+    },
+    removeLater: (partition) => {
+      if (deps.link.gate()?.code !== 'ENGINE_FAILED') return false;
+      noteRemoval(deps.dataDir, partition);
+      dropUnreadCopy(deps.dataDir);
+      deps.log('engine partition goes at the next start', { partition });
+      return true;
     },
     erased: async () => {
       const said = await call('erased', { method: 'GET', path: '/engine/partitions/erased' }).catch(() => null);

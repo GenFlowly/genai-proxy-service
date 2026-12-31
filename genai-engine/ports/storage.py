@@ -51,9 +51,6 @@ class StoragePort(Protocol):
     def conversation_lineage(self, account_id: str, conversation_id: str) -> list[str]:
         """The conversation and the ones it was forked from, nearest first."""
 
-    def visible_results(self, account_id: str, results: list[dict]) -> list[dict]:
-        """Search results whose source still exists and isn't deleted."""
-
     # --- generic items (turn persistence, item layer) ----------------------
     def get_item(self, account_id: str, table: str, key: dict) -> Optional[dict]: ...
 

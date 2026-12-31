@@ -116,10 +116,10 @@ class LibraryConnectPathTests(unittest.TestCase):
             with self.assertRaises(vector_db.VectorDBNotConfigured):
                 list(vector_db_endpoints.clients_for_delete("cust-1"))
 
-    def test_the_notes_route_purges_through_it(self):
-        from routes import notes
+    def test_the_deletion_route_purges_through_it(self):
+        from routes import vector_deletions as deletions
 
-        self.assertIs(notes.get_milvus_clients_for_delete, vector_db_endpoints.clients_for_delete)
+        self.assertIs(deletions.get_milvus_clients_for_delete, vector_db_endpoints.clients_for_delete)
 
     def test_the_check_resolves_the_name_again_right_before_connecting(self):
         answers = iter([["34.120.1.1"], ["169.254.169.254"]])
@@ -149,11 +149,11 @@ class LibraryConnectPathTests(unittest.TestCase):
         vector_db_endpoints.install()
         self.assertIs(vector_db._own_client, wrapped)
 
-    def test_the_engines_accessors_install_it(self):
-        from graph.nodes import retrieval
+    def test_the_search_installs_it(self):
+        from ports.cloud import rag
 
         vector_db._own_client = self.previous
-        retrieval._vector_db()
+        rag._vector_db()
         self.assertTrue(getattr(vector_db._own_client, "_endpoint_checked", False))
 
 

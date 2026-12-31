@@ -267,12 +267,16 @@ class S3Vectors:
                 removed += self._remove(client, name, gone)
             return removed
 
-    def delete_outdated(self, partition: str, kind: str, items: Mapping[str, CurrentText], *, besides: str,
+    def ready(self, partition: str, spec: ModelSpec) -> None:
+        with metrics.adapter_call(ADAPTER, "ready"):
+            self._indexes(self._require(), None, spec.id)
+
+    def delete_outdated(self, partition: str, kind: str, items: Mapping[str, CurrentText], *, besides: ModelSpec,
                         sure: Callable[[], bool]) -> int:
         """By their version: an index's metadata is not given the text."""
         with metrics.adapter_call(ADAPTER, "delete_outdated"):
             client = self._require()
-            ours, gone = self.index_name(kind, besides), {}
+            ours, gone = self.index_name(kind, besides.id), {}
             for name in self._indexes(client, kind, None):
                 if name != ours:
                     held = self._versions(client, name, partition, list(items))
@@ -375,15 +379,15 @@ class S3Vectors:
                         found[item] = under
             return found
 
-    def models(self, partition: str, *, kinds: Optional[Sequence[str]] = None, besides: Sequence[str] = ()) -> list[str]:
+    def models(self, partition: str, *, kinds: Optional[Sequence[str]] = None, besides: Sequence[ModelSpec] = ()) -> list[str]:
         with metrics.adapter_call(ADAPTER, "models"):
             client = self._require()
             names = [name for kind in ([None] if kinds is None else dict.fromkeys(kinds))
                      for name in self._indexes(client, kind, None)]
-            found: set[str] = set()
+            found, left_out = set(), {spec.id for spec in besides}
             for name in names:
                 model = self._tags(client, self._index(client, name) or {}).get(TAG_MODEL)
-                if model and model not in found and model not in besides and any(
+                if model and model not in found and model not in left_out and any(
                         owner == partition for _, (owner, _, _) in self._walk(client, name)):
                     found.add(model)
             return sorted(found)

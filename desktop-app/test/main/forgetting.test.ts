@@ -200,7 +200,7 @@ describe('what this Mac keeps beside the account, once a sync ran (UA-681, UA-80
     // The vendors' keys a stopped Sync left are counted, and a Mac the account doesn't know registers again.
     expect(main).toContain('vendorKeysHere: () => vendorKeysOf(vault, LOCAL_PARTITION).length,');
     expect(main).toMatch(/registerAgain: async \(\) => \{\s+const identity = identityService\.state;\s+return identity\.mode === 'signedIn' && \(await devices\?\.again\(identity\.user\)\) === true;/);
-    expect(main).toMatch(/if \(state\.kind === 'ready'\) void sidecarSync\.engineReady\(\)\.finally\(readOldKeys\);/);
+    expect(main).toContain('engine.supervisor.onReady(() => void sidecarSync.engineReady().finally(readOldKeys));');
     expect(main).toContain('void sidecarSync?.identityChanged();');
     // A key that changed takes what was answered about it along, a sign-out the account's keys, and only the account in use has a key uploaded.
     expect(main).toMatch(/keys\.onChange\(\(\{ partition, credentialRef, what \}\) => \{\s+if \(what === 'changed'\) addressGate\.forgetKey\(partition, credentialRef\);/);

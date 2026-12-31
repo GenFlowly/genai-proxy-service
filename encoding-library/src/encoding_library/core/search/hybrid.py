@@ -28,24 +28,16 @@ which, since every item in the index has one:
   none is recorded. Its text is read from the vector store, for the results
   shown and no others (VectorIndex.texts).
 
-Only then is a vector space's list cut to `candidates`: a store that does not record a scope
-or a parent leaves that filter out (VectorIndex.search), and the hits wanted
-may be behind others. The record store is asked about older items before the
-cut only when the cut, or a second search, depends on the answer; otherwise the
-one `hydrate` of the results says it.
+Only then is a vector space's list cut to `candidates`: some of the hits may be
+dropped. The record store is asked about older items before the cut only when
+the cut, or a second search, depends on the answer; otherwise the one `hydrate`
+of the results says it.
 
-When fewer than `candidates` are left and such a store had more to give, it is
-asked once more, for WIDER_TIMES as many, with the vector already made. What
-still limits it is that second answer: a wanted chunk behind more nearer ones
-than the store gives then is not found by meaning (ZillizVectors gives 4 times
-what it is asked for, so 4,000 of each partition and kind at the default
-`candidates`), and nothing under the floor is looked for.
-
-A store that applies every filter is asked once more for one reason only: its
-answer was full, the record store refused older items in it, and fewer hits
-than the results asked for are left. Vectors of conversations archived and
-notes deleted before a delete removed them are still in customers' stores, and
-would hide what is behind them.
+The vector store is asked once more, for WIDER_TIMES as many and with the vector
+already made, for one reason only: its answer was full, the record store
+refused older items in it, and fewer hits than the results asked for are left.
+Vectors of conversations archived and items deleted before a delete removed
+them are still in customers' stores, and would hide what is behind them.
 
 A partition is searched whole when it is the searcher's own. Of a partition in
 `grants` only the granted items exist: the text index is asked for their keys and
@@ -73,7 +65,8 @@ The vector leg never fails a search. No target, a model that
 cannot embed now, a vendor or vector-store error: the search is
 answered by words, and `mode` says what the answer was made from. Every error of
 a vendor or of the vector store sets `part_failed` (SearchResult), whatever
-was found without it. An error of the text index or of the record store is
+was found without it. Of a host's time limit it leaves WORDS_SECONDS, so one
+that hangs doesn't cost the words either. An error of the text index or of the record store is
 raised: what a searcher may see is not known without them.
 """
 import logging
@@ -85,6 +78,7 @@ from encoding_library.core import metrics
 from encoding_library.core.config import POLICY_RECALL
 from encoding_library.core.embed.protocol import EmbeddingError
 from encoding_library.core.index.vectors import nearness
+from encoding_library.core.net.time_limit import keep_back
 from encoding_library.core.registry import LOCAL_VENDOR, ModelSpec, UnknownModel, split_model_id
 from encoding_library.core.search import terms as search_terms
 from encoding_library.core.search.fusion import reciprocal_rank_fusion
@@ -104,8 +98,13 @@ ADAPTER = "search"
 WIDER = "vector_search_wider"
 TEXTS = "vector_texts"
 KEY_MISSING = "key_missing"  # EmbeddingError.code
-# How many times `candidates` the second search of a store that left a filter out asks for.
+# How many times `candidates` the second search asks for.
 WIDER_TIMES = 20
+
+# Of the host's time limit (core.net.time_limit), what a vendor or a vector store that hangs doesn't get: the records of
+# what the words found are still read after it, and what no text could be read of is still answered.
+WORDS_SECONDS = 2.0
+ANSWER_SECONDS = 0.5
 
 
 # partition -> the (kind, key) of the items the searcher may see there.
@@ -184,23 +183,14 @@ class _Reach:
 @dataclass(frozen=True)
 class _Ask:
     """One search of the vector store: what it was asked, and its hits within
-    the reach at or over the floor. `cut_short`: the kinds whose
-    hits left out a filter, are as many as were asked for and are all at or
-    over the floor, so that there may be more behind them. `full`: the same of
-    all its hits, whatever filters were applied."""
+    the reach at or over the floor. `full`: they are as many as were asked for,
+    so that there may be more behind them."""
     spec: ModelSpec
     vector: Sequence[float]
     floor: float
     filters: Mapping[str, object]
     hits: Sequence[VectorHit]
-    cut_short: frozenset
     full: bool
-
-
-def _unrecorded(hit: VectorHit, reach: _Reach) -> bool:
-    """Whether the store left a filter out for this hit: it then says None in
-    the field, which no filter it applied would have let through."""
-    return (reach.scopes is not None and hit.scope is None) or (reach.parents is not None and hit.parent is None)
 
 
 def _over(hit: VectorHit, floor: float) -> bool:
@@ -221,27 +211,9 @@ def _ask(rag, spec: ModelSpec, vector: Sequence[float], filters: Mapping[str, ob
         for hit in found:
             if isinstance(hit.cosine, (int, float)):
                 metrics.observe(metrics.RECALL_SCORE, float(hit.cosine), model=spec.name)
-    left_out: dict[str, list[VectorHit]] = {}
-    for hit in found:
-        if _unrecorded(hit, reach):
-            left_out.setdefault(hit.ref.kind, []).append(hit)
-    cut_short = frozenset(kind for kind, hits in left_out.items()
-                          if len(hits) >= size and all(_over(hit, floor) for hit in hits))
     kept = [hit for hit in found if _over(hit, floor)]
     full = len(found) >= size and len(kept) == len(found)
-    return _Ask(spec, vector, floor, filters, kept, cut_short, full), len(found) - len(kept)
-
-
-def _worth_widening(ask: _Ask, reach: _Reach, sieve: "_Sieve") -> set[str]:
-    """The kinds of a cut-short search that may hold more. One
-    whose items say nothing in the filtered field in our own records either (a
-    note has no scope) has none to find, however many are read."""
-    said: dict[str, list[bool]] = {}
-    for hit in ask.hits:
-        says = sieve.says_the_filtered_fields(hit)
-        if says is not None:
-            said.setdefault(hit.ref.kind, []).append(says)
-    return {kind for kind in ask.cut_short if any(said.get(kind, (True,)))}
+    return _Ask(spec, vector, floor, filters, kept, full), len(found) - len(kept)
 
 
 class _Failures:
@@ -258,13 +230,12 @@ class _Failures:
             self.any = True
 
 
-def _wider(rag, ask: _Ask, more_of: Collection[str], reach: _Reach, failures: _Failures) -> list[VectorHit]:
-    """The hits of the search asked again for WIDER_TIMES as many, in the
-    kinds of `more_of`, or as it was asked without any. The
+def _wider(rag, ask: _Ask, reach: _Reach, failures: _Failures) -> list[VectorHit]:
+    """The hits of the search asked again for WIDER_TIMES as many. The
     search stands without them when the store fails."""
-    filters = {**ask.filters, "kinds": sorted(more_of)} if more_of else ask.filters
     try:
-        found = rag.vectors.search(reach.searcher, ask.spec, ask.vector, top_k=rag.config.candidates * WIDER_TIMES, **filters)
+        found = rag.vectors.search(reach.searcher, ask.spec, ask.vector, top_k=rag.config.candidates * WIDER_TIMES,
+                                   **ask.filters)
     except Exception as e:
         failures.add(WIDER, e)
         return []
@@ -303,7 +274,12 @@ def _groups(rag, reach: _Reach, target: Optional[EmbedTarget], earlier: Optional
     if earlier is None or rag.vectors is None:
         return groups
     try:
-        found = rag.vectors.models(reach.searcher, kinds=reach.kinds, besides=[target.model_id])
+        own = [rag.spec(target.model_id)]
+    except UnknownModel:
+        own = []
+    try:
+        found = [model_id for model_id in rag.vectors.models(reach.searcher, kinds=reach.kinds, besides=own)
+                 if model_id != target.model_id]
     except Exception as e:
         failures.add("vector_models", e)
         return groups
@@ -474,21 +450,6 @@ class _Sieve:
             self._look_up(())
         return _merged(nearest, [hit for hit in self._older if matters(hit)])
 
-    def says_the_filtered_fields(self, hit: VectorHit) -> Optional[bool]:
-        """Whether our own record of the hit's item has a value in every field
-        filtered on; None when there is no record of it here."""
-        reach, chunk = self._reach, self._stored.get(hit.ref)
-        if chunk is not None:
-            scope, parent = chunk.scope, chunk.parent
-        elif hit.ref.item in self._not_indexed:
-            item, parent = self.vouched.get(hit.ref.item), hit.parent
-            if item is None and (reach.parents is None or parent is not None):
-                return None
-            scope = item.scope if item is not None else None
-        else:
-            return None
-        return (reach.scopes is None or scope is not None) and (reach.parents is None or parent is not None)
-
     def _look_up(self, page: Sequence[VectorHit]) -> None:
         firsts = [ChunkRef(*hit.ref.item, 0) for hit in self._unknown]
         wanted = list(dict.fromkeys([*(hit.ref for hit in page if hit.ref not in self._stored), *firsts]))
@@ -539,13 +500,8 @@ def _read_asks(rag, asks: Sequence[_Ask], reach: _Reach, sieve: _Sieve, top_n: i
         for hit in ask.hits:
             models.setdefault(hit.ref, ask.spec)
     sieve.read(hits)
-    again: list[tuple[_Ask, Collection[str]]] = []
-    if any(ask.cut_short for ask in asks) and not sieve.enough():
-        again = [(ask, more_of) for ask in asks if (more_of := _worth_widening(ask, reach, sieve))]
-    if not again and any(ask.full for ask in asks) and sieve.refused_below(min(top_n, rag.config.candidates)):
-        again = [(ask, ()) for ask in asks if ask.full and not ask.cut_short]
-    if again:
-        wider = [(ask, _wider(rag, ask, more_of, reach, failures)) for ask, more_of in again]
+    if any(ask.full for ask in asks) and sieve.refused_below(min(top_n, rag.config.candidates)):
+        wider = [(ask, _wider(rag, ask, reach, failures)) for ask in asks if ask.full]
         more = [hit for hit in _merged(*(found for _, found in wider)) if hit.ref not in models]
         for ask, found in wider:
             for hit in found:
@@ -667,7 +623,8 @@ def _with_texts(rag, reach: _Reach, pairs: list[tuple[Item, Hit]], older: Collec
     texts: dict[ChunkRef, str] = {}
     for refs in by_model.values():
         try:
-            texts.update(rag.vectors.texts(reach.searcher, refs, models[refs[0]]))
+            with keep_back(ANSWER_SECONDS):
+                texts.update(rag.vectors.texts(reach.searcher, refs, models[refs[0]]))
         except Exception as e:
             failures.add(TEXTS, e)
     return [(item, replace(hit, text=texts.get(hit.ref, "")) if hit.ref in older else hit) for item, hit in pairs]
@@ -722,8 +679,9 @@ def _search(rag, reach: _Reach, query: str, top_n: int, policy: Policy,
     failures = _Failures()
     with metrics.timed(metrics.SEARCH_LATENCY, leg=LEG_VECTOR):
         stored = {hit.chunk.ref: hit.chunk for hit in text_hits}
-        groups = _groups(rag, reach, target, earlier, failures)
-        meaning = _vector_leg(rag, groups, query, reach, policy, embedded, stored, top_n, unit, failures)
+        with keep_back(WORDS_SECONDS):
+            groups = _groups(rag, reach, target, earlier, failures)
+            meaning = _vector_leg(rag, groups, query, reach, policy, embedded, stored, top_n, unit, failures)
     by_meaning, searched = meaning.hits, meaning.searched
     older = {hit.ref for hit in by_meaning.values() if hit.ref not in stored}
 

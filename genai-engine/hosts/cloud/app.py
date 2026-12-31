@@ -34,14 +34,14 @@ for _env_local in (os.path.join(_HERE, ".env.local"), os.path.join(_HERE, "..", 
 
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from prometheus_fastapi_instrumentator import Instrumentator
 
 from encoding_library.observability import configure_observability, gauge, set_request_id, setup_logging
 from encoding_library.utils import secrets_cache
 from graph import allocator, vector_db_endpoints
 from graph.attachment_cache import CACHE as ATTACHMENT_CACHE
-from ports.cloud import rag as unified_search
+from ports.cloud import rag
 
 import content_logging
 import service_auth
@@ -52,7 +52,7 @@ from routes.device_keys import router as device_keys_router
 from routes.embedding_providers import router as embedding_providers_router
 from routes.model_metadata import router as model_metadata_router
 from routes.models import router as models_router
-from routes.notes import router as notes_router
+from routes.vector_deletions import router as vector_deletions_router
 from routes.probe_models import router as probe_models_router
 from routes.providers import router as providers_router
 from routes.retrieve import router as retrieve_router
@@ -62,7 +62,6 @@ from routes.call_control import router as call_control_router
 from routes.realtime_secret import router as realtime_secret_router
 from routes.validate_key import router as validate_key_router
 from routes.vector_db_clusters import router as vector_db_clusters_router
-from routes.vectors import router as vectors_router
 from routes.voice import router as voice_router
 
 # Durable-runs bootstrap. Importing this constructs the DBOS singleton IF
@@ -130,15 +129,14 @@ def _purge_expired_caches() -> int:
 
 
 def _warm_platform_keys() -> None:
-    """Loads the LLM and EMBEDDING platform keys once at boot, so the first
-    PAYGO call waits on no Query or Decrypt. A failure only logs: the pool
-    loads on first use instead."""
-    from encoding_library.utils.platform_keys import KIND_EMBEDDING, KIND_LLM, default_pool
-    for kind in (KIND_LLM, KIND_EMBEDDING):
-        try:
-            default_pool().entries(kind)
-        except Exception as e:
-            logger.warning("Platform key pool: %s not loaded at boot (%s)", kind, type(e).__name__)
+    """Loads the LLM platform keys once at boot, so the first PAYGO call waits
+    on no Query or Decrypt. A failure only logs: the pool loads on first use
+    instead."""
+    from encoding_library.utils.platform_keys import KIND_LLM, default_pool
+    try:
+        default_pool().entries(KIND_LLM)
+    except Exception as e:
+        logger.warning("Platform key pool: %s not loaded at boot (%s)", KIND_LLM, type(e).__name__)
 
 
 @asynccontextmanager
@@ -149,7 +147,7 @@ async def lifespan(app: FastAPI):
     if durable_runtime is not None:
         await durable_runtime.startup()
     threading.Thread(target=_warm_platform_keys, name="platform-key-warmup", daemon=True).start()
-    threading.Thread(target=unified_search.check, name="unified-search-check", daemon=True).start()
+    threading.Thread(target=rag.check, name="rag-check", daemon=True).start()
     tasks = [asyncio.create_task(allocator.release_periodically(_purge_expired_caches))]
     if turns_router is not None and durable_runtime is not None and durable_runtime.dbos_constructed():
         import replies_due
@@ -205,14 +203,13 @@ app.include_router(probe_models_router)
 app.include_router(providers_router)
 app.include_router(embedding_providers_router)
 app.include_router(model_metadata_router)
-app.include_router(notes_router)
+app.include_router(vector_deletions_router, dependencies=[Depends(service_auth.require_service_identity)])
 app.include_router(search_router)
 app.include_router(tools_router)
 app.include_router(connectors_router)
 app.include_router(voice_router)
 app.include_router(validate_key_router)
 app.include_router(vector_db_clusters_router)
-app.include_router(vectors_router)
 app.include_router(realtime_secret_router)
 app.include_router(call_control_router)
 # 404s unless MEMORY_DEBUG_ENDPOINT=1 (investigation windows only).

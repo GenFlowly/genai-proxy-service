@@ -8,6 +8,8 @@ import com.genflowly.DynamoDBConstants.MESSAGE_TABLE
 import com.genflowly.DynamoDBConstants.PURGE_JOBS_TABLE
 import com.genflowly.config.ConversationReads
 import com.genflowly.di.AppScope
+import com.genflowly.models.IndexEvent
+import com.genflowly.models.IndexKind
 import com.genflowly.models.api.MemoryChangeType
 import com.genflowly.models.api.MemoryKind
 import com.genflowly.models.api.MemoryPlacement
@@ -26,14 +28,14 @@ import com.genflowly.repository.PurgeJobRepository
 import com.genflowly.repository.PurgeJobType
 import com.genflowly.repository.PurgeRepository
 import com.genflowly.service.ConversationService
+import com.genflowly.service.IndexEvents
 import com.genflowly.service.MemoryCleanup
 import com.genflowly.service.MemoryService
-import com.genflowly.service.MemoryVectorService
-import com.genflowly.service.entitlementServiceWith
 import com.genflowly.service.PurgeEscalation
 import com.genflowly.service.PurgeJobRunner
 import com.genflowly.service.PurgeJobWorker
 import io.mockk.coEvery
+import io.mockk.every
 import io.mockk.mockk
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Proxy
@@ -99,7 +101,12 @@ class DurableMemoryCleanupContractTest {
                 if (!engineDown) synchronized(vectors) { vectors -= secondArg<String>() }
                 !engineDown
             }
-            coEvery { encodeMemoryVector(any(), any(), any(), any(), any(), any(), any()) } answers { synchronized(vectors) { vectors += secondArg<String>() } }
+        }
+        val indexed = mutableListOf<IndexEvent>()
+        private val index = mockk<IndexEvents> {
+            every { now() } returns now
+            every { deleted(any(), any(), any()) } answers { IndexEvent.deleted(firstArg(), secondArg(), thirdArg(), now) }
+            coEvery { request(any()) } answers { indexed += firstArg<IndexEvent>() }
         }
         private val support = mockk<SnsNotifier> { coEvery { notifySupport(any(), any()) } answers { told += secondArg<String>() } }
         val jobs = PurgeJobRepository(ddb)
@@ -109,10 +116,10 @@ class DurableMemoryCleanupContractTest {
             ConversationRepository(ddb, logger, mockk(relaxed = true), reads = ConversationReads()), mockk(), mockk(), mockk(), mockk(), mockk(), mockk(),
         )
         val cleanup = MemoryCleanup(
-            jobs, runner, memories, conversations, PurgeRepository(ddb, logger), MemoryVectorService(memories, mockk(), engine, mockk(), entitlementServiceWith()), scope,
-            PurgeEscalation(jobs, support) { now },
+            jobs, runner, memories, conversations, PurgeRepository(ddb, logger), engine, scope,
+            PurgeEscalation(jobs, support) { now }, index,
         ) { now }
-        val service = MemoryService(memories, mockk(), mockk(relaxed = true), cleanup, mockk(), conversations, scope)
+        val service = MemoryService(memories, mockk(), cleanup, mockk(), conversations, scope)
         private val worker = PurgeJobWorker(jobs, runner, listOf(PurgeJobType.MEMORY, PurgeJobType.MEMORY_RUNS, PurgeJobType.MEMORY_VECTORS).associateWith { cleanup }, scope) { now }
 
         suspend fun sweep() = worker.processDueJobs()
@@ -361,14 +368,15 @@ class DurableMemoryCleanupContractTest {
     }
 
     @Test
-    fun `a memory made again just as its vectors go gets them back`() = runBlocking<Unit> {
+    fun `a memory made again just as its vectors go is indexed again`() = runBlocking<Unit> {
         learned("MEM#1", "Eats no meat.")
         assertTrue(Server().memories.deleteMemory(ada, "MEM#1"))
-        val server = Server(Instant.now().plusSeconds(1)).also { it.asVectorsGo = { learned("MEM#1", "Eats fish.") } }
+        val now = Instant.now().plusSeconds(1)
+        val server = Server(now).also { it.asVectorsGo = { learned("MEM#1", "Eats fish.") } }
 
         server.sweep()
 
-        assertEquals(setOf("MEM#1"), vectors)
+        assertEquals(IndexEvent.saved(ada, IndexKind.MEMORY, "MEM#1", now), server.indexed.last())
     }
 
     @Test

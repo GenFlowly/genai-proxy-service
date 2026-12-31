@@ -1,6 +1,6 @@
 """The unified index's Lambdas over real stores: Postgres, and DynamoDB Local
 with the tables the proxy fills. Played here are the rest of AWS (KMS, SQS,
-Secrets Manager), each customer's Milvus cluster and the embedding vendors.
+Parameter Store), each customer's Milvus cluster and the embedding vendors.
 
 Every AWS call of the process passes IndexStack: it is written down in `calls`,
 and one that would leave this machine fails the test."""
@@ -22,8 +22,8 @@ from unittest import mock
 from tests.index_env import DYNAMODB_ENDPOINT, LIBRARY_TESTS, HostedPostgres, needs_dynamodb, needs_index_packages, needs_postgres
 
 EMBEDDINGS = "/v1/embeddings"
-OWNER_SECRET, WRITER_SECRET = "owner-secret", "writer-secret"
-QUEUE_URL = "https://sqs.test/index-events"
+PARAMETER = "the-parameter"
+QUEUE_URL, DEAD_URL = "https://sqs.test/index-events", "https://sqs.test/index-events-dlq"
 _KEYS = {"CustomerPreferences": ("customerId",), "CustomerVendorApiKeys": ("customerId", "aiVendor"),
          "CustomerVectorDBConfig": ("customerId",), "EmbeddingModelRegistry": ("modelType", "modelName"),
          "CustomerAIUsage": ("customerId", "usageDate"), "AIModelCatalog": ("aiVendor", "model"),
@@ -170,13 +170,14 @@ class IndexCase(unittest.TestCase):
         cls.addClassCleanup(session.stop)
         # DynamoDB Local keeps the tables of each access key apart.
         cls.environment = {
+            "APP_ENV": "development",
             "AWS_ACCESS_KEY_ID": f"test{uuid.uuid4().hex[:12]}", "AWS_SECRET_ACCESS_KEY": "none",
             "AWS_SESSION_TOKEN": "", "AWS_REGION": "us-east-1", "AWS_DEFAULT_REGION": "us-east-1",
             "AWS_ENDPOINT_URL": "http://127.0.0.1:9", "AWS_ENDPOINT_URL_DYNAMODB": DYNAMODB_ENDPOINT,
             "RAG_TEXT_INDEX": "postgres", "RAG_VECTORS": "zilliz", "RAG_RECORDS": "dynamo", "RAG_METRICS_HOST": "lambda",
             "RAG_POSTGRES_MAX_CONNECTIONS": "1", "RAG_TYPE_MODES": "instruction:sync,part:sync",
             "RAG_TIKTOKEN_CACHE_DIR": str(LIBRARY_TESTS.parent / "tiktoken_cache"),
-            "INDEX_POSTGRES_SECRET_ID": WRITER_SECRET, "INDEX_EVENTS_QUEUE_URL": QUEUE_URL,
+            "INDEX_POSTGRES_PARAMETER": PARAMETER, "INDEX_EVENTS_QUEUE_URL": QUEUE_URL, "INDEX_EVENTS_DLQ_URL": DEAD_URL,
             "EMBEDDING_QUEUE_TABLE": "embedding-queue", "CUSTOMER_PREFERENCES_TABLE": "CustomerPreferences",
             "CUSTOMER_API_KEY_TABLE": "CustomerVendorApiKeys", "CUSTOMER_VECTOR_DB_CONFIG_TABLE": "CustomerVectorDBConfig",
             "EMBEDDING_MODEL_REGISTRY_TABLE": "EmbeddingModelRegistry", "CUSTOMER_API_USAGE_TABLE": "CustomerAIUsage",
@@ -227,13 +228,15 @@ class IndexCase(unittest.TestCase):
         from handlers import index_schema_lambda
 
         cls.postgres.run(cls.postgres.ADMIN, index_schema_lambda.GRANTS.with_name("setup.sql").read_text())
-        index_schema_lambda.ensure_schema(cls.postgres.dsn("rag_owner"))
+        index_schema_lambda.ensure_schema(cls.postgres.dsn("rag_writer"))
 
     # --- one test ------------------------------------------------------------
     def setUp(self):
-        self.secrets = {WRITER_SECRET: json.dumps({"dsn": self.postgres.dsn("rag_writer")})}
+        self.parameters = {PARAMETER: json.dumps({"dsn": self.postgres.dsn("rag_writer")})}
         # What the indexer sent itself: (message, delay), and the message group of each.
         self.sent, self.groups, self.waits = [], [], []
+        # The dead letter queue, by receipt.
+        self.dead = {}
         # Which Lambda runs, and what each asked of AWS.
         self.running, self.asked = None, []
         self.addCleanup(self.check_the_calls)
@@ -355,17 +358,37 @@ class IndexCase(unittest.TestCase):
                 {"Error": {"Code": "InvalidCiphertextException"}}, "Decrypt")
         return {"Plaintext": secret["plain"].encode()}
 
-    def _secretsmanager_GetSecretValue(self, client, given):
-        if given["SecretId"] not in self.secrets:
-            raise client.exceptions.ResourceNotFoundException(
-                {"Error": {"Code": "ResourceNotFoundException"}}, "GetSecretValue")
-        return {"SecretString": self.secrets[given["SecretId"]]}
+    def _ssm_GetParameter(self, client, given):
+        assert given["WithDecryption"] is True
+        if given["Name"] not in self.parameters:
+            raise client.exceptions.ParameterNotFound({"Error": {"Code": "ParameterNotFound"}}, "GetParameter")
+        return {"Parameter": {"Value": self.parameters[given["Name"]]}}
 
     def _sqs_SendMessage(self, client, given):
         assert given["QueueUrl"] == QUEUE_URL
         self.sent.append((json.loads(given["MessageBody"]), given.get("DelaySeconds", 0)))
         self.groups.append(given["MessageGroupId"])
         return {"MessageId": str(uuid.uuid4())}
+
+    def _sqs_ReceiveMessage(self, client, given):
+        assert given["QueueUrl"] == DEAD_URL and given["MessageSystemAttributeNames"] == ["SentTimestamp"]
+        now, given_out = time.time(), []
+        for receipt, letter in self.dead.items():
+            if letter["hidden_until"] <= now and len(given_out) < given["MaxNumberOfMessages"]:
+                letter["hidden_until"] = now + given["VisibilityTimeout"]
+                given_out.append({"MessageId": receipt, "ReceiptHandle": receipt, "Body": letter["body"],
+                                  "Attributes": {"SentTimestamp": str(int(letter["sent"] * 1000))}})
+        return {"Messages": given_out} if given_out else {}
+
+    def _sqs_DeleteMessage(self, client, given):
+        assert given["QueueUrl"] == DEAD_URL
+        del self.dead[given["ReceiptHandle"]]
+        return {}
+
+    def dies(self, body, *, sent):
+        """A message in the dead letter queue that was sent at this time."""
+        self.dead[f"dead-{uuid.uuid4().hex[:8]}"] = {
+            "body": body if isinstance(body, str) else json.dumps(body), "sent": sent, "hidden_until": 0.0}
 
     def _sqs_ChangeMessageVisibility(self, client, given):
         self.waits.append((given["ReceiptHandle"], given["VisibilityTimeout"]))
@@ -388,12 +411,12 @@ class IndexCase(unittest.TestCase):
         return sum(value for written, value, dims in self.metrics.written
                    if written == name and labels.items() <= dims.items())
 
-    def breaks(self, operation, table=None, *, service="dynamodb"):
+    def breaks(self, operation, table=None, *, service="dynamodb", code="InternalServerError"):
         """The call fails, as in an outage, until it is taken out of `broken`."""
         import botocore.exceptions
 
         where = (service, operation, table)
-        self.broken[where] = botocore.exceptions.ClientError({"Error": {"Code": "InternalServerError"}}, operation)
+        self.broken[where] = botocore.exceptions.ClientError({"Error": {"Code": code}}, operation)
         return where
 
     # --- customers -------------------------------------------------------------
@@ -522,15 +545,16 @@ class IndexCase(unittest.TestCase):
         return [key for key, in rows]
 
     def vectors(self, customer) -> list[tuple]:
-        """(collection, item key, chunk text) of every vector row of the customer, in every cluster."""
+        """(what it is labelled with, item key) of every vector of the customer, in every cluster: the kind and the
+        model's family, or the collection of one from before there were labels."""
         out = []
         for cluster in self.clusters.values():
             for name in cluster.list_collections():
                 for row in cluster._collection(name).rows:
                     if row["customer_id"] == customer:
-                        key = next(row[f] for f in ("message_key", "memory_key", "instruction_key", "part_key")
+                        key = next(row[f] for f in ("item_key", "message_key", "memory_key", "instruction_key", "part_key")
                                    if row.get(f))
-                        out.append((name, key))
+                        out.append((f"{row['kind']} of {row['family']}" if "family" in row else name, key))
         return sorted(out)
 
     def queue(self, customer) -> list[dict]:

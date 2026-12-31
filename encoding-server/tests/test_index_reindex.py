@@ -39,6 +39,90 @@ class ReindexTest(ReindexCase):
         self.assertEqual(["instruction", "part"], sorted(key for _, key in self.vectors(customer)))
         self.assertEqual(2, len(self.queued(customer)))
 
+    def test_a_model_of_another_family_chosen_meanwhile_waits_for_the_customer(self):
+        customer = self.customer()
+        entries = one_of_each(customer)
+        self.save(*entries)
+        self.work("sweep")
+        self.finish(customer)
+        self.work("poll")
+        before = self.vectors(customer)
+        self.assertEqual(4, len({key for _, key in before}))
+        self.assertEqual([], self.deliver(self.event("reindex", customer)))
+        upserts = [message for message, _ in self.sent if message["event"] == "upsert"]
+        self.assertEqual(4, len(upserts))
+
+        self.give_key(customer, "openai")
+        openai = self.vendors.accounts[self.key_of(customer, "openai")]
+        self.preferences(customer, indexChats=True, embeddingModel="text-embedding-3-small", embeddedFamily="voyage-4")
+        self.assertEqual([], self.deliver(*upserts))
+        self.assertEqual(([], [], before, KEYS),
+                         (openai.requests, self.queued(customer), self.vectors(customer), self.words(customer, "kettle")))
+
+        self.save(entries[2])
+        self.assertTrue(openai.requests, "what the customer saves is embedded with their model of now")
+        self.preferences(customer, indexChats=True, embeddingModel="text-embedding-3-small",
+                         embeddedFamily="openai/text-embedding-3-small")
+        self.assertEqual([], self.deliver(*upserts))
+        self.assertEqual(2, len(self.queued(customer)))
+        self.assertEqual({"instruction", "part"}, {key for _, key in set(self.vectors(customer)) - set(before)})
+
+    def test_nothing_older_is_queued_while_the_key_cannot_be_read(self):
+        customer = self.customer()
+        entries = one_of_each(customer)
+        self.save(*entries)
+        self.work("sweep")
+        self.finish(customer)
+        self.work("poll")
+        before = self.vectors(customer)
+        self.assertEqual([], self.deliver(self.event("reindex", customer)))
+        upserts = [message for message, _ in self.sent if message["event"] == "upsert"]
+        self.give_key(customer, "openai")
+        self.preferences(customer, indexChats=True, embeddingModel="text-embedding-3-small", embeddedFamily="voyage-4")
+
+        broken = self.breaks("Decrypt", service="kms")
+        self.assertEqual(len(upserts), len(self.deliver(*upserts)), "they come again")
+        self.assertEqual([], self.queued(customer))
+        del self.broken[broken]
+        self.assertEqual([], self.deliver(*upserts))
+        self.assertEqual(([], before), (self.queued(customer), self.vectors(customer)))
+
+    def test_a_key_that_can_never_be_read_costs_a_reindex_no_words(self):
+        for code, comes_again in (("InvalidCiphertextException", False), ("ThrottlingException", True)):
+            with self.subTest(code):
+                customer = self.customer()
+                entries = one_of_each(customer)
+                self.store(*entries)
+                self.assertEqual([], self.deliver(self.event("reindex", customer)))
+                upserts, self.sent[:] = [message for message, _ in self.sent if message["event"] == "upsert"], []
+                broken = self.breaks("Decrypt", service="kms", code=code)
+                self.assertEqual(len(upserts) if comes_again else 0, len(self.deliver(*upserts)))
+                self.assertEqual(len(entries), len(self.words(customer)))
+                self.assertEqual([], self.queued(customer))
+                del self.broken[broken]
+
+    def test_a_guessed_model_queues_nothing_the_customer_has_not_said_yes_to(self):
+        """While the settings can't be read the model is a guess, and older vectors look like those of the model in use."""
+        customer = self.customer()
+        entries = one_of_each(customer)
+        self.save(*entries)
+        self.work("sweep")
+        self.finish(customer)
+        self.work("poll")
+        before = self.vectors(customer)
+        self.assertEqual([], self.deliver(self.event("reindex", customer)))
+        upserts = [message for message, _ in self.sent if message["event"] == "upsert"]
+        self.give_key(customer, "openai")
+        self.preferences(customer, indexChats=True, embeddingModel="text-embedding-3-small", embeddedFamily="voyage-4")
+        self.postgres.run("rag_writer", 'DELETE FROM rag.rag_chunks WHERE "partition" = %s', (customer,))
+
+        broken = self.breaks("GetItem", "CustomerPreferences")
+        self.assertEqual(len(upserts), len(self.deliver(*upserts)))
+        self.assertEqual((len(entries), []), (len(self.words(customer)), self.queued(customer)))
+        del self.broken[broken]
+        self.assertEqual([], self.deliver(*upserts))
+        self.assertEqual(([], before), (self.queued(customer), self.vectors(customer)))
+
     def test_only_the_kind_that_was_asked_for(self):
         customer = self.customer()
         self.store(*one_of_each(customer))

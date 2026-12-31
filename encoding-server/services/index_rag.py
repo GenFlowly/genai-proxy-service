@@ -19,6 +19,7 @@ from encoding_library.adapters.openai_batch import OpenAIBatch
 from encoding_library.adapters.text_common import TextIndexError
 from encoding_library.adapters.voyage_batch import VoyageBatch
 from encoding_library.core import metrics
+from encoding_library.core.config import RagConfig
 from encoding_library.core.embed.estimate import TokenEstimate
 from encoding_library.core.net.safe_client import DirectTransport
 from encoding_library.core.pipeline.stores import Hold
@@ -42,6 +43,8 @@ for _name, _level in (("httpx", logging.WARNING), ("pymilvus", logging.CRITICAL)
 LONG_HOLD, LONG_HOLD_AGAIN = 9, 24
 
 _rag: Optional[Rag] = None
+# Where its text is.
+_dsn = ""
 _text_failed = False
 # A customer no row belongs to.
 _NOBODY = "-"
@@ -57,7 +60,7 @@ class WatchedPending(DynamoPending):
 
     def hold(self, partition: str, hold: Optional[Hold]) -> None:
         super().hold(partition, hold)
-        # The hold of a model whose batches are off has no code, and an alarm of its own.
+        # The hold of a model whose batches are off has no code, and a count of its own.
         if hold is not None and hold.code and hold.waits >= LONG_HOLD and (hold.waits - LONG_HOLD) % LONG_HOLD_AGAIN == 0:
             count("index_long_holds_total", code=hold.code)
             logger.warning("index_long_hold code=%s waits=%d", hold.code, hold.waits)
@@ -69,8 +72,15 @@ def _tables() -> DynamoTables:
     return DynamoTables(**{field: os.environ[name] for field, name in names.items() if os.environ.get(name)})
 
 
-def _build() -> Rag:
+def _load_config() -> RagConfig:
+    global _dsn
     config = index_text.load_config()
+    _dsn = config.postgres_dsn
+    return config
+
+
+def _build() -> Rag:
+    config = _load_config()
     metrics.set_sink(metrics.ObservabilitySink(), host=config.metrics_host)
     transport, tokens = _transport(), TokenEstimate(config.tiktoken_cache_dir)
     queue = os.environ["EMBEDDING_QUEUE_TABLE"]
@@ -79,7 +89,7 @@ def _build() -> Rag:
         records=DynamoRecords(_tables()), pending=WatchedPending(queue), jobs=DynamoJobs(queue),
         vendors={
             voyage.NAME: voyage.VoyageVendor(transport, batch=VoyageBatch(transport, tokens=tokens), tokens=tokens),
-            openai.NAME: openai.OpenAIVendor(transport, batch=OpenAIBatch(transport)),
+            openai.NAME: openai.OpenAIVendor(transport, batch=OpenAIBatch(transport), tokens=tokens),
         },
         registry=DynamoRegistry(os.environ.get("EMBEDDING_MODEL_REGISTRY_TABLE", "EmbeddingModelRegistry")),
         may_embed=index_customers.may_embed, on_usage=index_customers.record_usage)
@@ -90,13 +100,13 @@ def _build() -> Rag:
 
 
 def index() -> Rag:
-    """This process's index. index_text.NotConfigured while the secret has no value."""
+    """This process's index. index_text.NotConfigured while its parameter is not there."""
     global _rag, _text_failed
     if _rag is None:
         _rag = _build()
     elif _text_failed:
         # Only the connection is new: what was already made of long items stays.
-        text = index_text.open_text(index_text.load_config())
+        text = index_text.open_text(_load_config())
         _rag.text.close()
         _rag.text = text
     _text_failed = False
@@ -104,7 +114,7 @@ def index() -> Rag:
 
 
 def text_failed() -> None:
-    """The next index() reads the secret again, which may hold a new password, and connects anew."""
+    """The next index() reads the parameter again, which may hold a new password, and connects anew."""
     global _text_failed
     _text_failed = True
 
@@ -117,3 +127,8 @@ def answering_index() -> Rag:
         text_failed()
         index().text.version(_NOBODY, KINDS[0], _NOBODY)
     return index()
+
+
+def sign_in() -> None:
+    """index_text.sign_in with this process's address."""
+    index_text.sign_in(_dsn)

@@ -1,11 +1,12 @@
 import * as cdk from 'aws-cdk-lib';
 import * as iam from 'aws-cdk-lib/aws-iam';
-import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import { Construct } from 'constructs';
 import { ITable } from 'aws-cdk-lib/aws-dynamodb';
 import { IKey } from 'aws-cdk-lib/aws-kms';
 import { IBucket } from 'aws-cdk-lib/aws-s3';
 import { RESOURCE_NAMES } from './constants';
+import { FlySecrets, flySecretNames } from './fly-secrets';
+import { deployRoleName } from './github-oidc-stack';
 import { STAGES } from '@genflowly/cdk-commons';
 
 // IAM caps a managed policy at 6,144 characters; see FlyioDynamoDbAccess below.
@@ -18,24 +19,17 @@ const DELETED_TABLES = new Set(['SystemVendorApiKeys']);
 
 export const ADMIN_AUDIT_LOG_TABLE = 'AdminAuditLog';
 
-// Each Fly user holds one access key per generation listed for its stage, and the secrets
-// below carry the newest one. A rotation takes two deploys so the apps never hold a deleted
+// Each Fly user holds one access key per generation listed for its stage, and Parameter Store
+// carries the newest one. A rotation takes two deploys so the apps never hold a deleted
 // key: first add a generation (the apps move to its key while the old key still works), then
-// drop the old generation. Generation 0 was the key each user was created with, printed in CI
-// logs before UA-678; generation 1 replaced it and generation 0 is now gone.
+// drop the old generation. Generation 1 is CloudFormation's own access key; from 2 on
+// lambda/fly_secrets makes them.
+const LAST_CLOUDFORMATION_GENERATION = 1;
 export const FLY_ACCESS_KEY_GENERATIONS: Record<STAGES, number[]> = {
-    [STAGES.BETA]: [1],
-    [STAGES.GAMMA]: [0],
-    [STAGES.PROD]: [1],
+    [STAGES.BETA]: [1, 2],
+    [STAGES.GAMMA]: [1, 2],
+    [STAGES.PROD]: [1, 2],
 };
-
-// The Fly apps' credentials live only in these Secrets Manager secrets: never in a stack
-// output, which CloudFormation keeps and every `cdk deploy` prints (UA-678).
-export const flyioSecretNames = (stage: STAGES) => ({
-    proxyAwsAccessKey: `${RESOURCE_NAMES.GEN_AI_PROXY_SERVICE}-${stage}-proxy-aws-access-key`,
-    retrievalAwsAccessKey: `${RESOURCE_NAMES.GEN_AI_PROXY_SERVICE}-${stage}-retrieval-aws-access-key`,
-    engineServiceKey: `${RESOURCE_NAMES.GEN_AI_PROXY_SERVICE}-${stage}-engine-service-key`,
-});
 
 export interface FlyioIamStackProps extends cdk.StackProps {
     stage: STAGES;
@@ -106,9 +100,8 @@ export class FlyioIamStack extends cdk.Stack {
             });
         }
 
-        // The retrieval server re-embeds conversation exchanges itself and reads
-        // per-model chunking from EmbeddingModelRegistry, a table the encoding
-        // service's stacks own, so it is referenced by name. The proxy reads it too.
+        // The retrieval server and the proxy read EmbeddingModelRegistry, a table
+        // no stack here owns, so it is referenced by name.
         new iam.ManagedPolicy(this, 'FlyioEmbeddingModelRegistryRead', {
             users: [flyioUser, retrievalServerUser],
             statements: [
@@ -271,74 +264,36 @@ export class FlyioIamStack extends cdk.Stack {
             resources: [adminAuditLogArn],
         }));
 
-        const generations = [...new Set(props.accessKeyGenerations ?? FLY_ACCESS_KEY_GENERATIONS[props.stage])];
-        if (generations.length < 1 || generations.length > 2 || generations.some((g) => !Number.isInteger(g) || g < 0)) {
-            throw new Error('Each Fly user holds one or two access key generations, numbered from 0');
+        const generations = [...new Set(props.accessKeyGenerations ?? FLY_ACCESS_KEY_GENERATIONS[props.stage])].sort((a, b) => a - b);
+        if (generations.length < 1 || generations.length > 2 || generations.some((g) => !Number.isInteger(g) || g < 1)) {
+            throw new Error('Each Fly user holds one or two access key generations, numbered from 1');
         }
-        const newest = Math.max(...generations);
-        const newestKeyOf = (user: iam.User, id: string) => {
-            const keys = new Map(generations.map((g) => [g, new iam.AccessKey(this, g === 0 ? id : `${id}G${g}`, { user })]));
-            return keys.get(newest)!;
+        if (Math.max(...generations) <= LAST_CLOUDFORMATION_GENERATION) {
+            throw new Error('The newest access key generation is one that lambda/fly_secrets makes');
+        }
+        const names = flySecretNames(props.stage);
+        const flySecrets = new FlySecrets(this, 'FlySecrets', {
+            stage: props.stage,
+            kmsKey: props.kmsKey,
+            users: [flyioUser, retrievalServerUser],
+            deployRoleName: deployRoleName(props.stage),
+        });
+        const keysOf = (user: iam.User, id: string, parameterName: string) => {
+            let previous: Construct | undefined;
+            for (const generation of generations) {
+                const key: Construct = generation <= LAST_CLOUDFORMATION_GENERATION
+                    ? new iam.AccessKey(this, `${id}G${generation}`, { user })
+                    : flySecrets.accessKey(`${id}G${generation}`, user, generation, parameterName);
+                // The newest is stored last.
+                if (previous) key.node.addDependency(previous);
+                previous = key;
+            }
         };
-        const accessKey = newestKeyOf(flyioUser, 'FlyioUserAccessKey');
-        const retrievalAccessKey = newestKeyOf(retrievalServerUser, 'RetrievalServerAccessKey');
-
-        const secretNames = flyioSecretNames(props.stage);
-        const proxyKeySecret = new secretsmanager.Secret(this, 'ProxyAwsAccessKeySecret', {
-            secretName: secretNames.proxyAwsAccessKey,
-            description: 'AWS access key of the proxy server Fly.io app',
-            secretObjectValue: {
-                accessKeyId: cdk.SecretValue.unsafePlainText(accessKey.accessKeyId),
-                secretAccessKey: accessKey.secretAccessKey,
-            },
-        });
-        const retrievalKeySecret = new secretsmanager.Secret(this, 'RetrievalAwsAccessKeySecret', {
-            secretName: secretNames.retrievalAwsAccessKey,
-            description: 'AWS access key of the retrieval server Fly.io app',
-            secretObjectValue: {
-                accessKeyId: cdk.SecretValue.unsafePlainText(retrievalAccessKey.accessKeyId),
-                secretAccessKey: retrievalAccessKey.secretAccessKey,
-            },
-        });
+        keysOf(flyioUser, 'FlyioUserAccessKey', names.proxyAwsAccessKey);
+        keysOf(retrievalServerUser, 'RetrievalServerAccessKey', names.retrievalAwsAccessKey);
 
         // The key the proxy signs its engine requests with and the engine verifies them by
-        // (ENGINE_SERVICE_KEY on both Fly apps). Generated by Secrets Manager, so it never
-        // appears in the template.
-        const engineServiceKeySecret = new secretsmanager.Secret(this, 'EngineServiceKeySecret', {
-            secretName: secretNames.engineServiceKey,
-            description: 'Key the proxy server signs its requests to the engine with',
-            generateSecretString: {
-                passwordLength: 64,
-                excludePunctuation: true,
-                includeSpace: false,
-            },
-        });
-
-        // Not secret: the workflows find the secrets by these ARNs, and a changed key id
-        // tells the production deploy that this deploy replaced the keys.
-        new cdk.CfnOutput(this, 'ProxyAwsAccessKeyId', {
-            value: accessKey.accessKeyId,
-            description: 'AWS_ACCESS_KEY_ID of the proxy server Fly.io app',
-        });
-
-        new cdk.CfnOutput(this, 'RetrievalAwsAccessKeyId', {
-            value: retrievalAccessKey.accessKeyId,
-            description: 'AWS_ACCESS_KEY_ID of the retrieval server Fly.io app',
-        });
-
-        new cdk.CfnOutput(this, 'ProxyAwsAccessKeySecretArn', {
-            value: proxyKeySecret.secretArn,
-            description: 'Secrets Manager secret holding the proxy server Fly.io app AWS key',
-        });
-
-        new cdk.CfnOutput(this, 'RetrievalAwsAccessKeySecretArn', {
-            value: retrievalKeySecret.secretArn,
-            description: 'Secrets Manager secret holding the retrieval server Fly.io app AWS key',
-        });
-
-        new cdk.CfnOutput(this, 'EngineServiceKeySecretArn', {
-            value: engineServiceKeySecret.secretArn,
-            description: 'Secrets Manager secret holding ENGINE_SERVICE_KEY of both Fly.io apps',
-        });
+        // (ENGINE_SERVICE_KEY on both Fly apps).
+        flySecrets.sharedKey('EngineServiceKey', names.engineServiceKey);
     }
 }

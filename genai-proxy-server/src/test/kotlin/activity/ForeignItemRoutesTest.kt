@@ -60,12 +60,12 @@ class ForeignItemRoutesTest {
     }
     private val instructions = InstructionService(
         instructionRepo, mockk(relaxed = true), mockk(relaxed = true), mockk<SharedUsersResolver>(relaxed = true).also { it.answersRoles { emptyList() } },
-        mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
+        mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
         mockk(relaxed = true), mockk(relaxed = true), ContentFilter(emptyList()),
     )
     private val profiles = mockk<CustomerProfileService>(relaxed = true)
     private val appConfig = AppConfig(
-        awsRegion = "us-east-1", retrievalServerUrl = "", encodingServerUrl = null, kmsKeyId = "",
+        awsRegion = "us-east-1", retrievalServerUrl = "", kmsKeyId = "",
         attachmentsBucket = "", adminEmails = emptySet(), adminCustomerIds = emptySet(),
         auth0Domain = null, auth0Audience = null, reactAppAuth0ClientIds = emptySet(),
         adminPanelAuth0ClientIds = emptySet(), adminEmailDomain = "", environment = "development",

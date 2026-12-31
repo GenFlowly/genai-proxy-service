@@ -22,24 +22,23 @@ Pinned here:
   * /encode-memory embeds, creates the collection on first use (schema
     mirroring MemoryProcessor), and deletes-then-inserts so re-encodes never
     strand stale rows, without a flush
-  * every routes.notes route is a plain def, so its blocking vector-DB calls
+  * every routes.vector_deletions route is a plain def, so its blocking vector-DB calls
     run in FastAPI's threadpool instead of on the event loop
 """
 import json
 import unittest
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 from fastapi import HTTPException
 from langchain_core.messages import AIMessage
 
 import graph.nodes.llm_node as llm_node_module
-import routes.notes as notes_module
+import routes.vector_deletions as deletions
 import routes.retrieve as retrieve_module
 import runs as runs_module
+import streaming
 from graph.nodes.llm_node import make_llm_node
 from models import ExecuteAgentGraphRequest
-from ports.cloud.vectors import row_id
-from routes.notes import EncodeMemoryRequest, encode_memory
 from routes.retrieve import (
     _build_agent_graph_state,
     _prepare_agent_node_configs,
@@ -202,6 +201,29 @@ class ExecuteAgentGraphRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Jane Doe", json.dumps(failed.exception.detail))
         self.assertIs(failed.exception.detail["model_gone"], False)
 
+    async def test_a_failed_graph_says_what_that_means_for_the_key(self):
+        secret = "sk-proj-" + "Z9y8X7w6V5u4T3s2R1q0" * 2
+        for text, said in (
+            (f"Error code: 401 - Incorrect API key provided: {secret}", "rejected"),
+            (f"Error code: 429 - Rate limit reached for {secret}", "rate_limited"),
+            (f"Error code: 403 - {secret} has no access to this model", None),
+            ("connection reset", None),
+        ):
+            graph = _FakeGraph()
+            graph.ainvoke = AsyncMock(side_effect=RuntimeError(text))
+            with (
+                self.subTest(text=text),
+                patch.object(retrieve_module, "get_graph_and_nodes_by_id", return_value=_GRAPH_DATA),
+                patch.object(retrieve_module.durable_runtime, "is_ready", return_value=False),
+                patch.object(retrieve_module, "get_or_build_graph", return_value=(graph, 25)),
+                patch.object(streaming, "LOG_USER_CONTENT", False),
+                self.assertLogs(level="ERROR") as logs,
+            ):
+                with self.assertRaises(HTTPException) as failed:
+                    await signed_call(execute_agent_graph, _request(durable=False))
+                self.assertEqual(failed.exception.detail["key_failure"], said)
+                self.assertNotIn("sk-proj", json.dumps(failed.exception.detail) + "".join(logs.output))
+
     async def test_a_failed_graph_says_when_the_vendor_has_no_such_model(self):
         graph = _FakeGraph()
         graph.ainvoke = AsyncMock(side_effect=RuntimeError("404: The model `gpt-5` does not exist"))
@@ -353,155 +375,14 @@ class RequestThinkingLevelTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(sent)
 
 
-class _FakeMilvusForEncode:
-    def __init__(self, has_collection: bool):
-        self._has = has_collection
-        self.created = None
-        self.deleted = None
-        self.inserted = None
-        self.flushed = None
-
-    def has_collection(self, name):
-        return self._has
-
-    def create_collection(self, collection_name, schema, index_params):
-        self.created = (collection_name, schema, index_params)
-
-    def delete(self, collection_name, filter):
-        self.deleted = (collection_name, filter)
-
-    def insert(self, collection_name, data):
-        self.inserted = (collection_name, data)
-        return {"insert_count": len(data)}
-
-    def flush(self, collection_name):
-        self.flushed = collection_name
-
-
-class EncodeMemoryRouteTests(unittest.TestCase):
-    def _request(self, **overrides) -> EncodeMemoryRequest:
-        payload = {
-            "customer_id": "cust-1",
-            "memory_key": "MEM#abc",
-            "memory_value": "Is named Alex.",
-            "title": "[memory] profile",
-            "created_at": "2026-10-10T00:00:00Z",
-            "model_type": "voyage",
-            "model_name": "voyage-4-large",
-        }
-        payload.update(overrides)
-        return EncodeMemoryRequest(**payload)
-
-    def _run(self, req, has_collection: bool, vector=None):
-        client = _FakeMilvusForEncode(has_collection)
-        embeddings = [{"vector": vector if vector is not None else [0.1, 0.2], "text": req.memory_value}]
-        with (
-            patch.object(notes_module, "get_milvus_client", return_value=client),
-            patch("graph.nodes.retrieval.customer_embedding_model", return_value=MagicMock()),
-            patch("encoding_library.utils.embedding_utils.create_embeddings", return_value=embeddings),
-        ):
-            result = signed_call(encode_memory, req)
-        return result, client
-
-    def test_creates_the_collection_on_first_use_with_the_mirrored_schema(self):
-        result, client = self._run(self._request(), has_collection=False)
-
-        name, schema, _index = client.created
-        self.assertEqual(name, "memory_voyage_4_large")
-        field_names = {f.name for f in schema.fields}
-        self.assertEqual(
-            field_names,
-            {"id", "vector", "note_value", "title", "memory_key", "client", "created_at", "customer_id"},
-        )
-        customer_field = next(f for f in schema.fields if f.name == "customer_id")
-        self.assertTrue(customer_field.is_partition_key)
-        self.assertIn('"model_name": "voyage-4-large"', schema.description)
-        self.assertEqual(result["collection"], "memory_voyage_4_large")
-
-    def test_deletes_then_inserts_so_reencodes_are_idempotent(self):
-        _, client = self._run(self._request(), has_collection=True)
-
-        self.assertIsNone(client.created)
-        self.assertEqual(client.deleted[0], "memory_voyage_4_large")
-        self.assertIn('memory_key == "MEM#abc"', client.deleted[1])
-        # Shared collection: the delete must be scoped to this customer's rows.
-        self.assertIn('customer_id == "cust-1"', client.deleted[1])
-        _, data = client.inserted
-        record = data[0]
-        self.assertEqual(record["id"], row_id("cust-1", "MEM#abc", 0))
-        self.assertEqual(record["customer_id"], "cust-1")
-        self.assertEqual(record["note_value"], "Is named Alex.")
-        self.assertEqual(record["memory_key"], "MEM#abc")
-        self.assertEqual(record["created_at"], "2026-10-10T00:00:00Z")
-        # No flush: the cluster allows ~1 per 20s in total, and each call
-        # waited out pymilvus's rate-limit retries.
-        self.assertIsNone(client.flushed)
-
-    def test_blank_fields_are_a_400(self):
-        from fastapi import HTTPException
-
-        with self.assertRaises(HTTPException) as ctx:
-            signed_call(encode_memory, self._request(memory_value="   "))
-        self.assertEqual(ctx.exception.status_code, 400)
-
-    def test_embedding_failure_is_a_500(self):
-        from fastapi import HTTPException
-
-        client = _FakeMilvusForEncode(True)
-        with (
-            patch.object(notes_module, "get_milvus_client", return_value=client),
-            patch("graph.nodes.retrieval.customer_embedding_model", return_value=MagicMock()),
-            patch("encoding_library.utils.embedding_utils.create_embeddings", return_value=[]),
-        ):
-            with self.assertRaises(HTTPException) as ctx:
-                signed_call(encode_memory, self._request())
-        self.assertEqual(ctx.exception.status_code, 500)
-        self.assertIsNone(client.inserted)
-
-    def test_missing_embedding_key_is_a_409(self):
-        from fastapi import HTTPException
-
-        from encoding_library.utils.embedding_utils import EmbeddingKeyMissing
-
-        client = _FakeMilvusForEncode(True)
-        with (
-            patch.object(notes_module, "get_milvus_client", return_value=client),
-            patch(
-                "graph.nodes.retrieval.customer_embedding_model",
-                side_effect=EmbeddingKeyMissing("voyage"),
-            ),
-        ):
-            with self.assertRaises(HTTPException) as ctx:
-                signed_call(encode_memory, self._request())
-        self.assertEqual(ctx.exception.status_code, 409)
-        self.assertIsNone(client.inserted)
-
-
-    def test_no_vector_db_is_a_409_and_nothing_is_embedded(self):
-        from fastapi import HTTPException
-
-        from encoding_library.utils.vector_db import VectorDBNotConfigured
-
-        with (
-            patch.object(notes_module, "get_milvus_client", side_effect=VectorDBNotConfigured("cust-1")),
-            patch("graph.nodes.retrieval.customer_embedding_model", return_value=MagicMock()) as encoder,
-            patch("encoding_library.utils.embedding_utils.create_embeddings", return_value=[]) as embed,
-        ):
-            with self.assertRaises(HTTPException) as ctx:
-                signed_call(encode_memory, self._request())
-        self.assertEqual(ctx.exception.status_code, 409)
-        encoder.assert_not_called()
-        embed.assert_not_called()
-
-
 class NotesRoutesOffTheEventLoopTests(unittest.TestCase):
-    def test_every_notes_route_is_a_plain_def(self):
-        # The vector routes make blocking Milvus/embedding/DynamoDB calls; as
+    def test_every_deletion_route_is_a_plain_def(self):
+        # The vector routes make blocking Milvus and DynamoDB calls; as
         # `async def` they ran on the event loop and froze the server (/health
         # timed out). A plain `def` is run in FastAPI's threadpool.
         import inspect
 
-        endpoints = [r.endpoint for r in notes_module.router.routes]
+        endpoints = [r.endpoint for r in deletions.router.routes]
         self.assertTrue(endpoints)
         for endpoint in endpoints:
             self.assertFalse(

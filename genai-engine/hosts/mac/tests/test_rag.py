@@ -75,8 +75,17 @@ class WiringTest(_File):
             chunks = recursive.chunk("A line of words.\n\n" * 600, ChunkParams(), cache_dir=rag.settings(None).tiktoken_cache_dir)
         self.assertGreater(len(chunks), 1)
 
+    def test_an_accounts_vendor_counts_tokens_with_the_packages_table(self):
+        recursive.forget_encodings()
+        self.addCleanup(recursive.forget_encodings)
+        library = rag.open_rag(self.database, None)
+        with no_network(), mock.patch("tiktoken.get_encoding", side_effect=AssertionError("a download")):
+            for name in ("voyage", "openai"):
+                with self.subTest(vendor=name):
+                    self.assertLess(library.vendors[name]._tokens("word " * 1000), 1500)
+
     def test_the_engines_own_variables_set_the_librarys_numbers(self):
-        with mock.patch.dict(os.environ, {"ENGINE_EMBED_PASS_CHUNKS": "7", "EMBED_BATCH": "2", "RAG_RRF_K": "30"}):
+        with mock.patch.dict(os.environ, {"RAG_EMBED_PASS_CHUNKS": "7", "EMBED_BATCH": "2", "RAG_RRF_K": "30"}):
             config = rag.settings("/models")
         self.assertEqual((config.embed_pass_chunks, config.local_batch, config.rrf_k, config.default_mode, config.models_dir),
                          (7, 2, 30, MODE_BATCH, "/models"))

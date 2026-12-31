@@ -5,6 +5,7 @@ again; an instruction the job names takes the server's id; an attach moves the
 jobs with the rest."""
 import json
 import unittest
+from unittest import mock
 
 from hosts.mac import sync
 from hosts.mac.tests import sandbox
@@ -38,7 +39,7 @@ class JobsHarness(ItemsHarness):
     async def event(self, job_id: str, seq: int, payload: dict) -> None:
         await self.coding._dispatch(job_id, "event", seq, json.dumps(payload))
 
-    async def finish(self, job_id: str, seq: int, result: dict) -> None:
+    async def finish(self, job_id: str, seq: int | None, result: dict) -> None:
         await self.coding._dispatch(job_id, "finish", seq, json.dumps({"result": result}))
 
 
@@ -74,6 +75,20 @@ class JobsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((stored["record"]["status"], len(stored["events"]), stored["diff"]), ("finished", 2, "--- a\n+++ b\n"))
         self.assertEqual(h.state.pending_count(P), 0)
 
+    async def test_no_row_is_kept_without_the_mark_that_sends_it_up(self):
+        h = self.h
+        job = h.job()
+        with mock.patch.object(sync, "changed", side_effect=OSError("the file is full")):
+            with self.assertRaises(OSError):
+                await h.event(job, 1, {"type": "text"})
+            with self.assertRaises(OSError):
+                await h.finish(job, 2, {"diff": "--- a\n"})
+            with self.assertRaises(OSError):
+                await h.coding.create_job(P, "run-2", "n1", "mac", {}, "fix it", job_id="job_2")
+        rows = h.database.conn().execute("SELECT (SELECT COUNT(*) FROM coding_job_events), (SELECT COUNT(*) FROM coding_job_diffs),"
+                                         " (SELECT group_concat(job_id || ' ' || status) FROM coding_jobs)").fetchone()
+        self.assertEqual(tuple(rows), (0, 0, f"{job} running"))
+
     async def test_a_gap_in_the_events_re_marks_them_from_the_sequence_the_server_expects(self):
         h = self.h
         h.sign_in()
@@ -90,6 +105,57 @@ class JobsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([[e["seq"] for e in p["jobs"][0]["events"]] for p in h.server.pushes if "jobs" in p], [[3], [1, 2, 3]])
         self.assertEqual([e["seq_was"] for e in h.server.jobs[job]["events"]], [1, 2, 3])
         self.assertEqual(h.state.pending_count(P), 0)
+
+    async def test_what_a_job_writes_waits_for_the_sync_in_the_same_write(self):
+        """A stop of the engine right after a write: the row and its mark are both in the file, or neither."""
+        h = self.h
+        h.sign_in()
+        await h.synced()
+        job = h.job()
+        await h.client.sync_now()
+        self.assertEqual(h.state.pending_count(P), 0)
+
+        class Stopped(BaseException):
+            pass
+
+        def rows() -> list[int]:
+            return [h.database.conn().execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                    for table in ("coding_job_events", "coding_job_diffs")]
+
+        def stop(*_, **__):
+            raise Stopped
+
+        for write in (h.event(job, 1, {"type": "text"}), h.finish(job, None, {"finalAnswer": "Done.", "diff": "--- a"})):
+            with mock.patch.object(h.state, "mark", stop), self.assertRaises(Stopped):
+                await write
+            self.assertEqual(rows(), [0, 0])
+        with mock.patch.object(h.state, "mark", stop), self.assertRaises(Stopped):
+            await self.h.coding.create_job(P, "run-2", "n1", "runner-1", {}, "Fix it", job_id="job_new")
+        self.assertIsNone(self.h.coding._row("job_new"))
+
+        await h.event(job, 1, {"type": "text"})
+        await h.finish(job, None, {"finalAnswer": "Done.", "diff": "--- a"})
+        await h.client.sync_now()
+        stored = h.server.jobs[job]
+        self.assertEqual((stored["record"]["status"], len(stored["events"]), stored["diff"]), ("finished", 1, "--- a"))
+
+    async def test_a_jobs_end_alone_goes_up(self):
+        h = self.h
+        h.sign_in()
+        await h.synced()
+        failed, finished = h.job(), h.job()
+        for job in (failed, finished):
+            await h.event(job, 1, {"type": "text"})
+        await h.client.sync_now()
+        self.assertEqual(h.state.pending_count(P), 0)
+
+        await self.h.coding._dispatch(failed, "fail", 2, json.dumps({"code": "CODING_AGENT_CLI_MISSING", "params": {"agent": "Codex"}}))
+        await h.finish(finished, 2, {"finalAnswer": "Nothing to change.", "exitStatus": 0})
+        self.assertEqual(h.state.pending_count(P), 2)
+        await h.client.sync_now()
+        record = h.server.jobs[failed]["record"]
+        self.assertEqual((record["status"], record["errorCode"]), ("failed", "CODING_AGENT_CLI_MISSING"))
+        self.assertEqual(h.server.jobs[finished]["record"]["status"], "finished")
 
     async def test_a_job_naming_an_instruction_takes_the_servers_id_for_it(self):
         h = self.h

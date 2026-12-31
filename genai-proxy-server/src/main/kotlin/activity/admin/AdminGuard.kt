@@ -145,7 +145,7 @@ private val MUTATIONS = setOf(HttpMethod.Post, HttpMethod.Put, HttpMethod.Patch,
 private const val MAX_TARGET_LENGTH = 256
 
 /** Path parameters that name what an admin route changes, most specific first. */
-private val TARGET_PARAMETERS = listOf("keyId", "customerId", "aiVendor", "vendor", "requestType", "entityId", "graphId", "helperId")
+private val TARGET_PARAMETERS = listOf("keyId", "customerId", "targetCustomerId", "aiVendor", "vendor", "requestType", "entityId", "graphId", "helperId")
 
 /** The raw request body, when a route handler receives it and before anything parses it. */
 private object RequestBodyReceived : Hook<suspend (ApplicationCall, ByteReadChannel) -> ByteReadChannel> {

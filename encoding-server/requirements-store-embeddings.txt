@@ -1,6 +1,0 @@
-# Include base requirements
--r requirements.txt
-
-# Store embeddings specific dependencies
-../encoding-library[zilliz]
-pymilvus>=3.0.5

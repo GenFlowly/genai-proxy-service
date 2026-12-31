@@ -43,7 +43,6 @@ import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.kms.KmsClient
 import software.amazon.awssdk.services.s3.S3Client
 import software.amazon.awssdk.services.s3.presigner.S3Presigner
-import com.genflowly.providers.EncodingServerClient
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.RunsClient
 import com.genflowly.providers.retryServerErrorsButEngineRefusals
@@ -92,10 +91,7 @@ fun appModule(): Module = module {
         //   internal services (paths are a bounded set, so `operation` is a
         //   safe dimension). WebSocket upgrades get the header but no
         //   duration metric — a session's lifetime is not a request latency.
-        val internalHosts = listOfNotNull(
-            get<AppConfig>().retrievalServerUrl,
-            get<AppConfig>().encodingServerUrl,
-        ).mapNotNull { runCatching { Url(it).host }.getOrNull() }.toSet()
+        val engineHost = runCatching { Url(get<AppConfig>().retrievalServerUrl).host }.getOrNull()
 
         client.plugin(HttpSend).intercept { request ->
             MDC.get("request_id")?.let { rid ->
@@ -103,7 +99,7 @@ fun appModule(): Module = module {
                     request.headers.append(HttpHeaders.XRequestId, rid)
                 }
             }
-            val isInternalHttp = request.url.host in internalHosts &&
+            val isInternalHttp = request.url.host == engineHost &&
                 !request.url.protocol.isWebsocket()
             if (!isInternalHttp) {
                 execute(request)
@@ -136,14 +132,14 @@ fun appModule(): Module = module {
         client
     }
 
-    single { com.genflowly.service.EmbeddingPath(get<AppConfig>().index) }
-    single { com.genflowly.service.IndexSaves(on = get<com.genflowly.service.EmbeddingPath>().byTheIndex) }
+    single { com.genflowly.service.IndexSaves(on = get<AppConfig>().index != null) }
     single {
         val config = get<AppConfig>()
         com.genflowly.service.IndexEvents(
             get(),
             config.index?.let { com.genflowly.providers.IndexEventQueue(com.genflowly.providers.IndexEventQueue.client(config.awsRegion), it.eventsQueueUrl) },
             get(), get(), undecided = { get<com.genflowly.service.OlderItems>().undecided(it) },
+            beingWritten = { owner, conversationId, replyId -> get<ConversationRepository>().isBeingWritten(owner, conversationId, replyId) },
         )
     }
 
@@ -189,7 +185,6 @@ fun appModule(): Module = module {
     single { com.genflowly.repository.LocalMcpServerRepository(get(), get()) }
     single { com.genflowly.repository.CustomerDeviceRepository(get(), get()) }
     single { com.genflowly.providers.EngineKeysClient(get(), get(), get<AppConfig>().retrievalServerUrl) }
-    single { com.genflowly.providers.EngineVectorsClient(get(), get(), get<AppConfig>().retrievalServerUrl) }
     single { com.genflowly.service.AccountEmbeddingModelService(get(), get(), get<AppConfig>().embeddingDefaultModels) }
     single { com.genflowly.service.OlderItems(get(), get(), get(), get()) }
     single { com.genflowly.service.DeviceKeyDeliveryService(get(), get(), get(), get()) }
@@ -197,7 +192,6 @@ fun appModule(): Module = module {
     single {
         com.genflowly.service.CodingPreferenceService(get(), get(), get(), get(), get(), connectors = get(), localServers = get())
     }
-    single { EncodingServerClient(get(), get(), get<AppConfig>().encodingServerUrl) }
 
     // Per-domain repositories (the dissolved DynamoDBProvider)
     single { com.genflowly.repository.BuildSyncSequenceRepository(get(), get(), background = get<AppScope>()) }
@@ -229,7 +223,6 @@ fun appModule(): Module = module {
     single { com.genflowly.repository.MemoryOpLog(get(), get()) }
     single { com.genflowly.repository.MemoryRepository(get(), get(), get(), ops = get()) }
     single { com.genflowly.repository.UsageSyncRepository(get()) }
-    single { com.genflowly.repository.VectorSyncPendingRepository(get(), get()) }
     single { com.genflowly.repository.PurgeJobRepository(get()) }
     single { com.genflowly.repository.PurgeRepository(get(), get()) }
     single { com.genflowly.repository.ContextSnapshotRepository(get(), get()) }
@@ -241,7 +234,7 @@ fun appModule(): Module = module {
     single { com.genflowly.service.CacheVersionService(get()) }
 
     single { SharedUsersResolver(get(), get()) }
-    single { com.genflowly.service.CustomerEntitlementService(get(), get(), get(), accounts = get(), path = get()) }
+    single { com.genflowly.service.CustomerEntitlementService(get(), get(), get(), accounts = get()) }
     single {
         com.genflowly.service.EmbeddingModelCatalogService(
             get(), get(), get(), get<com.genflowly.di.AppScope>(), get()
@@ -250,14 +243,14 @@ fun appModule(): Module = module {
     single { com.genflowly.providers.SealingKeyProvider(get(), get<AppConfig>().sealingKmsKeyId) }
     single {
         CustomerCredentialsService(
-            get(), get(), get(), get(), get(), get(), get(), get(), get(), sealingKeys = get(),
+            get(), get(), get(), get(), get(), get(), get(), get(), sealingKeys = get(),
             holds = get(),
             refusePlaintextCredentials = get<AppConfig>().refusePlaintextToolCredentials,
             refusePlaintextVendorKeys = get<AppConfig>().refusePlaintextVendorKeys,
             requireKeyAddresses = com.genflowly.service.KeyAddressMigration.Mode.of(get<AppConfig>().keyAddressMigration) ==
                 com.genflowly.service.KeyAddressMigration.Mode.APPLY,
             keyAddresses = get(),
-            accountEmbeddingModel = get(), engineVectors = get(), devices = get(), olderItems = get(),
+            devices = get(), olderItems = get(),
         )
     }
     single {
@@ -312,7 +305,7 @@ fun appModule(): Module = module {
                 override suspend fun freeze(customerId: String, instructionId: String, partId: String) =
                     get<com.genflowly.service.PartRenderCascade>().freeze(customerId, instructionId, partId)
             },
-            encoding = get(), retrieval = get(), entitlements = get(), appScope = get(),
+            retrieval = get(), entitlements = get(), appScope = get(),
             reads = get(), limits = get<AppConfig>().serving.items,
         )
     }
@@ -359,7 +352,7 @@ fun appModule(): Module = module {
     single { com.genflowly.service.CustomerAccountAdminService(get(), get(), paygoCaps = get(), purgeJobs = get()) }
     single {
         InstructionService(
-            get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), parts = get(), followers = get(),
+            get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), parts = get(), followers = get(),
             cacheVersions = get(), syncChanges = get(), purge = get(), keyWrites = get(),
             healer = com.genflowly.service.RenderHealer { get<com.genflowly.service.PartRenderCascade>().heal(it) },
             reads = get(), limits = get<AppConfig>().serving.items, holds = get(), index = get(),
@@ -381,7 +374,7 @@ fun appModule(): Module = module {
         )
     }
     single { com.genflowly.service.InstructionUsageService(get(), get(), get()) }
-    single { ConversationManagementService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), contextSnapshots = get(), reads = get()) }
+    single { ConversationManagementService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), contextSnapshots = get(), reads = get()) }
     single { com.genflowly.service.ProjectService(get(), get(), get(), get(), get()) }
     single {
         com.genflowly.service.BuildSyncService(
@@ -393,12 +386,11 @@ fun appModule(): Module = module {
     }
     single { com.genflowly.service.MemorySyncService(get(), get(), get()) }
     single { GenerationRequestValidator(get()) }
-    single { com.genflowly.service.MemoryVectorService(get(), get(), get(), get(), get()) }
     single { com.genflowly.service.MemoryCleanup(get(), get(), get(), get(), get(), get(), get(), escalation = get(), index = get()) }
-    single { com.genflowly.service.MemoryService(get(), get(), get(), get(), get(), get(), get(), reads = get()) }
+    single { com.genflowly.service.MemoryService(get(), get(), get(), get(), get(), get(), reads = get()) }
     single {
         com.genflowly.service.MemoryExtractionService(
-            get(), get(), get(), get(), get(), get(), get(), get(),
+            get(), get(), get(), get(), get(), get(), get(),
             logContent = !get<AppConfig>().isProduction
         )
     }
@@ -408,8 +400,7 @@ fun appModule(): Module = module {
             logContent = !get<AppConfig>().isProduction
         )
     }
-    single { com.genflowly.service.ConversationIndexingService(get(), get(), get(), get(), get(), get(), get(), index = get()) }
-    single { com.genflowly.service.VectorRetryService(get(), get(), get(), get(), path = get(), index = get()) }
+    single { com.genflowly.service.IndexedChats(get(), get()) }
     single { com.genflowly.providers.CustomerDocumentsPurger(get(), get<AppConfig>().customerDocumentsBucket) }
     single { com.genflowly.providers.Auth0ManagementClient(get(), get<AppConfig>().auth0Management) }
     single { com.genflowly.service.PurgeJobRunner(get()) }
@@ -422,7 +413,7 @@ fun appModule(): Module = module {
     }
     single {
         com.genflowly.service.ContentDeletionService(
-            get(), get(), get(), get(), get(), get(), get(), codingAudit = get(), codingJobs = get(), escalation = get(), index = get(),
+            get(), get(), get(), get(), get(), get(), codingAudit = get(), codingJobs = get(), escalation = get(), index = get(),
         )
     }
     single {
@@ -438,7 +429,6 @@ fun appModule(): Module = module {
                 when (type) {
                     com.genflowly.repository.PurgeJobType.ACCOUNT -> get<com.genflowly.service.AccountDeletionService>()
                     com.genflowly.repository.PurgeJobType.CONVERSATION,
-                    com.genflowly.repository.PurgeJobType.NOTE,
                     com.genflowly.repository.PurgeJobType.TEST_RUN -> get<com.genflowly.service.ContentDeletionService>()
                     com.genflowly.repository.PurgeJobType.MEMORY,
                     com.genflowly.repository.PurgeJobType.MEMORY_RUNS,
@@ -453,10 +443,9 @@ fun appModule(): Module = module {
     single {
         val conversations = get<ConversationRepository>()
         com.genflowly.service.ExchangeSideEffects(
-            get(), get(), get(), get(), ownerOf = { id, askedBy -> conversations.getConversationById(id, askedBy)?.customerId ?: askedBy },
+            get(), get(), get(), ownerOf = { id, askedBy -> conversations.getConversationById(id, askedBy)?.customerId ?: askedBy },
         )
     }
-    single { com.genflowly.service.ReadableItems.by(get(), get()) }
     single { com.genflowly.service.UnifiedSearchService(get(), get(), get(), get(), instructions = get(), parts = get(), reads = get()) }
     single { com.genflowly.service.AgentSpaces(get()) }
     single { GenerationOrchestrator(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), entityVersions = get(), testRunStore = get(), activityDetails = get(), codingPreferences = get(), paygoCaps = get(), chatKeys = get(), agentSpaces = get(), contextSnapshots = get(), contextBudgetTokenCap = get<AppConfig>().contextBudgetTokenCap, reads = get()) }
@@ -487,6 +476,13 @@ fun appModule(): Module = module {
     single { com.genflowly.service.CostCalculationService(get()) }
     single { com.genflowly.service.UsageSummaryService(get(), get()) }
     single { com.genflowly.service.CustomerUsageAdminService(get(), get()) }
+    single {
+        val config = get<AppConfig>()
+        com.genflowly.service.CustomerIndexAdminService(
+            get(), get(), get(),
+            config.index?.statusFunction?.let { com.genflowly.providers.IndexStatusClient(com.genflowly.providers.IndexStatusClient.client(config.awsRegion), it) },
+        )
+    }
 }
 
 fun provideJson(): Json {

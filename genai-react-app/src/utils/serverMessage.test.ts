@@ -11,8 +11,7 @@ const repo = path.resolve(__dirname, '../../..')
  * and what the Mac app sends in its place: its facade codes (desktop-app/src/facade/types.ts)
  * the codes a coding-only turn ends with on the Mac (orchestrator/messages.ts TURN_MESSAGES),
  * why a run left a server out (mcp-bridge/host.ts LEFT_OUT_MESSAGES), and why "Sync this Mac" was
- * refused over a key (sync/syncError.ts KEYS_REFUSED); and the search that failed (SearchModels.kt), whose other code,
- * SEARCH_NOT_CONFIGURED, is shown in the words of its reason (services/searchError.ts).
+ * refused over a key (sync/syncError.ts KEYS_REFUSED); and the search that failed (SearchModels.kt).
  */
 function serverCodes(): string[] {
     const kotlinDir = path.join(repo, 'genai-proxy-server/src/main/kotlin/messages')
@@ -207,6 +206,15 @@ describe('serverMessages in translation.json', () => {
         expect(serverMessageText({ code: 'CONNECTOR_LEFT_OUT_KEY_NOT_ALLOWED', params: { name: 'Wiki', address: 'https://mcp.example.com' } })).toBe(
             "Wiki is left out of this run: sending its key to https://mcp.example.com wasn't allowed on this Mac. Run it again at this Mac and choose Allow."
         )
+    })
+
+    it("is the iPhone app's text too, code for code", () => {
+        const strings = fs.readFileSync(path.join(repo, 'IOS App/AI Wrapper/en.lproj/Localizable.strings'), 'utf8')
+        const iPhone = Array.from(strings.matchAll(/^"serverMessages\.([A-Z0-9_]+)" = "((?:[^"\\]|\\.)*)";$/gm), ([, code, text]) => [
+            code,
+            text.replace(/\\(.)/g, (_, escaped) => (escaped === 'n' ? '\n' : escaped)),
+        ])
+        expect(Object.fromEntries(iPhone)).toEqual(en.serverMessages)
     })
 
     it('has no text for a code the server no longer sends', () => {

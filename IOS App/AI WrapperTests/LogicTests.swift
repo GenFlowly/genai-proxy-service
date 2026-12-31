@@ -1946,11 +1946,10 @@ struct KeySettingsTests {
         #expect(AISettingsView.modelOptions(vendor: "GEMINI", live: [.gemini: []], catalog: catalog) == ["gemini-chat"])
     }
 
-    @Test func aKeyRefusalShowsItsCodeElseTheStatus() {
-        #expect(VendorKeySaveResult(success: false, code: "KEY_REJECTED", params: nil, status: "invalid").message
+    @Test func aKeyRefusalShowsItsCodeElseThePagesWords() {
+        #expect(VendorKeySaveResult(success: false, code: "KEY_REJECTED", params: nil).message
             == L("serverMessages.KEY_REJECTED"))
-        #expect(VendorKeySaveResult(success: false, code: nil, params: nil, status: "invalid").message == "invalid")
-        #expect(VendorKeySaveResult(success: false, code: nil, params: nil, status: nil).message == nil)
+        #expect(VendorKeySaveResult(success: false, code: nil, params: nil).message == nil)
     }
 
     @Test func statusTextReadsLikeTheBrowsers() {
@@ -2740,35 +2739,6 @@ struct EdgeSwipeTests {
     /// Same strip as the web's EDGE_ZONE, so a swipe starts in the same place on both.
     @Test func theSwipeStartsInTheSameStripAsOnTheWeb() {
         #expect(EdgeSwipeGesture.edgeZone == 24)
-    }
-}
-
-/// L2-001: a search the API couldn't run reports why, so the app can say search isn't set up.
-struct SearchSetupReasonTests {
-    private func error(_ status: Int, _ body: String?) -> APIError {
-        APIError(status: status, message: "Request failed", body: body.map { Data($0.utf8) })
-    }
-
-    @Test func notConfiguredNamesTheMissingSetting() {
-        let vectorDb = SearchSetupReason(error(409, #"{"code":"SEARCH_NOT_CONFIGURED","reason":"VECTOR_DB_NOT_CONFIGURED"}"#))
-        #expect(vectorDb == .vectorDb)
-        #expect(vectorDb?.settingsSection == .vectorDb)
-
-        let embeddingKey = SearchSetupReason(error(409, #"{"code":"SEARCH_NOT_CONFIGURED","reason":"EMBEDDING_KEY_MISSING"}"#))
-        #expect(embeddingKey == .embeddingKey)
-        #expect(embeddingKey?.settingsSection == .embeddingKeys)
-    }
-
-    @Test func anUnknownReasonFallsBackToTheVectorDb() {
-        #expect(SearchSetupReason(error(409, #"{"code":"SEARCH_NOT_CONFIGURED"}"#)) == .vectorDb)
-    }
-
-    @Test func otherFailuresAreNotSetupProblems() {
-        #expect(SearchSetupReason(error(502, #"{"code":"SEARCH_UNAVAILABLE"}"#)) == nil)
-        #expect(SearchSetupReason(error(409, #"{"error":"Username taken"}"#)) == nil)
-        #expect(SearchSetupReason(error(409, nil)) == nil)
-        #expect(SearchSetupReason(error(409, "not json")) == nil)
-        #expect(SearchSetupReason(URLError(.timedOut)) == nil)
     }
 }
 

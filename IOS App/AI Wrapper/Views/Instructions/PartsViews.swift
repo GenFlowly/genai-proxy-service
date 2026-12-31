@@ -57,6 +57,7 @@ struct PartsListView: View {
     @State private var failed = false
     @State private var query = ""
     @State private var found: [PartResponse]?
+    @State private var searchFailed = false
     @State private var notice: String?
     @State private var searchTask: Task<Void, Never>?
 
@@ -100,7 +101,11 @@ struct PartsListView: View {
                     DetailBanner(text: L("instructionsPage.partsList.addingTo", ["name": instructionName(target)]))
                 }
             }
-            if let parts {
+            if searchFailed {
+                Text(L("layout.mobileMenu.searchFailed"))
+                    .webText(14).foregroundStyle(AppTheme.textMuted).frame(maxWidth: .infinity).padding(.top, 32)
+                    .accessibilityIdentifier("parts-search-failed")
+            } else if let parts {
                 if parts.isEmpty {
                     Text(L(trimmed.isEmpty ? "instructionsPage.lists.empty.\(key)" : "instructionsPage.lists.empty.noMatches"))
                         .webText(14, lineHeight: 20).foregroundStyle(AppTheme.textMuted)
@@ -139,19 +144,24 @@ struct PartsListView: View {
         }
     }
 
-    /// The Library's search on the server; until it answers, or where it isn't there, the list is
-    /// filtered here.
+    /// The Library's search on the server; until it answers, the list is filtered here.
     private func search(_ value: String) {
         searchTask?.cancel()
         found = nil
+        searchFailed = false
         notice = nil
         guard !value.isEmpty else { return }
         searchTask = Task {
             try? await Task.sleep(for: .milliseconds(200))
-            guard !Task.isCancelled, let token = try? await auth.getAccessTokenSilently() else { return }
-            if let results = try? await PartService.search(token: token, query: value, scope: .library, limit: PartService.pageSize), !Task.isCancelled {
+            guard !Task.isCancelled else { return }
+            do {
+                let token = try await auth.getAccessTokenSilently()
+                let results = try await PartService.search(token: token, query: value, scope: .library, limit: PartService.pageSize)
+                guard !Task.isCancelled else { return }
                 found = results.parts
                 notice = results.notice
+            } catch {
+                if !Task.isCancelled { searchFailed = true }
             }
         }
     }

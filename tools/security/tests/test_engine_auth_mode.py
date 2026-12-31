@@ -47,25 +47,20 @@ FAKE_FLYCTL = textwrap.dedent("""\
     """)
 
 
-# The fake aws answers the stack outputs with fake ARNs and each secret from $FAKE/<output name>;
-# CreatedDate from $FAKE/created, and the AWSPREVIOUS version from $FAKE/previous when it exists.
+# The fake aws answers each parameter from $FAKE/<its name after the stage>, and the engine key's
+# history from that file, $FAKE/created and, when it exists, the version before it, $FAKE/previous.
 FAKE_AWS = textwrap.dedent("""\
     #!/usr/bin/env bash
     args="$*"
+    [[ "$1" != ssm || "$args" == *--with-decryption* ]] || { echo "not decrypted" >&2; exit 1; }
+    name=$(printf '%s' "$args" | sed -n 's/.*--name gen-ai-proxy-service-development-\\([a-z-]*\\) .*/\\1/p')
     case "$1 $2" in
-      "cloudformation describe-stacks")
-        printf 'arn:aws:secretsmanager:us-east-1:000000000000:secret:%s\\n' \\
-          "$(printf '%s' "$args" | sed -n "s/.*OutputKey=='\\([A-Za-z]*\\)'.*/\\1/p")" ;;
-      "secretsmanager get-secret-value")
-        name=$(printf '%s' "$args" | sed -n 's/.*secret:\\([A-Za-z]*\\).*/\\1/p')
-        if [[ "$args" == *AWSPREVIOUS* ]]; then
-          [ -f "$FAKE/previous" ] || { echo "ResourceNotFoundException" >&2; exit 254; }
-          cat "$FAKE/previous"
-        elif [[ "$args" == *CreatedDate* ]]; then
-          cat "$FAKE/created"
-        else
-          cat "$FAKE/$name"
-        fi ;;
+      "ssm get-parameter") cat "$FAKE/$name" ;;
+      "ssm get-parameter-history")
+        previous=$(cat "$FAKE/previous" 2>/dev/null || true)
+        jq -n --arg now "$(cat "$FAKE/$name")" --arg since "$(cat "$FAKE/created")" --arg previous "$previous" \\
+          '{Parameters: ([{Version: 2, Value: $now, LastModifiedDate: $since}]
+            + if $previous == "" then [] else [{Version: 1, Value: $previous, LastModifiedDate: "2020-01-01T00:00:00+00:00"}] end)}' ;;
       "sts get-caller-identity") echo 000000000000 ;;
       *) exit 1 ;;
     esac
@@ -307,10 +302,10 @@ class FlySecretsStepTest(_Fakes):
         super().setUp()
         self.engine_key = secrets.token_hex(32)
         self.replaced_key = secrets.token_hex(32)
-        for name, app in (("ProxyAwsAccessKeySecretArn", "proxy"), ("RetrievalAwsAccessKeySecretArn", "retrieval")):
+        for name, app in (("proxy-aws-access-key", "proxy"), ("retrieval-aws-access-key", "retrieval")):
             _write(os.path.join(self.fake, name),
                    '{"accessKeyId": "AKIA%s", "secretAccessKey": "%s"}' % (app.upper(), secrets.token_hex(20)))
-        _write(os.path.join(self.fake, "EngineServiceKeySecretArn"), self.engine_key)
+        _write(os.path.join(self.fake, "engine-service-key"), self.engine_key)
         self.key_age(days=30)
 
     def key_age(self, **age):

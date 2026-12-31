@@ -123,10 +123,7 @@ final class WebSearchKeyModel: ObservableObject {
     var storedLimit: Int { WebSearchKeySettingsView.parseLimit(status?.settings?[Self.maxSearchesSetting] ?? "") ?? 5 }
     var limitValue: Int? { WebSearchKeySettingsView.parseLimit(limitInput) }
 
-    private func errorText(_ error: Error) -> String {
-        let text = error.localizedDescription
-        return text.isEmpty ? L("settingsPage.toolsSettings.builtInGenericError") : text
-    }
+    private func errorText(_ error: Error) -> String { error.keyFailure(L("settingsPage.toolsSettings.builtInGenericError")) }
 
     private func show(_ stored: ToolCredentialStatus?) {
         status = stored

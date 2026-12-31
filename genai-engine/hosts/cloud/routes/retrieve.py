@@ -18,7 +18,7 @@ from graph.other_keys import OtherKeyUsage
 from models import ExecuteAgentGraphRequest, RetrieveRequest
 from routes import attachment_keys
 from routes.body_keys import refuse_body_key
-from streaming import model_is_gone, stream_response
+from streaming import key_failure, log_stream_failure, model_is_gone, stream_response
 from turn_setup import (  # noqa: F401  (the durable workflows and tests import them from here)
     _FALLBACK_CONFIG,
     _FALLBACK_MEMORY_NODE_ID,
@@ -128,8 +128,9 @@ async def retrieve(req: RetrieveRequest, request: Request):
             detail={"error_type": "attachment_error", "message": str(e), **_coded(e)},
         )
     except Exception as e:
-        logger.error("Graph invocation failed: %s", e, exc_info=True)
-        raise HTTPException(status_code=500, detail=messages.safe_detail(e, "ENGINE_GRAPH_FAILED"))
+        said = key_failure(e)
+        log_stream_failure(e, said or "graph", "Graph invocation")
+        raise HTTPException(status_code=500, detail={**messages.safe_detail(e, "ENGINE_GRAPH_FAILED"), "key_failure": said})
 
 
 def _coded(e: ImageNormalizationError) -> dict:
@@ -171,7 +172,7 @@ async def execute_agent_graph(req: ExecuteAgentGraphRequest, request: Request):
             result = await runs_module.run_request_agent(run_id, run_input)
             return JSONResponse(result)
         except Exception as e:
-            logger.error("Durable agent graph %s failed: %s", req.graph_id, e, exc_info=True)
+            log_stream_failure(e, "graph", f"Durable agent graph {req.graph_id}")
             raise HTTPException(status_code=500, detail=messages.safe_detail(e, "ENGINE_GRAPH_FAILED"))
 
     graph_record, nodes = graph_data
@@ -193,8 +194,10 @@ async def execute_agent_graph(req: ExecuteAgentGraphRequest, request: Request):
             "usage": on_other_keys.add_to(result.get("usage", {})),
         })
     except Exception as e:
-        logger.error("Agent graph %s execution failed: %s", req.graph_id, e, exc_info=True)
+        said = key_failure(e)
+        log_stream_failure(e, said or "graph", f"Agent graph {req.graph_id}")
         raise HTTPException(status_code=500, detail={
             **messages.safe_detail(e, "ENGINE_GRAPH_FAILED"),
             "model_gone": model_is_gone(e, req.llm_model),
+            "key_failure": said,
         })

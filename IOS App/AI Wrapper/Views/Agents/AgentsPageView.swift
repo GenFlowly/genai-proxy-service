@@ -258,7 +258,7 @@ struct AgentsPageView: View {
     private func useInChat(_ agent: Agent) {
         isDetailsOpen = false
         guard auth.isAuthenticated else { return }
-        ai.selectAgent(id: agent.graphId) { toasts.showToast(L("sidebar.agentPickerWidget.failedToSave")) }
+        ai.selectAgent(id: agent.graphId) { toasts.showToast($0.changeFailure(L("sidebar.agentPickerWidget.failedToSave"))) }
         auth.mergePreferences(preferredAgentId: agent.graphId)
         router.navigate(.chat)
     }

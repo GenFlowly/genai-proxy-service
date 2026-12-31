@@ -44,10 +44,16 @@ def prepare(launch, version: str):
 
     cloud_keys.register(sync.client())
     blob_sync.install(sync.client())
-    from hosts.mac import rag, search
+    from hosts.mac import counters, rag, removals, search
 
+    counters.install()
     library = rag.open_rag(database, launch.models_dir, launch.downloaded_models_dir)
     index = search.install(database, library, store)
+    # Before the runs are recovered and anything syncs, and once the index lets go of what is removed.
+    removed = removals.run(store, launch.data_dir)
+    if removed:
+        _finish_files(store)
+        sync.client().removed(removed)
     ports.install("search", search.LocalSearchPort(index, store))
     from hosts.mac.sync import embedding as account_embedding
 

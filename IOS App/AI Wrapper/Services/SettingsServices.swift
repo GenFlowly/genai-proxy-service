@@ -45,11 +45,28 @@ enum UsageService {
     }
 }
 
+/// A save or removal of a key. What it throws tells in the app's own words why it failed: `own` when the server doesn't.
+func changingKey<Answer>(_ own: (APIError) -> String, typed: [String: String] = [:], _ change: () async throws -> Answer) async throws -> Answer {
+    do {
+        return try await change()
+    } catch let error as APIError {
+        ToolsService.forgetSealingKey()
+        throw UserFacingError(message: error.keyFailure(own(error), typed: typed))
+    } catch is DecodingError {
+        ToolsService.forgetSealingKey()
+        throw UserFacingError(message: APIClient.answerLost().message)
+    }
+}
+
 /// Built-in + custom tools and their stored credentials (customerToolsService.ts).
 enum ToolsService {
+    fileprivate static func storedTools(token: String) async throws -> [CustomerTool] {
+        try await APIClient.requestJSON(Endpoints.customerTools, token: token, as: ListCustomerToolsResponse.self).tools
+    }
+
     static func listTools(token: String) async throws -> [CustomerTool] {
         do {
-            return try await APIClient.requestJSON(Endpoints.customerTools, token: token, as: ListCustomerToolsResponse.self).tools
+            return try await storedTools(token: token)
         } catch {
             throw UserFacingError(message: serverMessage(error, fallback: L("settingsPage.toolsSettings.loadErrorToast")))
         }
@@ -152,7 +169,8 @@ enum ToolsService {
     @discardableResult
     static func storeCredentials(token: String, customerId: String?, request: StoreToolCredentialsRequest, name: String, change: Change? = nil) async throws -> ToolCredentialStatus {
         let change = change ?? .ofKeys(request.sets)
-        do {
+        let typed = request.addresses.map { ["address": $0.joined(separator: ", ")] } ?? [:]
+        return try await changingKey({ _ in L("settingsPage.toolsSettings.credentialErrorToast") }, typed: typed) {
             var sealed: SealedCredential?
             var takesAddresses = false
             if let credentials = request.credentials {
@@ -165,27 +183,17 @@ enum ToolsService {
             let status = try await storeSealed(body, to: Endpoints.toolCredentials, token: token, safeToRepeat: .providerKey, change: change, name: name, as: StoreToolCredentialsResponse.self).toolCredentialStatus
             change.isStored(status)
             return status
-        } catch let error where error is UserFacingError || error.isReplaced {
-            throw error
-        } catch {
-            // A rotated key is refused: the next save asks for the current one.
-            sealingKey = nil
-            throw UserFacingError(message: serverMessage(error, fallback: L("settingsPage.toolsSettings.credentialErrorToast")))
         }
     }
 
     static func deleteCredentials(token: String, toolType: String) async throws -> KeyRemoval {
-        do {
-            return try await .of {
+        try await changingKey { _ in L("settingsPage.toolsSettings.builtInGenericError") } _: {
+            try await .of {
                 _ = try await APIClient.request(
                     Endpoints.toolCredential(toolType), method: .delete, token: token, safeToRepeat: .providerKey,
                     change: .ofKeys([.tool(toolType), .toolSettings(toolType)], isRemoved: true)
                 )
             }
-        } catch where error.isReplaced {
-            throw error
-        } catch {
-            throw UserFacingError(message: serverMessage(error, fallback: L("settingsPage.toolsSettings.builtInGenericError")))
         }
     }
 }
@@ -219,7 +227,8 @@ enum ConnectorsService {
         guard let ref = connector.credentialRef, !ref.isEmpty else { return }
         let change = Change.ofKeys([.tool(ref)])
         let isMcp = connector.kind == "mcp"
-        let rows = try await ToolsService.listTools(token: token).filter { isMcp ? $0.name == connector.id : $0.originRef == connector.ref }
+        let tools = try await changingKey { _ in L("settingsPage.toolsSettings.credentialErrorToast") } _: { try await ToolsService.storedTools(token: token) }
+        let rows = tools.filter { isMcp ? $0.name == connector.id : $0.originRef == connector.ref }
         let found = ToolRules.credentialKeys(rows.map(\.request))
         let names = found.isEmpty ? [isMcp ? mcpCredentialKey : defaultSpecCredentialKey] : found
         try await ToolsService.storeCredentials(token: token, customerId: customerId, request: StoreToolCredentialsRequest(
@@ -308,7 +317,7 @@ enum EmbeddingService {
     /// The key is sealed on this device for the account and vendor (UA-635): only the sealed value is sent.
     static func storeKey(token: String, customerId: String?, vendor: String, apiKey: String) async throws -> EmbeddingKeyStatus {
         let change = Change.ofKeys([.embedding(vendor)])
-        do {
+        return try await changingKey { L("settingsPage.embeddingKeysSettings.storeKeyFailed", ["status": $0.status, "reason": $0.statusText]) } _: {
             let sealed = try await ToolsService.sealForAccount(text: apiKey, customerId: customerId, token: token) { CredentialSealing.vendorKeyAad(customerId: $0, vendor: vendor) }
             let status = try await ToolsService.storeSealed(
                 StoreEmbeddingKeyBody(vendor: vendor, sealed: sealed), to: Endpoints.storeEmbeddingKey, token: token, safeToRepeat: .providerKey, change: change,
@@ -316,22 +325,17 @@ enum EmbeddingService {
             ).keyStatus
             if status.updateSuccessful == true { change.isStored(status) }
             return status
-        } catch let error as APIError {
-            ToolsService.forgetSealingKey()
-            throw APIError(status: error.status, message: L("settingsPage.embeddingKeysSettings.storeKeyFailed", ["status": error.status, "reason": error.statusText]))
         }
     }
 
     /// The backend only allows HUGGINGFACE; the OpenAI and Voyage keys aren't deletable.
     static func deleteKey(token: String, vendor: String) async throws -> KeyRemoval {
-        do {
-            return try await .of {
+        try await changingKey { L("settingsPage.embeddingKeysSettings.deleteKeyFailed", ["status": $0.status, "reason": $0.statusText]) } _: {
+            try await .of {
                 _ = try await APIClient.request(
                     Endpoints.deleteEmbeddingKey(vendor), method: .delete, token: token, safeToRepeat: .providerKey, change: .ofKeys([.embedding(vendor)], isRemoved: true)
                 )
             }
-        } catch let error as APIError {
-            throw APIError(status: error.status, message: L("settingsPage.embeddingKeysSettings.deleteKeyFailed", ["status": error.status, "reason": error.statusText]))
         }
     }
 

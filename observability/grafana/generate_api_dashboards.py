@@ -2,7 +2,7 @@
 """Regenerate the per-API dashboards for the proxy and retrieval servers.
 
 Run this after adding/renaming an API in genai-proxy-server or
-retrieval-server — every API gets a pair of charts (requests by status,
+genai-engine — every API gets a pair of charts (requests by status,
 p50/p90/p95/p99 latency) side by side on its own row, grouped into collapsed
 rows by subresource. Writes proxy-apis-{env}.json and retrieval-apis-{env}.json
 and re-applies the global status color scheme.
@@ -11,8 +11,11 @@ See genai-proxy-server/development.md "API metrics & dashboards".
 Routes are discovered from source:
 - proxy: the Routes object in Routing.kt plus route literals in activity/
   files, including path segments appended to a Routes const at the call site
-- retrieval: @router.<method>("...") decorators in routes/*.py (websocket
-  routes excluded — the HTTP instrumentator middleware doesn't record them)
+- retrieval: @router.<method>("...") decorators in the engine's
+  hosts/cloud/routes/*.py, under their router's prefix (websocket routes
+  excluded — the HTTP instrumentator middleware doesn't record them)
+
+A server for which no route is found ends the run before anything is written.
 
 Usage: python3 generate_api_dashboards.py
 """
@@ -63,12 +66,18 @@ PROXY_GROUP_ALIASES = {
 RETRIEVAL_GROUP_ALIASES = {
     "retrieve": "generation & graphs",
     "execute-agent-graph": "generation & graphs",
+    "turns": "generation & graphs",
     "models": "models & providers",
     "providers": "models & providers",
     "validate-key": "models & providers",
-    "delete-note-vectors": "vector deletes",
+    "embedding-providers": "models & providers",
+    "probe-embedding-models": "models & providers",
+    "vector-db": "vector databases",
     "delete-memory-vectors": "vector deletes",
     "delete-instruction-vectors": "vector deletes",
+    "delete-part-vectors": "vector deletes",
+    "delete-conversation-vectors": "vector deletes",
+    "delete-customer-vectors": "vector deletes",
 }
 
 
@@ -100,10 +109,11 @@ def discover_proxy_paths():
 
 def discover_retrieval_paths():
     paths = []
-    for py in sorted((REPO / "retrieval-server" / "routes").glob("*.py")):
-        for method, path in re.findall(
-            r'@router\.(get|post|put|delete)\(\s*["\']([^"\']+)', py.read_text()
-        ):
+    for py in sorted((REPO / "genai-engine" / "hosts" / "cloud" / "routes").glob("*.py")):
+        source = py.read_text()
+        prefix = re.search(r'^router = APIRouter\((?:prefix="([^"]*)")?', source, re.M)
+        for path in re.findall(r'@router\.(?:get|post|put|patch|delete)\(\s*["\']([^"\']*)', source):
+            path = (prefix[1] or "") + path
             if path not in paths:
                 paths.append(path)
     return paths
@@ -208,7 +218,7 @@ def build_dashboard(svc_key, svc, env, paths):
             "label": "Prometheus datasource",
             "type": "datasource",
             "query": "prometheus",
-            "current": {},
+            "current": {"text": "BackendServices", "value": "efxh0fxauccg0b"},
             "hide": 0,
         }]},
         "panels": panels,
@@ -394,7 +404,7 @@ def build_llm_dashboard(env):
                 "label": "Prometheus datasource",
                 "type": "datasource",
                 "query": "prometheus",
-                "current": {},
+                "current": {"text": "BackendServices", "value": "efxh0fxauccg0b"},
                 "hide": 0,
             },
             {
@@ -452,9 +462,17 @@ def remove_backend_row(env, title):
     print(f"{fname.name}: removed '{title}' row")
 
 
+def discovered():
+    found = {key: svc["discover"]() for key, svc in SERVICES.items()}
+    for key, paths in found.items():
+        if not paths:
+            raise SystemExit(f"{key}: no API paths found. Nothing was written.")
+    return found
+
+
 def main():
-    for svc_key, svc in SERVICES.items():
-        paths = svc["discover"]()
+    for svc_key, paths in discovered().items():
+        svc = SERVICES[svc_key]
         print(f"{svc_key}: {len(paths)} API paths discovered")
         for env in ("development", "production"):
             dash = build_dashboard(svc_key, svc, env, paths)

@@ -295,19 +295,19 @@ class AgentCodeCategoryTest {
 
     @Test
     fun `a spec with a coding step imports as CODE, and exports and re-imports the same`() = runTest {
-        val agent = f.specService.import("CU1", spec("code", withCoding = true), null, null).agent
+        val agent = f.specService.import("CU1", spec("code", withCoding = true), null).agent
         assertEquals("CODE", agent.category)
 
         val text = f.specService.render(f.specService.export("CU1", agent.graphId), "yaml")
         assertTrue(text.lines().contains("category: code"), text)
-        val again = f.specService.import("CU1", text, null, null).agent
+        val again = f.specService.import("CU1", text, null).agent
         assertEquals("CODE", again.category)
         assertEquals(text, f.specService.render(f.specService.export("CU1", again.graphId), "yaml"))
     }
 
     @Test
     fun `a spec with a coding step that says conversation imports as CODE`() = runTest {
-        assertEquals("CODE", f.specService.import("CU1", spec("conversation", withCoding = true), null, null).agent.category)
+        assertEquals("CODE", f.specService.import("CU1", spec("conversation", withCoding = true), null).agent.category)
     }
 
     @Test
@@ -318,7 +318,7 @@ class AgentCodeCategoryTest {
         assertEquals("category", issue.field)
         assertEquals(3, issue.line)
 
-        assertFailsWith<AgentSpecInvalidException> { f.specService.import("CU1", spec("code", withCoding = false), null, null) }
+        assertFailsWith<AgentSpecInvalidException> { f.specService.import("CU1", spec("code", withCoding = false), null) }
         assertTrue(f.graphs.isEmpty())
     }
 

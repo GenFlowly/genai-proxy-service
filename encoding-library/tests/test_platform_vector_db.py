@@ -4,6 +4,7 @@ conditional write, and which cluster a read, a write and a delete reach."""
 import unittest
 from unittest import mock
 
+import engine_rows
 import pymilvus
 from botocore.exceptions import ClientError
 
@@ -134,9 +135,7 @@ class TenantGuardTests(unittest.TestCase):
         self.assertEqual([c[0] for c in inner.calls], ["insert"])
 
     def test_only_shared_collections_with_the_partition_key_are_created(self):
-        from encoding_library.processors.note_processor import NoteProcessor
-
-        schema, index_params = NoteProcessor().get_collection_schema(dim=4)
+        schema, index_params = engine_rows.lambda_collection(pymilvus.MilvusClient, "memory", 4)
         bare = pymilvus.MilvusClient.create_schema(auto_id=False)
         bare.add_field(field_name="id", datatype=pymilvus.DataType.VARCHAR, max_length=8, is_primary=True)
         client, inner = guarded()

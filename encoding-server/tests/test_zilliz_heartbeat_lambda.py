@@ -101,8 +101,11 @@ class ZillizHeartbeatTest(unittest.TestCase):
             "CU2": VectorDBNotConfigured("CU2"),
             "CU3": ok,
         }
-        result, _, count = self.run_handler(table_of("CU1", "CU2", "CU3"), clients)
+        with self.assertLogs(zilliz_heartbeat_lambda.logger, "INFO") as logs:
+            result, _, count = self.run_handler(table_of("CU1", "CU2", "CU3"), clients)
 
+        self.assertIn("RuntimeError", "".join(logs.output))
+        self.assertNotRegex("".join(logs.output), "CU[123]|suspended")
         self.assertEqual(result["statuses"], {"error": 1, "not_configured": 1, "ok": 1})
         self.assertEqual(len(ok.queries), 1)
         count.assert_any_call("zilliz_heartbeat_total", 1, status="error")

@@ -37,9 +37,11 @@ import com.genflowly.models.api.ReadableKey
 import com.genflowly.models.api.UpsertHelperRequest
 import com.genflowly.models.api.ValidationIssue
 import com.genflowly.repository.InstructionRepository
+import com.genflowly.repository.isFailedDatabaseCall
 import com.genflowly.repository.isTooLargeForDynamoDb
 import com.genflowly.utils.HeapWeight
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -523,16 +525,21 @@ class AgentSpecService(
     /**
      * Checks the spec, then creates the instructions and helpers it needs (an
      * account helper with the same name and config is reused, one with the
-     * same name but another config gets "Name (2)") and the agent.
+     * same name but another config gets "Name (2)") and the agent. When the agent
+     * is refused, they go again, as [importing] says.
      *
      * @throws AgentSpecInvalidException with every issue; nothing is written.
      */
-    suspend fun import(customerId: String, text: String, format: String?, bearerToken: String?): ImportAgentResponse {
-        val prepared = prepare(customerId, text, format, bearerToken)
-        val agent = graphService.createGraphAgent(customerId, prepared.request, reason = VersionReason.IMPORTED)
-        logger.info { "Imported agent ${agent.graphId} ('${prepared.request.name}', ${prepared.request.nodes.size} step(s)) for $customerId" }
-        return ImportAgentResponse(agent, prepared.helpersCreated, prepared.helpersReused,
-            prepared.instructionsCreated, prepared.instructionsReused)
+    suspend fun import(customerId: String, text: String, format: String?): ImportAgentResponse {
+        lateinit var imported: ImportAgentResponse
+        storing(customerId, text, format) { prepared ->
+            val agent = graphService.createGraphAgent(customerId, prepared.request, reason = VersionReason.IMPORTED)
+            logger.info { "Imported agent ${agent.graphId} ('${prepared.request.name}', ${prepared.request.nodes.size} step(s)) for $customerId" }
+            imported = ImportAgentResponse(agent, prepared.helpersCreated, prepared.helpersReused,
+                prepared.instructionsCreated, prepared.instructionsReused)
+            true
+        }
+        return imported
     }
 
     /**
@@ -541,7 +548,7 @@ class AgentSpecService(
      * @throws AgentSpecInvalidException when the template has issues.
      */
     suspend fun templateRequest(text: String): CreateGraphAgentRequest =
-        prepare(SYSTEM_GRAPH_OWNER, text, "yaml", null).request
+        prepare(SYSTEM_GRAPH_OWNER, text, "yaml").request
 
     /**
      * Runs [commit] with the request that creates the spec's agent in [customerId]'s account, its helpers
@@ -551,10 +558,13 @@ class AgentSpecService(
      * any other failure may have come after the commit, so they stay.
      * @throws AgentSpecInvalidException with every issue.
      */
-    suspend fun importing(customerId: String, text: String, format: String?, bearerToken: String?, commit: suspend (CreateGraphAgentRequest) -> Boolean) {
+    suspend fun importing(customerId: String, text: String, format: String?, commit: suspend (CreateGraphAgentRequest) -> Boolean) =
+        storing(customerId, text, format) { commit(it.request) }
+
+    private suspend fun storing(customerId: String, text: String, format: String?, commit: suspend (Prepared) -> Boolean) {
         val made = Made()
         val stored = try {
-            commit(prepare(customerId, text, format, bearerToken, made).request)
+            commit(prepare(customerId, text, format, made))
         } catch (e: Exception) {
             if (e is InvalidInputException || e is ConflictException || e.isTooLargeForDynamoDb()) takeBack(customerId, made)
             throw e
@@ -567,8 +577,24 @@ class AgentSpecService(
 
     /** Removes what an import without an agent [made], apart from what an agent of the account uses by now, itself or through a helper. */
     private suspend fun takeBack(customerId: String, made: Made): Unit = withContext(NonCancellable) {
-        suspend fun removing(step: suspend () -> Unit) =
-            runCatching { step() }.onFailure { logger.warn { "Could not remove what a refused agent import made for $customerId: ${it.javaClass.simpleName}" } }.isSuccess
+        suspend fun removing(step: suspend () -> Unit): Boolean {
+            for (attempt in 1..TAKE_BACK_ATTEMPTS) {
+                try {
+                    step()
+                    return true
+                } catch (e: NotFoundException) {
+                    return true // An attempt before this one removed it, though its answer was lost.
+                } catch (e: Exception) {
+                    if (attempt < TAKE_BACK_ATTEMPTS && e.isFailedDatabaseCall()) {
+                        delay(TAKE_BACK_WAIT_MS * attempt)
+                        continue
+                    }
+                    logger.warn { "Could not remove what a refused agent import made for $customerId: ${e.javaClass.simpleName}" }
+                    return false
+                }
+            }
+            return false
+        }
         val removed = made.helpers.filter { removing { helperService.deleteHelper(customerId, it) } }.toSet()
         if (made.instructions.isNotEmpty()) removing {
             val used = helperService.instructionsInUse(customerId, made.instructions, removed)
@@ -585,7 +611,7 @@ class AgentSpecService(
     )
 
     /** Checks the spec, creates the instructions and helpers the account lacks, each noted in [made], and builds the create request. */
-    private suspend fun prepare(customerId: String, text: String, format: String?, bearerToken: String?, made: Made = Made()): Prepared {
+    private suspend fun prepare(customerId: String, text: String, format: String?, made: Made = Made()): Prepared {
         val checked = check(customerId, text, format, newAgent = true)
         if (checked.issues.isNotEmpty()) throw AgentSpecInvalidException(checked.issues)
         val plan = checked.plan!!
@@ -603,7 +629,7 @@ class AgentSpecService(
                 instructionsReused += si.name
                 match
             } else {
-                val created = instructionService.createInstruction(customerId, si.name, si.text, null, bearerToken = bearerToken, reason = VersionReason.IMPORTED)
+                val created = instructionService.createInstruction(customerId, si.name, si.text, null, reason = VersionReason.IMPORTED)
                 instructionsCreated += created.name
                 made.instructions += created.id
                 ResolvedInstruction(created.id, created.version, created.version)
@@ -1232,6 +1258,8 @@ class AgentSpecService(
         const val SPEC_VERSION = 1
         const val MAX_SPEC_BYTES = 256 * 1024
         const val MAX_STEPS = 200
+        private const val TAKE_BACK_ATTEMPTS = 3
+        private const val TAKE_BACK_WAIT_MS = 200L
         private const val DEFAULT_MAX_ROUNDS = 10
         private const val START = "START"
         private const val END = "END"

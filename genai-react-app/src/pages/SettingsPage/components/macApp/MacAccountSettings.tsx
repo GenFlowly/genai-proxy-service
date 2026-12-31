@@ -159,9 +159,9 @@ export function MacAccountSettings(): React.ReactElement {
         if (!next.lastError) showToast(t('settingsPage.macAccount.syncedToast'))
     })
     const remove = (partition: MacPartition) => run(`remove-${partition.id}`, async mac => {
-        await mac.removeAccountData(partition.id)
+        const removed = await mac.removeAccountData(partition.id)
         setRemoving(null)
-        showToast(t('settingsPage.macAccount.removedToast'), { acrossAccounts: true })
+        showToast(t(removed?.later ? 'settingsPage.macAccount.removedLaterToast' : 'settingsPage.macAccount.removedToast'), { acrossAccounts: true })
     })
 
     const hasAccount = identity?.mode === 'signedIn' || identity?.mode === 'cached'

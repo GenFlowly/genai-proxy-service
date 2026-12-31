@@ -4,10 +4,11 @@ import os
 import signal
 import time
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from tests.index_env import needs_index_packages
-from tests.index_stack import PLATFORM_HOST, IndexCase, sealed
+from tests.index_stack import PARAMETER, PLATFORM_HOST, IndexCase, sealed
 
 BATCH = {"conversation": "answer", "memory": "MEM#1"}
 AT_ONCE = {"instruction": "instruction", "part": "part"}
@@ -33,14 +34,14 @@ class SavesTest(IndexCase):
 
         self.assertEqual(KEYS, self.words(customer, "kettle"))
         self.assertEqual([(kind, key, "pending") for kind, key in BATCH.items()], self.queued(customer))
-        self.assertEqual([("instructions_voyage_4_large", "instruction"), ("instructions_voyage_4_large", "part")],
+        self.assertEqual([("instruction of voyage-4", "instruction"), ("part of voyage-4", "part")],
                          self.vectors(customer))
 
     def test_the_model_is_the_customers_own_choice(self):
         customer = self.customer(vendor="openai")
         self.save(*one_of_each(customer))
-        self.assertEqual({"instructions_text_embedding_3_small"},
-                         {collection for collection, _ in self.vectors(customer)})
+        self.assertEqual({"instruction of openai/text-embedding-3-small", "part of openai/text-embedding-3-small"},
+                         {label for label, _ in self.vectors(customer)})
 
     def test_the_same_event_twice_changes_nothing(self):
         customer = self.customer()
@@ -191,8 +192,8 @@ class CustomersWithoutTest(IndexCase):
         self.save(one_of_each(customer)[2])
         self.assertEqual(["pending"], [state for _, _, state in self.queued(customer)])
         self.work("embed")
-        self.assertEqual({"instructions_voyage_4_large", "instructions_text_embedding_3_small"},
-                         {collection for collection, _ in self.vectors(customer)})
+        self.assertEqual({"instruction of voyage-4", "instruction of openai/text-embedding-3-small"},
+                         {label for label, _ in self.vectors(customer)})
         self.assertEqual([], self.queued(customer))
 
     def test_a_model_the_registry_does_not_know_yet_delays_the_vectors_only(self):
@@ -215,7 +216,7 @@ class CustomersWithoutTest(IndexCase):
         self.new_process()
         clock.on += 3600
         self.work("embed")
-        self.assertEqual([("instructions_voyage_99", "instruction"), ("instructions_voyage_99", "part")], self.vectors(customer))
+        self.assertEqual([("instruction of voyage/voyage-99", "instruction"), ("part of voyage/voyage-99", "part")], self.vectors(customer))
         self.work("sweep")
         self.assertEqual({"submitted"}, {state for _, _, state in self.queued(customer)})
 
@@ -323,15 +324,15 @@ class QueueTest(IndexCase):
                   for call in send.call_args_list]
         self.assertEqual({(ann, ann), (ben, ben)}, set(groups))
 
-    def test_before_the_secret_has_a_value_the_events_wait(self):
+    def test_before_the_parameter_is_there_the_events_wait(self):
         customer = self.customer()
         entry = one_of_each(customer)[1]
         self.store(entry)
-        value = self.secrets.pop("writer-secret")
+        value = self.parameters.pop(PARAMETER)
         with self.assertLogs(level=logging.WARNING) as logs:
             self.assertEqual(["m0"], self.deliver(self.upsert(entry)))
         self.assertIn("code=index_postgres_not_configured", "".join(logs.output))
-        self.secrets["writer-secret"] = value
+        self.parameters[PARAMETER] = value
         self.assertEqual([], self.deliver(self.upsert(entry)))
 
     def test_a_new_password_is_read_after_the_first_call_that_fails(self):
@@ -340,12 +341,50 @@ class QueueTest(IndexCase):
         customer = self.customer()
         entry = one_of_each(customer)[1]
         self.store(entry)
-        value = self.secrets["writer-secret"]
-        self.secrets["writer-secret"] = json.dumps({"dsn": make_conninfo(json.loads(value)["dsn"], user="nobody")})
+        value = self.parameters[PARAMETER]
+        self.parameters[PARAMETER] = json.dumps({"dsn": make_conninfo(json.loads(value)["dsn"], user="nobody")})
         self.assertEqual(["m0"], self.deliver(self.upsert(entry)))
-        self.secrets["writer-secret"] = value
+        self.parameters[PARAMETER] = value
         self.assertEqual([], self.deliver(self.upsert(entry)))
         self.assertEqual(["MEM#1"], self.words(customer))
+
+
+class LateTest(IndexCase):
+    """An event may come weeks after what it tells of, and twice."""
+
+    LONG_AGO = "2026-11-01T08:00:00Z"
+
+    def every_event(self, customer) -> list[dict]:
+        examples = json.loads((Path(__file__).parent / "fixtures" / "index_events.json").read_text())["valid"]
+        return [{**example["message"], "customerId": customer, "occurredAt": self.LONG_AGO}
+                for example in examples if example["sender"] == "proxy"]
+
+    def ends_and_leaves_nothing(self, customer):
+        for message in self.every_event(customer):
+            with self.subTest(message["event"], kind=message.get("kind")):
+                self.sent.clear()
+                self.assertEqual([], self.deliver(message, message))
+                # What it sent itself for later.
+                again, self.sent = [sent for sent, _ in self.sent], []
+                self.assertEqual([], self.deliver(*again))
+        self.assertEqual(([], [], []), (self.words(customer), self.vectors(customer), self.queue(customer)))
+        self.assertEqual({}, {name: value for name, value, _ in self.metrics.written
+                              if name in ("index_events_dead_total", "index_long_holds_total", "rag_items_parked_total",
+                                          "index_vendor_jobs_left_total")})
+
+    def test_of_a_customer_of_whom_no_row_is_left_every_event_ends(self):
+        self.ends_and_leaves_nothing(self.customer(key=False, cluster=False))
+        self.ends_and_leaves_nothing("CU-0000deadbeef")
+
+    def test_a_save_whose_item_is_gone_ends_and_the_other_customers_stay(self):
+        ann, ben = self.customer(), self.customer()
+        self.save(*one_of_each(ann), *one_of_each(ben))
+        mine = self.words(ben)
+        self.forget(*one_of_each(ann))
+        self.assertEqual([], self.deliver(*(self.upsert(entry, occurredAt=self.LONG_AGO) for entry in one_of_each(ann) * 2)))
+        self.assertEqual(([], []), (self.words(ann), self.queue(ann)))
+        self.assertEqual(KEYS, sorted(mine))
+        self.assertEqual(mine, self.words(ben))
 
 
 class QueueMissingTest(IndexCase):

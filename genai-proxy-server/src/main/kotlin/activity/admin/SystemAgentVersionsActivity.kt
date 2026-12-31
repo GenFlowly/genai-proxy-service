@@ -1,6 +1,7 @@
 package com.genflowly.activity.admin
 
 import com.genflowly.Routes
+import com.genflowly.activity.versioning.draftRev
 import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.HasServerMessage
 import com.genflowly.messages.respondMessage
@@ -11,7 +12,6 @@ import com.genflowly.models.api.RestoreRequest
 import com.genflowly.models.api.SaveDraftRequest
 import com.genflowly.service.GraphValidationException
 import com.genflowly.service.VersioningService
-import com.genflowly.utils.bearerToken
 import io.github.smiley4.ktoropenapi.delete
 import io.github.smiley4.ktoropenapi.get
 import io.github.smiley4.ktoropenapi.post
@@ -71,8 +71,7 @@ fun Route.registerSystemAgentVersionRoutes(
 
         delete(Routes.ADMIN_AGENT_DRAFT, { hidden = true }) {
             call.systemAgent("Failed to discard a System agent's draft") { graphId ->
-                val rev = call.request.queryParameters["rev"]?.toLongOrNull()
-                call.respond(versioningService.discardDraft(call.adminCustomerId, VersionedType.AGENT, graphId, rev, admin = true))
+                call.respond(versioningService.discardDraft(call.adminCustomerId, VersionedType.AGENT, graphId, call.draftRev(), admin = true))
             }
         }
 
@@ -81,7 +80,7 @@ fun Route.registerSystemAgentVersionRoutes(
                 val req = call.receive<CommitRequest>()
                 logger.info("Admin {} committing System agent {}", call.adminCustomerId, graphId)
                 call.respond(
-                    versioningService.commit(call.adminCustomerId, VersionedType.AGENT, graphId, req, call.bearerToken(), admin = true)
+                    versioningService.commit(call.adminCustomerId, VersionedType.AGENT, graphId, req, admin = true)
                 )
             }
         }

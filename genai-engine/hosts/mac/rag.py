@@ -23,6 +23,7 @@ from encoding_library.adapters.sqlite_records import SqliteRecords
 from encoding_library.adapters.sqlite_text import SqliteText
 from encoding_library.adapters.sqlite_vectors import SqliteVectors
 from encoding_library.core.config import MODE_BATCH, RagConfig
+from encoding_library.core.embed.estimate import TokenEstimate
 from encoding_library.core.rag import Rag, embed_everything
 from encoding_library.core.registry import ChainRegistry, ManifestRegistry, ModelSpec, StaticRegistry
 
@@ -54,8 +55,7 @@ def tiktoken_cache_dir() -> Optional[str]:
 
 def settings(models_dir: Optional[str]) -> RagConfig:
     config = RagConfig.from_env(default_mode=MODE_BATCH, metrics_host="mac", models_dir=models_dir)
-    return replace(config, embed_pass_chunks=env_int("ENGINE_EMBED_PASS_CHUNKS", config.embed_pass_chunks),
-                   candidates=env_int("RAG_CANDIDATES", CANDIDATES),
+    return replace(config, candidates=env_int("RAG_CANDIDATES", CANDIDATES),
                    local_batch=env_int("EMBED_BATCH", config.local_batch),
                    tiktoken_cache_dir=config.tiktoken_cache_dir or tiktoken_cache_dir())
 
@@ -76,7 +76,8 @@ def open_rag(database, models_dir: Optional[str], downloaded_models_dir: Optiona
     if vendors is None:
         vendors = {OnnxVendor.name: OnnxVendor(
             local_batch=config.local_batch, threads=env_int("EMBED_THREADS", 0) or None,
-            max_inputs=CHUNKS_PER_CALL, max_input_tokens=config.local_max_input_tokens), **account_vendors()}
+            max_inputs=CHUNKS_PER_CALL, max_input_tokens=config.local_max_input_tokens),
+            **account_vendors(TokenEstimate(config.tiktoken_cache_dir))}
     rag = Rag(config, text=SqliteText(database), vectors=SqliteVectors(database),
               records=SqliteRecords(database, kinds=ACCOUNT_KINDS, passthrough_kinds=AGENT_DATA_KINDS, unanswered=True),
               pending=SqlitePending(database), jobs=SqliteJobs(database), vendors=vendors,

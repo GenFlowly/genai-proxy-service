@@ -27,7 +27,7 @@ import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
 import software.amazon.awssdk.services.dynamodb.model.WriteRequest
 
 /**
- * The DynamoDB reads and hard deletes behind account, conversation and note
+ * The DynamoDB reads and hard deletes behind account and conversation
  * deletion. Every delete is idempotent, so a deletion interrupted at any
  * point can simply run again.
  */
@@ -284,13 +284,6 @@ class PurgeRepository(
                 .map { it.filterKeys { name -> name != DynamoDBConstants.CONVERSATION_ID_KEY } }
         )
 
-    /** Deletes the note's row waiting for the vector DB. */
-    suspend fun deletePendingVectorRow(customerId: String, noteKey: String): Int =
-        deleteKeys(
-            DynamoDBConstants.VECTOR_SYNC_PENDING_TABLE,
-            listOf(mapOf(CUSTOMER_ID_KEY to s(customerId), DynamoDBConstants.VECTOR_SYNC_ITEM_KEY to s("$PENDING_NOTE_PREFIX#$noteKey")))
-        )
-
     /** Deletes the memory extraction's bookkeeping for the conversation: progress and queued work. */
     suspend fun deleteMemoryBookkeeping(customerId: String, conversationId: String): Int =
         deleteKeys(
@@ -476,13 +469,6 @@ class PurgeRepository(
         deleteKeys(
             DynamoDBConstants.CODING_PREFERENCES_TABLE,
             listOf(mapOf(CUSTOMER_ID_KEY to s(customerId), DynamoDBConstants.CODING_PREFERENCE_SCOPE_KEY to s(CodingScope.CHAT.key(conversationId))))
-        ) > 0
-
-    /** Deletes the note's row. Returns true when there was one. */
-    suspend fun deleteNoteRow(customerId: String, noteKey: String): Boolean =
-        deleteKeys(
-            DynamoDBConstants.CUSTOMER_NOTES_TABLE,
-            listOf(mapOf(CUSTOMER_ID_KEY to s(customerId), DynamoDBConstants.NOTE_KEY to s(noteKey)))
         ) > 0
 
     /** Deletes the conversations and the instructions or agents other people shared with the customer. */
@@ -815,9 +801,8 @@ class PurgeRepository(
         const val CONDITIONAL_CHECK_FAILED = "ConditionalCheckFailed"
         const val ATTACHMENTS = "attachments"
         const val TOOL_RESULTS_JSON = "toolResultsJson"
-        // VectorSyncPending item keys are "<type token>#<key>"; see PendingVectorType.
+        // VectorSyncPending item keys are "<type token>#<key>".
         const val PENDING_CONVERSATION_PREFIX = "conversation"
-        const val PENDING_NOTE_PREFIX = "notes"
         // An attachments-bucket key as stored on messages: customers/{customerId}/attachments/{id}
         val FILE_KEY = Regex("customers/[A-Za-z0-9-]+/attachments/[A-Za-z0-9._-]+")
         const val MAX_BATCH_WRITE = 25

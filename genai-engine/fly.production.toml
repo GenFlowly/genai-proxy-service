@@ -30,6 +30,10 @@ kill_timeout = 150
   # Off in production unless it is said here (engine/graph/tools_runtime.py). A document loads nothing from
   # outside itself: tests/test_generate_pdf_safety.py.
   PDF_TOOL_ENABLED = "true"
+  # What the unified index, which answers every search, is made of (development.md).
+  RAG_TEXT_INDEX = "postgres"
+  RAG_VECTORS = "zilliz"
+  RAG_RECORDS = "dynamo"
   # glibc gives each thread its own heap, up to 8 on this 1-vCPU VM; two are
   # enough for one CPU and strand less freed memory across heaps.
   MALLOC_ARENA_MAX = "2"

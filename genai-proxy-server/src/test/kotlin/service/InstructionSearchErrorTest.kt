@@ -6,8 +6,7 @@ import com.genflowly.models.CustomerEntitlements
 import com.genflowly.models.Instruction
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.SearchAnswer
-import com.genflowly.providers.SearchNotConfiguredException
-import com.genflowly.providers.SearchSetupReason
+import com.genflowly.providers.SearchUnavailableException
 import com.genflowly.providers.SearchVectorHit
 import com.genflowly.repository.InstructionRepository
 import com.genflowly.repository.ShareRepository
@@ -33,10 +32,10 @@ class InstructionSearchErrorTest {
 
     private val service = InstructionService(
         instructionRepository, shareRepository, mockk(relaxed = true), mockk(relaxed = true),
-        mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), retrievalServerClient,
+        mockk(relaxed = true), mockk(relaxed = true), retrievalServerClient,
         mockk(relaxed = true),
         CustomerEntitlementService(
-            mockk { coEvery { getEntitlements(any()) } answers { entitlements } }, mockk(), mockk(), path = EmbeddingPath(byTheIndex = false)
+            mockk { coEvery { getEntitlements(any()) } answers { entitlements } }, mockk(), mockk()
         ), mockk(relaxed = true), ContentFilter(emptyList())
     )
 
@@ -59,10 +58,9 @@ class InstructionSearchErrorTest {
     fun `a search that couldn't run is passed on`() = runTest {
         owned(instruction("INS-1", 1, "Tax advisor", "taxes", synced = true))
         coEvery { retrievalServerClient.search(any(), any(), any(), any(), any()) } throws
-            SearchNotConfiguredException(SearchSetupReason.VECTOR_DB, "No vector DB")
+            SearchUnavailableException(503, "Search failed: 503")
 
-        val error = assertThrows<SearchNotConfiguredException> { service.searchInstructions("CU-1", "tests") }
-        assertEquals(SearchSetupReason.VECTOR_DB, error.reason)
+        assertThrows<SearchUnavailableException> { service.searchInstructions("CU-1", "tests") }
     }
 
     @Test

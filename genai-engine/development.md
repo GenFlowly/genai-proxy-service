@@ -29,26 +29,31 @@ A venv for the cloud suite: `pip install --require-hashes --no-deps -r requireme
 for the vectors, DynamoDB for what an item is now. The Lambdas write it (encoding-server); the engine only reads.
 encoding-library's README has the search itself, its settings and its `rag_*` metrics.
 
-It is off until a deployment names what it is for. Without the first two variables nothing of it is built or imported.
+It answers every search in the cloud: `POST /search`, `search_knowledge_base` and `search_memories`, and the MEMORY
+node's recall. There is no other search and no switch. Until its database is set up (`encoding-server/postgres/README.md`),
+and while it is away, `POST /search` is a 503 with `SEARCH_UNAVAILABLE`, the tools say that search isn't available, and a
+turn goes on with the CORE memories only. Nobody waits for it: a search is refused at once.
+
+What was last saved before the index took its text has a vector and no words there. In an account with an embedding key and a
+vector database it is found by its meaning, under every use; its words alone do not find it.
 
 | Env var | Default | Meaning |
 |---|---|---|
-| `RAG_SEARCH_USES` | none | What it answers: any of `search` (`POST /search`), `tool` (`search_knowledge_base`, `search_memories`), `recall` (the MEMORY node). |
-| `RAG_COMPARE_USES` | none | What is answered as before and compared with it: the same names. |
 | `RAG_TEXT_INDEX`, `RAG_VECTORS`, `RAG_RECORDS` | none | `postgres`, `zilliz`, `dynamo`. |
 | `RAG_POSTGRES_DSN` | none | The address of the text index. A secret. Its role may only read: `rag_reader`, in encoding-library's README. A server elsewhere needs `sslmode=verify-full`. On Supabase it must be the transaction pooler, port 6543: another port is refused at the start with `DATABASE_TRANSACTION_POOLER_REQUIRED` (see [the connection budget](#rag-connections)). |
-| `RAG_POSTGRES_SSL_ROOT_CERT` | none | The PEM of the CA that signed the server's certificate, unless the DSN has an `sslrootcert`. |
-| `RAG_POSTGRES_MAX_CONNECTIONS` | 4 | How many connections the searches of a process may open. The comparison has `RAG_COMPARE_PARALLEL` more of its own. |
-| `RAG_FLOORS` | none | The least similarity by use: `search:0.5,recall:0.6`. |
-| `RAG_COMPARE_SECONDS` | 5 | How long a comparison may take. |
-| `RAG_COMPARE_PARALLEL` | 2 | How many run at a time, on as many connections of their own. One more is left out. |
+| `DATABASE_SSL_ROOT_CERT` | none | The PEM of the CA that signed the server's certificate, unless the DSN has an `sslrootcert`. The durable runs' database is checked with the same one. |
+| `RAG_POSTGRES_MAX_CONNECTIONS` | 4 | How many connections the searches of a process may open. |
+| `RAG_FLOORS` | none | The least similarity by use (`search`, `tool`, `recall`): `search:0.5,recall:0.6`. |
 
-A use that is named is answered as before until the index is ready: built from these settings, and its text table has
-answered. What is in the way is logged as `rag_not_ready` with a code when the server starts, and counted in
-`rag_not_ready_total`: `text_table_missing` until the table is made (`ensure_schema()`), `ConfigError` or a
-`DATABASE_...` code for a setting. A setting is read again at the next start only. A database that is away, or without
-the table, is asked again every minute, and `rag_ready` says when the uses were switched over. From then on a store that
-fails is an error of the search, never an empty answer.
+The index is ready once it is built from these settings and its text table has answered. What is in the way is logged as
+`rag_not_ready` with a code, and counted in `rag_not_ready_total`: `text_table_missing` until the table is made, `ConfigError`
+or a `DATABASE_...` code for a setting. A setting is read again at the next start only. A database that is away, or without
+the table, is asked again every 15 seconds while there are searches or its gauge is read, on a thread, and so is one that this stage's Lambdas never
+signed in to (`index_of_another_stage`: the address of the wrong stage). The gauge
+`rag_database_unreachable` is 1 while the database is away and 0 else, so also while the stage has none; Grafana has an alert on it.
+`rag_ready` says that it answers. A search that loses
+the database fails, and the ones after it at once, until it is back. A store that fails is an error of the search, never an
+empty answer.
 
 A customer without an embedding key or a cluster of their own is answered by words: `mode` is `keyword_only`. So is one whose key,
 model or cluster setting cannot be read (`rag_target_unreadable_total`); when the words find nothing either, that is an
@@ -62,18 +67,10 @@ where a connection takes a place in the database only while a statement runs:
 | | per machine | two machines | over |
 |---|---|---|---|
 | durable runs, checkpoints | 4 + 3 = 7 | 14 | session pooler (5432), 15 places |
-| searches, comparisons | 4 + 2 = 6 | 12 | transaction pooler (6543), 200 clients, 15 places of its own for the role `rag_reader` |
+| searches | 4 | 8 | transaction pooler (6543), 200 clients, 15 places of its own for the role `rag_reader` |
 
 Give the text index its own role: Supabase counts places by role and database. Its statements need no session: nothing
 is prepared, and every setting is made inside the transaction it is for.
-
-**Compare before you switch.** A comparison runs beside the answer, embeds nothing, and counts:
-
-| Metric | Labels | Says |
-|---|---|---|
-| `rag_compare_hits_total` | `policy` (the use), `result` | results in both (`kept`), only in today's because of the floor (`below_floor`) or for another reason (`lost`), only in the new one (`added`) |
-| `rag_compare_first_total` | `policy`, `result` | the same of today's first result |
-| `rag_compare_total` | `policy`, `result`, `code` | comparisons that ended (`ok`), took too long (`late`), were left out (`skipped`) or failed |
 
 ## Observability: metrics & logging
 
@@ -87,7 +84,7 @@ from encoding_library.observability import track, count, observe
 @track("vector_retrieval", source="retrieve")   # -> vector_retrieval_total + vector_retrieval_duration_seconds
 async def _retrieval_impl(...): ...
 
-count("vector_store_chunks_total", len(chunks), data_type="NOTE")
+count("vector_store_chunks_total", len(chunks), data_type="MESSAGE")
 observe("llm_request_duration_seconds", elapsed, vendor=provider)
 ```
 
@@ -106,7 +103,7 @@ Setup is already done once in `app.py` — `configure_observability(service="ret
 One loop writes every reply of a server, so a blocking call inside an `async def` stops them all for as long as it waits.
 
 - Our own tables, KMS and S3: `await asyncio.to_thread(fn, ...)`.
-- A customer's vector DB or an embedding vendor: `await off_loop.search(customer_id, seconds, fn, ...)` (`engine/graph/off_loop.py`). It has a pool of its own (16 threads, at most 4 per customer) and a time limit: 8 s for the memory step's recall, 20 s for the `search_memories` and `search_knowledge_base` tools and for `POST /search`, 50 s for the Mac's vectors (`/vectors/upsert`, `/vectors/delete`), 120 s for the `similarity` tool. The routes then answer 504. Out of time counts as a failed search (`memory_recall_failure_total`, `vector_retrieval_total{status="error"}`), and the reply goes on without it. A thread can't be stopped, so wrap the Milvus client in `off_loop.limited(client)` (each call then has the time that is left; without that Milvus waits without end) and call `off_loop.check()` before a vendor's call: a search whose reply is gone ends there. `create_embeddings` gives the vendor the time that is left. The library repeats a failed call: `vector_db_endpoints.install()` gives each of its tries only the time that is left, and none after it.
+- A customer's vector DB or an embedding vendor: `await off_loop.search(customer_id, seconds, fn, ...)` (`engine/graph/off_loop.py`). It has a pool of its own (16 threads, at most 4 per customer) and a time limit: 6 s for the memory step's recall, 20 s for the `search_memories` and `search_knowledge_base` tools and for `POST /search`, 50 s for the Mac's vectors (`/vectors/upsert`, `/vectors/delete`), 120 s for the `similarity` tool. The routes then answer 504. Out of time counts as a failed search (`memory_recall_failure_total`, `vector_retrieval_total{status="error"}`), and the reply goes on without it. A thread can't be stopped, so wrap the Milvus client in `off_loop.limited(client)` (each call then has the time that is left; without that Milvus waits without end) and call `off_loop.check()` before a vendor's call: a search whose reply is gone ends there. `rag.embed_texts` gives the vendor the time that is left. The library repeats a failed call: `vector_db_endpoints.install()` gives each of its tries only the time that is left, and none after it.
 - The name of a host that a customer or a model chose: `await safe_client.beside_the_loop(check, url, customer_id=...)`, 10 s, then refused (`UNSAFE_REQUEST_HOST_UNRESOLVED`). At most 2 of its 8 threads per customer; a name that no thread was free for is `UNSAFE_REQUEST_LOOKUPS_BUSY`.
 
 `tests/test_off_loop.py` reads the source (`tests/blocking_calls.py`) and fails on a new blocking call in an `async def`, however many functions lie between.
@@ -146,9 +143,8 @@ Every turn streams an activity log next to its content: `{"activity": <event>}` 
 Every outbound call to a third-party API MUST go through `encoding_library.utils.retry` (`@retry`, `retry_call`, or a `RetryingProxy`-wrapped client). Each retry emits `retry_attempt_total{operation}`; giving up emits `retry_exhausted_total{operation}`.
 
 - **Milvus/Zilliz**: `get_milvus_client()` already returns a retry-wrapped client — use it, never construct `MilvusClient` directly.
-- **The vector store in tests** is `tests/fake_zilliz.py`. `tests/test_vector_store_contract.py` runs the same tests on it and on a real Milvus 2.6 in a container (`tests/real_milvus.py`; skipped without Docker, `RAG_TEST_MILVUS_URI` names a running server instead). A deploy tests with the stand-in only, so run them before a push that changes what the engine asks of Milvus: `RAG_TEST_MILVUS_REQUIRED=true .venv/bin/python -m unittest tests.test_vector_store_contract` (about two minutes; it fails, not skips, when there is no Milvus). Something new the engine relies on goes into those tests first, then into the stand-in.
-- **A row's id** in the shared collections comes from `row_id` (`ports/cloud/vectors.py`, the library's `utils/vector_db.py`) and nowhere else.
-- **Embeddings**: `create_embeddings()` retries internally, never on a refused key or exhausted credits (`EmbeddingKeyRejected`).
+- **The vector store in tests** of the deletions is `tests/fake_zilliz.py`. `tests/test_vector_store_contract.py` runs the same tests on it and on a real Milvus 2.6 in a container (`tests/real_milvus.py`; skipped without Docker, `RAG_TEST_MILVUS_URI` names a running server instead). A deploy tests with the stand-in only, so run them before a push that changes what the engine asks of Milvus: `RAG_TEST_MILVUS_REQUIRED=true .venv/bin/python -m unittest tests.test_vector_store_contract` (about two minutes; it fails, not skips, when there is no Milvus). Something new the engine relies on goes into those tests first, then into the stand-in.
+- **Embeddings**: the library's vendors (`encoding_library.adapters`) retry internally, never on a refused key or exhausted credits.
 - **HTTP calls**: pass `retry_if=is_transient_http_error` so only connection errors, 429 and 5xx retry — a 401/404 must fail fast. Call `raise_for_status()` *inside* the retried function, or 429/5xx responses won't trigger a retry.
 - **LLM chat calls are the exception**: they retry inside the vendor SDKs (`max_retries` in `graph/llm_factory.py`), not through this util — re-issuing a generation from our layer can double-bill when the original request actually succeeded server-side. Same for key validation (SDK-level; auth errors must not retry).
 - **boto3 (DynamoDB/S3/KMS)** has its own built-in backoff — don't double-wrap.
@@ -297,8 +293,7 @@ every customer can select); the TS mirror of the template lives in
 `admin-panel/src/constants/agentTemplates.ts` — keep the two in sync.
 
 The bridge between the shapes is `search_knowledge_base`
-(`graph/knowledge_tool.py`): the RETRIEVAL node's exact search core
-(`graph.nodes.retrieval.search_knowledge`) exposed as a built-in tool, so the
+(`graph/knowledge_tool.py`), a built-in tool, so the
 model writes its own queries and can refine them after reading results —
 multi-hop retrieval a feed-forward pipeline cannot express. It is
 **explicit-only**: excluded from the all-built-ins enablement default
@@ -396,8 +391,8 @@ Supabase `postgres` database is sufficient.
 
 - `ENGINE_SERVICE_KEY`: the shared key (32+ characters), the same Fly secret on the proxy and the engine app of a stage; without one the engine answers 503 to everything but `/health` and `/metrics`.
 - `ENGINE_SERVICE_AUTH`: `enforce` (default); `report` lets unsigned requests through, logged, counted in `service_auth_unsigned_total`, shown by the gauge `service_auth_report_mode` and reminded of with an ERROR every 10 minutes, until `ENGINE_SERVICE_AUTH_REPORT_UNTIL` (an ISO 8601 date or date and time at most 7 days ahead; without it report mode enforces), while a rollout deploys the engine before the proxy (the deploy workflows set and clear both themselves, with a 2-hour deadline); `off` runs without a key and trusts the headers it is sent, for a local stack only (refused in production).
-- Key rotation: put a new version of the stage's `EngineServiceKeySecretArn` secret in Secrets Manager (64 random letters and digits) and deploy within 7 days; the deploy gives the engine the replaced key as `ENGINE_SERVICE_KEY_PREVIOUS`, which only verifies (nothing signs with it), until `ENGINE_SERVICE_KEY_PREVIOUS_UNTIL` (2 hours), and removes it once the new proxy is live.
-- `ENGINE_MAX_BODY_BYTES`: the largest request body the engine reads (default 32 MiB, above a Mac's 200-row vector push); a larger one gets 413 before or as it streams in.
+- Key rotation: save a new value of the stage's parameter `gen-ai-proxy-service-<stage>-engine-service-key` in Parameter Store (64 random letters and digits) and deploy within 7 days; the deploy gives the engine the replaced key as `ENGINE_SERVICE_KEY_PREVIOUS`, which only verifies (nothing signs with it), until `ENGINE_SERVICE_KEY_PREVIOUS_UNTIL` (2 hours), and removes it once the new proxy is live.
+- `ENGINE_MAX_BODY_BYTES`: the largest request body the engine reads (default 32 MiB); a larger one gets 413 before or as it streams in.
 - Residual: the nonce store is per process, so a request replayed to the other production machine within 300 s is not caught.
 - Transport: the proxy reaches the engine over flycast on Fly's WireGuard-encrypted private network (6PN); that is the hop's encryption today, and the signature its authentication.
 

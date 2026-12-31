@@ -15,7 +15,6 @@ import com.genflowly.models.api.GetToolCredentialStatusListResponse
 import com.genflowly.models.api.SealedCredential
 import com.genflowly.models.api.StoreToolCredentialsResponse
 import com.genflowly.models.api.ToolCredentialStatus
-import com.genflowly.providers.EncodingServerClient
 import com.genflowly.providers.KMSProvider
 import com.genflowly.providers.KeyContext
 import com.genflowly.providers.KeyValidationResult
@@ -34,7 +33,6 @@ import com.genflowly.repository.KeyPlace
 import com.genflowly.repository.KeySave
 import com.genflowly.utils.KeyAddress
 import com.genflowly.utils.desktopRunnerId
-import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import mu.KotlinLogging
@@ -42,6 +40,9 @@ import java.util.Base64
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 
 private val logger = KotlinLogging.logger {}
+
+/** Tries to store a vendor's model among the others' when these change at the same time. */
+private const val MODEL_SAVE_ATTEMPTS = 5
 
 /**
  * Customer-owned secret configuration: AI vendor API keys, external tool
@@ -58,7 +59,6 @@ class CustomerCredentialsService(
     private val kmsProvider: KMSProvider,
     private val customerCredentialsRepository: CustomerCredentialsRepository,
     private val customerProfileRepository: CustomerProfileRepository,
-    private val encodingServerClient: EncodingServerClient,
     private val retrievalServerClient: RetrievalServerClient,
     private val vendorAllowlistService: VendorAllowlistService,
     private val appScope: AppScope,
@@ -83,8 +83,6 @@ class CustomerCredentialsService(
      */
     private val requireKeyAddresses: Boolean = false,
     private val keyAddresses: ConnectorKeyAddresses? = null,
-    private val accountEmbeddingModel: AccountEmbeddingModelService? = null,
-    private val engineVectors: com.genflowly.providers.EngineVectorsClient? = null,
     /** The account's Macs, so a key saved from one is recorded as set on that Mac (UA-634). */
     private val devices: CustomerDeviceRepository? = null,
     /** Resolves a typed vector-DB endpoint's host, which must reach only public addresses (PublicUrls). */
@@ -102,25 +100,6 @@ class CustomerCredentialsService(
         val runnerId = desktopRunnerId(userAgent) ?: return KEY_SET_ON_WEBSITE
         val name = devices?.get(customerId, runnerId)?.device?.name?.trim().orEmpty()
         return name.ifEmpty { KEY_SET_ON_WEBSITE }
-    }
-
-    /**
-     * An embedding key appeared or changed (UA-637): the account's vectors follow its model, re-embedded by
-     * the engine in the background on that key, chats only while the account indexes them (the engine reads the
-     * preference itself). Fire-and-forget; a failure only logs, the next change tries again. Where the index embeds,
-     * it hears of the key itself, and nothing older is embedded again unless the customer asks ([OlderItems]).
-     */
-    private fun reembedAsync(customerId: String) {
-        val resolver = accountEmbeddingModel ?: return
-        val engine = engineVectors ?: return
-        if (customerEntitlementService.indexEmbeds) return
-        appScope.launch {
-            runCatching {
-                val model = resolver.resolve(customerId) ?: return@runCatching
-                val reply = engine.reembed(customerId, model.id)
-                if (!reply.ok) logger.info { "Re-embed for $customerId on ${model.id} not started: ${reply.status}" }
-            }.onFailure { logger.warn(it) { "Re-embed after the embedding key change failed for $customerId" } }
-        }
     }
 
     // ─── AI vendor API keys ───────────────────────────────────────────────────
@@ -181,7 +160,6 @@ class CustomerCredentialsService(
             // of it — is known before any embedding picker opens.
             if (vendor.name == com.genflowly.models.EmbeddingVendor.OPENAI.name) {
                 embeddingModelCatalogService.probeOnKeyChangeAsync(customerId, com.genflowly.models.EmbeddingVendor.OPENAI)
-                reembedAsync(customerId)
             }
             com.genflowly.models.AIVendorAPIKeyStatus(
                 aiVendor = vendor,
@@ -276,6 +254,8 @@ class CustomerCredentialsService(
         thinkingLevel: String? = null
     ) {
         val normalizedThinking = thinkingLevel?.takeIf { it.isNotBlank() }
+        // Read before anything is stored: a request that can't read them leaves all as it was.
+        var stored = customerProfileRepository.storedModels(customerId)
         customerCredentialsRepository.updateCustomerVendorConfig(
             customerId = customerId,
             aiVendor = vendor.name,
@@ -283,19 +263,12 @@ class CustomerCredentialsService(
             priority = priority,
             thinkingLevel = normalizedThinking
         )
-        val current = runCatching { customerProfileRepository.getAIConfigPreferences(customerId) }
-            .getOrNull()?.preferredModels.orEmpty()
-        val existing = current.firstOrNull { it.aiVendor == vendor }
-        val updated = current.filterNot { it.aiVendor == vendor } +
-            com.genflowly.models.AIConfig(
-                aiVendor = vendor, model = model, maxTokens = existing?.maxTokens,
-                thinkingLevel = normalizedThinking
-            )
-        customerProfileRepository.savePreferences(
-            customerId = customerId,
-            preferredModels = updated,
-            otherPreferences = null
-        )
+        val config = com.genflowly.models.AIConfig(aiVendor = vendor, model = model, thinkingLevel = normalizedThinking)
+        repeat(MODEL_SAVE_ATTEMPTS) {
+            if (customerProfileRepository.saveVendorModel(customerId, stored, config)) return
+            stored = customerProfileRepository.storedModels(customerId)
+        }
+        error("The models of $customerId kept changing")
     }
 
     /**
@@ -422,7 +395,6 @@ class CustomerCredentialsService(
             // Discover which models THIS key can actually embed, so the model
             // picker is accurate by the time the customer opens it.
             embeddingModelCatalogService.probeOnKeyChangeAsync(customerId, vendor)
-            reembedAsync(customerId)
             com.genflowly.models.EmbeddingKeyStatus(
                 vendor = vendor,
                 isAPIKeyValid = true,
@@ -577,21 +549,6 @@ class CustomerCredentialsService(
 
     suspend fun getCustomerVectorDBConfigStatusList(customerId: String): List<VectorDBConfigStatus> {
         return customerCredentialsRepository.getCustomerVectorDBConfigStatusList(customerId)
-    }
-
-    /**
-     * Fire-and-forget check that the customer's vector collections exist on the
-     * encoding server. A best-effort onboarding enhancement — requires the
-     * caller's auth header, skipped when none is available.
-     */
-    fun ensureCollectionsExistAsync(customerId: String, authHeader: String?) {
-        if (authHeader != null) {
-            appScope.launch {
-                if (!customerEntitlementService.embedsIntoCollections(customerId)) return@launch
-                val prefs = runCatching { customerProfileRepository.getAIConfigPreferences(customerId) }.getOrNull()
-                encodingServerClient.ensureCollections(customerId, authHeader, prefs?.embeddingModel)
-            }
-        }
     }
 
     // ─── Tool credentials ─────────────────────────────────────────────────────

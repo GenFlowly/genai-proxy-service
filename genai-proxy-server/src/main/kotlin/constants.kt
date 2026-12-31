@@ -370,18 +370,13 @@ object DynamoDBConstants {
     const val MEMORY_PENDING_INDEX = "pending-extraction-index"
 
     // Records saved but not (yet) in the customer's vector DB. PK=customerId,
-    // SK="<type>#<key>". Rows scheduled for an embed retry carry the constant
-    // retryShard, so the sparse retry-due-index holds exactly the due work.
+    // SK="<type>#<key>". Nothing writes it any more: a conversation's and an
+    // account's deletion take their rows out.
     const val VECTOR_SYNC_PENDING_TABLE = "VectorSyncPending"
     const val VECTOR_SYNC_ITEM_KEY = "itemKey"
-    const val VECTOR_SYNC_RETRY_SHARD_KEY = "retryShard"
-    const val VECTOR_SYNC_RETRY_SHARD_VALUE = "RETRY"
-    const val VECTOR_SYNC_DUE_AT_KEY = "dueAt"
-    const val VECTOR_SYNC_RETRY_INDEX = "retry-due-index"
 
-    // Deletions in progress, one row per account, conversation or note (PK
-    // jobKey: "ACCOUNT#<customerId>", "CONVERSATION#<customerId>#<id>",
-    // "NOTE#<customerId>#<noteKey>"). Pending jobs carry the constant
+    // Deletions in progress, one row per account, conversation or other item
+    // (PK jobKey: "ACCOUNT#<customerId>", "CONVERSATION#<customerId>#<id>"). Pending jobs carry the constant
     // pendingShard, so the sparse pending-purge-index holds exactly the jobs
     // still to run.
     const val PURGE_JOBS_TABLE = "PurgeJobs"

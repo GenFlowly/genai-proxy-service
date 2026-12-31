@@ -65,7 +65,6 @@ describe("the sidecar's way to our API and our bucket (UA-829)", () => {
   let fileOrigins: string[] = [];
   let allowLoopbackHttp = true;
   let limits: { idle?: number; total?: number; file?: number } = {};
-  let engineVersion = '0.1.1';
 
   beforeEach(async () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eng-cloud-'));
@@ -80,7 +79,6 @@ describe("the sidecar's way to our API and our bucket (UA-829)", () => {
     fileOrigins = ['https://*.s3.amazonaws.com'];
     allowLoopbackHttp = true;
     limits = {};
-    engineVersion = '0.1.1';
     host = newHost();
     await host.start(socket, engineToken);
   });
@@ -94,7 +92,6 @@ describe("the sidecar's way to our API and our bucket (UA-829)", () => {
       cloud: new CloudGateway({
         apiOrigin: api.url,
         runnerId: RUNNER,
-        engineVersion,
         userAgent: UA,
         token: async (partition) => {
           asked.push(partition);
@@ -116,14 +113,6 @@ describe("the sidecar's way to our API and our bucket (UA-829)", () => {
       knownPartition: (p) => ['local', 'cus_1', 'cus_2'].includes(p),
       log: () => undefined,
     });
-  };
-
-  /** The app again, paired with another engine. */
-  const restart = async (version: string) => {
-    await host.stop();
-    engineVersion = version;
-    host = newHost();
-    await host.start(socket, engineToken);
   };
 
   afterEach(async () => {
@@ -262,21 +251,11 @@ describe("the sidecar's way to our API and our bucket (UA-829)", () => {
     expect(bucket.seen).toEqual([]);
   });
 
-  it.each(['0.1.2', '0.1.10', '0.2.0', '1.0.0'])("refuses the vectors of engine %s: a later engine's stay on the Mac", async (version) => {
-    await restart(version);
+  it('refuses vectors: what a Mac makes stays on it', async () => {
     for (const path of ['/api/v1/sync/vectors', '/api/v1/sync/vectors/delete']) {
       expect(await call('POST', `/cloud${path}`, { body: '{}' })).toMatchObject({ status: 403, body: { code: 'CLOUD_NOT_ALLOWED' } });
     }
     expect(api.seen).toEqual([]);
-    expect((await call('GET', '/cloud/api/v1/sync/build')).status).toBe(200);
-  });
-
-  it.each(['0.1.0', '0.1.1'])("lets engine %s push and delete an account's vectors", async (version) => {
-    await restart(version);
-    for (const path of ['/api/v1/sync/vectors', '/api/v1/sync/vectors/delete']) {
-      expect((await call('POST', `/cloud${path}`, { body: '{}' })).status).toBe(200);
-      expect(await call('POST', `/cloud${path}`, { partition: 'local', body: '{}' })).toMatchObject({ status: 401 });
-    }
   });
 
   it('takes a push up to the size our API takes, and answers a bigger one as our API does', async () => {

@@ -59,7 +59,7 @@ class SealedToolCredentialsTest {
     private val stored = slot<String>()
 
     private fun service(sealingKeys: SealingKeyProvider? = SealingKeyProvider(kmsClient, keyArn)) = CustomerCredentialsService(
-        kms, repository, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
+        kms, repository, mockk(relaxed = true), mockk(relaxed = true),
         mockk(relaxed = true), AppScope(), mockk(relaxed = true), mockk(relaxed = true), sealingKeys = sealingKeys,
     )
 

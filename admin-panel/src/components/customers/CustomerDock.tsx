@@ -9,6 +9,7 @@ import { CAP_NAMES, changeConfirmation, classLabel, customerName, isCapped, isPa
 import { dateTime, longDate, plural, usd, utcToday } from '../../lib/format'
 import { useConfirm } from '../../shell/ConfirmContext'
 import { useToast } from '../../shell/ToastContext'
+import CustomerIndexCard from './CustomerIndexCard'
 import styles from './customers.module.css'
 
 const CLIENT_NAMES: Record<string, string> = { REACT_APP: 'Web and iOS app', ADMIN_PANEL: 'Admin panel' }
@@ -178,7 +179,7 @@ interface CustomerDockActions {
 }
 
 /**
- * The selected customer's cards: details, usage, the class and tier change (only while PAYGO is
+ * The selected customer's cards: details, usage, the search index, the class and tier change (only while PAYGO is
  * on), and the page's actions.
  */
 export default function CustomerDock({ customer, onOpen, onExport, exporting = false }: CustomerDockProps & CustomerDockActions) {
@@ -187,6 +188,7 @@ export default function CustomerDock({ customer, onOpen, onExport, exporting = f
         <>
             <CustomerDetailsCard customer={customer} />
             <CustomerUsageCard customer={customer} />
+            <CustomerIndexCard customer={customer} />
             {paygoOn && <CustomerChangeCard key={`${customer.customerId}:${customer.accountClass}:${customer.tier}`} customer={customer} />}
             {(onOpen || onExport) && (
                 <SettingsCard title="Usage details" icon={ICONS.TOKENS} data-testid="customer-actions">

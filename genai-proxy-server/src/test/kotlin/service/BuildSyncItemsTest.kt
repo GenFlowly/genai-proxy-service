@@ -31,7 +31,6 @@ import com.genflowly.repository.InstructionRepository
 import com.genflowly.repository.ProjectRepository
 import com.genflowly.repository.SequenceClock
 import com.genflowly.repository.SyncChangeRepository
-import com.genflowly.providers.EncodingServerClient
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
@@ -107,12 +106,11 @@ class BuildSyncItemsTest {
         coEvery { it.relatedCustomerIds(any()) } returns emptySet()
     }
     private val profiles = mockk<CustomerProfileRepository>(relaxed = true)
-    private val encoding = mockk<EncodingServerClient>(relaxed = true)
     private val scope = com.genflowly.di.AppScope()
     private lateinit var cascade: PartRenderCascade
     private val partService = PartService(
         parts.repo, parts.shareRepo, blocks, ContentFilter(emptyList()), profiles, store.repo,
-        followers = followers.repo, syncChanges = feed, encoding = encoding, appScope = scope,
+        followers = followers.repo, syncChanges = feed, appScope = scope,
         users = object : PartUsers {
             override suspend fun of(customerId: String, instructionId: String) =
                 instructions.latestFor(customerId, instructionId)?.let { (row, role) -> row.name to role.canEdit }
@@ -122,7 +120,7 @@ class BuildSyncItemsTest {
     )
     private val instructions: InstructionService = InstructionService(
         instructionRepo, parts.shareRepo, profiles, resolver, mockk(relaxed = true), mockk(relaxed = true),
-        encoding, mockk(relaxed = true), scope, entitlementServiceWith(), blocks, ContentFilter(emptyList()),
+        mockk(relaxed = true), scope, entitlementServiceWith(), blocks, ContentFilter(emptyList()),
         store.repo, parts = partService, followers = followers.repo, healer = RenderHealer { cascade.heal(it) }, syncChanges = feed,
     )
     private val versioning = VersioningService(store.repo, null, listOf(InstructionVersionAdapter(instructions), PartVersionAdapter(partService, cascade = { cascade })))
@@ -158,8 +156,8 @@ class BuildSyncItemsTest {
     private fun instruction(id: String, blocks: String, updatedAt: String, name: String = "Analyst") =
         """{"id":"$id","updatedAt":"$updatedAt","name":"$name","snapshot":{"name":"$name","blocks":$blocks}}"""
 
-    private fun push(vararg tables: Pair<String, List<String>>, token: String? = null) = runBlocking {
-        sync.push(cid, json("{" + tables.joinToString(",") { (table, list) -> "\"$table\":[${list.joinToString(",")}]" } + "}"), token)
+    private fun push(vararg tables: Pair<String, List<String>>) = runBlocking {
+        sync.push(cid, json("{" + tables.joinToString(",") { (table, list) -> "\"$table\":[${list.joinToString(",")}]" } + "}"))
     }
 
     private suspend fun backgroundWorkDone() = scope.coroutineContext[kotlinx.coroutines.Job]!!.children.toList().let { kotlinx.coroutines.joinAll(*it.toTypedArray()) }
@@ -186,28 +184,6 @@ class BuildSyncItemsTest {
         val reply = result.toJson()
         assertEquals(partId, reply["partIds"]!!.jsonObject[macPart]!!.jsonPrimitive.content)
         assertEquals(instructionId, reply["instructionIds"]!!.jsonObject[macInstruction]!!.jsonPrimitive.content)
-    }
-
-    @Test
-    fun `a synced part or instruction is indexed for search on the caller's token as any create is, and a synced win is not`() = runBlocking {
-        val first = push(
-            "parts" to listOf(part(macPart, "Cite every source.", at(5))),
-            "instructions" to listOf(instruction(macInstruction, """[{"type":"text","text":"Be brief."},{"type":"part","partId":"$macPart","version":null}]""", at(10))),
-            token = "tok",
-        )
-        val partId = first.partIds.getValue(macPart)
-        val instructionId = first.instructionIds.getValue(macInstruction)
-        backgroundWorkDone()
-
-        coVerify { encoding.encodePart(match { it.data.partId == partId && it.data.version == 1 }, "tok") }
-        coVerify { encoding.encodeInstruction(match { it.data.instructionId == instructionId && it.data.version == 1 }, "tok") }
-
-        push("parts" to listOf(part(partId, "Cite every claim.", Instant.now().plusSeconds(60).toString())), token = "tok")
-        backgroundWorkDone()
-
-        assertEquals(2, parts.latestOf(partId)!!.version)
-        coVerify(exactly = 0) { encoding.encodePart(match { it.data.version == 2 }, any()) }
-        coVerify(exactly = 0) { encoding.encodeInstruction(match { it.data.version == 2 }, any()) }
     }
 
     @Test
@@ -555,7 +531,7 @@ class BuildSyncItemsTest {
                 GeneratedPersona("x", "🧪", "#6d3be5", "Analysis", listOf("lab"))
         }
         val signIn = InstructionService(
-            real, parts.shareRepo, profiles, resolver, mockk(relaxed = true), executor, encoding, mockk(relaxed = true), scope,
+            real, parts.shareRepo, profiles, resolver, mockk(relaxed = true), executor, mockk(relaxed = true), scope,
             entitlementServiceWith(), blocks, ContentFilter(emptyList()),
         )
         val row = real.instructionPut(Instruction(id, cid, "Mine", "Old text.", version = 1)).put().item()
@@ -781,5 +757,118 @@ class BuildSyncItemsTest {
         assertTrue(feed.changes(cid, 0, Long.MAX_VALUE).rows.isNotEmpty())
         EntityVersionRepository(ddb, logger).deleteAllOf(cid)
         assertTrue(feed.changes(cid, 0, Long.MAX_VALUE).rows.isEmpty())
+    }
+
+    // ─── When an edit was made (UA-857) ───────────────────────────────────────
+
+    private val mine = mapOf("parts" to "PRT-77777777-7777-4777-8777-777777777777", "instructions" to "INS-77777777-7777-4777-8777-777777777777")
+    private val typeOf = mapOf("parts" to VersionedType.PART, "instructions" to VersionedType.INSTRUCTION)
+
+    /** The next version of the caller's own item, as made on the web at [madeAt]. */
+    private fun web(table: String, text: String, madeAt: String) {
+        val id = mine.getValue(table)
+        val version = if (table == "parts") {
+            val next = (parts.latestOf(id)?.version ?: 0) + 1
+            next.also { parts.rows[id to it] = com.genflowly.models.Part(id, cid, "Citations", text, it, createdAt = madeAt) }
+        } else {
+            val next = (rows.keys.filter { it.first == id }.maxOfOrNull { it.second } ?: 0) + 1
+            next.also { rows[id to it] = Instruction(id, cid, "Analyst", text, version = it, createdAt = madeAt) }
+        }
+        val reason = if (version == 1) VersionReason.CREATED else VersionReason.COMMITTED
+        store.versions += "${typeOf.getValue(table).name}#$id" to EntityVersionRepository.VersionRow(version, cid, cid, madeAt, reason.name, snapshot = "{}")
+    }
+
+    /** What a Mac pushes as edited at [madeAt], saying that its times are the cloud's unless [corrected] is false. */
+    private fun edit(table: String, text: String, madeAt: String, corrected: Boolean = true, id: String = mine.getValue(table)) = runBlocking {
+        val row = if (table == "parts") part(id, text, madeAt) else instruction(id, """[{"type":"text","text":"$text"}]""", madeAt)
+        sync.push(cid, json("""{${if (corrected) "\"cloudTimes\":true," else ""}"$table":[$row]}"""))
+    }
+
+    /** The item's text and the time a pull shows it with. */
+    private fun shown(table: String): Pair<String, Instant> = runBlocking {
+        val row = sync.pull(cid, null, 50)[table]!!.jsonArray.map { it.jsonObject }.single { it["id"]!!.jsonPrimitive.content == mine.getValue(table) }
+        val text = if (table == "parts") parts.latestOf(mine.getValue(table))!!.text else latest(mine.getValue(table)).instructions
+        text to Instant.parse(row["updatedAt"]!!.jsonPrimitive.content)
+    }
+
+    private fun <T> orders(items: List<T>): List<List<T>> = if (items.isEmpty()) listOf(emptyList()) else items.flatMap { first -> orders(items - first).map { listOf(first) + it } }
+
+    @Test
+    fun `of two Macs' edits and one on the web the last made stays, whichever comes first (UA-857)`() {
+        val who = listOf("a Mac's", "another Mac's", "the web's")
+        for (table in mine.keys) for (made in orders(who)) for (came in orders(who)) {
+            val at = made.withIndex().associate { (index, name) -> name to at(100L * (index + 1)) }
+            // An edit on the web comes when it is made, so a Mac's that came before it was made before it.
+            if (came.takeWhile { it != "the web's" }.any { at.getValue(it) > at.getValue("the web's") }) continue
+            parts.rows.clear(); rows.clear(); store.versions.clear()
+            web(table, "The first.", at(0))
+            var before = shown(table).second
+            for (name in came) {
+                if (name == "the web's") { if (at.getValue(name) > before.toString()) web(table, name, at.getValue(name)) } else edit(table, name, at.getValue(name))
+                val now = shown(table)
+                if (now.first == name) assertTrue(now.second > before, "$table made $made came $came: every Mac takes $name") else assertEquals(before, now.second)
+                before = now.second
+            }
+            val (text, time) = shown(table)
+            assertEquals(made.last(), text, "$table made $made came $came")
+            // What the Macs send again changes nothing.
+            who.dropLast(1).forEach { edit(table, it, at.getValue(it)) }
+            assertEquals(text to time, shown(table))
+        }
+    }
+
+    @Test
+    fun `an edit of a Mac that doesn't say its times are the cloud's counts from its arrival, as before (UA-857)`() {
+        for (table in mine.keys) {
+            web(table, "The first.", at(0))
+            val before = Instant.now()
+            edit(table, "An older Mac's.", at(100), corrected = false)
+            assertEquals("An older Mac's.", shown(table).first)
+            assertTrue(shown(table).second >= before)
+
+            edit(table, "Made before that came.", at(200))
+            assertEquals("An older Mac's.", shown(table).first)
+        }
+    }
+
+    @Test
+    fun `an edit from the future counts from now, and the Mac is told the time it is shown with (UA-857)`() {
+        for (table in mine.keys) for (ahead in listOf(60L, 3600L)) {
+            parts.rows.clear(); rows.clear(); store.versions.clear()
+            web(table, "The first.", at(0))
+            val clamped = edit(table, "From the future.", Instant.now().plusSeconds(ahead).toString()).clamped
+            val (text, time) = shown(table)
+            assertEquals("From the future.", text)
+            assertTrue(time <= Instant.now().plusMillis(1))
+            assertTrue(clamped.single().let { it.table == table && Instant.parse(it.updatedAt) <= time })
+            Thread.sleep(5)
+            edit(table, "The next.", Instant.now().toString())
+            assertEquals("The next.", shown(table).first)
+        }
+    }
+
+    @Test
+    fun `an edit made before a part's change came wins over the last edit below it, and is shown later than that change (UA-857)`() {
+        web("instructions", "The first.", at(0))
+        val id = mine.getValue("instructions")
+        edit("instructions", "Edited.", at(100))
+        val changed = Instant.now()
+        rows[id to 3] = latest(id).copy(version = 3, instructions = "Edited, its part changed.", createdAt = changed.toString(), syncUpdatedAt = null)
+        store.versions += "INSTRUCTION#$id" to EntityVersionRepository.VersionRow(3, cid, "System", changed.toString(), VersionReason.PART_UPDATED.name, snapshot = "{}")
+
+        edit("instructions", "Too old.", at(50))
+        assertEquals(3, latest(id).version)
+        edit("instructions", "Edited again.", at(200))
+        assertEquals("Edited again.", shown("instructions").first)
+        assertTrue(shown("instructions").second > changed)
+    }
+
+    @Test
+    fun `the time of an edit opens nobody else's item (UA-857)`() {
+        val theirs = "PRT-88888888-8888-4888-8888-888888888888"
+        parts.seed(theirs, other, "Theirs", "Their text.")
+        val refused = edit("parts", "Mine now.", Instant.now().toString(), id = theirs)
+        assertEquals(listOf(SyncMessage.SYNC_FORBIDDEN), refused.rejected.map { it.code })
+        assertEquals("Their text.", parts.latestOf(theirs)!!.text)
     }
 }

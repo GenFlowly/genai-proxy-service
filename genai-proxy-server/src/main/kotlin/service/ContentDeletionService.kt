@@ -3,7 +3,6 @@ package com.genflowly.service
 import com.genflowly.di.AppScope
 import com.genflowly.observability.Metrics
 import com.genflowly.providers.CodingJobsClient
-import com.genflowly.providers.CustomerDocumentsPurger
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.S3Provider
 import com.genflowly.repository.ActivityDetailRepository
@@ -33,9 +32,6 @@ import software.amazon.awssdk.services.s3.model.S3Exception
  *   memory-extraction bookkeeping, instruction usage, the coding jobs its
  *   runs made, whoever ran them, the excerpt and title of reports on it),
  *   then its vectors.
- * - Note: its row, its batch-mode document, every version, then its vectors.
- *   Nothing starts such a job any more: this finishes the deletions asked for
- *   while the apps had notes, which stay open until the vectors are gone.
  * - Test run: [AgentTestRunRepository] has deleted its row and record; the
  *   job deletes its coding jobs' audit records and the retrieval server's
  *   copies of them.
@@ -72,7 +68,6 @@ class ContentDeletionService(
     private val runner: PurgeJobRunner,
     private val purge: PurgeRepository,
     private val s3Provider: S3Provider,
-    private val documentsPurger: CustomerDocumentsPurger,
     private val retrievalServerClient: RetrievalServerClient,
     private val appScope: AppScope,
     /** The coding jobs' audit records, deleted with the conversation or test run whose runs made them. */
@@ -161,10 +156,6 @@ class ContentDeletionService(
                 purge.deleteConversationShares(itemId)
                 purge.deleteConversationRow(job.customerId, itemId)
             }
-            PurgeJobType.NOTE -> {
-                purge.deleteNoteRow(job.customerId, itemId)
-                purge.deletePendingVectorRow(job.customerId, itemId)
-            }
             else -> Unit
         }
     }
@@ -186,9 +177,6 @@ class ContentDeletionService(
                 codingAudit?.deleteJobsOfConversation(itemId)
                 codingJobs?.deleteConversationJobs(job.customerId, listOf(itemId))
                 if (messages > 0) logger.info("Deleted {} message(s) of conversation {}", messages, itemId)
-            }
-            PurgeJobType.NOTE -> {
-                if (documentsPurger.isConfigured) documentsPurger.purgeNote(job.customerId, itemId)
             }
             PurgeJobType.TEST_RUN -> {
                 codingAudit?.deleteJobsOfRun(job.customerId, itemId)
@@ -285,9 +273,6 @@ class ContentDeletionService(
         try {
             when (job.type) {
                 PurgeJobType.CONVERSATION -> retrievalServerClient.deleteConversationVectors(job.customerId, itemId)
-                PurgeJobType.NOTE -> check(retrievalServerClient.deleteNoteVectors(job.customerId, itemId)) {
-                    "Vector delete failed"
-                }
                 else -> Unit
             }
         } catch (e: CancellationException) {

@@ -13,7 +13,6 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
-import io.mockk.verify
 import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
@@ -38,12 +37,11 @@ class ConversationForkTest {
 
     private val conversationService = mockk<ConversationService>()
     private val conversationRepo = mockk<ConversationRepository>(relaxed = true)
-    private val indexingService = mockk<ConversationIndexingService>(relaxed = true)
     private val contextSnapshots = mockk<ContextSnapshotService>(relaxed = true)
     private val deletions = mockk<ContentDeletionService>(relaxed = true)
     private val service = ConversationManagementService(
         conversationService, conversationRepo, mockk(relaxed = true),
-        mockk(relaxed = true), indexingService,
+        mockk(relaxed = true),
         mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
         deletions, com.genflowly.di.AppScope(), mockk(relaxed = true), ContentFilter(emptyList()),
         contextSnapshots = contextSnapshots
@@ -195,7 +193,6 @@ class ConversationForkTest {
         assertEquals(GeneralMessage.SERVER_BUSY, refused.serverMessage)
         assertEquals(emptyList(), copies)
         coVerify(exactly = 1) { deletions.requestConversationDeletion(owner, any(), conv) }
-        verify(exactly = 0) { indexingService.indexCopiesAsync(any(), any(), any(), any(), any()) }
     }
 
     @Test
@@ -313,20 +310,5 @@ class ConversationForkTest {
         val response = service.forkConversation(conv, "a1", owner)
 
         assertEquals("Forked conversation", response.title)
-    }
-
-    @Test
-    fun `copied exchanges are re-indexed under the fork's ids`() = runTest {
-        stub()
-        val copies = captureCopies()
-
-        val response = service.forkConversation(conv, "a2", owner, bearerToken = "tok")
-
-        assertEquals(4, copies.size)
-        verify(exactly = 1) {
-            indexingService.indexCopiesAsync(
-                owner, response.conversationId, "REACT_APP", listOf(copies[0].messageId to copies[1].messageId, copies[2].messageId to copies[3].messageId), "tok"
-            )
-        }
     }
 }

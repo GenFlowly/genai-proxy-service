@@ -42,7 +42,28 @@ class EngineTurnRelay(
         val instructionId: String?,
         val instructionVersion: String?,
         val frames: Flow<String>,
-    )
+        private val relayed: Relayed,
+    ) {
+        val replyStored: Boolean get() = relayed.replyStored
+    }
+
+    /** [body]'s frames as they come, and what the closing `done` said of them. */
+    class Relayed(body: Flow<String>) {
+        @Volatile var status: String? = null
+            private set
+
+        /** Whether the [frames] ended with word that the reply is stored. One that ended in an error, or broke off, may be stored later. */
+        val replyStored: Boolean get() = status == "ok" || status == "cancelled"
+
+        val frames: Flow<String> = flow {
+            var tail = ""
+            body.collect { chunk ->
+                tail = (tail + chunk).takeLast(TAIL_CHARS)
+                emit(chunk)
+            }
+            status = doneStatus(tail)
+        }
+    }
 
     /** response message id or client generation id -> (customer, run) */
     private val active = ConcurrentHashMap<String, Pair<String, String>>()
@@ -55,6 +76,7 @@ class EngineTurnRelay(
         val runId = header(RUN_ID)
         val ids = listOfNotNull(responseMessageId.takeIf { it.isNotBlank() }, generationId?.takeIf { it.isNotBlank() })
         if (runId != null) ids.forEach { active[it] = identity.customerId to runId }
+        val relayed = Relayed(opened.body)
         return Started(
             conversationId = header(CONVERSATION_ID).orEmpty(),
             messageId = header(MESSAGE_ID).orEmpty(),
@@ -62,7 +84,8 @@ class EngineTurnRelay(
             runId = runId.orEmpty(),
             instructionId = header(INSTRUCTION_ID),
             instructionVersion = header(INSTRUCTION_VERSION),
-            frames = counted(opened.body, config) { ids.forEach(active::remove) },
+            frames = counted(relayed, config) { ids.forEach(active::remove) },
+            relayed = relayed,
         )
     }
 
@@ -78,8 +101,8 @@ class EngineTurnRelay(
     }
 
     /** The run's frames from [fromSeq] for its owner, or null when the engine has none. */
-    suspend fun reattach(identity: EngineIdentity, runId: String, fromSeq: Long): Flow<String>? =
-        turns.reattach(identity, runId, fromSeq)?.body
+    suspend fun reattach(identity: EngineIdentity, runId: String, fromSeq: Long): Relayed? =
+        turns.reattach(identity, runId, fromSeq)?.let { Relayed(it.body) }
 
     private fun fallback(identity: EngineIdentity): Started? {
         Metrics.count("generation_path_fallback_total", 1.0, "path" to GenerationPath.ENGINE.label)
@@ -87,16 +110,12 @@ class EngineTurnRelay(
         return null
     }
 
-    /** [body] relayed as it comes; its closing `done` status counts in generation_total under path engine. */
-    private fun counted(body: Flow<String>, config: AIConfig, finished: () -> Unit): Flow<String> = flow {
-        var tail = ""
+    /** The frames of [relayed]; their closing `done` status counts in generation_total under path engine. */
+    private fun counted(relayed: Relayed, config: AIConfig, finished: () -> Unit): Flow<String> = flow {
         var status = RELAY_CLOSED
         try {
-            body.collect { chunk ->
-                tail = (tail + chunk).takeLast(TAIL_CHARS)
-                emit(chunk)
-            }
-            status = doneStatus(tail) ?: "error"
+            relayed.frames.collect { emit(it) }
+            status = relayed.status ?: "error"
         } finally {
             finished()
             Metrics.count(

@@ -29,7 +29,7 @@ import com.genflowly.activity.search.registerSearchRoutes
 import com.genflowly.activity.sync.registerBlobSyncRoutes
 import java.time.Duration
 import com.genflowly.activity.sync.registerBuildSyncRoutes
-import com.genflowly.activity.sync.registerVectorSyncRoutes
+import com.genflowly.activity.sync.registerSyncEmbeddingModelRoute
 import com.genflowly.activity.conversation.registerForkConversationRoutes
 import com.genflowly.activity.conversation.registerMarkConversationReadRoutes
 import com.genflowly.activity.conversation.registerPinConversationRoutes
@@ -70,6 +70,7 @@ import com.genflowly.activity.part.registerPartRoutes
 import com.genflowly.activity.developer.registerDeveloperApiKeysRoutes
 import com.genflowly.activity.admin.registerAdminAuditRoutes
 import com.genflowly.activity.admin.registerCustomerAccountRoutes
+import com.genflowly.activity.admin.registerCustomerIndexRoutes
 import com.genflowly.activity.admin.registerCustomerUsageRoutes
 import com.genflowly.activity.admin.registerPaygoLimitsRoutes
 import com.genflowly.activity.admin.registerDefaultGraphRoutes
@@ -143,10 +144,8 @@ object Routes {
     const val SYNC_BUILD = "$API_V1/sync/build"
     // The Mac's attachments both ways (UA-638): presigned S3 URLs for the blobs a sync named.
     const val SYNC_BLOBS = "$API_V1/sync/blobs"
-    // The Mac app's vectors into the account's own vector DB, and the model it embeds with (UA-637).
+    // The model the account embeds with: a Mac makes its own vectors with the same one (UA-637).
     const val SYNC_EMBEDDING_MODEL = "$API_V1/sync/embedding-model"
-    const val SYNC_VECTORS = "$API_V1/sync/vectors"
-    const val SYNC_VECTORS_DELETE = "$API_V1/sync/vectors/delete"
     const val DESKTOP_RELEASE_DOWNLOAD = "$API_V1/desktop/releases/download"
     // The Macs signed in to an account (UA-633): registered at sign-in, listed and revoked from Settings.
     const val DEVICES = "$API_V1/devices"
@@ -369,7 +368,7 @@ fun Application.configureRouting(
     usageSummaryService: com.genflowly.service.UsageSummaryService,
     usageRateCardRepository: com.genflowly.repository.UsageRateCardRepository,
     accountDeletionService: com.genflowly.service.AccountDeletionService,
-    conversationIndexingService: com.genflowly.service.ConversationIndexingService,
+    indexedChats: com.genflowly.service.IndexedChats,
     contentReportService: com.genflowly.service.ContentReportService,
     blockService: com.genflowly.service.BlockService,
     helperService: com.genflowly.service.HelperService,
@@ -388,15 +387,13 @@ fun Application.configureRouting(
     customerAccounts: com.genflowly.service.CustomerAccountAdminService? = null,
     paygoCaps: com.genflowly.service.PaygoCapService? = null,
     customerUsage: com.genflowly.service.CustomerUsageAdminService? = null,
+    customerIndex: com.genflowly.service.CustomerIndexAdminService? = null,
     desktopReleases: com.genflowly.service.DesktopReleaseService? = null,
     buildSync: com.genflowly.service.BuildSyncService? = null,
     devices: com.genflowly.repository.CustomerDeviceRepository? = null,
     deviceKeys: com.genflowly.service.DeviceKeyDeliveryService? = null,
-    vectorSync: com.genflowly.providers.EngineVectorsClient? = null,
-    embeddingPath: com.genflowly.service.EmbeddingPath? = null,
     olderItems: com.genflowly.service.OlderItems,
     accountEmbeddingModel: com.genflowly.service.AccountEmbeddingModelService? = null,
-    readableItems: com.genflowly.service.ReadableItems? = null,
     partService: com.genflowly.service.PartService? = null,
     enginePath: com.genflowly.service.EnginePathSwitch = com.genflowly.service.EnginePathSwitch.OFF,
     engineRelay: com.genflowly.service.EngineTurnRelay? = null,
@@ -438,15 +435,13 @@ fun Application.configureRouting(
             conversationTitles = conversationManagementService,
         )
         registerCancelGenerationRoute(generationOrchestrator, customerProfileService, engineRelay)
-        registerRunRoutes(runsClient, customerProfileService, conversationService, engineRelay, generationOrchestrator.replySaves)
+        registerRunRoutes(runsClient, customerProfileService, conversationService, engineRelay, generationOrchestrator.replySaves, exchangeSideEffects)
         registerDesktopRunnerRoutes(codingJobsClient, customerProfileService, codingAudit, codingPreferenceService, desktopReleases)
         desktopReleases?.let { registerDesktopReleaseRoutes(it) }
         buildSync?.let { registerBuildSyncRoutes(it, customerProfileService, desktopReleases, conversationReads) }
         registerBlobSyncRoutes(attachmentService, customerProfileService, Duration.ofSeconds(appConfig.syncBlobUrlSeconds), desktopReleases)
         devices?.let { registerDeviceRoutes(it, customerProfileService, desktopReleases, deviceKeys, com.genflowly.repository.DeviceLimits.of(appConfig), com.genflowly.activity.desktop.DeviceAccess.of(appConfig)) }
-        if (vectorSync != null && accountEmbeddingModel != null && readableItems != null) {
-            registerVectorSyncRoutes(vectorSync, accountEmbeddingModel, customerProfileService, readableItems, appConfig.syncVectorsMaxRows, requireNotNull(embeddingPath), desktopReleases)
-        }
+        accountEmbeddingModel?.let { registerSyncEmbeddingModelRoute(it, customerProfileService, desktopReleases) }
         codingAudit?.let { registerCodingJobRecordRoutes(it, customerProfileService) }
         registerCodingPreferenceRoutes(codingPreferenceService, customerProfileService)
         localMcpServers?.let { registerLocalMcpServerRoutes(it, customerProfileService) }
@@ -510,7 +505,7 @@ fun Application.configureRouting(
         registerAttachmentRoutes(attachmentService, customerProfileService)
         registerMemoryRoutes(memoryService, customerProfileService, conversationService, conversationReads)
         registerAccountRoutes(accountDeletionService, customerCredentialsService, customerProfileService)
-        registerIndexingRoutes(conversationIndexingService, customerProfileService, olderItems)
+        registerIndexingRoutes(indexedChats, customerProfileService, olderItems)
         registerDeveloperApiKeysRoutes(developerApiKeyService, customerProfileService)
         registerSystemVendorApiKeysRoutes(systemApiKeyService, aiModelsService, modelCatalogService, adminGuard, cacheVersionService)
         registerRequestAgentMapRoutes(requestAgentMapAdminService, adminGuard, cacheVersionService)
@@ -525,6 +520,7 @@ fun Application.configureRouting(
         adminGuard.audit?.let { registerAdminAuditRoutes(it, adminGuard) }
         customerAccounts?.let { registerCustomerAccountRoutes(it, adminGuard) }
         customerUsage?.let { registerCustomerUsageRoutes(it, adminGuard) }
+        customerIndex?.let { registerCustomerIndexRoutes(it, adminGuard) }
         paygoCaps?.let { registerPaygoLimitsRoutes(it, adminGuard) }
         registerVoiceSessionRoutes(customerProfileService, voiceSessionService)
         registerGetVoiceModelsRoutes(aiModelsService, customerProfileService)

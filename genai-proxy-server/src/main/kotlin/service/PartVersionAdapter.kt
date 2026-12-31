@@ -84,13 +84,24 @@ class PartVersionAdapter(
         published: Published?,
         snapshot: JsonElement,
         version: Int,
-        bearerToken: String?,
+    ): Publication = publication(authorId, id, published, snapshot, version)
+
+    override suspend fun republish(authorId: String, id: String, published: Published, snapshot: JsonElement, version: Int, syncUpdatedAt: String?): Publication =
+        publication(authorId, id, published, snapshot, version, syncUpdatedAt)
+
+    private suspend fun publication(
+        authorId: String,
+        id: String,
+        published: Published?,
+        snapshot: JsonElement,
+        version: Int,
+        syncUpdatedAt: String? = null,
     ): Publication {
         val draft = PartSnapshot.from(snapshot)
         val next = when (published?.version) {
             null -> invalidInput(VersionMessage.VERSION_ITEM_NOT_FOUND)
             0 -> parts.firstRow(id, authorId, draft.name, draft.text)
-            else -> parts.versionOf(id, published.version)?.let { parts.nextVersion(it, draft.name, draft.text, version) }
+            else -> parts.versionOf(id, published.version)?.let { parts.nextVersion(it, draft.name, draft.text, version).copy(syncUpdatedAt = syncUpdatedAt) }
                 ?: invalidInput(VersionMessage.VERSION_ITEM_NOT_FOUND)
         }
         return Publication(
@@ -98,7 +109,6 @@ class PartVersionAdapter(
             snapshot = PartSnapshot.of(next).toJson(),
             afterCommit = {
                 parts.changed(id, next.creator)
-                parts.indexVersion(authorId, next, bearerToken)
                 cascade()?.run(id, version, authorId)
             },
         )

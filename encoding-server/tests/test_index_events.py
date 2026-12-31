@@ -8,7 +8,7 @@ from services.index_events import BadEvent, parse
 
 EXAMPLES = json.loads((Path(__file__).parent / "fixtures" / "index_events.json").read_text())
 # Every name a message may use. A field that could hold content is not one of them.
-FIELDS = {"v", "event", "customerId", "kind", "itemKey", "parentKey", "pass", "after", "left", "occurredAt"}
+FIELDS = {"v", "event", "customerId", "kind", "itemKey", "parentKey", "pass", "after", "left", "again", "occurredAt"}
 
 
 class IndexEventsTest(unittest.TestCase):

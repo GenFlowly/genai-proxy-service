@@ -2,19 +2,18 @@
 Knowledge search vs. what is already in the prompt (context plan §5):
 
   * the exchanges sent verbatim (and the ones they were forked from) never
-    come back as hits; the search asks for that many more so the answer
-    doesn't shrink,
+    come back as hits, and the answer doesn't shrink for it (tests/test_unified_tools.py),
   * scope "this_conversation" searches only this conversation's exchanges
     and those of the conversations it was forked from,
   * two hits with the same text (a fork's copy and its source) come back once,
-  * the notes left in a vector DB are never searched, nor promised to the model.
+  * notes and emails are not promised to the model.
 
 Run with `python -m unittest tests.test_knowledge_exclusion`.
 """
-import asyncio
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from graph import visibility
 from graph.knowledge_tool import SearchKnowledgeBaseTool
 from graph.visibility import conversation_lineage, unique_texts
 from graph_tools.base import ToolContext
@@ -27,85 +26,8 @@ def _hit(hit_id, text, score, message_key=None, conversation_key="C1"):
     return {"id": hit_id, "distance": score, "entity": entity}
 
 
-class SearchKnowledgeExclusionTests(unittest.TestCase):
-    def _search(self, hits, collections, **kwargs):
-        from graph.nodes import retrieval
-
-        client = MagicMock()
-        client.search.return_value = [hits]
-        with (
-            patch.object(retrieval, "get_milvus_client", return_value=client),
-            patch.object(retrieval, "_discover_collections", return_value={("voyage", "voyage-4-large"): collections}),
-            patch.object(retrieval, "customer_embedding_model", return_value=MagicMock()),
-            patch.object(retrieval, "create_embeddings", return_value=[{"vector": [0.1, 0.2]}]),
-            patch.object(retrieval, "visible_results", side_effect=lambda customer_id, results: results),
-        ):
-            results = asyncio.run(retrieval.search_knowledge("CU1", "trams", 2, 0.5, {}, **kwargs))
-        return results, client
-
-    def test_exchanges_in_the_prompt_are_dropped_and_made_up_for(self):
-        hits = [
-            _hit("a9_0", "the previous turn", 0.99, message_key="a9"),
-            _hit("f9_0", "the previous turn, forked copy", 0.98, message_key="orig-a9"),
-            _hit("a2_0", "a folded turn", 0.90, message_key="a2"),
-            _hit("a1_0", "another folded turn", 0.80, message_key="a1"),
-        ]
-        results, client = self._search(hits, ["conversation_voyage_4_large"], exclude_message_ids={"a9", "orig-a9"})
-
-        self.assertEqual(["a2_0", "a1_0"], [r["id"] for r in results])
-        self.assertEqual(2 + 4, client.search.call_args.kwargs["limit"])
-        self.assertIn("message_key", client.search.call_args.kwargs["output_fields"])
-
-    def test_this_conversation_searches_its_own_exchanges_only(self):
-        results, client = self._search(
-            [_hit("a2_0", "folded", 0.9, message_key="a2")],
-            ["conversation_voyage_4_large", "email_voyage_4_large"],
-            conversation_keys=["C1", "PARENT"],
-        )
-        self.assertEqual(1, client.search.call_count, "the email collection is not searched")
-        self.assertEqual("conversation_voyage_4_large", client.search.call_args.kwargs["collection_name"])
-        self.assertEqual(
-            'customer_id == "CU1" and (conversation_key in ["C1", "PARENT"])',
-            client.search.call_args.kwargs["filter"],
-        )
-        self.assertEqual(["a2_0"], [r["id"] for r in results])
-
-    def test_an_empty_scope_finds_nothing(self):
-        results, client = self._search([_hit("a2_0", "folded", 0.9)], ["conversation_voyage_4_large"], conversation_keys=[])
-        self.assertEqual([], results)
-        client.search.assert_not_called()
-
-
-class NotesAndEmailsLeftInAVectorDbTests(unittest.TestCase):
-    def _search(self, *collections):
-        from graph.nodes import retrieval
-
-        client = MagicMock()
-        client.list_collections.return_value = list(collections)
-        client.describe_collection.return_value = {"description": None}
-        client.search.side_effect = lambda collection_name, **_: [[
-            {"id": collection_name, "distance": 0.9, "entity": {"note_value": collection_name}},
-        ]]
-        with (
-            patch.object(retrieval, "get_milvus_client", return_value=client),
-            patch.object(retrieval, "customer_embedding_model", return_value=MagicMock()),
-            patch.object(retrieval, "create_embeddings", return_value=[{"vector": [0.1, 0.2]}]) as embed,
-            patch.object(retrieval, "visible_results", side_effect=lambda customer_id, results: results),
-        ):
-            results = asyncio.run(retrieval.search_knowledge("CU1", "trams", 5, 0.5, {}))
-        return sorted(r["id"] for r in results), [c.kwargs["collection_name"] for c in client.search.call_args_list], embed
-
-    def test_they_are_never_searched(self):
-        found, searched, _ = self._search("notes_voyage_4_large", "conversation_voyage_4_large", "email_voyage_4_large")
-        self.assertEqual(["conversation_voyage_4_large"], found)
-        self.assertEqual(["conversation_voyage_4_large"], searched)
-
-    def test_alone_they_are_an_empty_answer_that_costs_no_embedding(self):
-        found, searched, embed = self._search("notes_voyage_4_large", "email_voyage_4_large")
-        self.assertEqual(([], []), (found, searched))
-        embed.assert_not_called()
-
-    def test_the_model_is_not_told_of_them(self):
+class PromiseTests(unittest.TestCase):
+    def test_the_model_is_not_told_of_notes_and_emails(self):
         from voice.graph_tool import KNOWLEDGE_TOOL
 
         for words in (SearchKnowledgeBaseTool.description, KNOWLEDGE_TOOL["description"]):
@@ -125,6 +47,20 @@ class UniqueTextsTests(unittest.TestCase):
     def test_hits_without_text_are_kept(self):
         results = [{"id": "x", "distance": 0.5, "entity": {}}, {"id": "y", "distance": 0.6, "entity": {}}]
         self.assertEqual(results, unique_texts(results))
+
+
+class BatchReadTests(unittest.TestCase):
+    def test_keys_the_table_left_are_asked_again_and_a_row_is_never_just_missing(self):
+        asked = {"Conversation": {"Keys": [{"id": "b"}]}}
+        table = MagicMock()
+        table.batch_get_item.side_effect = [{"Responses": {"Conversation": [{"id": "a"}]}, "UnprocessedKeys": asked},
+                                            {"Responses": {"Conversation": [{"id": "b"}]}}]
+        with patch.object(visibility.time, "sleep"):
+            self.assertEqual(visibility._batch_get(table, "Conversation", [{"id": "a"}, {"id": "b"}], "id", {}), [{"id": "a"}, {"id": "b"}])
+            self.assertEqual(table.batch_get_item.call_args.kwargs["RequestItems"], asked)
+            table.batch_get_item.side_effect = lambda **_: {"UnprocessedKeys": asked}
+            with self.assertRaises(RuntimeError):
+                visibility._batch_get(table, "Conversation", [{"id": "b"}], "id", {})
 
 
 class ConversationLineageTests(unittest.TestCase):

@@ -308,7 +308,7 @@ class QueuedWithVectorsCases:
         self.rag.pending.put_back(self.every_row()[0], attempts=0, retry_at=0.0, mode=mode)
         self.cluster.away = OSError("closed")
         self.assertEqual(self.work(mode).waiting, 1)
-        self.assertEqual((self.paid, self.cluster.calls, self.rag.pending.held("A").code), ([], ["versions"], "OSError"))
+        self.assertEqual((self.paid, self.cluster.calls, self.rag.pending.held("A").code), ([], ["ready"], "OSError"))
         self.cluster.away = None
         self.run_for(2)
         self.assertEqual((len(self.paid), self.queue(), self.stored(kind)), (1, {}, 2))
@@ -346,7 +346,7 @@ class QueuedWithVectorsCases:
         self.assertEqual((report.dropped, len(self.paid)), (self.ITEMS, 1))
         stored = ["delete_outdated"] if mode == MODE_SYNC else []
         self.assertEqual([call for call in self.cluster.calls if call != "upsert"],
-                         ["versions"] + ["holds"] * self.ITEMS + stored)
+                         ["ready", "versions"] + ["holds"] * self.ITEMS + stored)
         self.assertEqual(sum(self.queue().values()), 1 if mode == MODE_BATCH else 0)
 
     @every
@@ -471,7 +471,7 @@ class StoreAwayTest(RepeatsCase):
             self.assertTrue(self.save("n2").queued)
             hold = self.rag.pending.held("A")
             self.assertEqual((hold.waits, hold.until > self.clock(), len(self.paid)), (waits, True, 1))
-        self.assertEqual(set(self.cluster.calls), {"upsert", "count", "holds"})
+        self.assertEqual(set(self.cluster.calls), {"upsert", "ready", "holds"})
 
     def test_a_save_that_is_stored_ends_the_hold(self):
         self.save()

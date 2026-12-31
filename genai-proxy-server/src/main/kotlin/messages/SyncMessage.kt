@@ -19,12 +19,4 @@ enum class SyncMessage(
     SYNC_FORBIDDEN("'{id}' in {table} isn't yours to change or delete."),
     SYNC_TOOL_NAME_TAKEN("Connector '{id}' has a tool named '{name}', and another tool of yours already has that name."),
     SYNC_KIND_INVALID("Unknown sync kind {kind}. Use memoryOps or usage."),
-    /** The Mac's vectors (UA-637): made on another model than the account's, or too many in one push. */
-    SYNC_EMBEDDING_MODEL_MISMATCH("These vectors were made with {model}, but the account embeds with {expected}. The Mac re-embeds and pushes again."),
-    SYNC_VECTORS_TOO_MANY("A vectors push can carry at most {maxRows} rows."),
-    /** The engine's refusals of a vectors push or delete, relayed by code (VectorSyncActivity). */
-    VECTORS_TOO_MANY_ROWS("A vectors push or delete can carry at most {max} rows."),
-    VECTORS_COLLECTION_STALE("Your search index was made with another version of the embedding model, so new items can't be added to it."),
-    VECTOR_DB_NOT_CONFIGURED("Connect a vector database in Settings first."),
-    EMBEDDING_KEY_MISSING("Add an embedding key in Settings first."),
 }

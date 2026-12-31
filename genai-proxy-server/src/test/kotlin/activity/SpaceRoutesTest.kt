@@ -88,7 +88,7 @@ class SpaceRoutesTest {
             registerProjectRoutes(projects, mockk(relaxed = true), management)
             registerSearchRoutes(mockk(relaxed = true), search)
             registerGetConversationRoutes(mockk(relaxed = true), conversations)
-            registerGenerateTextStreamRoutes(orchestrator, mockk(relaxed = true), ExchangeSideEffects(mockk(relaxed = true), mockk(relaxed = true), AppScope()))
+            registerGenerateTextStreamRoutes(orchestrator, mockk(relaxed = true), ExchangeSideEffects(mockk(relaxed = true), AppScope()))
         }
         coEvery { management.getCustomerConversationsPaginated(customerId, any(), any(), any()) } returns
             GetCustomerConversationsResponse(emptyList(), null)

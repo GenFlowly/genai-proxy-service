@@ -3,12 +3,11 @@
 /models lists everything LiteLLM's catalog knows for a provider, which is
 broader than what the encoding pipeline can embed — e.g. it lists
 voyage-multimodal-* models the Voyage text-embed path rejects. Selecting one
-used to fail silently, days later, deep in the encoding server (the whole
-Step Functions run aborts before the store step, so nothing reaches Milvus).
+would fail unseen in the index's Lambdas, and nothing would reach Milvus.
 
 This endpoint closes that gap: for each LiteLLM candidate it makes a tiny
 one-token embed against the SAME vendor endpoint the production encoder uses
-(`encoding_library.get_embedding_model`'s dispatch), so a model that probes OK
+(`encoding_library.adapters.voyage` and `.openai`), so a model that probes OK
 is exactly one the pipeline can embed. The key is passed in the Authorization
 header per request — we deliberately do NOT set VOYAGE_API_KEY / OPENAI_API_KEY
 in the environment (this server is shared and its own /retrieve query-embedding
@@ -81,7 +80,7 @@ class ProbeModelsResponse(BaseModel):
 def _endpoint_and_payload(provider: str, model: str) -> tuple[str, dict]:
     """The exact vendor endpoint + minimal payload the production encoder uses.
 
-    Mirrors encoding_library.get_embedding_model: voyage-context-* goes to the
+    As encoding_library.adapters.voyage: voyage-context-* goes to the
     contextualized-embeddings endpoint; every other voyage model and all openai
     models go to the standard embeddings endpoint.
     """

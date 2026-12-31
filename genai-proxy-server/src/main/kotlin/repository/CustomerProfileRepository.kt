@@ -914,6 +914,36 @@ class CustomerProfileRepository(
             }
         }
 
+    /** The customer's models as they are stored, read consistently; null when none are. Throws when they can't be read. */
+    suspend fun storedModels(customerId: String): AttributeValue? = withContext(Dispatchers.IO) {
+        dynamoDbClient.getItem {
+            it.tableName(CUSTOMER_PREFERENCES_TABLE).key(preferencesKey(customerId)).projectionExpression(PREFERRED_MODELS).consistentRead(true)
+        }.item()?.get(PREFERRED_MODELS)
+    }
+
+    /**
+     * Stores [model] as its vendor's among [stored], which [storedModels] answered: the other vendors' stay as they are,
+     * and so does the vendor's token limit when [model] has none. False, with nothing stored, when the models changed since.
+     */
+    suspend fun saveVendorModel(customerId: String, stored: AttributeValue?, model: AIConfig): Boolean = withContext(Dispatchers.IO) {
+        fun ofVendor(entry: AttributeValue) = entry.m()["aiVendor"]?.s() == model.aiVendor.name
+        val entries = stored?.l().orEmpty()
+        val maxTokens = model.maxTokens ?: entries.firstOrNull(::ofVendor)?.m()?.get("maxTokens")?.n()?.toIntOrNull()
+        val models = entries.filterNot(::ofVendor) + aiConfigToAttributeValue(listOf(model.copy(maxTokens = maxTokens))).l()
+        val values = mapOf(":models" to AttributeValue.fromL(models), ":now" to AttributeValue.fromS(Instant.now().toString()))
+        try {
+            dynamoDbClient.updateItem {
+                it.tableName(CUSTOMER_PREFERENCES_TABLE).key(preferencesKey(customerId))
+                    .updateExpression("SET $PREFERRED_MODELS = :models, updatedAt = :now, createdAt = if_not_exists(createdAt, :now)")
+                    .conditionExpression(if (stored == null) "attribute_not_exists($PREFERRED_MODELS)" else "$PREFERRED_MODELS = :stored")
+                    .expressionAttributeValues(if (stored == null) values else values + (":stored" to stored))
+            }
+            true
+        } catch (e: ConditionalCheckFailedException) {
+            false
+        }
+    }
+
     /**
      * Whether the customer turned chat indexing on: GetItem on the table key (PK customerId),
      * projected to that attribute and read consistently, since it decides what leaves for their
@@ -953,6 +983,15 @@ class CustomerProfileRepository(
             .updateExpression("SET $EMBEDDED_FAMILY = :to").conditionExpression("$EMBEDDED_FAMILY = :from")
             .expressionAttributeValues(mapOf(":from" to AttributeValue.fromS(from), ":to" to AttributeValue.fromS(to)))
     }.build()
+
+    /** The write that notes a reindex at [at], for a caller's transaction: refused when one was noted after [unlessSince]. */
+    fun reindexNoted(customerId: String, at: Instant, unlessSince: Instant): TransactWriteItem = TransactWriteItem.builder().update {
+        it.tableName(CUSTOMER_PREFERENCES_TABLE).key(preferencesKey(customerId))
+            .updateExpression("SET $REINDEXED_AT = :at").conditionExpression("attribute_not_exists($REINDEXED_AT) OR $REINDEXED_AT <= :since")
+            .expressionAttributeValues(mapOf(":at" to epoch(at), ":since" to epoch(unlessSince)))
+    }.build()
+
+    private fun epoch(at: Instant): AttributeValue = AttributeValue.fromN(at.epochSecond.toString())
 
     private fun preferencesKey(customerId: String) = mapOf(CUSTOMER_ID_KEY to AttributeValue.fromS(customerId))
 
@@ -1430,6 +1469,8 @@ class CustomerProfileRepository(
         /** The one chosen model (UA-637); the per-category fields older clients wrote are read for the lock and removed on a save. */
         private const val EMBEDDING_MODEL_ATTRIBUTE = "embeddingModel"
         private const val EMBEDDED_FAMILY = "embeddedFamily"
+        private const val PREFERRED_MODELS = "preferredModels"
+        private const val REINDEXED_AT = "indexReindexedAt"
         private val LEGACY_EMBEDDING_MODEL_ATTRIBUTES = listOf("embeddingModelConversations", "embeddingModelNotes")
         private val EMBEDDING_MODEL_ATTRIBUTES = listOf(EMBEDDING_MODEL_ATTRIBUTE) + LEGACY_EMBEDDING_MODEL_ATTRIBUTES
 

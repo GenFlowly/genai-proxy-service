@@ -115,7 +115,7 @@ class ConversationPagesTest {
         val conversations = ConversationRepository(client, logger, mockk(relaxed = true), sequence, reads)
         val service = ConversationService(conversations, shares, CustomerProfileRepository(ddb, logger), projects, blocks, ContentFilter(emptyList()))
         val management = ConversationManagementService(
-            service, conversations, shares, projects, mockk(relaxed = true), mockk(relaxed = true), mockk(), mockk(), mockk(relaxed = true), mockk(),
+            service, conversations, shares, projects, mockk(relaxed = true), mockk(), mockk(), mockk(relaxed = true), mockk(),
             mockk(relaxed = true), ContentFilter(emptyList()), reads = reads,
         )
     }

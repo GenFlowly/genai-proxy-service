@@ -68,8 +68,9 @@ class IngestReport:
     written since: its vectors are made, not these. `deleted`: the document
     had no text, or the item is gone, and nothing of it is left.
     `not_allowed`: the item may not be embedded; it is found by its words only.
-    `unchanged`: its vectors were there, made from these very chunks. A
-    document marked WORDS_ONLY has `chunks` alone."""
+    `unchanged`: its vectors were there, made from these very chunks.
+    `older`: nobody saved the item, and its vectors of another space stay as
+    they are. A document marked WORDS_ONLY has `chunks` alone."""
     chunks: int = 0
     embedded: bool = False
     queued: bool = False
@@ -77,6 +78,7 @@ class IngestReport:
     deleted: bool = False
     not_allowed: bool = False
     unchanged: bool = False
+    older: bool = False
 
 
 @dataclass(frozen=True)
@@ -107,7 +109,7 @@ class PermissionUnknown(RuntimeError):
 
 def ingest(rag: "Rag", doc: Doc, *, target: Optional[EmbedTarget] = None, mode: Optional[str] = None,
            targets: Optional[batch.TargetResolver] = None, saved_at: Optional[float] = None,
-           now: Optional[float] = None) -> IngestReport:
+           looked_at: bool = False, now: Optional[float] = None) -> IngestReport:
     """Indexes the document's text and arranges its vectors. Vectors need a
     vector index, a pending store and the partition's target; without one of
     them the item is found by its words only. A model the registry does not
@@ -116,7 +118,12 @@ def ingest(rag: "Rag", doc: Doc, *, target: Optional[EmbedTarget] = None, mode: 
 
     `targets` is asked once the vectors are stored: an item whose partition
     has changed its model since `target` was read is queued for the new one.
-    Without it nothing of an earlier text is deleted in the other models."""
+    Without it nothing of an earlier text is deleted in the other models.
+
+    `looked_at`: the host goes through its items, and nobody has saved this
+    one now. With the target's `older_stay` one that has vectors of another
+    space alone gets no others, nor does one whose vectors cannot be asked
+    for: the partition has still to say whether its older items get them."""
     rag.kind(doc.kind)
     if mode is not None and mode not in MODES:
         raise ValueError(f"mode is one of {', '.join(MODES)}")
@@ -172,6 +179,8 @@ def ingest(rag: "Rag", doc: Doc, *, target: Optional[EmbedTarget] = None, mode: 
         there, hold = _is_embedded(rag, spec, stored, hold, clock)
         if there:
             return IngestReport(chunks=len(chunks), unchanged=True) if _recorded(rag, doc) else _removed(rag, doc)
+    if looked_at and target.older_stay and _is_older(rag, doc, spec):
+        return IngestReport(chunks=len(chunks), older=True) if _recorded(rag, doc) else _removed(rag, doc)
     row = PendingItem(doc.partition, doc.kind, doc.key, doc.version, mode, queued_at=0.0 if now is None else now)
     # Queued before it is embedded: a save cut short in the vendor's call is taken up by the worker.
     if not batch.queue_item(rag, row):
@@ -287,14 +296,41 @@ def _is_embedded(rag: "Rag", spec: ModelSpec, stored: Sequence[StoredChunk], hol
         return False, _hold_back(rag, stored[0].ref.partition, hold, e, now)
 
 
+def _is_older(rag: "Rag", doc: Doc, spec: Optional[ModelSpec]) -> bool:
+    """Whether the item, as it is now, has vectors, none of them in the model's space. Yes when that cannot be read. A
+    model the registry does not have shares its space with none. Vectors of an earlier text are none: they answer for
+    what the item no longer says. An item that only the store's listing names has vectors no model is asked for, such
+    as those in a layout the store has left: which text they are of is not recorded."""
+    try:
+        if spec is not None and doc.key in _held(rag, doc.partition, spec, doc.kind, [doc.key]):
+            return False
+        outdated = False
+        for model_id in rag.vectors.models(doc.partition, kinds=[doc.kind], besides=[spec] if spec is not None else ()):
+            try:
+                other = rag.spec(model_id)
+            except UnknownModel:
+                return True
+            versions = rag.vectors.versions(doc.partition, other, doc.kind, [doc.key])
+            if doc.key in versions:
+                if versions[doc.key] in (None, doc.version):
+                    return True
+                outdated = True
+        return not outdated and doc.key in rag.vectors.keys(doc.partition, doc.kind, parent=doc.parent or None)
+    except Exception as e:
+        code = batch.error_code(e)
+        logger.warning("Whether an item has older vectors could not be read: code=%s", code)
+        metrics.count(metrics.ADAPTER_ERRORS, adapter=batch.ADAPTER, operation="is_older", code=code)
+        return True
+
+
 def _may_buy(rag: "Rag", doc: Doc, spec: ModelSpec, hold: Hold, now: float) -> bool:
     """Whether an item of a partition that has a hold is embedded in its save:
-    when that is over, and the vector store answers something free."""
+    when that is over, and the vector store is ready."""
     if hold.until > now:
         _count_waiting(ON_HOLD)
         return False
     try:
-        rag.vectors.count(doc.partition, spec, doc.kind)
+        rag.vectors.ready(doc.partition, spec)
     except Exception as e:
         _count_waiting(batch.error_code(e))
         _hold_back(rag, doc.partition, hold, e, now)
@@ -392,7 +428,7 @@ def _held(rag: "Rag", partition: str, spec: ModelSpec, kind: str, keys: Sequence
     """The version of each item's vectors in the model, or in another one of
     its space, the newest of them. None where a store records none."""
     held = dict(rag.vectors.versions(partition, spec, kind, keys))
-    others = rag.vectors.models(partition, kinds=[kind], besides=[spec.id]) if spec.family is not None else ()
+    others = rag.vectors.models(partition, kinds=[kind], besides=[spec]) if spec.family is not None else ()
     for model_id in others:
         try:
             other = rag.spec(model_id)

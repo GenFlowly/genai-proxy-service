@@ -47,12 +47,8 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
-import com.genflowly.EmbeddingConstants
 import com.genflowly.models.GeneratedPersona
 import com.genflowly.models.RequestType
-import com.genflowly.models.encoding.EncodingInstructionData
-import com.genflowly.models.encoding.EncodingSaveInstructionRequest
-import com.genflowly.providers.EncodingServerClient
 import com.genflowly.providers.RetrievalServerClient
 import mu.KotlinLogging
 
@@ -77,7 +73,6 @@ class InstructionService(
     private val sharedUsersResolver: SharedUsersResolver,
     private val agentResolutionService: AgentResolutionService,
     private val generationAgentExecutor: GenerationAgentExecutor,
-    private val encodingServerClient: EncodingServerClient,
     private val retrievalServerClient: RetrievalServerClient,
     private val appScope: AppScope,
     private val customerEntitlementService: CustomerEntitlementService,
@@ -181,7 +176,6 @@ class InstructionService(
         color: String? = null,
         tags: List<String>? = null,
         category: String? = null,
-        bearerToken: String? = null,
         reason: VersionReason = VersionReason.CREATED,
         blocks: List<InstructionBlock>? = null,
         syncClientId: String? = null,
@@ -228,20 +222,6 @@ class InstructionService(
             instructionRepository.saveInstruction(newInstruction)
         }
         changed(instructionId, creator)
-
-        // Push the new version into the embedding pipeline (semantic search
-        // index). Only when the caller is the creator: index rows are stamped
-        // with the encoder's customer_id and the store step's delete-before-
-        // insert is scoped to it, so a shared-EDIT save would strand the
-        // creator's chunks of prior versions under a different partition.
-        // Search doesn't care whose partition the rows are in (it filters by
-        // instruction key), but each instruction's rows must stay under
-        // exactly one customer. Fire-and-forget — indexing is best-effort;
-        // DDB is the source of truth.
-        if (bearerToken != null && creator == customerId) {
-            encodeInstructionAsync(customerId, newInstruction, bearerToken)
-        }
-        composed?.let { indexNewParts(customerId, it, bearerToken) }
 
         return responseOf(newInstruction.copy(createdAt = java.time.Instant.now().toString()), role, customerId)
     }
@@ -309,41 +289,6 @@ class InstructionService(
         }
     }
 
-    /** Async push of an instruction version into the embedding pipeline. */
-    private fun encodeInstructionAsync(
-        customerId: String,
-        instruction: com.genflowly.models.Instruction,
-        bearerToken: String
-    ) {
-        appScope.launch {
-            try {
-                if (!customerEntitlementService.embedsIntoCollections(customerId)) return@launch
-                val prefs = runCatching { customerProfileRepository.getAIConfigPreferences(customerId) }.getOrNull()
-                encodingServerClient.encodeInstruction(
-                    EncodingSaveInstructionRequest(
-                        client = "instruction",
-                        modelType = EmbeddingConstants.modelTypeFor(prefs?.embeddingModel),
-                        modelName = prefs?.embeddingModel ?: EmbeddingConstants.MODEL_NAME,
-                        data = EncodingInstructionData(
-                            instruction_id = instruction.id,
-                            instructionId = instruction.id,
-                            version = instruction.version ?: 1,
-                            name = instruction.name,
-                            instructions = instruction.instructions,
-                            category = instruction.category,
-                            tags = instruction.tags,
-                            created_at = java.time.Instant.now().toString(),
-                            createdAt = java.time.Instant.now().toString()
-                        )
-                    ),
-                    bearerToken
-                )
-            } catch (e: Exception) {
-                logger.error(e) { "Failed to push instruction ${instruction.id} to embedding pipeline" }
-            }
-        }
-    }
-
     /**
      * Creates the instruction/version, named [instructionName] (or as the
      * copied one, or after its first line), then generates its persona
@@ -354,7 +299,6 @@ class InstructionService(
         instructionName: String?,
         instruction: String,
         existingInstructionId: String?,
-        bearerToken: String? = null,
         blocks: List<InstructionBlock>? = null,
         syncClientId: String? = null,
     ): InstructionResponse {
@@ -374,7 +318,6 @@ class InstructionService(
             color = previous?.color,
             tags = previous?.tags,
             category = previous?.category,
-            bearerToken = bearerToken,
             blocks = blocks,
             syncClientId = syncClientId,
         )
@@ -515,16 +458,6 @@ class InstructionService(
         nextVersion(authorId, current, name, InstructionComposer.Composed(listOf(TextBlock(text)), emptyMap(), text), version)
 
     fun versionPut(instruction: com.genflowly.models.Instruction): TransactWriteItem = instructionRepository.instructionPut(instruction)
-
-    /** Indexes [instruction] for search when [authorId] created it (see [createInstruction] for why). */
-    fun indexVersion(authorId: String, instruction: com.genflowly.models.Instruction, bearerToken: String?) {
-        if (bearerToken != null && instruction.creator == authorId) encodeInstructionAsync(authorId, instruction, bearerToken)
-    }
-
-    /** Indexes the parts [composed]'s new part boxes made, once the save that made them is done (see [PartService.indexVersion]). */
-    fun indexNewParts(authorId: String, composed: InstructionComposer.Composed, bearerToken: String?) {
-        composed.created.forEach { parts?.indexVersion(authorId, it, bearerToken) }
-    }
 
     /**
      * Whether [customerId] may read [instructionId], which [creator] made: they
@@ -923,10 +856,13 @@ class InstructionService(
 
     /**
      * Takes back the instruction [instructionId], which [customerId] just made for something that then
-     * couldn't be stored. One changed since stays: somebody uses it.
+     * couldn't be stored. One changed since stays: somebody uses it. Called again after it failed, it
+     * finishes what is left of one that is gone already.
      */
     suspend fun takeBack(customerId: String, instructionId: String) {
-        removing(customerId, instructionId) { instructionRepository.deleteUnchanged(customerId, instructionId) }
+        removing(customerId, instructionId) {
+            instructionRepository.deleteUnchanged(customerId, instructionId) || instructionRepository.getLatestInstructionVersion(instructionId, consistent = true) == null
+        }
     }
 
     /**

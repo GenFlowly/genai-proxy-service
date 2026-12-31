@@ -11,6 +11,7 @@ import time
 import unittest
 from pathlib import Path
 
+from hosts.mac import exit_codes
 from hosts.mac.tests.harness import FakeHost, Script, Sidecar, cleanup, short_dir, stream_turn
 
 ENGINE = Path(__file__).resolve().parents[3]
@@ -141,7 +142,7 @@ class SidecarCrashReportTest(unittest.TestCase):
             f.write(f"not a database {DECOY_KEY} {DECOY_PROMPT}".encode() * 200)
         line = self.sidecar.launch_line(dataDir=data_dir, crashReports=True)
         out = self.sidecar.run(line)
-        self.assertEqual(out.returncode, 70, out.stderr[-2000:])
+        self.assertEqual(out.returncode, exit_codes.STARTUP, out.stderr[-2000:])
         events = self.wait_reports()
         self.assertTrue(events, "the startup failure was reported")
         self.assertTrue(any(v.get("type") for e in events for v in (e.get("exception") or {}).get("values") or []))

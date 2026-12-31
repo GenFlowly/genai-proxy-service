@@ -20,7 +20,7 @@ from unittest import mock
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from hosts.mac import hostclient
+from hosts.mac import hostclient, removals
 from hosts.mac.sync import engine as sync_engine
 from hosts.mac.sync import state as sync_state
 from hosts.mac.sync.engine import BACKOFF_MS, CODES, DEBOUNCE_MS, PERIODIC_MS, PROBE_MS, SyncClient
@@ -58,8 +58,10 @@ class FakeTimers:
         self.settle = settle
         self.timers: list[list] = []
         self.seq = 0
+        self.loop = None
 
     def later(self, delay_s, fn):
+        self.loop = asyncio.get_running_loop()
         self.seq += 1
         handle = [self.clock.now + delay_s, self.seq, fn, True]
         self.timers.append(handle)
@@ -71,7 +73,8 @@ class FakeTimers:
             self.timers.remove(handle)
 
     def soon(self, fn) -> None:
-        asyncio.get_running_loop().call_soon_threadsafe(fn)
+        """From any thread, as the client's own; a thread's goes to the loop that set the timers."""
+        (asyncio._get_running_loop() or self.loop).call_soon_threadsafe(fn)
 
     def pending(self) -> list[int]:
         """The live timers' delays from now, in ms, soonest first."""
@@ -767,7 +770,13 @@ class Routes(unittest.TestCase):
         body = {"mode": "signedIn", "partition": "cust-1", "user": {"id": "cust-1"}, "runnerId": "r-1"}
         self.assertEqual(self.client.post("/engine/sync/account", json=body).json()["phase"], "idle")
         self.assertEqual(self.calls[-1], ("account", {"mode": "signedIn", "partition": "cust-1", "user": {"id": "cust-1"},
-                                                      "runner_id": "r-1", "device_name": ""}))
+                                                      "runner_id": "r-1", "device_name": "", "leaving": False}))
+        with mock.patch.object(removals, "list_accounts") as listed:
+            self.client.post("/engine/sync/account", json={**body, "accounts": ["cust-1", 7, "cust-2"]})
+        listed.assert_called_once_with(["cust-1", "cust-2"])
+        for leaving, taken in ((True, True), ("true", False), (1, False)):
+            self.client.post("/engine/sync/account", json={**body, "leaving": leaving})
+            self.assertIs(self.calls[-1][1]["leaving"], taken)
         self.assertEqual(self.client.post("/engine/sync/account", json={"mode": "none"}).status_code, 200)
         self.assertEqual(self.calls[-1][1]["partition"], None)
         self.assertEqual(self.client.post("/engine/sync/account", json={"mode": "signedIn", "partition": "bad id!"}).status_code, 400)

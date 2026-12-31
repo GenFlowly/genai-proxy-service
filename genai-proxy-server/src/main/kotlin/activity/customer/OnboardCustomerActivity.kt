@@ -21,7 +21,6 @@ import io.ktor.server.auth.authenticate
 import io.ktor.server.request.receiveText
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
-import io.ktor.http.HttpHeaders
 import com.genflowly.models.OnboardCustomerRequest
 import kotlinx.serialization.json.Json
 import org.slf4j.LoggerFactory
@@ -82,7 +81,6 @@ fun Route.registerOnboardCustomerRoutes(
 
             logger.info("Onboarding user: sub={}, client={}", LogSanitize.sub(tokenSub), client)
 
-            val authHeader = call.request.headers[HttpHeaders.Authorization]
             val accessToken = call.bearerToken()
 
             val customer = try {
@@ -90,7 +88,6 @@ fun Route.registerOnboardCustomerRoutes(
                     sub = tokenSub,
                     client = client,
                     displayName = request.name,
-                    authHeader = authHeader,
                     userInfo = { userInfo.userInfo(accessToken) },
                 )
             } catch (e: ForbiddenException) {

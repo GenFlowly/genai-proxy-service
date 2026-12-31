@@ -496,7 +496,7 @@ struct ComposerView: View {
                     pending[index].ref = ref
                 }
             } catch {
-                toasts.showToast(L("conversation.request.attachmentUploadFailed"))
+                toasts.showToast(error.changeFailure(L("conversation.request.attachmentUploadFailed")))
                 pending.removeAll { $0.id == entry.id }
             }
         }

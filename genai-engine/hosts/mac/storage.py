@@ -10,7 +10,6 @@ import logging
 import uuid
 from typing import Iterable, Optional
 
-from hosts.mac import legacy_index
 from ports.storage import TABLE_KEYS
 
 logger = logging.getLogger(__name__)
@@ -273,30 +272,6 @@ class SqliteStorage:
             current = parent
         return lineage
 
-    def visible_results(self, account_id, results):
-        from graph.visibility import unique_texts
-
-        kept = []
-        for result in unique_texts(results):
-            data_type = result.get("data_type")
-            metadata = result.get("metadata") or {}
-            key = metadata.get("conversation_key") or metadata.get("note_key") or result.get("item_id")
-            if data_type == "conversation":
-                row = self.get_item(account_id, "Conversation", {"conversationId": key}) if key else None
-                if row is None or row.get("is_delete") or row.get("archived"):
-                    continue
-                if row.get("title"):
-                    result = {**result, "conversation_title": row["title"]}
-            elif data_type == "notes":
-                row = self.get_item(account_id, "CustomerNotes", {"noteKey": key}) if key else None
-                if row is None or row.get("is_delete") is True:
-                    continue
-            else:
-                # No other type has a check here.
-                continue
-            kept.append(result)
-        return kept
-
     # --- partitions (I-9 rule 20) ----------------------------------------------
     # Callers refuse both while any run is pending (api.py, 409 PARTITION_BUSY):
     # a run's input, checkpoints and finalizer name its partition.
@@ -312,6 +287,7 @@ class SqliteStorage:
         keys and the files under them take the account's prefix, so the same
         key names the same bytes here and in the cloud (hosts/mac/sync/blobs.py).
         A crash before they did is made up for at the next start (finish_files)."""
+        from hosts.mac.db import ACCOUNT_TABLES
         from hosts.mac.sync.blobs import BlobMarks
         from hosts.mac.sync.keys import META_SINCE
         from hosts.mac.sync.state import TOMBSTONES_TABLE, SyncState
@@ -319,7 +295,7 @@ class SqliteStorage:
         def attach(conn):
             out = {}
             conn.execute("DELETE FROM engine_meta WHERE key = ?", (META_SINCE.format(partition=to_account),))
-            for table in _account_tables(conn):
+            for table in ACCOUNT_TABLES:
                 if table == "items":
                     conn.execute("DELETE FROM items WHERE account_id = ? AND tbl = ?", (from_account, TOMBSTONES_TABLE))
                     conn.execute("DELETE FROM items WHERE account_id = ? AND (tbl, pk) IN"
@@ -338,16 +314,11 @@ class SqliteStorage:
                 elif table == "blob_sync":
                     out[table] = BlobMarks.move(conn, from_account, to_account)
                     continue
-                elif table in ("sync_marks", "sync_state"):
+                elif table in ("sync_marks", "sync_state", "sync_gaps"):
                     # This Mac's partition is never synced: whatever it holds here is dropped, the account's kept.
                     cur = conn.execute(f"DELETE FROM {table} WHERE account_id = ?", (from_account,))
                     if table == "sync_marks":
                         continue
-                elif key := legacy_index.key_of(table):
-                    conn.execute(f"DELETE FROM {table} WHERE account_id = ? AND {key} IN"
-                                 f" (SELECT {key} FROM {table} WHERE account_id = ?)", (to_account, from_account))
-                    cur = conn.execute(f"UPDATE {table} SET account_id = ? WHERE account_id = ?",
-                                       (to_account, from_account))
                 else:
                     cur = conn.execute(f"UPDATE {table} SET account_id = ? WHERE account_id = ?",
                                        (to_account, from_account))
@@ -410,13 +381,13 @@ class SqliteStorage:
             logger.warning("Files left by an attach or a removal that was cut off: %s finished", done)
         return done
 
-    def remove_partition(self, account_id: str, delete_workflows=None) -> dict:
+    def remove_partition(self, account_id: str, delete_workflows=None, files: bool = True) -> dict:
         """Every row and file of one account: our tables, its runs' DBOS rows
         (through DBOS, children included), their checkpoints, and its blob folder.
         They can be read in the file until it is written anew, which is due from
         then on (hosts/mac/cleanup.py erase).
-        delete_workflows(ids) defaults to DBOS.delete_workflows."""
-        from hosts.mac.db import ERASE_DUE
+        delete_workflows(ids) defaults to DBOS.delete_workflows. Without `files`, they are finish_files' to delete."""
+        from hosts.mac.db import ACCOUNT_TABLES, ERASE_DUE
         from hosts.mac.sync.keys import META_AGAIN, META_SINCE
         from hosts.mac.sync.settings import META_CONNECTOR_KEYS
 
@@ -435,7 +406,7 @@ class SqliteStorage:
                     if _has_table(conn, table):
                         cur = conn.execute(f"DELETE FROM {table} WHERE thread_id IN ({marks})", batch)
                         out[table] = out.get(table, 0) + cur.rowcount
-            for table in _account_tables(conn):
+            for table in ACCOUNT_TABLES:
                 cur = conn.execute(f"DELETE FROM {table} WHERE account_id = ?", (account_id,))
                 out[table] = cur.rowcount
             for key in (META_SINCE, META_AGAIN, META_CONNECTOR_KEYS):
@@ -446,10 +417,11 @@ class SqliteStorage:
             return out
 
         due = []
-        self.finish_files()
+        if files:
+            self.finish_files()
         out = self.db.write(remove)
         out["workflows"] = len(ids)
-        if self.blobs is not None:
+        if files and self.blobs is not None:
             out["blobs"] = self.blobs.remove_prefix(account_id) + self.blobs.remove_prefix(f"customers/{account_id}")
             self._files_done(due[-1])
         self._partition_changed(account_id)
@@ -511,10 +483,3 @@ def _rekey_attachments(conn, from_account: str, to_account: str) -> int:
 
 def _has_table(conn, name: str) -> bool:
     return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)).fetchone() is not None
-
-
-def _account_tables(conn) -> list[str]:
-    """Every table of ours with an account_id column."""
-    from hosts.mac.db import ACCOUNT_TABLES
-
-    return [*ACCOUNT_TABLES, *legacy_index.account_tables(conn)]

@@ -5,7 +5,7 @@ import path from 'path';
 import { describeError, LogFields } from '../runner/log';
 import type { Timers } from '../runner/runner';
 import { newToken } from './auth';
-import { EngineHealth, EXIT_SCHEMA_TOO_NEW, EXIT_VERSION_MISMATCH, HOST_MODULE, LaunchMessage, parseHealth, PYTHON } from './contract';
+import { EARLIER_EXIT_CODES, EngineHealth, EXIT_CODES, HOST_MODULE, isLastWords, LaunchMessage, parseHealth, PYTHON } from './contract';
 import { engineHome, newSocketDir, SocketDir, sweepSocketDirs } from './paths';
 import { engineRequest, EngineReply, EngineRequest, openRequest } from './unixHttp';
 
@@ -22,7 +22,8 @@ export type EngineState =
   | { kind: 'off' }
   | { kind: 'installing'; received: number; total: number | null }
   | { kind: 'starting' }
-  | { kind: 'ready'; version: string }
+  /** `removalOpen`: an account's data was to be removed at the start and is still here. */
+  | { kind: 'ready'; version: string; removalOpen?: true }
   | { kind: 'degraded'; restarts: number }
   | { kind: 'failed'; code: EngineFailure };
 
@@ -31,8 +32,10 @@ export type EngineFailure =
   | 'ENGINE_CORRUPT'
   | 'ENGINE_DOWNLOAD_FAILED'
   | 'ENGINE_VERSION_MISMATCH'
-  /** The engine's database was written by a newer engine (exit 66): the app must be updated. */
+  /** The engine's database was written by a newer engine: the app must be updated. */
   | 'ENGINE_SCHEMA_TOO_NEW'
+  /** The data of an account removed while no engine ran can't be deleted, on a full disk say: the engine starts for nobody before it is. */
+  | 'ENGINE_REMOVAL_FAILED'
   | 'ENGINE_CRASHED'
   | 'ENGINE_START_TIMEOUT';
 
@@ -130,7 +133,19 @@ export const QUIT_GRACE_MS = 5_000;
 /** A failed engine download is tried again after 30 s, 1, 2, then every 5 minutes, while online. */
 export const DOWNLOAD_RETRY_MS = [30_000, 60_000, 120_000, 300_000] as const;
 /** The failures a Retry can mend; a version or schema the app can't run needs an update instead. */
-const RETRYABLE: ReadonlySet<EngineFailure> = new Set<EngineFailure>(['ENGINE_MISSING', 'ENGINE_CORRUPT', 'ENGINE_DOWNLOAD_FAILED', 'ENGINE_CRASHED', 'ENGINE_START_TIMEOUT']);
+const RETRYABLE: ReadonlySet<EngineFailure> = new Set<EngineFailure>(['ENGINE_MISSING', 'ENGINE_CORRUPT', 'ENGINE_DOWNLOAD_FAILED', 'ENGINE_CRASHED', 'ENGINE_START_TIMEOUT', 'ENGINE_REMOVAL_FAILED']);
+/** Exits after which a restart at once can't help. */
+const FINAL_EXITS: Partial<Record<number, EngineFailure>> = {
+  [EXIT_CODES.VERSION]: 'ENGINE_VERSION_MISMATCH',
+  [EXIT_CODES.SCHEMA_TOO_NEW]: 'ENGINE_SCHEMA_TOO_NEW',
+  [EXIT_CODES.REMOVAL]: 'ENGINE_REMOVAL_FAILED',
+};
+const EARLIER_FINAL_EXITS: Partial<Record<number, EngineFailure>> = {
+  [EARLIER_EXIT_CODES.VERSION]: 'ENGINE_VERSION_MISMATCH',
+  [EARLIER_EXIT_CODES.SCHEMA_TOO_NEW]: 'ENGINE_SCHEMA_TOO_NEW',
+};
+/** How long the rest of what a sidecar printed is waited for once it ended. */
+const LAST_WORDS_MS = 1_000;
 const HEALTH_FAILURES_TO_RESTART = 3;
 const PID_FILE = 'sidecar.pid';
 
@@ -215,6 +230,16 @@ export class EngineSupervisor {
       const at = this.listeners.indexOf(listener);
       if (at >= 0) this.listeners.splice(at, 1);
     };
+  }
+
+  /** Hears each time the sidecar comes up, not what else is said of a ready one. */
+  onReady(listener: () => void): () => void {
+    let kind = this.current.kind;
+    return this.onState((state) => {
+      const before = kind;
+      kind = state.kind;
+      if (kind === 'ready' && before !== 'ready') listener();
+    });
   }
 
   /** The current launch's token and socket, for the log's scrub list and the facade's relay; null between launches. */
@@ -540,14 +565,19 @@ export class EngineSupervisor {
     const spec = this.spec(engine, sockets);
     const child = this.spawnImpl(spec.command, spec.args, { cwd: spec.cwd, env: spec.env, stdio: ['pipe', 'pipe', 'pipe'] });
     this.child = child;
-    this.pipeOutput(child);
+    let said = false;
+    this.pipeOutput(child, () => { said = true; });
     let ended = false;
     const end = (code: number | null, signal: NodeJS.Signals | null) => {
       if (ended) return;
       ended = true;
-      this.exited(generation, child, code, signal);
+      this.exited(generation, child, code, signal, said);
     };
-    child.once('exit', end);
+    child.once('exit', (code, signal) => {
+      if (code === null || !EARLIER_FINAL_EXITS[code]) return end(code, signal);
+      child.once('close', () => end(code, signal));
+      this.timers.setTimeout(() => end(code, signal), LAST_WORDS_MS);
+    });
     // A spawn that fails (ENOENT, EAGAIN, EMFILE) emits an error and no exit: it is a crash of this launch.
     child.once('error', (error) => {
       this.options.log('engine spawn failed', { error: describeError(error) });
@@ -582,13 +612,11 @@ export class EngineSupervisor {
   /** Why this launch ended, when it wasn't a crash of its own: a start that timed out. */
   private restartFailed: EngineFailure | null = null;
 
-  private pipeOutput(child: ChildProcess): void {
-    const output = this.options.output;
-    if (!output) {
-      child.stdout?.resume();
-      child.stderr?.resume();
-      return;
-    }
+  private pipeOutput(child: ChildProcess, lastWords: () => void): void {
+    const output = (stream: 'stdout' | 'stderr', line: string) => {
+      if (stream === 'stderr' && isLastWords(line)) lastWords();
+      this.options.output?.(stream, line);
+    };
     for (const stream of ['stdout', 'stderr'] as const) {
       let pending = '';
       child[stream]?.setEncoding('utf8');
@@ -655,9 +683,13 @@ export class EngineSupervisor {
     this.lastHealth = health;
     this.unready = this.startTimeouts = 0;
     this.retryAttempt = 0;
-    this.set({ kind: 'ready', version: health.version });
+    this.setReady(health);
     this.scheduleHealth(generation);
     this.scheduleWatchdog(generation);
+  }
+
+  private setReady({ version, removalOpen }: EngineHealth): void {
+    this.set({ kind: 'ready', version, ...(removalOpen && { removalOpen: true }) });
   }
 
   private scheduleHealth(generation: number): void {
@@ -676,6 +708,7 @@ export class EngineSupervisor {
     if (health) {
       this.healthFailures = 0;
       this.lastHealth = health;
+      if (this.current.kind === 'ready') this.setReady(health);
     } else if (++this.healthFailures >= HEALTH_FAILURES_TO_RESTART && this.child) {
       this.options.log('engine unhealthy: killed', { failures: this.healthFailures });
       this.signal(this.child, 'SIGKILL');
@@ -731,13 +764,12 @@ export class EngineSupervisor {
     this.set({ kind: 'failed', code });
   }
 
-  private exited(generation: number, child: ChildProcess, code: number | null, signal: NodeJS.Signals | null): void {
+  private exited(generation: number, child: ChildProcess, code: number | null, signal: NodeJS.Signals | null, said: boolean): void {
     if (this.generation !== generation || this.child !== child) return;
     this.options.log('engine exited', { code, signal });
     this.clearTimers();
     if (this.stopping) return;
-    // Exit 65 and 66 say a restart can't help: the version isn't the paired one, or the database is a newer engine's.
-    const final: EngineFailure | null = code === EXIT_VERSION_MISMATCH ? 'ENGINE_VERSION_MISMATCH' : code === EXIT_SCHEMA_TOO_NEW ? 'ENGINE_SCHEMA_TOO_NEW' : null;
+    const final = code === null ? undefined : FINAL_EXITS[code] ?? (said ? EARLIER_FINAL_EXITS[code] : undefined);
     if (final) {
       this.failNow(final);
       return;

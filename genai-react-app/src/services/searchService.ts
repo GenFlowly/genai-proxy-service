@@ -1,7 +1,7 @@
 import { HttpMethod } from '../constants/http'
 import { endpoints } from '../config/endpoints'
 import { fetchWithRetry } from '../utils/apiUtils'
-import { searchErrorFrom } from './searchError'
+import { serverMessageErrorFrom } from '../utils/serverMessage'
 import { Space } from '../models/conversationHistory.models'
 
 export type SearchDataType = 'conversation' | 'memory'
@@ -42,7 +42,7 @@ export async function searchContent(
     })
 
     if (!response.ok) {
-        throw await searchErrorFrom(response, 'Search failed')
+        throw await serverMessageErrorFrom(response, 'Search failed')
     }
 
     return (await response.json()) as SearchResponse

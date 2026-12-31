@@ -36,7 +36,6 @@ import com.genflowly.service.PartService
 import com.genflowly.service.PartSnapshot
 import com.genflowly.service.UserBlockedException
 import com.genflowly.service.VersioningService
-import com.genflowly.utils.bearerToken
 import com.genflowly.utils.ensureAiDataConsent
 import com.genflowly.utils.requireAuthenticatedCustomerId
 import io.github.smiley4.ktoropenapi.config.ResponsesConfig
@@ -88,7 +87,7 @@ fun Route.registerPartRoutes(
             call.parts(customerProfileService) { customerId ->
                 if (!call.ensureAiDataConsent(customerProfileService)) return@parts
                 val request = call.receive<CreatePartRequest>()
-                call.respond(partService.createPart(customerId, request.name, request.text, request.fromInstructionId, call.bearerToken()))
+                call.respond(partService.createPart(customerId, request.name, request.text, request.fromInstructionId))
             }
         }
 
@@ -131,13 +130,8 @@ fun Route.registerPartRoutes(
             response {
                 code(HttpStatusCode.OK) { body<PartSearchResponse>() }
                 code(HttpStatusCode.BadRequest) { body<ErrorResponse>() }
-                code(HttpStatusCode.Conflict) {
-                    description = "Search isn't set up for this customer (code SEARCH_NOT_CONFIGURED); 'reason' " +
-                        "names the missing setting: VECTOR_DB_NOT_CONFIGURED or EMBEDDING_KEY_MISSING"
-                    body<SearchErrorResponse>()
-                }
                 code(HttpStatusCode.BadGateway) {
-                    description = "The search backend failed (code SEARCH_UNAVAILABLE)"
+                    description = "The search couldn't run (code SEARCH_UNAVAILABLE)"
                     body<SearchErrorResponse>()
                 }
             }

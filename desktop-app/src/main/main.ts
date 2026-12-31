@@ -458,6 +458,7 @@ interface AccountHooks {
   signedIn(user: HostUser): void;
   signedOut(user: HostUser): Promise<SignOutEffects>;
   accountGone(user: HostUser): Promise<SignOutEffects>;
+  finishRemoval(user: HostUser): Promise<void>;
 }
 
 /**
@@ -494,6 +495,7 @@ function startIdentity(config: AppConfig, log: RunnerLog, runnerId: string, secr
     signedIn: (user) => account.signedIn(user),
     signedOut: (user) => account.signedOut(user),
     accountGone: (user) => account.accountGone(user),
+    finishRemoval: (user) => account.finishRemoval(user),
   });
 }
 
@@ -573,6 +575,10 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     signedOut: (user) => accountSignedOut(user.id, accountKeys(), localAttach()),
     // The account was deleted on the server: its keys go the same way, its data stays, and the page hears one sentence.
     accountGone: (user) => accountGone(localAttach(), () => accountDeleted({ ...accountKeys(), notice: (code, params) => void sendNotice(mainWindow?.webContents ?? null, { code, params }, config.appOrigins), log: (event, fields) => log.write(event, fields) }, user)),
+    finishRemoval: async (user) => {
+      store?.removePartition(user.id);
+      await forgetPartition(user.id, accountKeys(), addressGate, netCache);
+    },
   });
   if (!config.liveSite) identity = identityService;
   // The Build store: the page's conversations, projects, preferences, local MCP servers, Code agents and coding jobs on this Mac.
@@ -908,6 +914,8 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     partitions: engine.partitions,
     store,
     signOut: () => identityService.signOut(),
+    leave: (account) => identityService.leave(account),
+    leaving: () => identityService.leaving,
     attachable,
     attachEnded: (account) => void uploadKeys(account),
     vendorKeysHere: () => vendorKeysOf(vault, LOCAL_PARTITION).length,
@@ -1187,9 +1195,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       showRunnerState(runner.state, updates.state, trayActions);
     });
     // The sidecar keeps nothing across a restart: it hears who the app is each time it comes up.
-    engine.supervisor.onState((state) => {
-      if (state.kind === 'ready') void sidecarSync.engineReady().finally(readOldKeys);
-    });
+    engine.supervisor.onReady(() => void sidecarSync.engineReady().finally(readOldKeys));
   } else {
     sync.onStatus(() => showRunnerState(runner.state, updates.state, trayActions));
     sync.start();
@@ -1203,8 +1209,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     searchUsesEngine(() => (engine.supervisor.state.kind === 'ready' ? engine.supervisor : null));
     search.start();
     // Once the sidecar answers, it learns the pause reasons and the agent data folder; again after every restart.
-    engine.supervisor.onState((state) => {
-      if (state.kind !== 'ready') return;
+    engine.supervisor.onReady(() => {
       void search.status();
       void searchFeed.run();
     });

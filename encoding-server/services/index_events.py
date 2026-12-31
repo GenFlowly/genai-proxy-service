@@ -3,7 +3,7 @@ item, and what the indexer sends itself for a second run.
 
 Ids and times only: a message never carries text, a title or a question, and
 names no version, since the indexer takes the item as it finds it. Only the
-proxy's identity and the indexer's role may send to the queue
+proxy's identity, the indexer's role and the sweeper's may send to the queue
 (encoding-server-cdk/lib/index-data-stack.ts); that is what makes `customerId`
 trustworthy.
 
@@ -41,11 +41,12 @@ MAX_AFTER_BYTES = 2 * MAX_KEY_BYTES + 64
 _ALWAYS = {"v", "event", "customerId", "occurredAt"}
 # What each event may carry besides these.
 _FIELDS = {
-    UPSERT: {"kind", "itemKey", "parentKey"},
-    # `pass`, `after` and `left` are the indexer's own: the second pass, where the next page of a long list starts, and
-    # that a page before it could not tell of something whether it is gone.
+    # `again`, `pass`, `after` and `left` are the indexer's own: that nobody saved the item and a reindex looks at it, the
+    # second pass, where the next page of a long list starts, and that a page before it could not tell of something
+    # whether it is gone.
+    UPSERT: {"kind", "itemKey", "parentKey", "again"},
     DELETE: {"kind", "itemKey", "parentKey", "pass", "after", "left"},
-    DELETE_VECTORS: {"kind", "pass"},
+    DELETE_VECTORS: {"kind", "pass", "after"},
     DELETE_CUSTOMER: {"kind", "pass", "after", "left"},
     QUEUE_MISSING: {"kind", "pass", "after"},
     REINDEX: {"kind", "parentKey", "after"},
@@ -76,6 +77,7 @@ class IndexEvent:
     run: int = FIRST_PASS
     after: Optional[str] = None
     left: bool = False
+    again: bool = False
 
     def body(self) -> str:
         """The message that parse() reads as this event."""
@@ -86,6 +88,8 @@ class IndexEvent:
             message["pass"] = self.run
         if self.left:
             message["left"] = True
+        if self.again:
+            message["again"] = True
         return json.dumps({name: value for name, value in message.items() if value is not None})
 
 
@@ -148,9 +152,13 @@ def parse(body: Any) -> IndexEvent:
     item_key = _key(message, "itemKey", required=event == UPSERT or event == DELETE and not in_conversation)
     after = _key(message, "after", required=False, most=MAX_AFTER_BYTES)
     if after is not None and event != REINDEX and (
-            kind is None or item_key is not None or event != QUEUE_MISSING and run != SECOND_PASS):
+            kind is None or item_key is not None or event == DELETE_VECTORS and run != FIRST_PASS
+            or event not in (QUEUE_MISSING, DELETE_VECTORS) and run != SECOND_PASS):
         raise BadEvent("bad_after")
     left = message.get("left", False)
     if left is not False and (left is not True or after is None):
         raise BadEvent("bad_left")
-    return IndexEvent(event, customer_id, _time(message.get("occurredAt")), kind, item_key, parent_key, run, after, left)
+    again = message.get("again", False)
+    if again is not False and again is not True:
+        raise BadEvent("bad_again")
+    return IndexEvent(event, customer_id, _time(message.get("occurredAt")), kind, item_key, parent_key, run, after, left, again)

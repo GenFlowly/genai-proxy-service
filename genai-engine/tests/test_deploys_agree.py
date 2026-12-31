@@ -39,11 +39,19 @@ class DeploysAgreeTest(unittest.TestCase):
         self.assertEqual(development, production)
         engine = development["Deploy Retrieval Server to Fly.io"]
         self.assertLessEqual({"secret DATABASE_URL", "secret DATABASE_SSL_ROOT_CERT", "release ENGINE_RELEASE"}, engine)
+        self.assertEqual({name for name in engine if "RAG_" in name}, {"secret RAG_POSTGRES_DSN"})
         self.assertIn("secret ENGINE_SERVICE_KEY", development["Set the Fly apps' AWS keys and service key"])
 
     def test_both_configurations_of_the_engine_name_the_same_settings(self):
         names = [set(tomllib.loads((ROOT / "genai-engine" / file).read_text())["env"]) for file in ("fly.toml", "fly.production.toml")]
         self.assertEqual(*names)
+
+    def test_both_configurations_name_what_the_unified_index_is_made_of(self):
+        for file in ("fly.toml", "fly.production.toml"):
+            env = tomllib.loads((ROOT / "genai-engine" / file).read_text())["env"]
+            with self.subTest(file):
+                self.assertEqual([env[name] for name in ("RAG_TEXT_INDEX", "RAG_VECTORS", "RAG_RECORDS")],
+                                 ["postgres", "zilliz", "dynamo"])
 
 
 if __name__ == "__main__":
