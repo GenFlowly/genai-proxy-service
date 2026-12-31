@@ -108,7 +108,7 @@ class AgentOwnToolsTest {
               - { from: START, to: agent }
               - { from: agent, to: END }
         """.trimIndent()
-        val e = assertFailsWith<AgentSpecInvalidException> { f.specService.import("A", spec, null, null) }
+        val e = assertFailsWith<AgentSpecInvalidException> { f.specService.import("A", spec, null) }
         assertEquals(listOf("AGENT_STEP_TOOL_UNKNOWN" to "nope"), e.issues.map { it.code to it.params?.get("tool") })
         assertEquals(listOf(7), e.issues.map { it.line })
         assertEquals(listOf("nope"), f.specService.validate("A", spec, null).issues.map { it.params?.get("tool") })

@@ -8,6 +8,7 @@ on:
       - 'admin-panel/**'
       - '.github/workflows/dev-admin-panel-deploy.yml'
       - '.github/actions/github-packages-token/**'
+      - 'tools/ci/npm/pages/**'
   workflow_dispatch:
 
 # One deploy at a time, so the newest push is the last one published. A newer push waits, and
@@ -47,6 +48,11 @@ jobs:
         working-directory: admin-panel
         run: npm ci
 
+      # Before any cloud credential is in the job: install scripts run here.
+      - name: Install wrangler
+        working-directory: tools/ci/npm/pages
+        run: npm ci
+
       - name: Test
         working-directory: admin-panel
         run: npm test
@@ -71,4 +77,4 @@ jobs:
         working-directory: admin-panel
         # wrangler must stay on v3: in v4 the `pages` commands deploy
         # to Workers instead of the classic Pages project.
-        run: npx --yes wrangler@3.114.17 pages deploy dist --project-name=genflowly-admin-panel --branch=development --commit-dirty=true
+        run: ../tools/ci/npm/pages/node_modules/.bin/wrangler pages deploy dist --project-name=genflowly-admin-panel --branch=development --commit-dirty=true

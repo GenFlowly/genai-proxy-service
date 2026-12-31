@@ -63,7 +63,7 @@ export const KEY_PAGES: Record<'LLM' | 'EMBEDDING', KeyPage> = {
         knowledge: [
             {
                 title: 'What these keys do',
-                text: 'Encode notes, memories and knowledge for PAYGO customers. A customer’s own embedding key, when they are BYOK, is used instead and never mixed with these.',
+                text: 'Encode conversations, memories and knowledge for PAYGO customers. A customer’s own embedding key, when they are BYOK, is used instead and never mixed with these.',
             },
             ...COMMON_KNOWLEDGE,
         ],

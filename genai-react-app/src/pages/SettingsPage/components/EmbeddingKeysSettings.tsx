@@ -20,6 +20,7 @@ import { chosenEmbeddingModel, embeddingVendorFor } from '../../../utils/embeddi
 import { SettingsFrame } from './SettingsFrame'
 import { useSettingsShell } from '../SettingsShellContext'
 import { keyStatusText } from '../../../utils/serverMessage'
+import { keyChangeErrorText } from '../../../services/keyChanges'
 import styles from './EmbeddingKeysSettings.module.scss'
 
 const keySet = (status?: EmbeddingKeyStatus): boolean =>
@@ -48,6 +49,7 @@ export function EmbeddingKeysSettings(): React.ReactElement {
         isAuthenticated,
         getAccessTokenSilently,
         updateVendorApiKeyStatus,
+        reloadKeys,
         aiConfigPreferences,
     } = useAuth()
     const { narrow } = useSettingsShell()
@@ -118,7 +120,17 @@ export function EmbeddingKeysSettings(): React.ReactElement {
             throw new Error(t('settingsPage.aiSettings.loginFirstToast'))
         }
         const token = await getAccessTokenSilently()
+        return saveKey(token, vendor, apiKey).catch(error => failed(error, vendor))
+    }
 
+    /** Shows what is stored now and says why a change of a key failed: it may have been changed elsewhere. */
+    const failed = (error: unknown, vendor: string): never => {
+        void loadStatuses()
+        if (vendor === EmbeddingVendor.OPENAI) void reloadKeys()
+        throw new Error(keyChangeErrorText(error, vendorLabel(vendor as EmbeddingVendor), ''))
+    }
+
+    const saveKey = async (token: string, vendor: string, apiKey: string) => {
         if (vendor === EmbeddingVendor.OPENAI) {
             // Same endpoint as the LLM API Keys page: one OpenAI key for both.
             // The embedding-capability verdict lands asynchronously (the server
@@ -154,7 +166,7 @@ export function EmbeddingKeysSettings(): React.ReactElement {
             throw new Error(t('settingsPage.aiSettings.loginFirstToast'))
         }
         const token = await getAccessTokenSilently()
-        await deleteEmbeddingKey(token, vendor as EmbeddingVendor)
+        await deleteEmbeddingKey(token, vendor as EmbeddingVendor).catch(error => failed(error, vendor))
         setStatus({
             vendor: vendor as EmbeddingVendor,
             isAPIKeyValid: false,

@@ -31,8 +31,10 @@ fun GraphRepository.answersNodes(rows: (String) -> List<Row>) {
 
 /** This mock reads steps by id, whole or their types alone, from [rows], which say whose each one is. */
 fun GraphRepository.answersNodesById(rows: () -> Map<String, List<Row>>) {
-    fun live(ids: Collection<String>) = rows().flatMap { (owner, nodes) -> nodes.map { mapOf(CUSTOMER_ID_KEY to AttributeValue.builder().s(owner).build()) + it } }
-        .filter { it[NODE_ID_KEY]?.s() in ids && !it.containsKey(DELETED_AT_KEY) }
+    fun saved(ids: Collection<String>) = rows().flatMap { (owner, nodes) -> nodes.map { mapOf(CUSTOMER_ID_KEY to AttributeValue.builder().s(owner).build()) + it } }
+        .filter { it[NODE_ID_KEY]?.s() in ids }
+    fun live(ids: Collection<String>) = saved(ids).filterNot { it.containsKey(DELETED_AT_KEY) }
     coEvery { getCustomerGraphNodes(any()) } answers { live(firstArg<Collection<String>>()) }
+    coEvery { nodeTypesEverSaved(any()) } answers { saved(firstArg<Collection<String>>()) }
     coEvery { nodeTypes(any()) } answers { live(firstArg<Collection<String>>()) }
 }

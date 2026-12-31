@@ -14,6 +14,7 @@ import software.amazon.awssdk.services.dynamodb.model.QueryRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryResponse
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemResponse
+import software.amazon.awssdk.services.dynamodb.paginators.QueryIterable
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -46,7 +47,7 @@ class PurgeJobRepositoryTest {
     fun `each kind of job has its own key`() {
         assertEquals("ACCOUNT#CU1", account.jobKey)
         assertEquals("CONVERSATION#CU1#C1", conversation.jobKey)
-        assertEquals("NOTE#CU1#N1", PurgeJob(PurgeJobType.NOTE, "CU1", "N1", requestedAt).jobKey)
+        assertEquals("TEST_RUN#CU1#R1", PurgeJob(PurgeJobType.TEST_RUN, "CU1", "R1", requestedAt).jobKey)
     }
 
     @Test
@@ -84,6 +85,7 @@ class PurgeJobRepositoryTest {
     @Test
     fun `due jobs of every type come from the pending index`() = runTest {
         val query = slot<QueryRequest>()
+        every { ddb.queryPaginator(any<QueryRequest>()) } answers { QueryIterable(ddb, firstArg()) }
         every { ddb.query(capture(query)) } returns QueryResponse.builder().items(
             mapOf(
                 "jobKey" to s("ACCOUNT#CU1"), "type" to s("ACCOUNT"), "customerId" to s("CU1"),
@@ -91,7 +93,7 @@ class PurgeJobRepositoryTest {
                 "dueAt" to s("2026-11-05T12:01:00Z"), "sub" to s("auth0|u1")
             ),
             mapOf(
-                "jobKey" to s("NOTE#CU1#N1"), "type" to s("NOTE"), "customerId" to s("CU1"), "itemId" to s("N1"),
+                "jobKey" to s("TEST_RUN#CU1#R1"), "type" to s("TEST_RUN"), "customerId" to s("CU1"), "itemId" to s("R1"),
                 "requestedAt" to s(requestedAt.toString()), "dueAt" to s("2026-11-05T12:01:00Z")
             ),
             mapOf("jobKey" to s("LEGACY#1"), "type" to s("SOMETHING_ELSE"), "customerId" to s("CU1"))
@@ -102,7 +104,7 @@ class PurgeJobRepositoryTest {
         assertEquals(
             listOf(
                 account.copy(client = null, username = null, stage = 3, attempts = 2, dueAt = "2026-11-05T12:01:00Z"),
-                PurgeJob(PurgeJobType.NOTE, "CU1", "N1", requestedAt, dueAt = "2026-11-05T12:01:00Z")
+                PurgeJob(PurgeJobType.TEST_RUN, "CU1", "R1", requestedAt, dueAt = "2026-11-05T12:01:00Z")
             ),
             due
         )

@@ -14,6 +14,7 @@ import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.InstructionRepository
 import com.genflowly.repository.PurgeRepository
 import com.genflowly.repository.ShareRepository
+import com.genflowly.utils.nameShownToOthers
 import java.time.Instant
 import org.slf4j.LoggerFactory
 
@@ -64,6 +65,8 @@ class BlockService(
     private val conversationRepository: ConversationRepository,
     private val instructionRepository: InstructionRepository,
     private val customerProfileRepository: CustomerProfileRepository,
+    /** Tells the one an item is taken away from, and their Mac. */
+    private val readers: ItemReaders = ItemReaders(shareRepository, null, null),
     private val clock: () -> Instant = Instant::now
 ) {
     private val logger = LoggerFactory.getLogger(BlockService::class.java)
@@ -85,14 +88,14 @@ class BlockService(
                 blockerCustomerId = blockerCustomerId,
                 blockedCustomerId = blockedCustomerId,
                 blockedUsername = if (via == null) profile[DynamoDBConstants.USERNAME_KEY]?.s() else null,
-                blockedName = profile["name"]?.s(),
+                blockedName = nameShownToOthers(profile["name"]?.s()),
                 createdAt = clock().toString(),
                 viaEntityType = via?.entityType?.name,
                 viaEntityId = via?.entityId,
             )
         )
-        removeShares(from = blockerCustomerId, to = blockedCustomerId)
-        removeShares(from = blockedCustomerId, to = blockerCustomerId)
+        removeShares(from = blockerCustomerId, to = blockedCustomerId, askedBy = blockerCustomerId)
+        removeShares(from = blockedCustomerId, to = blockerCustomerId, askedBy = blockerCustomerId)
         logger.info("Customer {} blocked {}", blockerCustomerId, blockedCustomerId)
     }
 
@@ -118,8 +121,10 @@ class BlockService(
                 val via = block.viaEntityId?.let { id ->
                     block.viaEntityType?.let { type -> runCatching { ReportedEntityType.valueOf(type) }.getOrNull() }?.let { BlockedItem(it, id) }
                 }
-                if (via == null) BlockedUserResponse(block.blockedCustomerId, block.blockedUsername, block.blockedName, block.createdAt)
-                else BlockedUserResponse(via.standInId, name = block.blockedName, blockedAt = block.createdAt, entityType = via.entityType, entityId = via.entityId)
+                // Rows written before names were checked may hold an email address.
+                val name = nameShownToOthers(block.blockedName)
+                if (via == null) BlockedUserResponse(block.blockedCustomerId, block.blockedUsername, name, block.createdAt)
+                else BlockedUserResponse(via.standInId, name = name, blockedAt = block.createdAt, entityType = via.entityType, entityId = via.entityId)
             }
 
     /** Throws when either customer has blocked the other. The PUBLIC pseudo-customer is never blocked. */
@@ -130,19 +135,21 @@ class BlockService(
 
     suspend fun isBlockedEitherWay(a: String, b: String): Boolean = blockRepository.isBlockedEitherWay(a, b)
 
+    suspend fun blockedAmong(customerId: String, others: Collection<String>): Set<String> = blockRepository.blockedAmong(customerId, others)
+
     suspend fun relatedCustomerIds(customerId: String): Set<String> = blockRepository.relatedCustomerIds(customerId)
 
     /** Removes what [to] received from [from], whether [from] owns the item or shared someone else's. */
-    private suspend fun removeShares(from: String, to: String) {
+    private suspend fun removeShares(from: String, to: String, askedBy: String) {
         val conversations = shareRepository.conversationSharesWith(to)
-            .filter { it.sharedBy == from || conversationRepository.getConversationById(it.entityId)?.customerId == from }
+            .filter { it.sharedBy == from || conversationRepository.getConversationById(it.entityId, askedBy)?.customerId == from }
             .map { it.entityId }
         purgeRepository.deleteConversationSharesWith(to, conversations)
 
         val instructions = shareRepository.entitySharesWith(to)
             .filter { it.sharedBy == from || instructionCreator(it.entityId) == from }
             .map { it.entityId }
-        purgeRepository.deleteEntitySharesWith(to, instructions)
+        readers.takingAway(instructions, listOf(to)) { purgeRepository.deleteEntitySharesWith(to, instructions) }
     }
 
     private suspend fun instructionCreator(instructionId: String): String? =

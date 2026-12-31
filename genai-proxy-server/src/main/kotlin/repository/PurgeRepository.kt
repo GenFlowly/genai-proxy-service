@@ -1,5 +1,8 @@
 package com.genflowly.repository
 
+import com.genflowly.config.IndexWrite
+import com.genflowly.models.EmbeddingVendor
+import com.genflowly.config.indexed
 import com.genflowly.DynamoDBConstants
 import com.genflowly.DynamoDBConstants.CUSTOMER_ID_KEY
 import com.genflowly.models.api.CodingScope
@@ -24,7 +27,7 @@ import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
 import software.amazon.awssdk.services.dynamodb.model.WriteRequest
 
 /**
- * The DynamoDB reads and hard deletes behind account, conversation and note
+ * The DynamoDB reads and hard deletes behind account and conversation
  * deletion. Every delete is idempotent, so a deletion interrupted at any
  * point can simply run again.
  */
@@ -39,11 +42,15 @@ class PurgeRepository(
 
     /**
      * Deletes one owned conversation: every share of it (its public link
-     * included), its messages and its row. Returns how many items it deleted.
+     * included), its messages and its row. The row is archived first, so no
+     * message can join while the others go: once the row is gone, nothing would
+     * find it. Returns how many items it deleted.
      */
-    suspend fun deleteConversation(customerId: String, conversationId: String): Int =
-        deleteConversationShares(conversationId) + deleteMessages(conversationId) +
+    suspend fun deleteConversation(customerId: String, conversationId: String): Int {
+        deleteConversationRow(customerId, conversationId)
+        return deleteConversationShares(conversationId) + deleteMessages(conversationId) +
             deleteContextSnapshots(conversationId) + deleteConversationRows(customerId, listOf(conversationId))
+    }
 
     /** Deletes the customer's rows of these conversations and nothing that hangs on their ids. Returns how many. */
     suspend fun deleteConversationRows(customerId: String, conversationIds: List<String>): Int = deleteKeys(
@@ -193,12 +200,12 @@ class PurgeRepository(
                 UpdateItemRequest.builder()
                     .tableName(DynamoDBConstants.CONVERSATION_TABLE)
                     .key(key)
-                    .updateExpression("SET #aa = if_not_exists(#aa, :now), #ua = :now REMOVE #t, #pa, #pid, #v, #pr, #lr, #rd, #ag")
+                    .updateExpression("SET #aa = if_not_exists(#aa, :now), #ua = :now REMOVE #t, #pa, #pid, #v, #pr, #rm, #lr, #rd, #ag")
                     .conditionExpression("attribute_exists(#cid)")
                     .expressionAttributeNames(mapOf(
                         "#cid" to DynamoDBConstants.CONVERSATION_ID_KEY, "#aa" to DynamoDBConstants.ARCHIVED_AT_KEY, "#ua" to "updatedAt", "#t" to "title",
                         "#pa" to DynamoDBConstants.PINNED_AT_KEY, "#pid" to DynamoDBConstants.PROJECT_ID_KEY, "#v" to DynamoDBConstants.VENDORS_KEY,
-                        "#pr" to DynamoDBConstants.PENDING_RUNS_KEY, "#lr" to DynamoDBConstants.LAST_REPLY_AT_KEY,
+                        "#pr" to DynamoDBConstants.PENDING_RUNS_KEY, "#rm" to DynamoDBConstants.RECENT_MESSAGES_KEY, "#lr" to DynamoDBConstants.LAST_REPLY_AT_KEY,
                         "#rd" to DynamoDBConstants.LAST_READ_AT_KEY, "#ag" to DynamoDBConstants.CONVERSATION_AGENT_ID_KEY,
                     ))
                     .expressionAttributeValues(mapOf(":now" to s(java.time.Instant.now().toString())))
@@ -275,13 +282,6 @@ class PurgeRepository(
                 sortKeyPrefix = DynamoDBConstants.VECTOR_SYNC_ITEM_KEY to "$PENDING_CONVERSATION_PREFIX#"
             ).filter { it[DynamoDBConstants.CONVERSATION_ID_KEY]?.s() == conversationId }
                 .map { it.filterKeys { name -> name != DynamoDBConstants.CONVERSATION_ID_KEY } }
-        )
-
-    /** Deletes the note's row waiting for the vector DB. */
-    suspend fun deletePendingVectorRow(customerId: String, noteKey: String): Int =
-        deleteKeys(
-            DynamoDBConstants.VECTOR_SYNC_PENDING_TABLE,
-            listOf(mapOf(CUSTOMER_ID_KEY to s(customerId), DynamoDBConstants.VECTOR_SYNC_ITEM_KEY to s("$PENDING_NOTE_PREFIX#$noteKey")))
         )
 
     /** Deletes the memory extraction's bookkeeping for the conversation: progress and queued work. */
@@ -413,9 +413,28 @@ class PurgeRepository(
     suspend fun deleteMemoryHistory(customerId: String, memoryId: String): Int =
         deleteMemoryRows(customerId, memoryId.removePrefix(DynamoDBConstants.MEMORY_ITEM_PREFIX) + "#")
 
-    /** Deletes the change logs and usage logs of every memory the customer has. */
-    suspend fun deleteAllMemoryHistory(customerId: String): Int =
-        deleteMemoryRows(customerId, "") + deleteMemoryRows(customerId, "", listOf(DynamoDBConstants.MEMORY_RUN_PREFIX))
+    /** The memories, deleted ones too, that still have a change log or usage log. */
+    suspend fun memoryIdsWithHistory(customerId: String): Set<String> =
+        listOf(DynamoDBConstants.MEMORY_CHANGE_PREFIX, DynamoDBConstants.MEMORY_USAGE_PREFIX).flatMapTo(mutableSetOf()) { prefix ->
+            keys(
+                DynamoDBConstants.CUSTOMER_MEMORY_TABLE, CUSTOMER_ID_KEY, customerId, listOf(DynamoDBConstants.MEMORY_ID_KEY),
+                sortKeyPrefix = DynamoDBConstants.MEMORY_ID_KEY to prefix,
+            ).map { DynamoDBConstants.MEMORY_ITEM_PREFIX + it.getValue(DynamoDBConstants.MEMORY_ID_KEY).s().removePrefix(prefix).substringBefore('#') }
+        }
+
+    /** Deletes the records of the runs that began no later than [upTo]. */
+    suspend fun deleteMemoryRuns(customerId: String, upTo: java.time.Instant): Int {
+        val runs = query(
+            DynamoDBConstants.CUSTOMER_MEMORY_TABLE, CUSTOMER_ID_KEY, customerId,
+            listOf(CUSTOMER_ID_KEY, DynamoDBConstants.MEMORY_ID_KEY, "createdAt"), indexName = null,
+            sortKeyPrefix = DynamoDBConstants.MEMORY_ID_KEY to DynamoDBConstants.MEMORY_RUN_PREFIX,
+        )
+        val began = runs.filter { run ->
+            val at = run["createdAt"]?.s()?.let { runCatching { java.time.Instant.parse(it) }.getOrNull() }
+            at == null || at <= upTo
+        }
+        return deleteKeys(DynamoDBConstants.CUSTOMER_MEMORY_TABLE, began.map { it - "createdAt" })
+    }
 
     /** Runs are kept when one memory goes: they explain the other memories of the same run too. */
     private suspend fun deleteMemoryRows(
@@ -450,13 +469,6 @@ class PurgeRepository(
         deleteKeys(
             DynamoDBConstants.CODING_PREFERENCES_TABLE,
             listOf(mapOf(CUSTOMER_ID_KEY to s(customerId), DynamoDBConstants.CODING_PREFERENCE_SCOPE_KEY to s(CodingScope.CHAT.key(conversationId))))
-        ) > 0
-
-    /** Deletes the note's row. Returns true when there was one. */
-    suspend fun deleteNoteRow(customerId: String, noteKey: String): Boolean =
-        deleteKeys(
-            DynamoDBConstants.CUSTOMER_NOTES_TABLE,
-            listOf(mapOf(CUSTOMER_ID_KEY to s(customerId), DynamoDBConstants.NOTE_KEY to s(noteKey)))
         ) > 0
 
     /** Deletes the conversations and the instructions or agents other people shared with the customer. */
@@ -524,7 +536,7 @@ class PurgeRepository(
             DynamoDBConstants.NODE_CONFIG_KEY, DynamoDBConstants.CUSTOMER_GRAPH_NODES_GSI_KEY
         )
 
-    /** Deletes every version of an instruction, every share of it and its rows in the parts' followers index. */
+    /** Deletes every version of an instruction, every share of it and its rows in the parts' followers index. The shares go first: a deletion that stopped finds it again by its versions. */
     suspend fun deleteInstruction(instructionId: String): Int =
         deleteEntityShares(instructionId) + deletePartFollowersOfInstruction(instructionId) + deletePartition(
             DynamoDBConstants.INSTRUCTION_TABLE,
@@ -551,7 +563,7 @@ class PurgeRepository(
             DynamoDBConstants.PART_ID_KEY, DynamoDBConstants.PART_CREATOR_GSI
         ).toSet()
 
-    /** Deletes every version of a part, every share of it and its rows in the followers index. */
+    /** Deletes every version of a part, every share of it and its rows in the followers index. The shares go first: a deletion that stopped finds it again by its versions. */
     suspend fun deletePart(partId: String): Int =
         deleteEntityShares(partId) +
             deletePartition(
@@ -602,6 +614,31 @@ class PurgeRepository(
     /** Deletes every item in the customer's partition of [table], whose sort key is [sortKey] (null: none). */
     suspend fun deleteCustomerPartition(customerId: String, table: String, sortKey: String?): Int =
         deletePartition(table, CUSTOMER_ID_KEY, customerId, sortKey)
+
+    /**
+     * Leaves of [customerId]'s vendor keys only those that embed, marked [DynamoDBConstants.HELD_FOR_DELETION_KEY]: every
+     * reader but the deletion takes a marked key for none.
+     */
+    suspend fun holdEmbeddingKeys(customerId: String) {
+        val table = DynamoDBConstants.CUSTOMER_API_KEY_TABLE
+        val (embedding, others) = keys(table, CUSTOMER_ID_KEY, customerId, listOf(CUSTOMER_ID_KEY, DynamoDBConstants.AI_VENDOR_KEY))
+            .partition { row -> EmbeddingVendor.entries.any { it.embeds && it.name == row[DynamoDBConstants.AI_VENDOR_KEY]?.s() } }
+        for (key in embedding) withContext(Dispatchers.IO) {
+            try {
+                dynamoDbClient.updateItem(
+                    UpdateItemRequest.builder().tableName(table).key(key)
+                        .updateExpression("SET #held = :yes")
+                        .conditionExpression("attribute_exists(#id)")
+                        .expressionAttributeNames(mapOf("#held" to DynamoDBConstants.HELD_FOR_DELETION_KEY, "#id" to CUSTOMER_ID_KEY))
+                        .expressionAttributeValues(mapOf(":yes" to AttributeValue.builder().bool(true).build()))
+                        .build()
+                )
+            } catch (e: ConditionalCheckFailedException) {
+                logger.debug { "A key to hold is gone already" }
+            }
+        }
+        deleteKeys(table, others)
+    }
 
     /** Every provider stats row of [customerId]'s agents: the table's partition key holds the customerId. */
     suspend fun deleteProviderStats(customerId: String): Int =
@@ -720,7 +757,7 @@ class PurgeRepository(
         dynamoDbClient.queryPaginator(
             QueryRequest.builder()
                 .tableName(table)
-                .apply { if (indexName != null) indexName(indexName) }
+                .apply { if (indexName != null) indexName(indexName) else consistentRead(true) }
                 .keyConditionExpression(condition)
                 .projectionExpression(attributes.joinToString(", ") { alias.getValue(it) })
                 .expressionAttributeNames(aliases)
@@ -731,7 +768,8 @@ class PurgeRepository(
 
     /**
      * Deletes [keys] from [table] in BatchWriteItem requests of 25, retrying
-     * whatever DynamoDB leaves unprocessed. Returns how many it deleted.
+     * whatever DynamoDB leaves unprocessed. Returns how many it deleted. The job this
+     * runs for tells the index what is gone.
      */
     private suspend fun deleteKeys(table: String, keys: List<Map<String, AttributeValue>>): Int {
         val distinct = keys.distinct()
@@ -741,7 +779,7 @@ class PurgeRepository(
             while (pending.isNotEmpty()) {
                 val response = withContext(Dispatchers.IO) {
                     dynamoDbClient.batchWriteItem(
-                        BatchWriteItemRequest.builder().requestItems(mapOf(table to pending)).build()
+                        BatchWriteItemRequest.builder().requestItems(mapOf(table to pending)).overrideConfiguration { it.indexed(IndexWrite.DeletedByJob) }.build()
                     )
                 }
                 pending = response.unprocessedItems()[table].orEmpty()
@@ -763,9 +801,8 @@ class PurgeRepository(
         const val CONDITIONAL_CHECK_FAILED = "ConditionalCheckFailed"
         const val ATTACHMENTS = "attachments"
         const val TOOL_RESULTS_JSON = "toolResultsJson"
-        // VectorSyncPending item keys are "<type token>#<key>"; see PendingVectorType.
+        // VectorSyncPending item keys are "<type token>#<key>".
         const val PENDING_CONVERSATION_PREFIX = "conversation"
-        const val PENDING_NOTE_PREFIX = "notes"
         // An attachments-bucket key as stored on messages: customers/{customerId}/attachments/{id}
         val FILE_KEY = Regex("customers/[A-Za-z0-9-]+/attachments/[A-Za-z0-9._-]+")
         const val MAX_BATCH_WRITE = 25

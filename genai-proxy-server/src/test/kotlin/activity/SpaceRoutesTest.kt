@@ -21,6 +21,7 @@ import com.genflowly.models.api.GetCustomerConversationsResponse
 import com.genflowly.models.api.GetPinnedConversationsResponse
 import com.genflowly.models.api.GetProjectsResponse
 import com.genflowly.models.api.Project
+import com.genflowly.models.api.SearchResponse
 import com.genflowly.service.ConversationManagementService
 import com.genflowly.service.ConversationService
 import com.genflowly.service.ExchangeSideEffects
@@ -87,7 +88,7 @@ class SpaceRoutesTest {
             registerProjectRoutes(projects, mockk(relaxed = true), management)
             registerSearchRoutes(mockk(relaxed = true), search)
             registerGetConversationRoutes(mockk(relaxed = true), conversations)
-            registerGenerateTextStreamRoutes(orchestrator, mockk(relaxed = true), ExchangeSideEffects(mockk(relaxed = true), mockk(relaxed = true), AppScope()))
+            registerGenerateTextStreamRoutes(orchestrator, mockk(relaxed = true), ExchangeSideEffects(mockk(relaxed = true), AppScope()))
         }
         coEvery { management.getCustomerConversationsPaginated(customerId, any(), any(), any()) } returns
             GetCustomerConversationsResponse(emptyList(), null)
@@ -96,7 +97,7 @@ class SpaceRoutesTest {
         coEvery { management.getProjectConversations(customerId, "PRJ1", any(), any(), any()) } returns
             GetCustomerConversationsResponse(emptyList(), null)
         coEvery { projects.getProjects(customerId, any(), any(), any()) } returns GetProjectsResponse(emptyList())
-        coEvery { search.search(customerId, any(), any(), any(), any()) } returns emptyList()
+        coEvery { search.search(customerId, any(), any(), any(), any()) } returns SearchResponse(emptyList())
     }
 
     private suspend fun ApplicationTestBuilder.get(path: String) = client.get(path) { bearerAuth("gfy_test") }

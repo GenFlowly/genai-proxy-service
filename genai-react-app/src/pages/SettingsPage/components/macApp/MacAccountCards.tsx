@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Modal, PillButton, SettingsCard, SettingsRow, StatusPill } from '@genflowly/component-library'
 import i18n from '../../../../i18n'
@@ -30,6 +30,15 @@ export function refusalText(error: unknown, fallback: string): string {
     return known ? syncErrorText(code) : fallback
 }
 
+const countValues = (counts: NonNullable<MacPartition['counts']>) => ({
+    conversations: counts.conversations,
+    projects: counts.projects ?? 0,
+    agents: counts.agents,
+    instructions: counts.instructions ?? 0,
+    parts: counts.parts ?? 0,
+    jobs: counts.jobs,
+})
+
 /** Whether the Mac app announces who it is: Profile › Account then shows these cards in place of the personal details. */
 export function hasMacAccount(): boolean {
     return hostIdentityBridge() !== null
@@ -53,6 +62,8 @@ export function MacAccountCards(): React.ReactElement | null {
     const [failed, setFailed] = useState(false)
     const [busy, setBusy] = useState<string | null>(null)
     const [removing, setRemoving] = useState<MacPartition | null>(null)
+    /** How many statuses the Mac app sent; one that came while the page was read is later than the one read. */
+    const statusesSent = useRef(0)
 
     const load = useCallback(async () => {
         if (!identityBridge) {
@@ -61,13 +72,14 @@ export function MacAccountCards(): React.ReactElement | null {
         }
         try {
             setFailed(false)
+            const sentBefore = statusesSent.current
             const [who, sync, accounts] = await Promise.all([
                 identityBridge.identity(),
                 bridge ? bridge.syncStatus() : Promise.resolve(null),
                 bridge ? bridge.partitions() : Promise.resolve([]),
             ])
             setIdentity(who)
-            setStatus(sync)
+            if (statusesSent.current === sentBefore) setStatus(sync)
             setPartitions(accounts)
         } catch (error) {
             console.error(error)
@@ -87,14 +99,20 @@ export function MacAccountCards(): React.ReactElement | null {
             setIdentity(next)
             void load()
         })
-        const stopStatus = bridge?.onSyncStatus(next => setStatus(next))
+        const stopStatus = bridge?.onSyncStatus(next => {
+            statusesSent.current += 1
+            setStatus(next)
+        })
         return () => {
             stopIdentity()
             stopStatus?.()
         }
     }, [identityBridge, bridge, load])
 
-    /** One bridge call, the page read again after it, a toast when the Mac app refused. */
+    /**
+     * One bridge call, the page read again after it, a toast when the Mac app refused. A sign-out ends, and data
+     * goes, with another account on the page by then: what became of it is said all the same. A sync is its account's.
+     */
     const run = async (what: string, call: (mac: MacSyncBridge) => Promise<void>) => {
         if (!bridge) return
         setBusy(what)
@@ -102,7 +120,7 @@ export function MacAccountCards(): React.ReactElement | null {
             await call(bridge)
         } catch (error) {
             console.error(error)
-            showToast(refusalText(error, t('settingsPage.macAccount.errorToast')))
+            showToast(refusalText(error, t('settingsPage.macAccount.errorToast')), { acrossAccounts: what !== 'sync' })
         } finally {
             setBusy(null)
         }
@@ -112,11 +130,16 @@ export function MacAccountCards(): React.ReactElement | null {
     const signIn = () => run('sign-in', mac => mac.signIn())
     const signOut = () => run('sign-out', async mac => {
         const result = await mac.signOut()
-        if (result && result.keysRemoved > 0) showToast(t('settingsPage.macAccount.keysRemovedToast', { account: accountName }))
+        if (result && result.keysRemoved > 0) showToast(t('settingsPage.macAccount.keysRemovedToast', { account: accountName }), { acrossAccounts: true })
     })
+    /** The question names the keys that go along, so it is asked here too. */
     const attach = () => run('attach', async mac => {
+        if (mac.offerAttach) {
+            await mac.offerAttach()
+            return
+        }
         await mac.attachLocalData()
-        showToast(t('settingsPage.macAccount.attachedToast', { account: accountName }))
+        showToast(t('settingsPage.macAccount.attachedToast', { account: accountName }), { acrossAccounts: true })
     })
     const syncNow = () => run('sync', async mac => {
         const next = await mac.syncNow()
@@ -124,9 +147,9 @@ export function MacAccountCards(): React.ReactElement | null {
         if (!next.lastError) showToast(t('settingsPage.macAccount.syncedToast'))
     })
     const remove = (partition: MacPartition) => run(`remove-${partition.id}`, async mac => {
-        await mac.removeAccountData(partition.id)
+        const removed = await mac.removeAccountData(partition.id)
         setRemoving(null)
-        showToast(t('settingsPage.macAccount.removedToast'))
+        showToast(t(removed?.later ? 'settingsPage.macAccount.removedLaterToast' : 'settingsPage.macAccount.removedToast'), { acrossAccounts: true })
     })
 
     const hasAccount = identity?.mode === 'signedIn' || identity?.mode === 'cached'
@@ -134,7 +157,7 @@ export function MacAccountCards(): React.ReactElement | null {
     const cached = identity?.mode === 'cached'
     const offline = !!status && (!status.online || status.phase === 'offline')
     const local = status?.local ?? { conversations: 0, agents: 0, jobs: 0, instructions: 0, parts: 0, connectors: 0 }
-    const localTotal = local.conversations + local.agents + local.jobs + (local.instructions ?? 0) + (local.parts ?? 0) + (local.connectors ?? 0)
+    const localTotal = local.conversations + local.agents + local.jobs + (local.instructions ?? 0) + (local.parts ?? 0) + (local.connectors ?? 0) + (local.vendorKeys ?? 0)
     const size = narrow ? 'lg' : 'md'
 
     const identityPills = identity && hasAccount ? (
@@ -254,7 +277,7 @@ export function MacAccountCards(): React.ReactElement | null {
                             <SettingsRow
                                 key={partition.id}
                                 label={partition.displayName ?? partition.id}
-                                description={t('settingsPage.macAccount.accountCounts', { conversations: partition.counts.conversations, agents: partition.counts.agents, instructions: partition.counts.instructions ?? 0, parts: partition.counts.parts ?? 0, jobs: partition.counts.jobs })}
+                                description={partition.counts ? t('settingsPage.macAccount.accountCounts', countValues(partition.counts)) : undefined}
                                 action={(
                                     <PillButton
                                         label={t('settingsPage.macAccount.remove')}
@@ -286,7 +309,7 @@ export function MacAccountCards(): React.ReactElement | null {
                         {removing && (
                             <div data-testid="mac-account-remove-dialog">
                                 <p className={styles.dialogText}>
-                                    {t('settingsPage.macAccount.removeText', { conversations: removing.counts.conversations, agents: removing.counts.agents, instructions: removing.counts.instructions ?? 0, parts: removing.counts.parts ?? 0, jobs: removing.counts.jobs })}
+                                    {removing.counts ? t('settingsPage.macAccount.removeText', countValues(removing.counts)) : t('settingsPage.macAccount.removeAllText')}
                                 </p>
                                 {removing.current && <p className={styles.dialogText}>{t('settingsPage.macAccount.removeCurrent')}</p>}
                                 <div className={styles.dialogActions}>

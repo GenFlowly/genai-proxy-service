@@ -93,7 +93,10 @@ class SearchLiveTest(unittest.TestCase):
         results = self.get("/api/v1/search", q="boat to the islands", types="conversation,notes")["results"]
         self.assertEqual(results[0]["key"], conversation)
         self.assertEqual(results[0]["match"], "semantic")
-        self.assertIn("notes", [r["type"] for r in results])
+        self.assertNotIn("notes", [r["type"] for r in results])
+        self.assertEqual(self.get("/api/v1/search", q="boat", types="notes")["results"], [])
+        of_the_folder = self.sidecar.post("/engine/search/query", json={"q": "small dinghy", "kinds": ["note"]}).json()
+        self.assertEqual(of_the_folder["hits"][0]["sourceId"], "global/memory/boats.md")
         self.assertEqual(self.get("/api/v1/search", q="ferry", space="build", types="conversation")["results"], [])
 
         recall = self.sidecar.post("/engine/search/query", json={"q": "VersionedDraft", "kinds": ["turn"],

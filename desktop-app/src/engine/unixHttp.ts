@@ -17,6 +17,8 @@ export interface EngineRequest {
   partition?: string | null;
   timeoutMs?: number;
   signal?: AbortSignal;
+  /** On a connection of its own: a kept one can turn out closed only once the request was written to it. */
+  fresh?: boolean;
 }
 
 export interface EngineReply {
@@ -27,8 +29,10 @@ export interface EngineReply {
 
 /** One authenticated request over a Unix socket, its answer read whole. For small calls: health, version. */
 export function engineRequest(socketPath: string, token: string, request: EngineRequest): Promise<EngineReply> {
+  // Node states no length for a DELETE's body, which the sidecar then reads as the next call.
+  const headers = { ...request.headers, ...(request.body && { 'content-length': String(Buffer.byteLength(request.body)) }) };
   return new Promise((resolve, reject) => {
-    const req = openRequest(socketPath, token, request, (res) => {
+    const req = openRequest(socketPath, token, { ...request, headers }, (res) => {
       const chunks: Buffer[] = [];
       res.on('data', (chunk: Buffer) => chunks.push(chunk));
       res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks) }));
@@ -51,6 +55,7 @@ export function openRequest(socketPath: string, token: string, request: EngineRe
     headers: { ...request.headers, ...authHeaders(token, request.method, request.path, request.partition ?? null), host: 'engine' },
     ...(request.timeoutMs && { timeout: request.timeoutMs }),
     ...(request.signal && { signal: request.signal }),
+    ...(request.fresh && { agent: false }),
   }, onResponse);
   if (request.timeoutMs) req.on('timeout', () => req.destroy(new Error('the engine socket timed out')));
   return req;

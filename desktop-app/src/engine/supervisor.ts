@@ -2,10 +2,10 @@ import { ChildProcess, execFile, spawn as nodeSpawn, SpawnOptions } from 'child_
 import fs from 'fs';
 import type http from 'http';
 import path from 'path';
-import type { LogFields } from '../runner/log';
+import { describeError, LogFields } from '../runner/log';
 import type { Timers } from '../runner/runner';
 import { newToken } from './auth';
-import { EngineHealth, EXIT_SCHEMA_TOO_NEW, EXIT_VERSION_MISMATCH, HOST_MODULE, LaunchMessage, parseHealth, PYTHON } from './contract';
+import { EARLIER_EXIT_CODES, EngineHealth, EXIT_CODES, HOST_MODULE, isLastWords, LaunchMessage, parseHealth, PYTHON } from './contract';
 import { engineHome, newSocketDir, SocketDir, sweepSocketDirs } from './paths';
 import { engineRequest, EngineReply, EngineRequest, openRequest } from './unixHttp';
 
@@ -22,7 +22,8 @@ export type EngineState =
   | { kind: 'off' }
   | { kind: 'installing'; received: number; total: number | null }
   | { kind: 'starting' }
-  | { kind: 'ready'; version: string }
+  /** `removalOpen`: an account's data was to be removed at the start and is still here. */
+  | { kind: 'ready'; version: string; removalOpen?: true }
   | { kind: 'degraded'; restarts: number }
   | { kind: 'failed'; code: EngineFailure };
 
@@ -31,8 +32,10 @@ export type EngineFailure =
   | 'ENGINE_CORRUPT'
   | 'ENGINE_DOWNLOAD_FAILED'
   | 'ENGINE_VERSION_MISMATCH'
-  /** The engine's database was written by a newer engine (exit 66): the app must be updated. */
+  /** The engine's database was written by a newer engine: the app must be updated. */
   | 'ENGINE_SCHEMA_TOO_NEW'
+  /** The data of an account removed while no engine ran can't be deleted, on a full disk say: the engine starts for nobody before it is. */
+  | 'ENGINE_REMOVAL_FAILED'
   | 'ENGINE_CRASHED'
   | 'ENGINE_START_TIMEOUT';
 
@@ -77,6 +80,7 @@ export interface SupervisorOptions {
   userData: string;
   dataDir: string;
   modelsDir: string;
+  downloadedModelsDir?: string;
   /** Puts the paired engine in place and checks it, reporting a download's progress; throws EngineUnavailableError. */
   prepare(progress: (received: number, total: number | null) => void): Promise<PreparedEngine>;
   host: HostSocket;
@@ -84,7 +88,7 @@ export interface SupervisorOptions {
   sandbox?(spec: SpawnSpec, sockets: SocketDir, engine: PreparedEngine): SpawnSpec;
   powerSave: PowerSave;
   log(event: string, fields?: LogFields): void;
-  /** Each line the sidecar prints, for engine.log (the log scrubs it). */
+  /** Each line the sidecar prints, for engine.log (engineOutput says what of it is kept). */
   output?(stream: 'stdout' | 'stderr', line: string): void;
   spawn?: (command: string, args: string[], options: SpawnOptions) => ChildProcess;
   /** The resident memory of a process, in bytes; null when it can't be read. */
@@ -123,11 +127,25 @@ export const RESTART_WINDOW_MS = 10 * 60_000;
 export const MEMORY_LIMIT_BYTES = 1.2 * 1024 ** 3;
 /** The first launch after an install also waits for macOS to scan every new binary in the package (~25 s measured). */
 export const START_TIMEOUT_MS = 120_000;
+/** Starts in a row that time out before it is `failed`: the timeout alone spaces them too far apart for the restart window. */
+export const MAX_START_TIMEOUTS = 2;
 export const QUIT_GRACE_MS = 5_000;
 /** A failed engine download is tried again after 30 s, 1, 2, then every 5 minutes, while online. */
 export const DOWNLOAD_RETRY_MS = [30_000, 60_000, 120_000, 300_000] as const;
 /** The failures a Retry can mend; a version or schema the app can't run needs an update instead. */
-const RETRYABLE: ReadonlySet<EngineFailure> = new Set<EngineFailure>(['ENGINE_MISSING', 'ENGINE_CORRUPT', 'ENGINE_DOWNLOAD_FAILED', 'ENGINE_CRASHED', 'ENGINE_START_TIMEOUT']);
+const RETRYABLE: ReadonlySet<EngineFailure> = new Set<EngineFailure>(['ENGINE_MISSING', 'ENGINE_CORRUPT', 'ENGINE_DOWNLOAD_FAILED', 'ENGINE_CRASHED', 'ENGINE_START_TIMEOUT', 'ENGINE_REMOVAL_FAILED']);
+/** Exits after which a restart at once can't help. */
+const FINAL_EXITS: Partial<Record<number, EngineFailure>> = {
+  [EXIT_CODES.VERSION]: 'ENGINE_VERSION_MISMATCH',
+  [EXIT_CODES.SCHEMA_TOO_NEW]: 'ENGINE_SCHEMA_TOO_NEW',
+  [EXIT_CODES.REMOVAL]: 'ENGINE_REMOVAL_FAILED',
+};
+const EARLIER_FINAL_EXITS: Partial<Record<number, EngineFailure>> = {
+  [EARLIER_EXIT_CODES.VERSION]: 'ENGINE_VERSION_MISMATCH',
+  [EARLIER_EXIT_CODES.SCHEMA_TOO_NEW]: 'ENGINE_SCHEMA_TOO_NEW',
+};
+/** How long the rest of what a sidecar printed is waited for once it ended. */
+const LAST_WORDS_MS = 1_000;
 const HEALTH_FAILURES_TO_RESTART = 3;
 const PID_FILE = 'sidecar.pid';
 
@@ -158,8 +176,8 @@ function alive(pid: number): boolean {
  * Starts the engine sidecar at app launch and keeps it running (UA-605): the paired package put in
  * place, a fresh token and socket folder per launch, the host socket up before the sidecar, the
  * launch line on stdin, then health until it answers the paired version. A crash restarts it after
- * 1 s, 5 s, then 30 s, at most five times in ten minutes, then `failed`; a version mismatch is
- * `failed` at once, never used. While ready, health is read every few seconds and an idle sidecar
+ * 1 s, 5 s, then 30 s, at most five times in ten minutes, then `failed`, as after two starts in a
+ * row that time out; a version mismatch is `failed` at once, never used. While ready, health is read every few seconds and an idle sidecar
  * above ~1.2 GB is restarted. A sidecar a crashed app left behind is killed before the next starts.
  * Quit is SIGTERM, five seconds, then SIGKILL. While a run is live the Mac is kept from idle sleep.
  */
@@ -171,6 +189,9 @@ export class EngineSupervisor {
   private launchToken: string | null = null;
   private engine: PreparedEngine | null = null;
   private restarts: number[] = [];
+  /** Launches in a row that never got ready, and how many of the last ones timed out. */
+  private unready = 0;
+  private startTimeouts = 0;
   private stopping = false;
   private plannedRestart = false;
   private healthFailures = 0;
@@ -209,6 +230,16 @@ export class EngineSupervisor {
       const at = this.listeners.indexOf(listener);
       if (at >= 0) this.listeners.splice(at, 1);
     };
+  }
+
+  /** Hears each time the sidecar comes up, not what else is said of a ready one. */
+  onReady(listener: () => void): () => void {
+    let kind = this.current.kind;
+    return this.onState((state) => {
+      const before = kind;
+      kind = state.kind;
+      if (kind === 'ready' && before !== 'ready') listener();
+    });
   }
 
   /** The current launch's token and socket, for the log's scrub list and the facade's relay; null between launches. */
@@ -299,7 +330,7 @@ export class EngineSupervisor {
     if (this.retryTimer !== null) this.timers.clearTimeout(this.retryTimer);
     this.retryTimer = null;
     this.restarts = [];
-    this.restartFailed = null;
+    this.unready = this.startTimeouts = 0;
     this.options.log('engine retry');
     await this.start();
   }
@@ -315,7 +346,7 @@ export class EngineSupervisor {
       });
     } catch (error) {
       const code = error instanceof EngineUnavailableError ? error.code : 'ENGINE_MISSING';
-      this.options.log('engine unavailable', { code, message: error instanceof Error ? error.message.slice(0, 200) : String(error) });
+      this.options.log('engine unavailable', { code, error: describeError(error) });
       this.set({ kind: 'failed', code });
       if (code === 'ENGINE_DOWNLOAD_FAILED') this.scheduleRetry();
       return null;
@@ -511,6 +542,7 @@ export class EngineSupervisor {
     this.engine = engine;
     this.healthFailures = 0;
     this.lastHealth = null;
+    this.restartFailed = null;
     this.plannedRestart = false;
     const token = newToken();
     let sockets: SocketDir;
@@ -518,7 +550,7 @@ export class EngineSupervisor {
       sockets = newSocketDir(this.options.userData);
       await this.options.host.start(sockets.host, token);
     } catch (error) {
-      this.options.log('engine host socket failed', { message: error instanceof Error ? error.message.slice(0, 200) : String(error) });
+      this.options.log('engine host socket failed', { error: describeError(error) });
       this.crashed(generation, 'ENGINE_CRASHED');
       return;
     }
@@ -533,17 +565,22 @@ export class EngineSupervisor {
     const spec = this.spec(engine, sockets);
     const child = this.spawnImpl(spec.command, spec.args, { cwd: spec.cwd, env: spec.env, stdio: ['pipe', 'pipe', 'pipe'] });
     this.child = child;
-    this.pipeOutput(child);
+    let said = false;
+    this.pipeOutput(child, () => { said = true; });
     let ended = false;
     const end = (code: number | null, signal: NodeJS.Signals | null) => {
       if (ended) return;
       ended = true;
-      this.exited(generation, child, code, signal);
+      this.exited(generation, child, code, signal, said);
     };
-    child.once('exit', end);
+    child.once('exit', (code, signal) => {
+      if (code === null || !EARLIER_FINAL_EXITS[code]) return end(code, signal);
+      child.once('close', () => end(code, signal));
+      this.timers.setTimeout(() => end(code, signal), LAST_WORDS_MS);
+    });
     // A spawn that fails (ENOENT, EAGAIN, EMFILE) emits an error and no exit: it is a crash of this launch.
     child.once('error', (error) => {
-      this.options.log('engine spawn failed', { message: error.message.slice(0, 200) });
+      this.options.log('engine spawn failed', { error: describeError(error) });
       if (child.pid === undefined) end(null, null);
     });
     if (child.pid) this.writePidFile({ pid: child.pid, python: interpreter(engine) });
@@ -553,6 +590,7 @@ export class EngineSupervisor {
       hostSocket: sockets.host,
       dataDir: this.options.dataDir,
       modelsDir: this.options.modelsDir,
+      ...(this.options.downloadedModelsDir && { downloadedModelsDir: this.options.downloadedModelsDir }),
       engineVersion: this.options.version,
       crashReports: this.options.crashReports?.() ?? false,
       ...(this.wakingFromSleep && { wokeFromSleep: true }),
@@ -571,16 +609,14 @@ export class EngineSupervisor {
     void this.pollUntilReady(generation);
   }
 
-  /** Why the last launch ended, when it wasn't a crash of its own: a start that timed out. */
+  /** Why this launch ended, when it wasn't a crash of its own: a start that timed out. */
   private restartFailed: EngineFailure | null = null;
 
-  private pipeOutput(child: ChildProcess): void {
-    const output = this.options.output;
-    if (!output) {
-      child.stdout?.resume();
-      child.stderr?.resume();
-      return;
-    }
+  private pipeOutput(child: ChildProcess, lastWords: () => void): void {
+    const output = (stream: 'stdout' | 'stderr', line: string) => {
+      if (stream === 'stderr' && isLastWords(line)) lastWords();
+      this.options.output?.(stream, line);
+    };
     for (const stream of ['stdout', 'stderr'] as const) {
       let pending = '';
       child[stream]?.setEncoding('utf8');
@@ -645,11 +681,15 @@ export class EngineSupervisor {
     if (this.startTimer !== null) this.timers.clearTimeout(this.startTimer);
     this.startTimer = null;
     this.lastHealth = health;
-    this.restartFailed = null;
+    this.unready = this.startTimeouts = 0;
     this.retryAttempt = 0;
-    this.set({ kind: 'ready', version: health.version });
+    this.setReady(health);
     this.scheduleHealth(generation);
     this.scheduleWatchdog(generation);
+  }
+
+  private setReady({ version, removalOpen }: EngineHealth): void {
+    this.set({ kind: 'ready', version, ...(removalOpen && { removalOpen: true }) });
   }
 
   private scheduleHealth(generation: number): void {
@@ -668,6 +708,7 @@ export class EngineSupervisor {
     if (health) {
       this.healthFailures = 0;
       this.lastHealth = health;
+      if (this.current.kind === 'ready') this.setReady(health);
     } else if (++this.healthFailures >= HEALTH_FAILURES_TO_RESTART && this.child) {
       this.options.log('engine unhealthy: killed', { failures: this.healthFailures });
       this.signal(this.child, 'SIGKILL');
@@ -723,13 +764,12 @@ export class EngineSupervisor {
     this.set({ kind: 'failed', code });
   }
 
-  private exited(generation: number, child: ChildProcess, code: number | null, signal: NodeJS.Signals | null): void {
+  private exited(generation: number, child: ChildProcess, code: number | null, signal: NodeJS.Signals | null, said: boolean): void {
     if (this.generation !== generation || this.child !== child) return;
     this.options.log('engine exited', { code, signal });
     this.clearTimers();
     if (this.stopping) return;
-    // Exit 65 and 66 say a restart can't help: the version isn't the paired one, or the database is a newer engine's.
-    const final: EngineFailure | null = code === EXIT_VERSION_MISMATCH ? 'ENGINE_VERSION_MISMATCH' : code === EXIT_SCHEMA_TOO_NEW ? 'ENGINE_SCHEMA_TOO_NEW' : null;
+    const final = code === null ? undefined : FINAL_EXITS[code] ?? (said ? EARLIER_FINAL_EXITS[code] : undefined);
     if (final) {
       this.failNow(final);
       return;
@@ -753,13 +793,20 @@ export class EngineSupervisor {
     return backoff[Math.min(Math.max(this.restarts.length - 1, 0), backoff.length - 1)];
   }
 
-  /** A crash: restarted after the backoff, unless the window's restarts are used up. */
+  /**
+   * A crash: restarted after the backoff, unless the window's restarts are used up. Launches that
+   * never got ready count however far apart they are, so one that hangs or dies slowly ends in
+   * `failed` too, with its Retry.
+   */
   private crashed(generation: number, failure: EngineFailure): void {
     const now = this.now();
     const window = this.options.restartWindowMs ?? RESTART_WINDOW_MS;
     this.restarts = [...this.restarts.filter((at) => now - at < window), now];
-    if (this.restarts.length > (this.options.maxRestarts ?? MAX_RESTARTS)) {
-      this.options.log('engine gave up', { restarts: this.restarts.length - 1 });
+    if (this.lastHealth === null) this.unready += 1;
+    this.startTimeouts = failure === 'ENGINE_START_TIMEOUT' ? this.startTimeouts + 1 : 0;
+    const allowed = this.options.maxRestarts ?? MAX_RESTARTS;
+    if (this.restarts.length > allowed || this.unready > allowed || this.startTimeouts >= MAX_START_TIMEOUTS) {
+      this.options.log('engine gave up', { restarts: Math.max(this.restarts.length, this.unready) - 1 });
       this.set({ kind: 'failed', code: failure });
       return;
     }

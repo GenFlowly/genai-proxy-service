@@ -72,8 +72,8 @@ private data class ExtractionSource(
 private data class ExtractionOutcome(val added: List<CustomerMemory>, val runId: String)
 
 /**
- * Learns durable facts about a customer from their conversations and notes via
- * the MEMORY_EXTRACTION agent (the published RequestAgentMap graph). The agent
+ * Learns durable facts about a customer from their conversations via the
+ * MEMORY_EXTRACTION agent (the published RequestAgentMap graph). The agent
  * sees existing memories plus new content and returns ADD/UPDATE/DELETE
  * operations — vendor-enforced to the operations JSON Schema, with blank or
  * unparseable output counting as a provider failure that advances the
@@ -85,8 +85,6 @@ private data class ExtractionOutcome(val added: List<CustomerMemory>, val runId:
  * reconciler ([startPendingReconciler]) re-dispatches due rows across
  * restarts/failures with an attempts cap — so a failed or interrupted run on a
  * conversation's final exchange retries instead of being silently unlearned.
- * Note extraction (content not re-derivable later) keeps the simpler
- * run-once-now behavior.
  *
  * A conversation in a project learns into that project and sees only Profile
  * memories and that project's; other projects' memories stay out of reach.
@@ -99,7 +97,6 @@ class MemoryExtractionService(
     private val memoryRepository: MemoryRepository,
     private val memoryService: MemoryService,
     private val conversationService: ConversationService,
-    private val memoryVectorService: MemoryVectorService,
     private val appScope: AppScope,
     private val costCalculationService: CostCalculationService,
     /**
@@ -331,9 +328,9 @@ class MemoryExtractionService(
             val turnResponses = if (turnMessageId != null) {
                 conversationService.getTurnResponses(conversationId, turnMessageId, customerId)
             } else emptyList()
-            val threadHead = turnMessageId ?: conversationService.getLatestMessageId(conversationId)
+            val threadHead = turnMessageId ?: conversationService.getLatestMessageId(conversationId, customerId)
             if (threadHead == null) { terminalSkip("empty"); return }
-            val thread = conversationService.getThreadTail(conversationId, threadHead, MAX_TRANSCRIPT_MESSAGES, MAX_MESSAGE_CHARS)
+            val thread = conversationService.getThreadTail(conversationId, threadHead, customerId, MAX_TRANSCRIPT_MESSAGES, MAX_MESSAGE_CHARS)
             if (thread.size == 0) { terminalSkip("empty"); return }
             val messageCount = thread.size + (if (turnResponses.isEmpty()) 0 else 1)
             val processed = memoryRepository.getExtractionMark(customerId, conversationId)?.processed
@@ -546,30 +543,6 @@ class MemoryExtractionService(
         }
     }
 
-    /** Note trigger, called on the final (encode=true) save of an editing session. */
-    fun maybeExtractFromNoteAsync(customerId: String, noteKey: String, title: String?, content: String) {
-        appScope.launch {
-            fun skip(reason: String) {
-                Metrics.count(
-                    "memory_extraction_skipped_total", 1.0,
-                    "status" to reason, "source" to SOURCE_NOTE
-                )
-                logger.info("Memory extraction skipped for note {}: {}", noteKey, reason)
-            }
-            try {
-                if (content.trim().length < MIN_NOTE_CHARS) { skip("too_short"); return@launch }
-                if (!memoryService.getMemorySettings(customerId).learnFromNotes) { skip("disabled"); return@launch }
-                val noteText = listOfNotNull(title?.takeIf { it.isNotBlank() && it != "Untitled" }, content)
-                    .joinToString("\n").take(MAX_NOTE_CHARS)
-                Metrics.tracked("memory_extraction", "source" to SOURCE_NOTE) {
-                    extract(customerId, noteText, ExtractionSource(MemorySourceType.NOTE, noteKey, projectId = null)).added
-                }
-            } catch (e: Exception) {
-                logger.warn("Memory extraction from note $noteKey failed: ${e.message}")
-            }
-        }
-    }
-
     /**
      * Runs the published extraction agent with vendor-enforced structured
      * output and customer-key failover — blank/unparseable output advances to
@@ -701,7 +674,7 @@ class MemoryExtractionService(
             truncated = recorded.size > MAX_RUN_OPERATIONS,
         )
         try {
-            memoryRepository.putRun(customerId, run)
+            memoryRepository.putRun(customerId, run.copy(operations = withoutDeleted(customerId, run.operations)))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -710,6 +683,12 @@ class MemoryExtractionService(
             logger.warn("Failed to record memory run $runId for $source $sourceId: ${e.message}")
         }
         return ExtractionOutcome(addedMemories, runId)
+    }
+
+    /** A memory the person deleted while the model worked leaves no words in the run: nothing of its own names this run. */
+    private suspend fun withoutDeleted(customerId: String, operations: List<MemoryRunOperation>): List<MemoryRunOperation> {
+        val gone = operations.filter { it.op != "DELETE" }.mapNotNull { it.memoryId }.distinct().filterNot { memoryRepository.exists(customerId, it) }.toSet()
+        return operations.map { if (it.op != "DELETE" && it.memoryId in gone) it.copy(text = null, reason = null) else it }
     }
 
     /**
@@ -779,7 +758,6 @@ class MemoryExtractionService(
                     sourceId = source.sourceId,
                     cause = cause(MemoryChangeType.LEARNED, op, source, runId),
                 )
-                memoryVectorService.encode(customerId, memory)
                 addedMemories.add(memory)
                 true
             }
@@ -789,9 +767,6 @@ class MemoryExtractionService(
             val text = op.text?.trim()?.let(::fitMemoryText)
             if (target == null || text.isNullOrBlank() || text == target.text) false
             else if (memoryRepository.updateMemoryText(customerId, target, text, cause(MemoryChangeType.UPDATED, op, source, runId))) {
-                // /encode-memory deletes the memory_key's prior vectors before
-                // inserting, so the re-encode replaces rather than duplicates.
-                memoryVectorService.encode(customerId, target.copy(text = text))
                 true
             } else false
         }
@@ -804,7 +779,7 @@ class MemoryExtractionService(
                 try {
                     memoryService.deleteMemory(
                         customerId, target.memoryId, inThisProject,
-                        cause = cause(MemoryChangeType.REMOVED_FROM_PROJECT, op, source, runId),
+                        cause = cause(MemoryChangeType.REMOVED_FROM_PROJECT, op, source, runId), seen = target,
                     )
                     true
                 } catch (e: MemoryNotFoundException) {
@@ -826,17 +801,9 @@ class MemoryExtractionService(
             sourceType = source.type,
             conversationId = source.sourceId.takeIf { source.type == MemorySourceType.CONVERSATION },
             messageId = op.messageIndex?.let { source.messageIds[it] },
-            noteKey = source.sourceId.takeIf { source.type == MemorySourceType.NOTE },
             reason = op.reason?.trim()?.take(MAX_REASON_CHARS)?.takeIf { it.isNotEmpty() },
             runId = runId,
         )
-
-    /**
-     * Re-embeds a memory's current text. Returns false when the memory no
-     * longer exists. Throws when the embed fails.
-     */
-    suspend fun retryMemoryVector(customerId: String, memoryId: String): Boolean =
-        memoryVectorService.retry(customerId, memoryId)
 
     /**
      * Parses the agent's operations JSON, THROWING on blank or unparseable
@@ -863,7 +830,6 @@ class MemoryExtractionService(
 
     companion object {
         private const val SOURCE_CONVERSATION = "conversation"
-        private const val SOURCE_NOTE = "note"
         private val KNOWN_OPERATIONS = setOf("add", "update", "delete")
 
         private const val FIRST_EXTRACTION_MIN_MESSAGES = 2
@@ -887,8 +853,6 @@ class MemoryExtractionService(
         private const val OWNER_WAIT_INTERVAL_MS = 5_000L
         private const val MAX_TRANSCRIPT_MESSAGES = 12
         private const val MAX_MESSAGE_CHARS = 2000
-        private const val MIN_NOTE_CHARS = 30
-        private const val MAX_NOTE_CHARS = 8000
         internal const val MAX_MEMORY_CHARS = 300
 
         /**
@@ -963,7 +927,7 @@ class MemoryExtractionService(
                                 put(
                                     "description",
                                     "Number of the transcript line ([n]) that caused this operation, usually the " +
-                                        "user's own message. Omit for notes."
+                                        "user's own message."
                                 )
                             }
                         }

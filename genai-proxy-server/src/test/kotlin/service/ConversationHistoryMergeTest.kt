@@ -8,6 +8,7 @@ import com.genflowly.repository.ShareRepository
 import io.mockk.coEvery
 import io.mockk.mockk
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.DynamoDbException
 import kotlinx.coroutines.test.runTest
 import com.genflowly.models.AIConfig
 import com.genflowly.models.Conversation
@@ -46,11 +47,22 @@ class ConversationHistoryMergeTest {
     )
 
     private fun stubConversation(messages: List<Message>) {
-        coEvery { conversationRepo.getConversationById(conv) } returns Conversation(conversationId = conv, customerId = owner, client = "REACT_APP")
+        coEvery { conversationRepo.getConversationById(conv, any()) } returns Conversation(conversationId = conv, customerId = owner, client = "REACT_APP")
         conversationRepo.opens(conv, messages)
         coEvery { conversationRepo.getConversationTitle(conv, owner) } returns "My chat"
         coEvery { shareRepo.getConversationShare(any(), any()) } returns null
         coEvery { customerProfileRepo.getCustomerProfileByCustomerId(any()) } returns null
+    }
+
+    @Test
+    fun `a chat whose title can't be read opens without it`() = runTest {
+        stubConversation(listOf(userMsg("u1", "hello", seq = 1), assistantMsg("a1", "hi there", seq = 2, AIVendor.OPENAI, "gpt-4o", prev = "u1")))
+        coEvery { conversationRepo.getConversationTitle(conv, owner) } throws DynamoDbException.builder().message("internal").statusCode(500).build()
+
+        val result = service.getConversationHistory(conv, owner)
+
+        assertNull(result.title)
+        assertEquals("hello", result.promptAndResponseList.single().prompt.prompt)
     }
 
     @Test

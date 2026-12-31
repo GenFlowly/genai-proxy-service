@@ -4,6 +4,7 @@ import com.genflowly.models.ShareRole
 import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.ShareRepository
 import com.genflowly.repository.ShareRow
+import com.genflowly.utils.nameShownToOthers
 
 /**
  * Resolves share rows into user-facing profile lists: synthesizes the PUBLIC
@@ -89,7 +90,7 @@ class SharedUsersResolver(
                     sub = profileItem["sub"]?.s() ?: "",
                     client = profileItem["client"]?.s() ?: "",
                     email = profileItem["email"]?.s(),
-                    name = profileItem["name"]?.s(),
+                    name = nameShownToOthers(profileItem["name"]?.s()),
                     picture = CustomerProfileRepository.shownPicture(profileItem),
                     username = profileItem["username"]?.s(),
                     isDiscoverable = profileItem["isDiscoverable"]?.bool() ?: false,

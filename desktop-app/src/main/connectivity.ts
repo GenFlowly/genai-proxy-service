@@ -37,6 +37,8 @@ export const WATCH_MS = 1000;
 export const ONLINE_PROBE_MS = 60_000;
 /** How soon a Mac that reaches nothing asks again: its return shows within 5 s. */
 export const OFFLINE_PROBE_MS = [1000, 2000, 3000] as const;
+/** A failure elsewhere asks again only this long after the last probe: one vendor that is down doesn't have our feed asked each time. */
+export const SUSPECT_MS = 5000;
 /** How long one probe may take. */
 export const PROBE_TIMEOUT_MS = 3000;
 /** A failed probe is asked again this soon before the Mac counts as offline, so one lost packet isn't an outage. */
@@ -52,6 +54,7 @@ export class Connectivity {
   private wasOnline = true;
   private failures = 0;
   private probing = false;
+  private probedAt = -Infinity;
   private stopped = true;
 
   constructor(private readonly deps: ConnectivityDeps) {}
@@ -87,9 +90,15 @@ export class Connectivity {
     if (!this.stopped) void this.probe();
   }
 
+  /** A call elsewhere got no answer: the network may be up and reach nothing, which only a probe tells. */
+  suspect(): void {
+    if (this.current.internet && Date.now() - this.probedAt >= SUSPECT_MS) this.probeNow();
+  }
+
   private async probe(): Promise<void> {
     if (this.probing || this.stopped) return;
     this.probing = true;
+    this.probedAt = Date.now();
     this.clear(this.probeTimer);
     this.probeTimer = null;
     let next: ConnectivityState;

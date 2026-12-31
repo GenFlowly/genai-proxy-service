@@ -6,6 +6,7 @@ import com.genflowly.models.Part
 import com.genflowly.models.PartBlock
 import com.genflowly.models.TextBlock
 import com.genflowly.models.api.CustomerMemory
+import com.genflowly.repository.MessageHead
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -24,6 +25,10 @@ object HeapWeight {
     /** The objects around a row's values: its map, the model object and the answer's own. */
     private const val ROW_BYTES = 2_000L
     private const val THREAD_MESSAGE_BYTES = 1_000L
+    /** A message of a chat's map: its ids, times and numbers; a share of its usage. */
+    private const val MAP_ENTRY_BYTES = 800L
+    /** A turn of a chat's outline: its ids and sender, as objects and as JSON. */
+    private const val OUTLINE_TURN_BYTES = 800L
     /** A memory's ids and times, as objects and as JSON. */
     private const val MEMORY_BYTES = 1_500L
     private const val VALUE_BYTES = 120L
@@ -50,6 +55,13 @@ object HeapWeight {
         message.attachments.sumOf { file ->
             BLOCK_BYTES + listOfNotNull(file.attachmentId, file.s3Key, file.mediaType, file.filename).sumOf { ofText(it, parsed = false) }
         } + message.usageByModel.size * 2 * BLOCK_BYTES
+
+    /** A message a chat's map keeps, without its content. */
+    fun ofHead(head: MessageHead): Long = MAP_ENTRY_BYTES + (head.usage?.shares?.size ?: 0) * BLOCK_BYTES +
+        listOfNotNull(head.previousMessageId, head.instructionId, head.instructionVersion, head.vendor).sumOf { it.length.toLong() }
+
+    /** A turn of an outline while it is answered, without the start of its prompt: the ids of it and its [replies]. */
+    fun ofOutlineTurn(replies: Int): Long = OUTLINE_TURN_BYTES + replies * VALUE_BYTES
 
     /** A thread a generation keeps while it runs: its texts, tool exchanges and what is left of its logs, and once the request they are sent in. */
     fun ofThread(messages: List<Message>): Long = messages.sumOf { message ->

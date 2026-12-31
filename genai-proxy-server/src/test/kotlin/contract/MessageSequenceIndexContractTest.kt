@@ -8,8 +8,10 @@ import com.genflowly.DynamoDBConstants.CUSTOMER_PROJECTS_TABLE
 import com.genflowly.DynamoDBConstants.MESSAGE_TABLE
 import com.genflowly.DynamoDBConstants.SHARED_CONVERSATIONS_TABLE
 import com.genflowly.config.ConversationReads
+import com.genflowly.messages.InvalidInputException
 import com.genflowly.models.AIConfig
 import com.genflowly.models.AIVendor
+import com.genflowly.models.Prompt
 import com.genflowly.models.ShareRole
 import com.genflowly.repository.BuildSyncSequenceRepository
 import com.genflowly.repository.CodingAuditRepository
@@ -23,6 +25,9 @@ import com.genflowly.service.BuildSyncService
 import com.genflowly.service.ContentFilter
 import com.genflowly.service.ConversationManagementService
 import com.genflowly.service.ConversationService
+import com.genflowly.service.GenerationRequestValidator
+import com.genflowly.service.MAX_TURN_FIELD_CHARS
+import com.genflowly.service.MAX_TURN_MODELS
 import com.genflowly.service.VoiceSessionService
 import com.genflowly.service.orchestratorOver
 import io.mockk.coEvery
@@ -69,7 +74,7 @@ class MessageSequenceIndexContractTest {
         conversations, shares, CustomerProfileRepository(ddb, logger), projects, CustomerBlockRepository(ddb, logger), ContentFilter(emptyList())
     )
     private val management = ConversationManagementService(
-        service, conversations, shares, projects, mockk(relaxed = true), mockk(), mockk(), mockk(), mockk(), mockk(), mockk(relaxed = true),
+        service, conversations, shares, projects, mockk(), mockk(), mockk(), mockk(), mockk(), mockk(relaxed = true),
         ContentFilter(emptyList()), reads = reads,
     )
 
@@ -151,7 +156,7 @@ class MessageSequenceIndexContractTest {
         val now = Instant.now()
         val sync = BuildSyncService(
             conversations, projects, mockk(), management, fixture.graphRepo, fixture.graphService, fixture.specService, syncSequence,
-            CodingAuditRepository(ddb, logger), clock = { now },
+            CodingAuditRepository(ddb, logger, { _, _ -> null }), clock = { now },
         )
         fun id(last: Int) = "6f0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5a%02d".format(last)
         for ((place, space) in listOf("build", "chat").withIndex()) {
@@ -196,7 +201,103 @@ class MessageSequenceIndexContractTest {
 
         assertEquals(5, rows(chat).size)
         assertEquals(listOf(0, 1, 2, 3), rows(chat, index.indexName).map { it.number() })
-        assertEquals(listOf(0, 1, 2, 3), conversations.getMessageIndex(chat).refs.map { it.sequence }.sorted(), "nor does the chat show it today")
+    }
+
+    // ─── What the index keeps of a message stays short ────────────────────────
+
+    private val long = "x".repeat(MAX_TURN_FIELD_CHARS + 1)
+    private val longest = "x".repeat(MAX_TURN_FIELD_CHARS)
+
+    private fun assertRefused(field: String, params: Map<String, Any?>?, code: String?) {
+        assertEquals("GENERATION_FIELD_TOO_LONG", code, field)
+        assertEquals(field, params?.get("field")?.toString()?.trim('"'))
+    }
+
+    @Test
+    fun `a chat turn with a name or an id longer than any app sends is refused on both paths, and nothing of it is saved`() = runBlocking<Unit> {
+        val orchestrator = orchestratorOver(service, conversations, reads, runMs = 0, snapshots = false)
+        val config = AIConfig(AIVendor.OPENAI, "model")
+        val bad = mapOf(
+            "aiVendor" to Turn(listOf(AIConfig(AIVendor.of(long), "model"))), "model" to Turn(listOf(config, config.copy(model = long))),
+            "thinkingLevel" to Turn(listOf(config.copy(thinkingLevel = long))), "selectedResponseId" to Turn(listOf(config), after = long),
+            "instructionId" to Turn(listOf(config), instructionId = long), "instructionVersion" to Turn(listOf(config), instructionVersion = long),
+        )
+        for ((field, turn) in bad) {
+            val refusals = listOf<suspend () -> Any?>(
+                { orchestrator.processTextGenerateRequest(turn.config, turn.instructionId, turn.instructionVersion, "Hello", null, turn.after, "REACT_APP", ada) },
+                { orchestrator.processTextGenerateStreamRequest(turn.config, turn.instructionId, turn.instructionVersion, "Hello", null, turn.after, "REACT_APP", ada) },
+                {
+                    orchestrator.validateCallerInput(
+                        ada, turn.config, emptyList(), emptyList(), emptyList(), null, null, null, Prompt(turn.instructionId, turn.instructionVersion, "Hello"), turn.after
+                    )
+                },
+            )
+            for (refusal in refusals) {
+                val e = assertFailsWith<InvalidInputException>(field) { refusal() }
+                assertRefused(field, e.params, e.serverMessage.toString())
+            }
+        }
+        val many = assertFailsWith<InvalidInputException> {
+            orchestrator.processTextGenerateRequest(List(MAX_TURN_MODELS + 1) { config }, "", "", "Hello", null, null, "REACT_APP", ada)
+        }
+        assertEquals("GENERATION_TOO_MANY_MODELS", many.serverMessage.toString())
+        assertEquals(0, ddb.scan { it.tableName(MESSAGE_TABLE) }.count())
+        assertEquals(0, ddb.scan { it.tableName(CONVERSATION_TABLE) }.count())
+    }
+
+    private class Turn(val config: List<AIConfig>, val after: String? = null, val instructionId: String = "", val instructionVersion: String = "")
+
+    @Test
+    fun `what the apps send, old versions too, is well within the limits`() {
+        val validator = GenerationRequestValidator(mockk())
+        validator.validateLengths(
+            List(MAX_TURN_MODELS) { AIConfig(AIVendor.of("together_ai"), "meta-llama/Llama-4-Maverick-17B-128E-Instruct-FP8", thinkingLevel = "medium") },
+            "selectedResponseId" to "resp-1766800000000-regen", "instructionId" to "INS-6f0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5a01", "instructionVersion" to "12", "none" to null,
+        )
+        validator.validateLengths(listOf(AIConfig(AIVendor.OPENAI, longest)), "selectedResponseId" to longest)
+    }
+
+    @Test
+    fun `a voice session with a name or an id longer than any app sends is refused`() = runBlocking<Unit> {
+        val voice = VoiceSessionService(
+            service, mockk(relaxed = true), mockk { coEvery { hasCustomerApiKey(any(), any()) } returns true }, mockk(), mockk(relaxed = true), Json, mockk(relaxed = true), reads = reads
+        )
+        fun init(model: String = "gpt-realtime", id: String = "", version: String = "") =
+            """{"type":"session.init","aiConfig":{"aiVendor":"OPENAI","model":"$model"},"prompt":{"instructionId":"$id","instructionVersion":"$version"}}"""
+        for ((field, text) in mapOf("aiConfig.model" to init(model = long), "prompt.instructionId" to init(id = long), "prompt.instructionVersion" to init(version = long))) {
+            val refused = assertIs<VoiceSessionService.SessionInitResult.Rejected>(voice.initSession(ada, text), field)
+            assertRefused(field, refused.params, refused.message.toString())
+        }
+        assertEquals(0, ddb.scan { it.tableName(CONVERSATION_TABLE) }.count())
+    }
+
+    @Test
+    fun `a Mac's message with longer ones is saved with its text and without them, and those after it too`() = runBlocking<Unit> {
+        val fixture = AgentSpecFixture()
+        val now = Instant.now()
+        val sync = BuildSyncService(
+            conversations, projects, mockk(), management, fixture.graphRepo, fixture.graphService, fixture.specService, syncSequence,
+            CodingAuditRepository(ddb, logger, { _, _ -> null }), clock = { now },
+        )
+        val chat = "6f0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5a01"
+        val ids = (11..13).map { "6f0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5a$it" }
+        val configs = List(MAX_TURN_MODELS + 5) { """{"aiVendor":"CLAUDE","model":"$long"}""" }
+        val messages = listOf(
+            """{"id":"${ids[0]}","role":"user","text":"Hello","previousMessageId":null,"aiConfig":$configs,"instructionId":"$long","instructionVersion":"$long"}""",
+            """{"id":"${ids[1]}","role":"assistant","text":"Hi","previousMessageId":"${ids[0]}","aiConfig":[{"aiVendor":"CLAUDE","model":"claude-haiku"}]}""",
+            """{"id":"${ids[2]}","role":"user","text":"And?","previousMessageId":"${ids[1]}","aiConfig":[],"instructionId":"INS-1","instructionVersion":"3"}""",
+        ).map { it.dropLast(1) + ""","conversationId":"$chat","createdAt":"$now"}""" }
+        val result = sync.push(
+            ada, Json.parseToJsonElement("""{"conversations":[{"id":"$chat","title":"Pushed","space":"chat","createdAt":"$now","updatedAt":"$now"}],"messages":$messages}""").jsonObject
+        )
+
+        assertEquals(emptyList(), result.rejected)
+        val saved = ids.map { conversations.getMessage(chat, it)!! }
+        assertEquals(listOf("Hello", "Hi", "And?"), saved.map { it.text })
+        assertEquals(List(MAX_TURN_MODELS) { longest }, saved[0].aiConfig.map { it.model })
+        assertEquals(null to null, saved[0].instructionId to saved[0].instructionVersion)
+        assertEquals("claude-haiku", saved[1].aiConfig.single().model)
+        assertEquals("INS-1" to "3", saved[2].instructionId to saved[2].instructionVersion)
     }
 
     private fun put(item: Map<String, AttributeValue>) {

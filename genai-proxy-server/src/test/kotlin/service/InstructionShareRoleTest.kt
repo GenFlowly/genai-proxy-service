@@ -29,7 +29,7 @@ class InstructionShareRoleTest {
     private val resolver = mockk<SharedUsersResolver>(relaxed = true)
     private val service = InstructionService(
         instructionRepo, shareRepo, mockk(relaxed = true), resolver, mockk(relaxed = true), mockk(relaxed = true),
-        mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), ContentFilter(emptyList())
+        mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), ContentFilter(emptyList())
     )
     private val shares = mutableListOf<ShareRow>()
 

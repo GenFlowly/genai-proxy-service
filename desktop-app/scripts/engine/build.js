@@ -14,15 +14,18 @@
  *    first checks it against the cloud lock: none of the cloud-only packages (CLOUD_ONLY), and every
  *    package both name at the same version; otherwise it stops.
  * 3. The engine's code (genai-engine without its tests, evals and deploy files) at the package's
- *    root, where `bin/python3.11 -m hosts.mac` finds it (cwd = the root).
+ *    root, where `bin/python3.11 -m hosts.mac` finds it (cwd = the root), and beside it our library's
+ *    source, encoding_library, from the encoding-library folder next to the source: no index has it.
+ *    tiktoken_cache holds the token encoding its chunker counts with, loaded once by the build to
+ *    check it against its own sha256 (the sidecar has no network to fetch one).
  * 4. Pruned: caches, tests, pip, Tcl/Tk, headers, the static libpython, every bin/ entry but the
  *    interpreter, .dist-info cruft. No symlink may remain: the zip carries files only.
- * 5. Bytecode for every module the Mac host imports (--import), every module of the engine's own
- *    packages (ENGINE_PACKAGES) and the heavy packages it imports lazily (WARM_IMPORTS), unchecked-hash .pyc beside each
+ * 5. Bytecode for every module the Mac host imports (--import), every module of our own
+ *    packages (OWN_PACKAGES) and the heavy packages it imports lazily (WARM_IMPORTS), unchecked-hash .pyc beside each
  *    source, so nothing is compiled at launch and nothing is ever written into the tree: the app runs
  *    it with PYTHONDONTWRITEBYTECODE, and the hash check at launch covers the .pyc files too.
  * 6. THIRD_PARTY_LICENSES.txt from every installed distribution's metadata and licence files, and
- *    CPython's.
+ *    CPython's; our own packages are named there as ours.
  * 7. Every Mach-O file thinned to arm64 and signed deepest first with the hardened runtime, a secure
  *    timestamp, no entitlements and its own --identifier; each verified with codesign --strict.
  * 8. engine-manifest.json: every file's path, size, sha256 and whether it is executable. The app pins
@@ -65,8 +68,17 @@ const MAC_LOCK = path.join('hosts', 'mac', 'requirements.lock.txt');
 
 /** The module the Mac host runs as, and so the imports the bytecode is made for. */
 const HOST_MODULE = 'hosts.mac';
-/** The engine's own packages, every module of which gets bytecode too. */
-const ENGINE_PACKAGES = ['engine', 'ports', 'hosts'];
+/** Our library's package, in the encoding-library folder's src/ and at the package's root. */
+const LIBRARY_PACKAGE = 'encoding_library';
+/** Our own packages, every module of which gets bytecode too. */
+const OWN_PACKAGES = ['engine', 'ports', 'hosts', LIBRARY_PACKAGE];
+/** Their licence, the repository's LICENSE. */
+const OWN_LICENCE = 'AGPL-3.0-only';
+/**
+ * The folder of the exported token encoding, in encoding-library and at the package's root: what
+ * RAG_TIKTOKEN_CACHE_DIR names on the Mac.
+ */
+const TIKTOKEN_CACHE = 'tiktoken_cache';
 /** The heavy packages the engine imports lazily, at a turn's first call: their bytecode is made too, so no turn compiles them. */
 const WARM_IMPORTS = ['litellm', 'langchain_openai', 'langchain_anthropic', 'langchain_google_genai', 'langchain_litellm', 'langgraph.checkpoint.sqlite.aio', 'dbos', 'onnxruntime', 'tokenizers', 'numpy', 'uvicorn', 'fastapi', 'httpx', 'mcp', 'PIL.Image', 'pypdfium2', 'xhtml2pdf'];
 
@@ -297,8 +309,30 @@ function copySource(source, root) {
 }
 
 /**
- * The Python run in the tree to make the bytecode: imports the modules, and every module of the
- * engine's own packages (the host imports much of the engine lazily, at start), then compiles every
+ * Our library from the encoding-library folder: its package's source and the exported token encoding,
+ * copied to the package's root; the names copied.
+ */
+function copyLibrary(library, root) {
+  const copied = [[path.join(library, 'src', LIBRARY_PACKAGE), LIBRARY_PACKAGE], [path.join(library, TIKTOKEN_CACHE), TIKTOKEN_CACHE]];
+  for (const [from, name] of copied) {
+    if (!fs.existsSync(from)) throw new Error(`No ${from}: the engine package takes our library from the checkout.`);
+    const target = path.join(root, name);
+    if (fs.existsSync(target)) throw new Error(`The library's ${name} would replace the tree's own.`);
+    fs.cpSync(from, target, { recursive: true, filter: (src) => !SOURCE_EXCLUDED.some((pattern) => pattern.test(path.basename(src))) });
+  }
+  return copied.map(([, name]) => name);
+}
+
+/** The Python run in the tree to load the exported encoding: the library checks it against its sha256. */
+const CHECK_ENCODING = `
+import sys
+from encoding_library.core.chunk.recursive import encoding
+assert encoding(cache_dir=sys.argv[1]).encode_ordinary('hello world') == [31373, 995]
+`;
+
+/**
+ * The Python run in the tree to make the bytecode: imports the modules, and every module of our
+ * own packages (the host imports much of the engine lazily, at start), then compiles every
  * source they loaded from the tree. A module of the packages that can't be imported is named on
  * stderr; one named on the command line stops the build.
  */
@@ -378,10 +412,13 @@ function licenceFiles(distInfo) {
   return found.sort();
 }
 
-/** THIRD_PARTY_LICENSES.txt: CPython's licence, then each distribution's name, version, licence and licence files. */
+/** THIRD_PARTY_LICENSES.txt: what is our own, CPython's licence, then each distribution's name, version, licence and licence files. */
 function licences(root) {
   const sitePackages = path.join(root, 'lib', 'python3.11', 'site-packages');
-  const parts = [`Third-party software in the Unbiase Code engine package.\n\nCPython ${PYTHON.version} (python-build-standalone ${PYTHON.release})`];
+  const own = OWN_PACKAGES.filter((name) => fs.existsSync(path.join(root, name))).map((name) => `${name}/`);
+  const parts = [`Third-party software in the Unbiase Code engine package.\n\nNot third-party: ${own.join(', ')} at the package's root are Unbiase Code's own code, ${OWN_LICENCE}.`];
+  if (fs.existsSync(path.join(root, TIKTOKEN_CACHE))) parts.push(`${TIKTOKEN_CACHE}/ holds the token table of OpenAI's GPT-2 (github.com/openai/gpt-2, Modified MIT License, Copyright (c) 2019 OpenAI), as tiktoken gives it.`);
+  parts.push(`CPython ${PYTHON.version} (python-build-standalone ${PYTHON.release})`);
   const cpython = path.join(root, 'lib', 'python3.11', 'LICENSE.txt');
   if (fs.existsSync(cpython)) parts.push(fs.readFileSync(cpython, 'utf8'));
   const dists = fs.readdirSync(sitePackages).filter((name) => name.endsWith('.dist-info')).sort((a, b) => a.localeCompare(b, 'en', { sensitivity: 'base' }));
@@ -550,7 +587,7 @@ function parseArgs(argv) {
   return options;
 }
 
-/** The version the Mac host says it is (hosts/mac/VERSION), which the package must carry: the host refuses a launch under another (exit 65). */
+/** The version the Mac host says it is (hosts/mac/VERSION), which the package must carry: the host refuses a launch under another. */
 function hostVersion(source) {
   try {
     const version = fs.readFileSync(path.join(source, 'hosts', 'mac', 'VERSION'), 'utf8').trim();
@@ -591,11 +628,13 @@ async function build(given) {
 
   const copied = copySource(options.source, tree);
   log(`Engine code: ${copied.join(', ')}`);
+  log(`Our library: ${copyLibrary(path.join(options.source, '..', 'encoding-library'), tree).join(', ')}`);
+  run(path.join(tree, 'bin', 'python3.11'), ['-c', CHECK_ENCODING, path.join(tree, TIKTOKEN_CACHE)], { cwd: tree, env: treeEnv(tree), stdio: ['ignore', 'pipe', 'inherit'] });
   const removed = prune(tree);
   log(`Pruned ${removed} paths`);
 
   const modules = options.import.split(',').map((m) => m.trim()).filter(Boolean);
-  const compiled = precompile(tree, modules, ENGINE_PACKAGES);
+  const compiled = precompile(tree, modules, OWN_PACKAGES);
   log(`Bytecode for ${compiled} modules (${modules.join(', ')})`);
   fs.writeFileSync(path.join(tree, LICENSES_FILE), licences(tree));
 
@@ -621,8 +660,8 @@ async function build(given) {
 }
 
 module.exports = {
-  PYTHON, PLATFORM, CLOUD_ONLY, MAC_LOCK, HOST_MODULE, ENGINE_MANIFEST, LICENSES_FILE, MANIFEST_FORMAT, IDENTIFIER_PREFIX, MINIMUM_MACOS,
-  parseLock, checkMacLock, hostVersion, isMachO, signOrder, identifierFor, metadataOf, licences, prune, copySource,
+  PYTHON, PLATFORM, CLOUD_ONLY, MAC_LOCK, HOST_MODULE, OWN_PACKAGES, LIBRARY_PACKAGE, TIKTOKEN_CACHE, ENGINE_MANIFEST, LICENSES_FILE, MANIFEST_FORMAT, IDENTIFIER_PREFIX, MINIMUM_MACOS,
+  parseLock, checkMacLock, hostVersion, isMachO, signOrder, identifierFor, metadataOf, licences, prune, copySource, copyLibrary,
   manifestFor, writeManifest, writeZip, walk, sha256File, parseArgs, build,
 };
 

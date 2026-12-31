@@ -23,7 +23,6 @@ import com.genflowly.service.AgentSpecInvalidException
 import com.genflowly.service.AgentSpecService
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.GraphValidationException
-import com.genflowly.utils.bearerToken
 import com.genflowly.utils.requireAuthenticatedCustomerId
 import com.genflowly.utils.redactedForLog
 import io.github.smiley4.ktoropenapi.get
@@ -122,7 +121,7 @@ fun Route.registerAgentSpecRoutes(
         }) {
             handle(call, customerProfileService) { customerId ->
                 val req = call.receive<AgentSpecRequest>()
-                call.respond(agentSpecService.import(customerId, req.spec, req.format, call.bearerToken()))
+                call.respond(agentSpecService.import(customerId, req.spec, req.format))
             }
         }
 

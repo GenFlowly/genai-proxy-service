@@ -10,7 +10,7 @@ import React, {
 } from 'react'
 import { useAuth0 } from '@auth0/auth0-react'
 import { AuthContextType, User } from '../types/auth.types'
-import { HOST_TOKEN_MARKER, HostIdentity, HostUser, hostIdentityBridge, isHostIdentity, lacksAccount } from '../utils/macBridge'
+import { engineBridge, HostIdentity, hostToken, HostUser, hostIdentityBridge, isHostIdentity, lacksAccount } from '../utils/macBridge'
 import { config } from '../config/env'
 import { onboardCustomer } from '../services/onboardUserService'
 import { acceptAiDataConsent as acceptAiDataConsentRequest, completeOnboarding as completeOnboardingRequest } from '../services/userService'
@@ -43,12 +43,16 @@ import { replacePaygoAccount, setPaygoCustomer } from '../stores/paygoStore'
 import {
     endAuth0Session,
     leaveEndedSession,
+    leaveTakenOverTab,
     openSignOutChannel,
     pendingSignOut,
     recordSignIn,
     SIGN_OUT_KEYS,
     SignOutChannel,
 } from '../utils/signOut'
+import { leavePage, sameStay, setPageAccount } from '../utils/accountFetch'
+import { forgetGrants } from '../services/sharingService'
+import { tokenSubject } from '../utils/parseJwt'
 
 const AuthContext = createContext<AuthContextType | null>(null)
 
@@ -70,25 +74,23 @@ function forgetTabStorage(): void {
     }
 }
 
+const SURVIVORS: readonly string[] = ['theme', ...SIGN_OUT_KEYS]
+
 /**
  * Wipes ALL of localStorage so no user data survives the session on this machine — a `${customerId}_`
  * prefix sweep proved leaky (unprefixed cache keys survived it). The Auth0 SDK's localstorage token cache
  * goes too; safe because the session ends right after. The device-level theme preference and the sign-out
- * times other tabs check (utils/signOut.ts) are the deliberate survivors.
+ * times other tabs check (utils/signOut.ts) are the deliberate survivors. They are never written here: every
+ * other tab hears a write of the sign-out time as a sign-out from now.
  */
 function forgetDeviceStorage(): void {
-    const kept: [string, string][] = []
     try {
-        for (const key of ['theme', ...SIGN_OUT_KEYS]) {
-            const value = localStorage.getItem(key)
-            if (value !== null) kept.push([key, value])
+        const keys = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i))
+        for (const key of keys) {
+            if (key !== null && !SURVIVORS.includes(key)) localStorage.removeItem(key)
         }
-        localStorage.clear()
     } catch (e) {
         console.warn('Failed to clear localStorage on logout', e)
-    }
-    for (const [key, value] of kept) {
-        try { localStorage.setItem(key, value) } catch { /* best-effort */ }
     }
 }
 
@@ -96,6 +98,13 @@ function forgetStoredAccount(): void {
     forgetDeviceStorage()
     forgetTabStorage()
 }
+
+const personOf = (user: Partial<User>): User => ({
+    sub: user.sub || '',
+    email: user.email || '',
+    name: user.name || '',
+    picture: user.picture,
+})
 
 /** What a token request answers once the tab is signing out: the shape every caller already treats as a session that ended. */
 function signedOutError(): Error & { error: string } {
@@ -114,7 +123,11 @@ function useHostIdentity(): HostIdentity | null | undefined {
         if (!bridge) return
         let listening = true
         const apply = (next: HostIdentity) => {
-            if (listening) setIdentity(isHostIdentity(next) ? next : null)
+            if (!listening) return
+            const announced = isHostIdentity(next) ? next : null
+            // At once, not with the render: an answer on its way must find the account changed already
+            setPageAccount(announced && hostToken(announced.user.id))
+            setIdentity(announced)
         }
         const unsubscribe = bridge.onIdentityChange(apply)
         bridge.identity().then(apply, (error) => {
@@ -123,6 +136,7 @@ function useHostIdentity(): HostIdentity | null | undefined {
         })
         return () => {
             listening = false
+            setPageAccount(undefined)
             unsubscribe()
         }
     }, [])
@@ -144,7 +158,12 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
     const isAuthenticated = hostIdentity ? true : auth0.isAuthenticated
     // Without an Auth0 application there is no session to wait for: the page is signed out.
     const auth0Loading = hostIdentity ? false : hostIdentityState === undefined || (config.auth0.configured && auth0.isLoading)
-    const { logout: auth0Logout, revokeRefreshToken, getAccessTokenSilently: originalGetAccessTokenSilently } = auth0
+    // Its functions, not `auth0` itself: that is a new value with every change of its state, and what
+    // depends on it, such as opening a chat, would run again
+    const {
+        logout: auth0Logout, revokeRefreshToken, loginWithRedirect: auth0LoginWithRedirect,
+        getAccessTokenSilently: originalGetAccessTokenSilently,
+    } = auth0
     // Set once this tab ends its session (its own Log out, or one in another tab): from then on it asks
     // for no token, starts no sign-in and applies no account it was still fetching, until the page leaves.
     const signingOutRef = useRef(false)
@@ -208,11 +227,19 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
     // The /onboard sync that follows fills the account in again. The first identity at boot
     // changes nothing, so the lists cached for it paint at once as they do on the website.
     const hostUserId = hostUser?.id ?? null
-    const previousHostUserId = useRef(hostUserId)
+    const [shownHostUserId, setShownHostUserId] = useState(hostUserId)
+    // The person this page was opened for: the first one Auth0 names, and the subject of its first token. A page
+    // that is signed in stays that person's until it is left.
+    const personRef = useRef<{ user: string | null; subject: string | null }>({ user: null, subject: null })
+    const auth0UserId = hostIdentity ? null : auth0.user?.sub ?? null
+    if (personRef.current.user === null) personRef.current.user = auth0UserId
+    const isTakenOver = auth0UserId !== null && auth0UserId !== personRef.current.user
+    const isSwitchingAccount = isTakenOver || (shownHostUserId !== null && shownHostUserId !== hostUserId)
     useEffect(() => {
-        const previous = previousHostUserId.current
-        previousHostUserId.current = hostUserId
-        if (previous === null || previous === hostUserId) return
+        if (shownHostUserId === hostUserId) return
+        setShownHostUserId(hostUserId)
+        if (shownHostUserId === null) return
+        forgetGrants()
         clearHistoryCache()
         memoriesCache.clear()
         clearRecentInstructionsCache()
@@ -227,10 +254,12 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
         setAiDataConsentAt(null)
         setCustomerName(undefined)
         setCustomerPicture(undefined)
-    }, [hostUserId])
+    }, [hostUserId, shownHostUserId])
 
     // What of the account only this tab holds: module caches, its sessionStorage, the react-query cache.
     const forgetTabAccount = useCallback((): void => {
+        leavePage()
+        forgetGrants()
         clearHistoryCache()
         memoriesCache.clear()
         clearRecentInstructionsCache()
@@ -291,10 +320,10 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
     // A tab still signing in, or signed in, when another tab signed out ends its session as that tab did,
     // unless a session began after that sign-out (heard late, by a tab that slept): it then leaves its own
     // without ending the newer one. A signed-out tab only forgets what it holds.
-    const onMaybeSignedOutRef = useRef<() => void>(() => {})
-    onMaybeSignedOutRef.current = () => {
+    const onMaybeSignedOutRef = useRef<(told?: boolean) => void>(() => {})
+    onMaybeSignedOutRef.current = (told = false) => {
         if (signingOutRef.current) return
-        const pending = pendingSignOut(sessionSinceRef.current, handledSignOutAtRef.current)
+        const pending = pendingSignOut(sessionSinceRef.current, handledSignOutAtRef.current, told)
         if (!pending) return
         handledSignOutAtRef.current = pending.at
         if (!auth0Loading && !isAuthenticated) {
@@ -313,6 +342,19 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
         forgetAccount()
         endSessionHere(window.location.origin)
     }
+    // This person's session ended without a sign-out, and Auth0 answered the page from the session the browser
+    // holds by now, somebody else's: nothing of this page goes out in that person's name, nor shows under it.
+    const leaveTakenOver = useCallback((): void => {
+        if (signingOutRef.current) return
+        signingOutRef.current = true
+        forgetTabAccount()
+        forgetAccountState()
+        leaveTakenOverTab(window.location.origin)
+    }, [forgetTabAccount, forgetAccountState])
+    useEffect(() => {
+        if (isTakenOver) leaveTakenOver()
+    }, [isTakenOver, leaveTakenOver])
+
     const underHostIdentity = !!hostIdentity
     useEffect(() => {
         if (!underHostIdentity && isAuthenticated) recordSignIn(sessionSinceRef.current)
@@ -320,7 +362,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
     useEffect(() => {
         // The host owns a host identity's session
         if (underHostIdentity) return
-        const channel = openSignOutChannel(() => onMaybeSignedOutRef.current())
+        const channel = openSignOutChannel(told => onMaybeSignedOutRef.current(told))
         signOutChannelRef.current = channel
         return () => {
             channel.close()
@@ -334,14 +376,21 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
             return
         }
         if (signingOutRef.current) return
-        await auth0.loginWithRedirect(options)
-    }, [hostBridge, auth0])
+        await auth0LoginWithRedirect(options)
+    }, [hostBridge, auth0LoginWithRedirect])
 
     const getAccessTokenSilently = useCallback(async (): Promise<string> => {
-        if (hostBridge) return HOST_TOKEN_MARKER
-        if (signingOutRef.current) throw signedOutError()
+        // For the account on the page: a call that is still tried after a switch is refused, never the next account's
+        if (hostUserId !== null) return hostToken(hostUserId)
+        // Another tab may have signed out, and somebody else in, before this one heard of it: Auth0 would answer with their token
+        const stillSignedIn = () => {
+            onMaybeSignedOutRef.current()
+            if (signingOutRef.current) throw signedOutError()
+        }
+        stillSignedIn()
+        let token: string
         try {
-            return await originalGetAccessTokenSilently()
+            token = await originalGetAccessTokenSilently()
         } catch (error: any) {
             if (
                 error?.error === 'login_required' ||
@@ -352,11 +401,27 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
             }
             throw error
         }
-    }, [hostBridge, originalGetAccessTokenSilently, logout])
+        stillSignedIn()
+        const subject = tokenSubject(token)
+        if (personRef.current.subject === null) personRef.current.subject = subject
+        if (subject !== null && subject !== personRef.current.subject) {
+            leaveTakenOver()
+            throw signedOutError()
+        }
+        return token
+    }, [hostUserId, originalGetAccessTokenSilently, logout, leaveTakenOver])
+
+    // Identity-stable set: consumers key fetch effects on this array (AIVendorWidget re-requests /models when it
+    // changes), so an unchanged list must keep its previous identity or every onboard sync double-fires those requests.
+    const showVendorKeys = useCallback((fresh: AIVendorAPIKeyStatus[]) => {
+        setAiVendorAPIKeyStatusList(prev => JSON.stringify(prev) === JSON.stringify(fresh) ? prev : fresh)
+    }, [])
 
     // Onboard/Sync user when authenticated
     useEffect(() => {
         let retryTimer: ReturnType<typeof setTimeout> | null = null
+        // An answer that comes after another account, or a newer sync, took this one's place is nobody's
+        let superseded = false
 
         const onboard = async () => {
             if (isAuthenticated && auth0User) {
@@ -365,28 +430,14 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
                 try {
                     const token = await getAccessTokenSilently()
 
-                    const userInfo: User = {
-                        sub: auth0User.sub || '',
-                        email: auth0User.email || '',
-                        name: auth0User.name || '',
-                        picture: auth0User.picture,
-                    }
-
-                    const onboardData = await onboardCustomer(userInfo, token)
-                    if (signingOutRef.current) return
+                    const onboardData = await onboardCustomer(personOf(auth0User), token)
+                    if (signingOutRef.current || superseded) return
                     if (onboardData) {
                         if (onboardData.customerId) {
                             setCustomerId(onboardData.customerId)
                         }
                         if (onboardData.aiVendorAPIKeyStatusList) {
-                            // Identity-stable set: consumers key fetch effects on this
-                            // array (AIVendorWidget re-requests /models when it changes),
-                            // so an unchanged list must keep its previous identity or
-                            // every onboard sync double-fires those requests.
-                            const freshStatuses = onboardData.aiVendorAPIKeyStatusList
-                            setAiVendorAPIKeyStatusList(prev =>
-                                JSON.stringify(prev) === JSON.stringify(freshStatuses) ? prev : freshStatuses
-                            )
+                            showVendorKeys(onboardData.aiVendorAPIKeyStatusList)
                         }
                         if (onboardData.customerInstructions) {
                             seedInstructions(onboardData.customerId ?? null, onboardData.customerInstructions)
@@ -414,6 +465,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
                     onboardFailedRef.current = false
                     console.log('User onboarded successfully');
                 } catch (error: any) {
+                    if (superseded) return
                     console.error('Failed to onboard user:', error)
                     // If we fail to get a token, it likely means the session is invalid
                     // despite isAuthenticated being true (stale cache).
@@ -433,7 +485,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
                         }, ONBOARD_RETRY_DELAY_MS)
                     }
                 } finally {
-                    setIsInternalLoading(false)
+                    if (!superseded) setIsInternalLoading(false)
                 }
             }
         }
@@ -444,9 +496,19 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
         }
 
         return () => {
+            superseded = true
             if (retryTimer) clearTimeout(retryTimer)
         }
-    }, [isAuthenticated, auth0User, getAccessTokenSilently, logout, onboardAttempt])
+    }, [isAuthenticated, auth0User, getAccessTokenSilently, logout, onboardAttempt, showVendorKeys])
+
+    // A failed background onboard is repeated without waiting out the retry timer as soon as the
+    // user comes back to the tab, or the Mac app's engine is ready to answer it
+    const repeatFailedOnboard = useCallback(() => {
+        if (!onboardFailedRef.current) return
+        onboardFailedRef.current = false
+        setOnboardAttempt(attempt => attempt + 1)
+    }, [])
+    useEffect(() => engineBridge()?.onEngine(({ kind }) => { if (kind === 'ready') repeatFailedOnboard() }), [repeatFailedOnboard])
 
     // Proactive session check: when the user returns to the tab after being idle,
     // verify the refresh token is still valid. If not, logout immediately so the
@@ -456,12 +518,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
 
         const checkSession = async () => {
             if (document.visibilityState !== 'visible') return
-            // A failed background onboard gets re-attempted as soon as the
-            // user comes back to the tab, without waiting out the retry timer
-            if (onboardFailedRef.current) {
-                onboardFailedRef.current = false
-                setOnboardAttempt(attempt => attempt + 1)
-            }
+            repeatFailedOnboard()
             try {
                 await getAccessTokenSilently()
             } catch (error: any) {
@@ -477,7 +534,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
 
         document.addEventListener('visibilitychange', checkSession)
         return () => document.removeEventListener('visibilitychange', checkSession)
-    }, [isAuthenticated, getAccessTokenSilently, logout])
+    }, [isAuthenticated, getAccessTokenSilently, logout, repeatFailedOnboard])
 
 
 
@@ -495,11 +552,25 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
         setOnboardAttempt(attempt => attempt + 1)
     }, [])
 
+    // Without the sync's isOnboarding, which takes the setup wizard and its half-typed fields off the page
+    const reloadKeys = useCallback(async (): Promise<void> => {
+        if (!auth0User) return
+        const stays = sameStay()
+        try {
+            const account = await onboardCustomer(personOf(auth0User), await getAccessTokenSilently())
+            if (!stays() || signingOutRef.current) return
+            if (account?.aiVendorAPIKeyStatusList) showVendorKeys(account.aiVendorAPIKeyStatusList)
+            if (account?.vectorDBConfigStatusList) setVectorDBConfigStatusList(account.vectorDBConfigStatusList)
+        } catch (error) {
+            console.error('Failed to reload the keys', error)
+        }
+    }, [auth0User, getAccessTokenSilently, showVendorKeys])
+
     const refreshInstructions = useCallback(async () => {
         try {
             let token = ""
             if (isAuthenticated && auth0User) {
-                token = await getAccessTokenSilently().catch(() => "")
+                token = await getAccessTokenSilently()
             }
             const { getCustomerInstructions } = await import('../services/instructionService')
             const response = await getCustomerInstructions(token)
@@ -578,7 +649,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
     }
 
     // Strict Authentication: Considered authenticated ONLY if Auth0 says so AND we have a customerId (onboard success).
-    const isStrictlyAuthenticated = isAuthenticated && !!customerId
+    const isStrictlyAuthenticated = isAuthenticated && !!customerId && !isSwitchingAccount
 
     // Central entitlements: single source of truth for what the customer may do.
     // Sharing requires a logged-in (onboarded) customer with an account the cloud can reach:
@@ -601,6 +672,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
         // isOnboarding — so a slow backend never blocks first paint.
         isLoading: auth0Loading,
         isSignedOut: !auth0Loading && !isAuthenticated,
+        isSwitchingAccount,
         isOnboarding: isAuthenticated && isInternalLoading,
         isInstructionsLoaded,
         onboardingCompleted,
@@ -622,6 +694,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
         customerInstructions,
         refreshInstructions,
         resyncAccount,
+        reloadKeys,
         updateInstruction,
         customerName,
         customerPicture,

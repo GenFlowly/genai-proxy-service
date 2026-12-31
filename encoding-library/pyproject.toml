@@ -1,51 +1,74 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=77.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "genflowly-encoding-library"
-version = "0.1.53"
-description = "Text encoding and chunking library."
+version = "0.2.0"
+description = "Chunking, embedding, text and vector indexing, and hybrid search, behind ports."
+readme = "PYPI.md"
+license = "AGPL-3.0-only"
+license-files = ["LICENSE"]
+# The core (encoding_library.core) needs only httpx and tiktoken. Every driver is
+# an extra, imported by its adapter when the adapter is used.
 dependencies = [
-    "requests>=2.31.0",
-    "boto3",
-    # Opens keys sealed on the device (utils.sealed_keys): AES-GCM is not in the stdlib.
-    "cryptography",
-    "pydantic",
-    "langchain-text-splitters",
-    "tiktoken",
-    "langchain-experimental",
-    "langchain-openai",
-    "langchain-voyageai",
-    # voyageai 0.5.x: BaseClient.tokenizer is functools.lru_cache on an
-    # instance method — embedding_utils' client cache and per-instance
-    # tokenizer pinning are built around that layout; re-evaluate on a 0.6
-    # upgrade.
-    "voyageai>=0.5.0,<0.6"
+    "httpx",
+    "tiktoken"
 ]
-requires-python = ">=3.9"
+requires-python = ">=3.11"
+
+[project.urls]
+Source = "https://github.com/GenFlowly/genai-proxy-service/tree/main/encoding-library"
 
 [project.optional-dependencies]
-# Prometheus metric backend for long-running services (the Lambda EMF backend
+# Vendors (plain HTTPS through core.net.safe_client: no SDK).
+voyage = []
+openai = []
+# Local models: onnxruntime on the CPU, the model's own tokenizer.
+onnx = [
+    "onnxruntime",
+    # 1.0 removed the padding and truncation calls the vendor makes.
+    "tokenizers<1",
+    "numpy"
+]
+# Stores.
+zilliz = [
+    "pymilvus>=2.4.0"
+]
+sqlite = [
+    "numpy"
+]
+postgres = [
+    "psycopg[binary]>=3.2"
+]
+dynamo = [
+    "boto3"
+]
+s3vectors = [
+    "boto3"
+]
+# KMS and keys sealed on the device (utils.secrets_cache, utils.sealed_keys: AES-GCM is not in the stdlib).
+aws = [
+    "boto3",
+    "cryptography"
+]
+# What the cloud's engine needs of encoding_library.utils: the drivers of `aws`. Its requirements.txt and
+# tools/ci/tests/test_check_installs.py name the extra.
+legacy = [
+    "boto3",
+    "cryptography"
+]
+# Prometheus metric backend for long-running services (the Lambda json_log backend
 # needs no extra dependency).
 prometheus = [
     "prometheus-client"
 ]
 dev = [
+    "genflowly-encoding-library[aws,onnx,zilliz,sqlite,postgres,dynamo]",
     "pytest",
+    # The suite with the services runs its tests in parallel (encoding-library-tests.yml).
+    "pytest-xdist",
     "flake8",
-    # The shared-collection schema tests build real Milvus schemas (partition
-    # key declaration) — plain pymilvus, without the [model] extra's ML stack.
-    "pymilvus>=2.4.0"
-]
-# Local-embedding support (sentence-transformers pulls in torch, ~1GB RSS).
-# get_embedding_model imports langchain_huggingface lazily, so API-only
-# consumers (Voyage/OpenAI) can install without this extra.
-ml = [
-    "pymilvus[model]>=2.4.0",
-    "langchain-huggingface",
-    "sentence-transformers>=2.2.0",
-    "scikit-learn",
-    "scipy",
-    "numpy<2.0.0"
+    # The ONNX vendor's tests build tiny model graphs.
+    "onnx"
 ]

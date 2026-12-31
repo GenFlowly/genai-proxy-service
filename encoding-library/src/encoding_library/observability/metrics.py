@@ -3,9 +3,11 @@
 One API (`count` / `observe`, plus scrape-time `gauge` on Prometheus), two
 backends chosen once per process:
 
-- ``emf``        — AWS Lambda: prints CloudWatch Embedded Metric Format JSON
-                   lines to stdout; CloudWatch converts them to metrics with
-                   no API calls and no extra IAM.
+- ``json_log``   — AWS Lambda: prints one plain JSON line per sample to stdout,
+                   {"metric": name, "value": number, **labels}, which the
+                   dashboards add up with CloudWatch Logs Insights. A line never
+                   has an "_aws" key: CloudWatch would make a paid custom metric
+                   of each name and set of labels.
 - ``prometheus`` — long-running services (retrieval-server): registers
                    counters/histograms in the default prometheus_client
                    registry, scraped via the app's /metrics endpoint.
@@ -16,8 +18,7 @@ logged at DEBUG.
 
 Dimension policy (see development.md "Observability" section): only the keys
 in ALLOWED_DIMENSIONS are emitted. ``customer_id`` is deliberately excluded —
-per-customer label values explode Prometheus cardinality and CloudWatch
-metric count; customer context belongs in logs. Values are also bounded:
+per-customer label values explode Prometheus cardinality; customer context belongs in logs. Values are also bounded:
 non-printable characters are stripped, values are truncated to
 LABEL_VALUE_MAX_LENGTH characters, and each label name admits at most
 MAX_LABEL_VALUES distinct values per process — any later value is emitted as
@@ -29,8 +30,8 @@ from __future__ import annotations
 import json
 import logging
 import os
+import sys
 import threading
-import time
 from typing import Callable
 
 logger = logging.getLogger(__name__)
@@ -38,13 +39,13 @@ logger = logging.getLogger(__name__)
 ALLOWED_DIMENSIONS = {
     "operation", "status", "vendor", "model", "data_type",
     "tool", "direction", "source", "result",
+    # encoding_library.core.metrics (the rag_* set).
+    "host", "kind", "adapter", "store", "state", "mode", "policy", "leg", "code",
 }
 
 LABEL_VALUE_MAX_LENGTH = 64
 MAX_LABEL_VALUES = 50
 _OVERFLOW_LABEL_VALUE = "other"
-
-_DEFAULT_NAMESPACE = "GenFlowly"
 
 _lock = threading.Lock()
 _emitter = None
@@ -52,18 +53,17 @@ _service = "unknown"
 _label_values_seen: dict[str, set[str]] = {}
 
 
-def configure_observability(service: str, backend: str | None = None,
-                            namespace: str = _DEFAULT_NAMESPACE) -> None:
+def configure_observability(service: str, backend: str | None = None) -> None:
     """Choose the metric backend for this process.
 
-    Optional — the first metric call auto-detects (Lambda env → emf,
+    Optional — the first metric call auto-detects (Lambda env → json_log,
     prometheus_client importable → prometheus, else noop) — but explicit
     configuration also sets the service name used as a dimension.
     """
     global _emitter, _service
     with _lock:
         _service = service
-        _emitter = _build_emitter(backend, namespace)
+        _emitter = _build_emitter(backend)
 
 
 def count(name: str, value: int | float = 1, **dims) -> None:
@@ -84,7 +84,7 @@ def gauge(name: str, read: Callable[[], float]) -> None:
     e.g. a cache's entry count.
 
     Prometheus only: a long-running service is scraped, a lambda is not, so
-    the EMF and noop backends ignore it. Registering a name twice keeps the
+    the json_log and noop backends ignore it. Registering a name twice keeps the
     first registration.
     """
     _get_emitter().register_gauge(name, read)
@@ -130,23 +130,23 @@ def _get_emitter():
     if _emitter is None:
         with _lock:
             if _emitter is None:
-                _emitter = _build_emitter(None, _DEFAULT_NAMESPACE)
+                _emitter = _build_emitter(None)
     return _emitter
 
 
-def _build_emitter(backend: str | None, namespace: str):
+def _build_emitter(backend: str | None):
     backend = backend or os.environ.get("OBS_METRICS_BACKEND")
     if backend is None:
         if os.environ.get("AWS_LAMBDA_FUNCTION_NAME"):
-            backend = "emf"
+            backend = "json_log"
         else:
             try:
                 import prometheus_client  # noqa: F401
                 backend = "prometheus"
             except ImportError:
                 backend = "noop"
-    if backend == "emf":
-        return _EmfEmitter(namespace)
+    if backend == "json_log":
+        return _JsonLogEmitter()
     if backend == "prometheus":
         try:
             return _PrometheusEmitter()
@@ -165,30 +165,16 @@ class _NoopEmitter:
         pass
 
 
-class _EmfEmitter:
-    """One CloudWatch EMF JSON line per emit, written to stdout."""
-
-    def __init__(self, namespace: str):
-        self._namespace = namespace
+class _JsonLogEmitter:
+    """One JSON line per emit, written to stdout."""
 
     def emit(self, name, value, dims, kind):
         try:
-            unit = "Seconds" if name.endswith("_seconds") else "Count"
-            blob = {
-                "_aws": {
-                    "Timestamp": int(time.time() * 1000),
-                    "CloudWatchMetrics": [{
-                        "Namespace": self._namespace,
-                        "Dimensions": [sorted(dims.keys())],
-                        "Metrics": [{"Name": name, "Unit": unit}],
-                    }],
-                },
-                name: value,
-                **dims,
-            }
-            print(json.dumps(blob), flush=True)
+            # One write: print() makes two of a line and its end, and another thread's line may come between them.
+            sys.stdout.write(json.dumps({"metric": name, "value": value, **dims}) + "\n")
+            sys.stdout.flush()
         except Exception as e:
-            logger.debug("EMF metric emission failed for %s: %s", name, e)
+            logger.debug("JSON metric line failed for %s: %s", name, e)
 
     def register_gauge(self, name, read):
         pass

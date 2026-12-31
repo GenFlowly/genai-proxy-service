@@ -6,7 +6,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import MenuSearchResults from '../../../../components/widgets/MobileMenuBody/MenuSearchResults'
 import { searchContent, SearchResultItem } from '../../../../services/searchService'
-import { SearchError } from '../../../../services/searchError'
+import { ServerMessageError } from '../../../../utils/serverMessage'
 
 jest.mock('../../../../services/searchService')
 const mockAuth = { isSignedOut: false }
@@ -49,7 +49,7 @@ describe('MenuSearchResults', () => {
     })
 
     test('sends the query and lists results with their snippets', async () => {
-        mockSearch.mockResolvedValue([result])
+        mockSearch.mockResolvedValue({ results: [result] })
         const { onSelect } = renderResults()
 
         expect(await screen.findByText('Tax questions')).toBeInTheDocument()
@@ -61,7 +61,7 @@ describe('MenuSearchResults', () => {
     })
 
     test("searches the page's space", async () => {
-        mockSearch.mockResolvedValue([result])
+        mockSearch.mockResolvedValue({ results: [result] })
         renderResults(jest.fn(), jest.fn(), 'build')
 
         expect(await screen.findByText('Tax questions')).toBeInTheDocument()
@@ -69,15 +69,42 @@ describe('MenuSearchResults', () => {
     })
 
     test('labels a result that has no title', async () => {
-        mockSearch.mockResolvedValue([{ ...result, title: null }])
+        mockSearch.mockResolvedValue({ results: [{ ...result, title: null }] })
         renderResults()
         expect(await screen.findByText('Untitled')).toBeInTheDocument()
     })
 
     test('says when nothing matched', async () => {
-        mockSearch.mockResolvedValue([])
+        mockSearch.mockResolvedValue({ results: [] })
         renderResults()
         expect(await screen.findByText('No results')).toBeInTheDocument()
+    })
+
+    test('a search by keyword lists its results, says what a key adds and opens its Settings page', async () => {
+        mockSearch.mockResolvedValue({ results: [result], notice: 'SEARCH_KEYWORD_ONLY' })
+        const { onLeave } = renderResults()
+
+        expect(await screen.findByText('Tax questions')).toBeInTheDocument()
+        expect(screen.getByTestId('search-notice')).toHaveTextContent('Results by keyword. Add an embedding key for meaning-based search.')
+        const link = screen.getByRole('link', { name: 'Open Settings' })
+        expect(link).toHaveAttribute('href', '/settings/byok/embedding-keys')
+        await userEvent.click(link)
+        expect(screen.getByText('Settings page')).toBeInTheDocument()
+        expect(onLeave).toHaveBeenCalled()
+    })
+
+    test('a search by keyword that found nothing says so too', async () => {
+        mockSearch.mockResolvedValue({ results: [], notice: 'SEARCH_KEYWORD_ONLY' })
+        renderResults()
+        expect(await screen.findByText('No results')).toBeInTheDocument()
+        expect(screen.getByTestId('search-notice')).toBeInTheDocument()
+    })
+
+    test.each([undefined, null, 'A_CODE_OF_A_LATER_SERVER'])('says nothing for the notice %s', async (notice) => {
+        mockSearch.mockResolvedValue({ results: [result], notice })
+        renderResults()
+        expect(await screen.findByText('Tax questions')).toBeInTheDocument()
+        expect(screen.queryByTestId('search-notice')).not.toBeInTheDocument()
     })
 
     test('asks a signed-out user to log in instead of searching', async () => {
@@ -96,31 +123,11 @@ describe('MenuSearchResults', () => {
         await waitFor(() => expect(screen.getByText('Search failed. Try again.')).toBeInTheDocument())
     })
 
-    test('says when search is not set up and opens the Settings page for it', async () => {
+    test('an unavailable search says so, and not that nothing was found', async () => {
         jest.spyOn(console, 'error').mockImplementation(() => {})
-        mockSearch.mockRejectedValue(new SearchError('409', 409, 'SEARCH_NOT_CONFIGURED', 'VECTOR_DB_NOT_CONFIGURED'))
-        const { onLeave } = renderResults()
-
-        expect(await screen.findByText("Search isn't set up. Connect a vector DB to search.")).toBeInTheDocument()
-        expect(screen.queryByText('Search failed. Try again.')).not.toBeInTheDocument()
-
-        await userEvent.click(screen.getByTestId('menu-search-open-settings'))
-        expect(screen.getByText('Settings page')).toBeInTheDocument()
-        expect(onLeave).toHaveBeenCalled()
-    })
-
-    test('names a missing embedding key', async () => {
-        jest.spyOn(console, 'error').mockImplementation(() => {})
-        mockSearch.mockRejectedValue(new SearchError('409', 409, 'SEARCH_NOT_CONFIGURED', 'EMBEDDING_KEY_MISSING'))
-        renderResults()
-        expect(await screen.findByText("Search isn't set up. Add an embedding key to search.")).toBeInTheDocument()
-    })
-
-    test('offers no Settings link when the search simply failed', async () => {
-        jest.spyOn(console, 'error').mockImplementation(() => {})
-        mockSearch.mockRejectedValue(new SearchError('502', 502, 'SEARCH_UNAVAILABLE'))
+        mockSearch.mockRejectedValue(new ServerMessageError('502', 502, 'SEARCH_UNAVAILABLE'))
         renderResults()
         expect(await screen.findByText('Search failed. Try again.')).toBeInTheDocument()
-        expect(screen.queryByTestId('menu-search-open-settings')).not.toBeInTheDocument()
+        expect(screen.queryByText('No results')).not.toBeInTheDocument()
     })
 })

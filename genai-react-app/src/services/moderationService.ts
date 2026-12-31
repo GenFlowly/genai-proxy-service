@@ -2,6 +2,8 @@ import { endpoints } from '../config/endpoints'
 import { HttpMethod } from '../constants/http'
 import { fetchWithRetry } from '../utils/apiUtils'
 import { ServerMessage, serverMessageText, serverMessageErrorFrom, serverMessageErrorWith } from '../utils/serverMessage'
+import { startChange } from '../utils/changeOrder'
+import { endsUnknown, noteUnknownEnd } from '../utils/repeatRule'
 
 export type ReportedEntityType = 'CONVERSATION' | 'INSTRUCTION' | 'PART'
 
@@ -62,10 +64,10 @@ export async function moderationErrorFrom(response: Response, action: string): P
     } catch {
         // No JSON body: an ordinary failure.
     }
-    if (body?.code === 'CONTENT_BLOCKED' || body?.code === 'BLOCKED') {
-        return new ModerationError(serverMessageText(body, action), body.code)
-    }
-    return serverMessageErrorWith(body, response, action)
+    const error = body?.code === 'CONTENT_BLOCKED' || body?.code === 'BLOCKED'
+        ? new ModerationError(serverMessageText(body, action), body.code)
+        : serverMessageErrorWith(body, response, action)
+    return endsUnknown(response) ? noteUnknownEnd(error) : error
 }
 
 function authHeaders(token: string): Record<string, string> {
@@ -101,19 +103,26 @@ export async function getBlockedUsers(token: string): Promise<BlockedUser[]> {
     return response.json()
 }
 
+/** One name for the block and the unblock of the same person, or of an item's owner by the item's stand-in. */
+const blockOf = (customerId: string) => `block:${customerId}`
+const standInOf = (entityType: ReportedEntityType, entityId: string) => `item:${entityType}:${entityId}`
+
 export async function blockUser(token: string, customerId: string): Promise<void> {
     const response = await fetchWithRetry(endpoints.blocks, {
         method: HttpMethod.POST,
+        safeToRepeat: 'block',
+        changes: startChange(blockOf(customerId)),
         headers: authHeaders(token),
         body: JSON.stringify({ targetCustomerId: customerId }),
     })
     if (!response.ok) throw await serverMessageErrorFrom(response, 'Block failed')
 }
 
-/** Blocks the owner of an item the caller can see; the server finds who that is. */
-export async function blockSharedItemOwner(token: string, entityType: ReportedEntityType, entityId: string): Promise<void> {
+/** Blocks the owner of an item the caller can see; the server finds who that is. [owner] is their id where it is known. */
+export async function blockSharedItemOwner(token: string, entityType: ReportedEntityType, entityId: string, owner?: string | null): Promise<void> {
     const response = await fetchWithRetry(endpoints.blocks, {
         method: HttpMethod.POST,
+        changes: startChange(...[standInOf(entityType, entityId), ...(owner ? [owner] : [])].map(blockOf)),
         headers: authHeaders(token),
         body: JSON.stringify({ entityType, entityId }),
     })
@@ -125,6 +134,8 @@ export async function unblockSharedItemOwner(token: string, entityType: Reported
     const query = new URLSearchParams({ entityType, entityId })
     const response = await fetchWithRetry(`${endpoints.blocks}?${query}`, {
         method: HttpMethod.DELETE,
+        safeToRepeat: 'block',
+        changes: startChange(blockOf(standInOf(entityType, entityId))),
         headers: authHeaders(token),
     })
     if (!response.ok) throw await serverMessageErrorFrom(response, 'Unblock failed')
@@ -140,6 +151,8 @@ export async function unblock(token: string, user: BlockedUser): Promise<void> {
 export async function unblockUser(token: string, customerId: string): Promise<void> {
     const response = await fetchWithRetry(`${endpoints.blocks}/${encodeURIComponent(customerId)}`, {
         method: HttpMethod.DELETE,
+        safeToRepeat: 'block',
+        changes: startChange(blockOf(customerId)),
         headers: authHeaders(token),
     })
     if (!response.ok) throw await serverMessageErrorFrom(response, 'Unblock failed')

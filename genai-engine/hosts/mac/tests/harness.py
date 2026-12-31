@@ -1,6 +1,7 @@
 """A fake Electron host socket and a real sidecar process for the Mac tests."""
 import asyncio
 import base64
+import inspect
 import json
 import os
 import secrets
@@ -13,8 +14,12 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from typing import Callable
 
 import httpx
+
+from hosts.mac.clock import AHEAD_HEADER
+from hosts.mac.tests import loop_writes, sandbox
 
 ROOT = Path(__file__).resolve().parents[3]
 SCRATCH = Path(os.environ.get("ENGINE_TEST_TMP") or tempfile.gettempdir())
@@ -45,7 +50,7 @@ class Script:
         self.answers_to_questions: list[dict] = []
         self.stopped: list[str] = []
         self.mcp_calls: list[dict] = []
-        self.mcp_asks: dict[str, bool] = {"files": False}
+        self.connector_calls: list[dict] = []
         self.crash_reports: list[bytes] = []
         self.partitions: list = []
         self.run_active: list = []
@@ -58,22 +63,23 @@ class Script:
         # A key the fake vendors take: one that starts with this.
         self.good_key_prefix = "sk-good"
         self.key_checks: list[dict] = []
+        # The next "check" of an OpenAI key, or "delete" of a key, waits: set once it is here, and to be set to go on.
+        self.held: dict[str, tuple[threading.Event, threading.Event]] = {}
         # Keys the cloud re-wrapped for this Mac, as the sidecar handed them over (UA-634), and what the app answers.
         self.wrapped_keys: list[dict] = []
         self.wrapped_answer = lambda items: {"accepted": [{"kind": i["kind"], "vendor": i["vendor"]} for i in items], "kept": []}
         # Keys the sidecar asked the app to seal and upload (keys up, UA-634), and what the app answers.
         self.uploaded_keys: list[dict] = []
-        self.upload_answer = lambda items: {"uploaded": [{"kind": i["kind"], "vendor": i["vendor"], "uploadedAt": "2026-12-24T12:30:00Z"} for i in items],
+        self.not_taken: list[tuple[str, list[str]]] = []
+        self.not_taken_answer: Callable[[], object] = dict
+        self.upload_answer = lambda items: {"uploaded": [{"kind": i["kind"], "vendor": i["vendor"]} for i in items],
                                             "failed": []}
         self.searches: list[dict] = []
         # Prompts whose call the gateway can't get to the vendor (502 VENDOR_UNREACHABLE).
         self.unreachable: set[str] = set()
         self.agents: dict[str, dict] = {}
-        # The account sessions Electron would hand out, by partition: {"token", "expiresAt", "userAgent"}.
-        self.account_sessions: dict[str, dict] = {}
-        self.account_asks: list = []
-        # Partitions whose token the sidecar reported refused, and every SyncStatus it posted.
-        self.tokens_rejected: list = []
+        # The app's way to our API, for a test that syncs; and every SyncStatus the sidecar posted.
+        self.cloud: FakeCloud | None = None
         self.sync_statuses: list[dict] = []
         self.realtime: list[dict] = []
         self.realtime_fail_with_transcription = False
@@ -89,6 +95,88 @@ class Script:
         return f"echo: {prompt[-40:]}"
 
 
+class FakeCloud:
+    """The app's `/cloud` routes (desktop-app/src/engine/cloud.ts) in front of a fake of our API
+    (fake_sync_server.py): the calls of its list, the account's token added here, and a name good
+    for one transfer in place of each address in the bucket."""
+
+    ROUTES = json.loads((Path(__file__).parent / "fixtures" / "cloud_routes.json").read_text())
+    MAX_FILE_BYTES = 20 * 1024 * 1024
+
+    def __init__(self, api, runner_id: str, *, version: str = "1.0.0"):
+        self.api = api
+        self.runner_id = runner_id
+        self.version = version
+        # The account's token; None while the app isn't signed in to it.
+        self.token: str | None = "token-1"
+        # The accounts whose token our API refused, every call that arrived, and those that aren't on the list.
+        self.rejected: list[str] = []
+        self.calls: list[str] = []
+        self.refused: list[str] = []
+        # How far our API's clock is ahead of this Mac's, as the app would say with every answer.
+        self.ahead_s: Callable[[], float] | None = None
+        self._files: dict[str, tuple[str, str, str]] = {}
+        # What our API has of further accounts; `api` is the first one's. And every call with its partition.
+        self.others: dict[str, object] = {}
+        self.seen: list[tuple[str, str]] = []
+        self._holds: dict[tuple[str, str], tuple[threading.Event, threading.Event]] = {}
+
+    def hold(self, partition: str, call: str) -> tuple[threading.Event, threading.Event]:
+        """The partition's next `call` ("GET /api/v1/sync/build") waits: set once it is here, and to be set to go on."""
+        held = self._holds[(partition, call)] = (threading.Event(), threading.Event())
+        return held
+
+    async def arrive(self, partition: str, call: str) -> None:
+        arrived, go_on = self._holds.pop((partition, call), (None, None))
+        if arrived is None:
+            return
+        arrived.set()
+        while not go_on.is_set():
+            await asyncio.sleep(0.005)
+
+    def respond(self, method: str, path: str, query: dict, headers: dict, raw: bytes):
+        partition = headers["x-engine-partition"]
+        self.seen.append((partition, f"{method} {path}"))
+        api = self.others.get(partition, self.api)
+        if path == "/file":
+            return self._file(method, query.get("name"), headers, raw)
+        self.calls.append(f"{method} {path}")
+        if f"{method} {path.replace(self.runner_id, '{device}')}" not in self.ROUTES:
+            self.refused.append(f"{method} {path}")
+            return 403, {"code": "CLOUD_NOT_ALLOWED"}
+        sent = {"user-agent": f"GenflowlyDesktop/{self.version} runner/{self.runner_id}"}
+        if path != "/health":
+            if self.token is None:
+                return 401, {"code": "ACCOUNT_NOT_SIGNED_IN"}
+            sent["authorization"] = f"Bearer {self.token}"
+        answer = None if api.dropped() else api.respond(method, path, query, sent, raw.decode("utf-8"))
+        if answer is None:
+            return 502, {"code": "CLOUD_UNREACHABLE"}
+        status, body = answer
+        if status == 401:
+            self.rejected.append(partition)
+        if path == "/api/v1/sync/blobs" and status == 200:
+            body = {**body, "put": self._named(partition, "PUT", body["put"]), "get": self._named(partition, "GET", body["get"])}
+        return status, body
+
+    def _named(self, partition: str, method: str, addresses: dict) -> dict:
+        names = {}
+        for key, address in addresses.items():
+            names[key] = secrets.token_hex(8)
+            self._files[names[key]] = (partition, method, address)
+        return names
+
+    def _file(self, method: str, name: str, headers: dict, raw: bytes):
+        from hosts.mac.tests.fake_sync_server import BUCKET
+
+        partition, allowed, address = self._files.pop(name, (None, None, None))
+        if (partition, allowed) != (headers["x-engine-partition"], method):
+            return 404, {"code": "CLOUD_FILE_UNKNOWN"}
+        if method == "PUT" and int(headers.get("content-length") or self.MAX_FILE_BYTES + 1) > self.MAX_FILE_BYTES:
+            return 413, {"code": "CLOUD_FILE_TOO_LARGE"}
+        return self.others.get(partition, self.api).respond_s3(method, address[len(BUCKET):], headers, raw)
+
+
 def _last_user_text(body: dict) -> str:
     for message in reversed(body.get("messages") or []):
         if message.get("role") == "user":
@@ -101,7 +189,7 @@ def _last_user_text(body: dict) -> str:
 
 def build_fake_host(token: bytes, script: Script):
     from fastapi import FastAPI, Request, WebSocket
-    from fastapi.responses import JSONResponse, StreamingResponse
+    from fastapi.responses import JSONResponse, Response, StreamingResponse
 
     from hosts.mac import auth
 
@@ -115,7 +203,9 @@ def build_fake_host(token: bytes, script: Script):
             script.calls.append({"prompt": prompt, "messages": body.get("messages") or [],
                                  "auth": request.headers.get("authorization"),
                                  "partition": request.headers.get("x-engine-partition"),
-                                 "tools": [t["function"]["name"] for t in body.get("tools") or []], "at": time.time()})
+                                 "tools": [t["function"]["name"] for t in body.get("tools") or []],
+                                 "parameters": {t["function"]["name"]: t["function"].get("parameters") for t in body.get("tools") or []},
+                                 "at": time.time()})
             failing = next((k for k, n in script.fail_first.items() if prompt.startswith(k) and n > 0), None)
             if failing:
                 script.fail_first[failing] -= 1
@@ -202,6 +292,13 @@ def build_fake_host(token: bytes, script: Script):
 
         return StreamingResponse(stream(), media_type="text/event-stream")
 
+    async def _held(what: str) -> None:
+        if what in script.held:
+            arrived, go_on = script.held.pop(what)
+            arrived.set()
+            while not go_on.is_set():
+                await asyncio.sleep(0.005)
+
     @app.get("/host/keys")
     async def key_names(request: Request):
         return {"keys": script.key_names(request.headers.get("x-engine-partition"))}
@@ -218,14 +315,21 @@ def build_fake_host(token: bytes, script: Script):
         body = await request.json()
         items = body.get("keys") or []
         script.wrapped_keys.append({"partition": request.headers.get("x-engine-partition"), "keys": items})
-        return script.wrapped_answer(items)
+        answer = script.wrapped_answer(items)
+        return await answer if inspect.isawaitable(answer) else answer
 
     @app.post("/host/keys/upload")
     async def upload_keys(request: Request):
         body = await request.json()
         items = body.get("keys") or []
         script.uploaded_keys.append({"partition": request.headers.get("x-engine-partition"), "keys": items})
-        return script.upload_answer(items)
+        answer = script.upload_answer(items)
+        return await answer if inspect.isawaitable(answer) else answer
+
+    @app.post("/host/keys/not-taken")
+    async def keys_not_taken(request: Request):
+        script.not_taken.append((request.headers.get("x-engine-partition"), (await request.json())["names"]))
+        return script.not_taken_answer()
 
     @app.post("/host/keys/{namespace}/{vendor}/promote")
     async def promote_key(namespace: str, vendor: str, request: Request):
@@ -237,6 +341,7 @@ def build_fake_host(token: bytes, script: Script):
 
     @app.delete("/host/keys/{namespace}/{vendor}")
     async def drop_key(namespace: str, vendor: str, request: Request):
+        await _held("delete")
         name = vendor + ("#staged" if request.query_params.get("staged") == "1" else "")
         script.vault.pop((request.headers.get("x-engine-partition"), namespace, name), None)
         return {"deleted": True}
@@ -263,6 +368,7 @@ def build_fake_host(token: bytes, script: Script):
 
     @app.get("/vendor/openai/v1/models")
     async def openai_models(request: Request):
+        await _held("check")
         return _checked("openai", "llm", request)
 
     @app.get("/vendor/anthropic/v1/models")
@@ -369,24 +475,30 @@ def build_fake_host(token: bytes, script: Script):
         except Exception:
             return
 
-    @app.get("/host/account")
-    async def account(request: Request):
-        partition = request.headers.get("x-engine-partition")
-        script.account_asks.append(partition)
-        session = script.account_sessions.get(partition)
-        if session is None:
-            return JSONResponse({"code": "ACCOUNT_NOT_SIGNED_IN"}, status_code=401)
-        return session
-
-    @app.post("/host/account/token-rejected")
-    async def token_rejected(request: Request):
-        script.tokens_rejected.append(request.headers.get("x-engine-partition"))
-        return {"rejected": True}
+    @app.api_route("/cloud/{path:path}", methods=["GET", "POST", "PUT"])
+    async def cloud(path: str, request: Request):
+        if script.cloud is None:
+            return JSONResponse({"code": "CLOUD_NOT_ALLOWED"}, status_code=404)
+        raw = await request.body()
+        await script.cloud.arrive(request.headers["x-engine-partition"], f"{request.method} /{path}")
+        status, body = script.cloud.respond(request.method, f"/{path}", dict(request.query_params), dict(request.headers), raw)
+        if isinstance(body, bytes):
+            return Response(body, status_code=status, media_type="application/octet-stream")
+        ahead_s = script.cloud.ahead_s
+        return JSONResponse(body, status_code=status, headers={AHEAD_HEADER: str(round(ahead_s() * 1000))} if ahead_s else None)
 
     @app.post("/host/sync-status")
     async def sync_status(request: Request):
         script.sync_statuses.append(await request.json())
         return {}
+
+    @app.post("/host/sync-keys")
+    async def sync_keys(request: Request):
+        return {}
+
+    @app.post("/host/mac-keys")
+    async def mac_keys(request: Request):
+        return {"held": []}
 
     @app.get("/agents/{graph_id}")
     async def agent(graph_id: str, request: Request):
@@ -396,16 +508,6 @@ def build_fake_host(token: bytes, script: Script):
             return JSONResponse({"code": "AGENT_NOT_FOUND"}, status_code=404)
         return found
 
-    @app.get("/mcp/servers")
-    async def servers(request: Request):
-        script.partitions.append(request.headers.get("x-engine-partition"))
-        server = {"id": "files", "name": "files", "tools": [
-            {"name": "read_file", "description": "Read a file", "inputSchema": {
-                "type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}]}
-        if "files" in script.mcp_asks:
-            server["askBeforeAgentUse"] = script.mcp_asks["files"]
-        return {"servers": [server]}
-
     @app.post("/mcp/servers/{server_id}/call")
     async def mcp_call(server_id: str, request: Request):
         body = await request.json()
@@ -413,6 +515,13 @@ def build_fake_host(token: bytes, script: Script):
         script.partitions.append(request.headers.get("x-engine-partition"))
         return {"content": [{"type": "text", "text": f"contents of {body['arguments'].get('path')}"}],
                 "isError": False}
+
+    @app.post("/mcp/connectors/{connector_id}/call")
+    async def connector_call(connector_id: str, request: Request):
+        body = await request.json()
+        script.connector_calls.append({"connector": connector_id, **body})
+        script.partitions.append(request.headers.get("x-engine-partition"))
+        return {"content": [{"type": "text", "text": f"found {body['arguments'].get('q')}"}], "isError": False}
 
     return auth.AuthMiddleware(app, auth.Verifier(token), require_partition=True)
 
@@ -446,19 +555,25 @@ IDENTITY = json.dumps({"mode": "local", "partition": "local", "user": None})
 
 
 class Sidecar:
-    """`python -m hosts.mac` with a launch line, and a signed client to its socket."""
+    """`python -m hosts.mac` with a launch line, under the profile the app runs it in (sandbox.py), and
+    a signed client to its socket."""
 
     def __init__(self, base: Path, *, env: dict | None = None, models_dir: str = "", root: Path = ROOT):
         self.base = base
         self.root = root
         self.token = base64.b64encode(secrets.token_bytes(32))
-        self.api_socket = str(base / "api.sock")
-        self.host_socket = str(base / "host.sock")
+        self.socket_dir = base / "s"
+        self.socket_dir.mkdir(exist_ok=True)
+        self.api_socket = str(self.socket_dir / "api.sock")
+        self.host_socket = str(self.socket_dir / "host.sock")
         self.data_dir = str(base / "data")
         self.models_dir = models_dir or str(base / "models")
-        self.env = {**os.environ, "LITELLM_LOCAL_MODEL_COST_MAP": "True",
-                    "PYTHONPYCACHEPREFIX": str(base / "pycache"), **(env or {})}
+        # As the app's supervisor sets them: what the interpreter and its packages write goes into the data folder.
+        (base / "data" / "tmp").mkdir(parents=True, exist_ok=True)
+        self.env = {**os.environ, "LITELLM_LOCAL_MODEL_COST_MAP": "True", "TMPDIR": str(base / "data" / "tmp"),
+                    "PYTHONPYCACHEPREFIX": str(base / "data" / "pycache"), **(env or {})}
         self.proc: subprocess.Popen | None = None
+        self._reapers: list[subprocess.Popen] = []
         self.starts = 0
         self.version = (root / "hosts/mac/VERSION").read_text().strip()
 
@@ -468,15 +583,29 @@ class Sidecar:
                 "engineVersion": self.version, **overrides}
         return json.dumps(line) + "\n"
 
+    def command(self) -> list[str]:
+        # Another tree (an earlier engine, a package) is run as it is.
+        run = ["-c", loop_writes.SIDECAR] if self.root == ROOT else ["-m", "hosts.mac"]
+        return sandbox.command([sys.executable, *run], engine=self.root, data=self.data_dir, models=self.models_dir,
+                               sockets=self.socket_dir)
+
     def spawn(self, line: str | None = None) -> subprocess.Popen:
         self.starts += 1
         log = open(self.base / f"sidecar-{self.starts}.log", "w")
-        proc = subprocess.Popen([sys.executable, "-m", "hosts.mac"], cwd=str(self.root), env=self.env,
-                                stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        proc = subprocess.Popen(self.command(), cwd=str(self.root), env=self.env,
+                                stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT, process_group=0)
+        # Ends the sidecar's process group once this process is gone, however it went: only it holds the pipe's other
+        # end. As a member it keeps the group's id from being given to anything else.
+        self._reapers.append(subprocess.Popen(["/bin/sh", "-c", "trap '' TERM; read _; kill -9 0"], stdin=subprocess.PIPE,
+                                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, process_group=proc.pid))
         proc.stdin.write((line or self.launch_line()).encode())
         proc.stdin.close()
         self.proc = proc
         return proc
+
+    def run(self, line: str) -> subprocess.CompletedProcess:
+        """A launch that ends by itself."""
+        return subprocess.run(self.command(), cwd=str(self.root), env=self.env, input=line.encode(), capture_output=True, timeout=60)
 
     def start(self, timeout: float = 60.0) -> dict:
         self.spawn()
@@ -517,13 +646,17 @@ class Sidecar:
         self.proc.wait()
 
     def stop(self) -> None:
-        if self.proc is None or self.proc.poll() is not None:
-            return
-        os.killpg(self.proc.pid, signal.SIGTERM)
-        try:
-            self.proc.wait(15)
-        except subprocess.TimeoutExpired:
-            self.kill9()
+        if self.proc is not None and self.proc.poll() is None:
+            os.killpg(self.proc.pid, signal.SIGTERM)
+            try:
+                self.proc.wait(15)
+            except subprocess.TimeoutExpired:
+                self.kill9()
+        while self._reapers:
+            reaper = self._reapers.pop()
+            reaper.stdin.close()
+            reaper.wait()
+        loop_writes.of_sidecar(self.logs())
 
     def logs(self) -> str:
         return "\n".join((self.base / f"sidecar-{i}.log").read_text() for i in range(1, self.starts + 1)
@@ -535,14 +668,28 @@ class Sidecar:
         return conn
 
 
+FILES_TOOLS = [{"name": "read_file", "description": "Read a file", "inputSchema": {
+    "type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}]
+
+
+def add_files_server(sidecar: Sidecar, identity: str = IDENTITY, **settings) -> str:
+    """A Mac-run server named `files`, added and its tools reported as the app does it; its id."""
+    servers = "/api/v1/local-mcp-servers"
+    with sidecar.client() as c:
+        made = c.post(servers, json={"name": "files", "command": "npx", "args": ["server-files"], **settings}, headers={"X-Identity": identity})
+        made.raise_for_status()
+        c.put(f"{servers}/{made.json()['id']}/tools", json={"tools": FILES_TOOLS}, headers={"X-Identity": identity}).raise_for_status()
+    return made.json()["id"]
+
+
 def frames_of(text: str) -> list[dict]:
     return [json.loads(line) for line in text.splitlines() if line.strip()]
 
 
-def stream_turn(sidecar: Sidecar, body: dict, timeout: float = 60.0) -> tuple[httpx.Response, list[dict]]:
+def stream_turn(sidecar: Sidecar, body: dict, timeout: float = 60.0, identity: str = IDENTITY) -> tuple[httpx.Response, list[dict]]:
     with sidecar.client(timeout=timeout) as c:
         with c.stream("POST", "/api/v1/generate-text-stream", json=body,
-                      headers={"X-Identity": IDENTITY}) as response:
+                      headers={"X-Identity": identity}) as response:
             text = "".join(response.iter_text())
     if response.status_code >= 500:
         raise AssertionError(f"the turn answered {response.status_code}: {text[:500]}\n{sidecar.logs()[-4000:]}")

@@ -91,19 +91,19 @@ export default function ChatPage() {
         }
     }, [])
 
+    // Two effects, not one: resetConversation changes as the account becomes known, and must not
+    // make a chat still on its way load a second time
     useEffect(() => {
-        if (routeId) {
-            // If URL has ID but context doesn't match, load it
-            if (routeId !== contextId) {
-                // Prevent race condition: verify routeId matches current URL
-                if (!location.pathname.includes(routeId)) return
-                loadConversation(routeId)
-            }
-        } else if (contextId && isBasePage) {
-            // If URL has NO ID (New Chat) but context has an ID, reset it
-            resetConversation()
-        }
-    }, [routeId, contextId, loadConversation, resetConversation, location.pathname, isBasePage])
+        // If URL has ID but context doesn't match, load it
+        if (!routeId || routeId === contextId) return
+        // Prevent race condition: verify routeId matches current URL
+        if (!location.pathname.includes(routeId)) return
+        loadConversation(routeId)
+    }, [routeId, contextId, loadConversation, location.pathname])
+    useEffect(() => {
+        // If URL has NO ID (New Chat) but context has an ID, reset it
+        if (!routeId && contextId && isBasePage) resetConversation()
+    }, [routeId, contextId, resetConversation, isBasePage])
 
     // The space's Chat or Build link comes back to the conversation shown here once it has
     // loaded as one of the space's own; the bare page is a new chat, with nothing to come back to.

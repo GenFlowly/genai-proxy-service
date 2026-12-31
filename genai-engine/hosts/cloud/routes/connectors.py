@@ -23,13 +23,16 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 import service_auth
+from content_logging import describe_error
 from graph import messages
 from graph.messages import CodedMessage
 from graph.tool_credentials import resolve_tool_credentials
+from graph_tools.providers.keys import KeyRefusedError, key_address, render_headers, secret_values
 from graph_tools.providers import safe_client
+from graph_tools.providers.http_tool import ToolDefinitionError, key_name
 from graph_tools.providers.mcp_tool import DEFAULT_TIMEOUT_SECONDS as MCP_TIMEOUT_SECONDS
 from graph_tools.providers.openapi import SpecError, operations_from_spec
-from graph_tools.providers.template import TemplateError, render_mapping
+from graph_tools.providers.template import TemplateError
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +144,7 @@ async def preview_openapi(req: OpenApiPreviewRequest, request: Request) -> OpenA
         response = await safe_client.request(
             "GET",
             req.spec_url,
+            customer_id=req.customer_id,
             headers={"Accept": "application/json, application/yaml, text/yaml, */*"},
             timeout=_SPEC_TIMEOUT_SECONDS,
             max_bytes=_MAX_SPEC_BYTES,
@@ -168,7 +172,7 @@ async def preview_openapi(req: OpenApiPreviewRequest, request: Request) -> OpenA
     except SpecError as e:
         return OpenApiPreviewResponse(ok=False, **_coded(e))
     except Exception:
-        logger.exception("OpenAPI preview: parsing failed for %s", req.spec_url)
+        logger.exception("OpenAPI preview: parsing failed for a spec at %s", key_address(req.spec_url))
         return OpenApiPreviewResponse(ok=False, **messages.payload("CONNECTOR_PREVIEW_UNREADABLE"))
 
     if not operations:
@@ -203,13 +207,21 @@ async def discover_mcp(req: McpDiscoverRequest, request: Request) -> McpDiscover
     if not req.server_url:
         return McpDiscoverResponse(ok=False, **messages.payload("CONNECTOR_DISCOVER_URL_MISSING"))
 
+    try:
+        credential_ref = key_name(req.credential_ref)
+    except ToolDefinitionError as e:
+        return McpDiscoverResponse(ok=False, **_coded(e))
     credentials = {}
-    if req.credential_ref:
+    if credential_ref:
         try:
             resolved = await asyncio.to_thread(
-                resolve_tool_credentials, req.customer_id, {req.credential_ref}
+                resolve_tool_credentials, req.customer_id, {credential_ref}
             )
-            credentials = resolved.get(req.credential_ref) or {}
+            key = resolved.get(credential_ref)
+            credentials = key.values_for(req.server_url, {"url": req.server_url, "headers": req.headers}) if key else {}
+        except KeyRefusedError as e:
+            logger.warning("MCP discover: customer=%s refused a key — %s", req.customer_id, e.code)
+            return McpDiscoverResponse(ok=False, **_coded(e))
         except Exception:
             logger.exception(
                 "MCP discover: could not resolve credentials for customer=%s",
@@ -222,26 +234,23 @@ async def discover_mcp(req: McpDiscoverRequest, request: Request) -> McpDiscover
             return McpDiscoverResponse(ok=False, **messages.payload("CONNECTOR_DISCOVER_NO_CREDENTIALS"))
 
     try:
-        headers = render_mapping(req.headers or {}, {}, credentials)
+        headers = render_headers(req.headers or {}, {}, credentials)
     except TemplateError as e:
         return McpDiscoverResponse(ok=False, **_coded(e))
 
     try:
-        safe_client.validate_url(req.server_url)
+        await safe_client.beside_the_loop(safe_client.validate_url, req.server_url, customer_id=req.customer_id)
     except safe_client.UnsafeRequestError as e:
         logger.warning("MCP discover refused for customer=%s: %s", req.customer_id, e)
         return McpDiscoverResponse(ok=False, **_coded(e))
 
     try:
-        server_name, tools = await _list_mcp_tools(req.server_url, headers)
+        server_name, tools = await _list_mcp_tools(req.server_url, headers, secret_values(credentials), req.customer_id)
     except safe_client.UnsafeRequestError as e:
         logger.warning("MCP discover refused at connect for customer=%s: %s", req.customer_id, e)
         return McpDiscoverResponse(ok=False, **_coded(e))
     except Exception as e:
-        logger.warning(
-            "MCP discover failed for %s: %s",
-            req.server_url, safe_client.redact(e, (credentials or {}).values()),
-        )
+        logger.warning("MCP discover failed for %s: %s", key_address(req.server_url), describe_error(e))
         return McpDiscoverResponse(ok=False, **messages.payload("CONNECTOR_DISCOVER_UNREACHABLE"))
 
     if not tools:
@@ -256,15 +265,16 @@ async def discover_mcp(req: McpDiscoverRequest, request: Request) -> McpDiscover
     )
 
 
-async def _list_mcp_tools(server_url: str, headers: dict):
-    """One connection, one tools/list, then close.
+async def _list_mcp_tools(server_url: str, headers: dict, secrets: list[str], customer_id: str):
+    """One connection, one tools/list, then close. `secrets` are the values in `headers`: what the
+    server says comes back without them.
 
     The server's own `instructions` are deliberately ignored: that is a third
     party offering text for our prompt, and it is not going there.
     """
     from graph_tools.providers.mcp_tool import mcp_session
 
-    async with mcp_session(server_url, headers, MCP_TIMEOUT_SECONDS) as client:
+    async with mcp_session(server_url, headers, MCP_TIMEOUT_SECONDS, customer_id=customer_id) as client:
         listed = await client.list_tools()
         server_name = ""
         initialize_result = getattr(client, "initialize_result", None)
@@ -279,9 +289,9 @@ async def _list_mcp_tools(server_url: str, headers: dict):
                 schema = {"type": "object", "properties": {}}
             tools.append(
                 McpDiscoveredTool(
-                    name=getattr(tool, "name", "") or "",
-                    description=(getattr(tool, "description", "") or "")[:1024],
-                    inputSchema=schema,
+                    name=safe_client.redact(getattr(tool, "name", "") or "", secrets),
+                    description=safe_client.redact(getattr(tool, "description", "") or "", secrets)[:1024],
+                    inputSchema=safe_client.redact_all(schema, secrets),
                 )
             )
-    return server_name, [t for t in tools if t.name]
+    return safe_client.redact(server_name, secrets), [t for t in tools if t.name]

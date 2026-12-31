@@ -1,12 +1,8 @@
 import http from 'http';
 import https from 'https';
 import type net from 'net';
-import type { Readable } from 'stream';
-import { ADDRESS_DENIED, ConnectorCallError, MAX_ANSWER_BYTES } from '../connectors/mcpRemote';
-import { pinnedLookup, readAnswer } from '../connectors/pinned';
 import type { LogFields } from '../runner/log';
-import { deniedText } from '../runner/mcp-bridge/questions';
-import { type CredentialMap, STAGED_KEY_SUFFIX } from '../runner/secrets';
+import { STAGED_KEY_SUFFIX } from '../runner/secrets';
 import { GATEWAY_CODES } from './contract';
 
 /** The vault namespaces a vendor key is kept in (I-9 rule 2), each keyed `<partition>/<vendor>`. */
@@ -75,33 +71,17 @@ export function vendorBases(env: NodeJS.ProcessEnv, allowOverride: boolean): Rec
   }));
 }
 
-/** Where a connector's calls may go, and what it adds to each: from the Build store and the vault. */
-export interface ConnectorTarget {
-  /** Its address: an MCP server's URL, or the first origin an OpenAPI connector's operations call. */
-  base: URL;
-  /** Every origin it may call. */
-  origins: string[];
-  /** Its own headers, already rendered with its credentials (MCP connectors). */
-  headers: Record<string, string>;
-  /** Its credentials, for `{{credential.x}}` the sidecar leaves in a header or the query. */
-  credentials: CredentialMap;
-  /** The checked addresses a call to one of its origins may use, looked up now; throws a ConnectorCallError when it may not be reached (UA-801). The person isn't asked for a `caller` that no longer waits. */
-  reach(origin: URL, caller?: AbortSignal): Promise<readonly string[]>;
-}
-
 export interface GatewayOptions {
   /** A vendor key from the vault: namespace, partition, vendor. Null when none is kept. */
   key(namespace: KeyNamespace, partition: string, vendor: string): Promise<string | null>;
-  /** A connector the partition holds, ready to call; null when it has none by that id or no key for it. */
-  connector(partition: string, id: string): Promise<ConnectorTarget | null>;
   log(event: string, fields?: LogFields): void;
+  /** A vendor gave no answer: it may be the network. */
+  unreachable?(): void;
   bases?: Record<string, URL>;
   /** Extra roots of trust, for tests' own certificates; never set in a release. */
   ca?: string | Buffer;
   /** http to 127.0.0.1 allowed (unpackaged tests); a release is https only. */
   allowLoopbackHttp?: boolean;
-  /** Tests only: where a connection to a connector's checked address really goes. */
-  dial?: (address: string) => string;
   timeoutMs?: number;
 }
 
@@ -112,14 +92,9 @@ export { STAGED_KEY_SUFFIX };
 const HOP_BY_HOP = new Set(['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'proxy-connection', 'te', 'trailer', 'transfer-encoding', 'upgrade', 'host']);
 /** What the sidecar's request never carries on: our own headers. */
 const OURS = new Set(['x-identity']);
-/**
- * Auth the sidecar's request never carries on as it came: it holds no key. On a connector call a
- * header that names a `{{credential.x}}` is filled in and kept; any other is dropped.
- */
+/** Auth the sidecar's request never carries on: it holds no key. */
 const AUTH = new Set(['authorization', 'proxy-authorization', 'x-api-key', 'x-goog-api-key', 'api-key', 'apikey', 'x-auth-token', 'x-access-token', 'cookie']);
 const TLS_ERRORS = /^(CERT_|UNABLE_TO_|DEPTH_ZERO|SELF_SIGNED|ERR_TLS_|ERR_SSL_|HOSTNAME_MISMATCH)/;
-const PLACEHOLDER = /\{\{\s*credential\.([A-Za-z0-9_]+)\s*\}\}/g;
-const PLACEHOLDER_TEST = /\{\{\s*credential\.[A-Za-z0-9_]+\s*\}\}/;
 
 /** A Google query without its `key` parameter: the key goes in x-goog-api-key, and a placeholder the sidecar's SDK put there goes nowhere. */
 export function withoutKeyParam(query: string): string {
@@ -135,25 +110,16 @@ const UPGRADE_TIMEOUT_MS = 30_000;
 const MAX_ERROR_BODY = 256 * 1024;
 
 class GatewayError extends Error {
-  /** `words`: the refusal for whoever called, where the code alone doesn't say what to do. */
-  constructor(readonly status: number, readonly code: string, readonly words?: string) {
+  constructor(readonly status: number, readonly code: string) {
     super(code);
   }
 }
 
-/** Every occurrence of each secret replaced. */
-function scrubbed(text: string, secrets: readonly string[]): string {
+/** Every occurrence of each secret replaced; one under 8 characters stays, since ordinary words hold it. */
+export function scrubbed(text: string, secrets: readonly string[]): string {
   let out = text;
   for (const secret of secrets) if (secret && secret.length >= 8) out = out.split(secret).join('[key]');
   return out;
-}
-
-/** `{{credential.x}}` filled in from the connector's credentials; a missing one is refused. */
-function fillCredentials(value: string, credentials: CredentialMap): string {
-  return value.replace(PLACEHOLDER, (_match, name: string) => {
-    if (!Object.prototype.hasOwnProperty.call(credentials, name)) throw new GatewayError(400, GATEWAY_CODES.VENDOR_KEY_MISSING);
-    return credentials[name];
-  });
 }
 
 /** The target URL: the base's origin, its path, then the vendor-relative path and the query, on the base's host only. */
@@ -172,19 +138,18 @@ interface Routed {
   url: URL;
   headers: Record<string, string>;
   secrets: string[];
-  namespace: KeyNamespace | 'connector';
-  /** A connector's: the only addresses the call may connect to. A vendor's host is ours to name. */
-  addresses?: readonly string[];
+  namespace: KeyNamespace;
 }
 
 /**
  * The vendor gateway (UA-607, I-9 rule 3): the sidecar's vendor calls arrive on the host socket as
- * `ANY /vendor/{vendor}/<path>`, where vendor is one of VENDORS or `connector:<id>`. The gateway adds
- * key of the partition the request names (X-Engine-Partition) from the vault, sends the call over verified TLS to the vendor's own
- * host and nowhere else, and streams both bodies through unchanged, SSE included; OpenAI Realtime and
- * Gemini Live upgrade to a WebSocket and are piped both ways. The log has the vendor, the method, the
- * status, the time and the byte counts, never a path, a query, a header or a body; an error answer has
- * the key taken out of it, and the gateway's own refusals are codes. The sidecar never holds a key.
+ * `ANY /vendor/{vendor}/<path>`, where vendor is one of VENDORS. The gateway adds the key of the
+ * partition the request names (X-Engine-Partition) from the vault, sends the call over verified TLS to
+ * the vendor's own host and nowhere else, and streams both bodies through unchanged, SSE included;
+ * OpenAI Realtime and Gemini Live upgrade to a WebSocket and are piped both ways. The log has the
+ * vendor, the method, the status, the time and the byte counts, never a path, a query, a header or a
+ * body; an error answer has the key taken out of it, and the gateway's own refusals are codes. The
+ * sidecar never holds a key. A connector's call doesn't come this way (connectorCalls.ts).
  */
 export class VendorGateway {
   private readonly bases: Record<string, URL>;
@@ -213,19 +178,17 @@ export class VendorGateway {
   /** `/vendor/...` on the host socket. */
   async handle(req: http.IncomingMessage, res: http.ServerResponse, partition: string, vendor: string, rest: string, query: string): Promise<void> {
     const started = Date.now();
-    const left = new AbortController();
-    res.once('close', () => left.abort());
     let routed: Routed;
     try {
-      routed = await this.route(req, partition, vendor, rest, query, left.signal);
+      routed = await this.route(req, partition, vendor, rest, query);
     } catch (error) {
       this.refuse(res, vendor, req.method ?? '', error, started);
       req.resume();
       return;
     }
-    // Finding the key, or the person's answer to a question, can take longer than the sidecar waits: a call nobody waits for isn't made.
-    if (left.signal.aborted) return;
-    const { url, headers, secrets, addresses } = routed;
+    // Finding the key can take longer than the sidecar waits: a call nobody waits for isn't made.
+    if (res.destroyed) return;
+    const { url, headers, secrets } = routed;
     let sent = 0;
     let received = 0;
     req.on('data', (chunk: Buffer) => { sent += chunk.length; });
@@ -233,35 +196,21 @@ export class VendorGateway {
     const upstream = transport.request(url, {
       method: req.method,
       headers,
-      // A connector's call has a connection of its own: a pooled one may lead to an address that was checked for another connector.
-      ...(addresses ? { agent: false, lookup: pinnedLookup(addresses, this.options.dial), ...(this.options.ca && { ca: this.options.ca }) } : url.protocol === 'https:' && { agent: this.agent }),
+      ...(url.protocol === 'https:' && { agent: this.agent }),
       timeout: this.options.timeoutMs ?? 10 * 60_000,
     }, (answer) => {
       const status = answer.statusCode ?? 502;
       const outHeaders = this.answerHeaders(answer.headers);
-      let body: Readable = answer;
-      if (addresses) {
-        // A connector's server is not one of ours to trust: its answer has a size limit, compressed or not.
-        try {
-          const read = readAnswer(answer, MAX_ANSWER_BYTES);
-          body = read.body;
-          if (read.decoded) for (const name of ['content-encoding', 'content-length']) delete outHeaders[name];
-        } catch (error) {
-          answer.destroy();
-          this.refuse(res, vendor, req.method ?? '', error, started);
-          return;
-        }
-      }
       const done = () => this.logCall(routed, req.method ?? '', status, started, sent, received);
       if (status >= 400) {
         const chunks: Buffer[] = [];
         let size = 0;
-        body.on('data', (chunk: Buffer) => {
+        answer.on('data', (chunk: Buffer) => {
           received += chunk.length;
           size += chunk.length;
           if (size <= MAX_ERROR_BODY) chunks.push(chunk);
         });
-        body.on('end', () => {
+        answer.on('end', () => {
           const text = size <= MAX_ERROR_BODY ? scrubbed(Buffer.concat(chunks).toString('utf8'), secrets) : JSON.stringify({ error: { message: 'The vendor\'s error was too long to pass on.' } });
           delete outHeaders['content-length'];
           delete outHeaders['content-encoding'];
@@ -269,19 +218,19 @@ export class VendorGateway {
           res.end(text);
           done();
         });
-        body.on('error', () => res.destroy());
+        answer.on('error', () => res.destroy());
         return;
       }
       res.writeHead(status, outHeaders);
       res.flushHeaders();
-      body.on('data', (chunk: Buffer) => { received += chunk.length; });
-      body.pipe(res);
-      body.on('end', done);
-      body.on('error', () => res.destroy());
+      answer.on('data', (chunk: Buffer) => { received += chunk.length; });
+      answer.pipe(res);
+      answer.on('end', done);
+      answer.on('error', () => res.destroy());
     });
     upstream.on('timeout', () => upstream.destroy(new Error('the vendor timed out')));
     upstream.on('error', (error: NodeJS.ErrnoException) => {
-      const code = TLS_ERRORS.test(String(error.code ?? '')) ? GATEWAY_CODES.VENDOR_TLS : GATEWAY_CODES.VENDOR_UNREACHABLE;
+      const code = this.noAnswer(error);
       if (res.headersSent) {
         res.destroy();
         this.logCall(routed, req.method ?? '', 0, started, sent, received, code);
@@ -348,7 +297,7 @@ export class VendorGateway {
       this.logCall(routed, 'GET', answer.statusCode ?? 502, started, 0, 0);
     });
     upstream.on('error', (error: NodeJS.ErrnoException) => {
-      const code = TLS_ERRORS.test(String(error.code ?? '')) ? GATEWAY_CODES.VENDOR_TLS : GATEWAY_CODES.VENDOR_UNREACHABLE;
+      const code = this.noAnswer(error);
       if (socket.writable) socket.end('HTTP/1.1 502 Bad Gateway\r\nconnection: close\r\ncontent-length: 0\r\n\r\n');
       this.logCall(routed, 'GET', 502, started, 0, 0, code);
     });
@@ -356,38 +305,16 @@ export class VendorGateway {
   }
 
   /** The call for `partition`, the one the sidecar's request names (X-Engine-Partition), never whoever the app is now. */
-  private async route(req: http.IncomingMessage, partition: string, vendor: string, rest: string, query: string, caller?: AbortSignal): Promise<Routed> {
-    const connectorCall = vendor.startsWith('connector:');
+  private async route(req: http.IncomingMessage, partition: string, vendor: string, rest: string, query: string): Promise<Routed> {
     const headers: Record<string, string> = {};
     for (const [name, value] of Object.entries(req.headers)) {
       const lower = name.toLowerCase();
       if (value === undefined || HOP_BY_HOP.has(lower) || OURS.has(lower) || lower.startsWith('x-engine-')) continue;
-      const joined = Array.isArray(value) ? value.join(', ') : value;
-      if (AUTH.has(lower) && !(connectorCall && PLACEHOLDER_TEST.test(joined))) continue;
-      headers[lower] = joined;
+      if (AUTH.has(lower)) continue;
+      headers[lower] = Array.isArray(value) ? value.join(', ') : value;
     }
     // Error bodies are read to take the key out, which needs them as text.
     headers['accept-encoding'] = 'identity';
-    if (connectorCall) {
-      const id = vendor.slice('connector:'.length);
-      const connector = id ? await this.options.connector(partition, id) : null;
-      if (!connector) throw new GatewayError(404, GATEWAY_CODES.VENDOR_KEY_MISSING);
-      const origin = typeof req.headers['x-engine-origin'] === 'string' ? req.headers['x-engine-origin'] : null;
-      if (origin && !connector.origins.includes(origin)) throw new GatewayError(403, GATEWAY_CODES.VENDOR_NOT_ALLOWED);
-      const base = origin ? new URL(origin) : connector.base;
-      this.checkScheme(base);
-      const addresses = await connector.reach(base, caller).catch((error: unknown) => {
-        if (!(error instanceof ConnectorCallError)) throw error;
-        throw new GatewayError(403, error.code, error.code === ADDRESS_DENIED ? deniedText(error.params.address, new Date(error.params.until)) : undefined);
-      });
-      const url = targetUrl(base, rest, query ? `?${fillCredentials(query.replace(/^\?/, ''), connector.credentials)}` : '');
-      for (const [name, value] of Object.entries(headers)) headers[name] = fillCredentials(value, connector.credentials);
-      for (const [name, value] of Object.entries(connector.headers)) headers[name.toLowerCase()] = value;
-      headers.host = url.host;
-      const secrets = Object.values(connector.credentials).filter((v) => v.length >= 8);
-      for (const secret of secrets) this.seen.add(secret);
-      return { vendor, url, headers, secrets, namespace: 'connector', addresses };
-    }
     const spec = VENDORS[vendor];
     const base = this.bases[vendor];
     if (!spec || !base) throw new GatewayError(404, GATEWAY_CODES.VENDOR_UNKNOWN);
@@ -422,7 +349,13 @@ export class VendorGateway {
   }
 
   private vendorLabel(vendor: string): string {
-    return vendor.startsWith('connector:') ? 'connector' : VENDORS[vendor] ? vendor : 'unknown';
+    return VENDORS[vendor] ? vendor : 'unknown';
+  }
+
+  private noAnswer(error: NodeJS.ErrnoException): string {
+    if (TLS_ERRORS.test(String(error.code ?? ''))) return GATEWAY_CODES.VENDOR_TLS;
+    this.options.unreachable?.();
+    return GATEWAY_CODES.VENDOR_UNREACHABLE;
   }
 
   private refuse(res: http.ServerResponse, vendor: string, method: string, error: unknown, started: number): void {
@@ -434,35 +367,10 @@ export class VendorGateway {
       return;
     }
     res.writeHead(status, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ error: code, code, ...(error instanceof GatewayError && error.words && { message: error.words }) }));
+    res.end(JSON.stringify({ error: code, code }));
   }
 
   private logCall(routed: Routed, method: string, status: number, started: number, sent: number, received: number, code?: string): void {
     this.options.log('gateway', { vendor: this.vendorLabel(routed.vendor), method, status, ms: Date.now() - started, sent, received, ...(code && { code }) });
   }
-}
-
-/** The origins an OpenAPI connector's operations call, from each operation's request URL template. */
-export function operationOrigins(operations: readonly unknown[]): string[] {
-  const origins = new Set<string>();
-  for (const operation of operations) {
-    let request: unknown = (operation as { request?: unknown } | null)?.request;
-    if (typeof request === 'string') {
-      try {
-        request = JSON.parse(request);
-      } catch {
-        continue;
-      }
-    }
-    const template = (request as { url?: unknown } | null)?.url;
-    if (typeof template !== 'string') continue;
-    const head = template.split('{{')[0];
-    try {
-      const url = new URL(head);
-      if (url.protocol === 'https:') origins.add(url.origin);
-    } catch {
-      // A template whose origin is itself templated: not callable through the gateway.
-    }
-  }
-  return [...origins].sort();
 }

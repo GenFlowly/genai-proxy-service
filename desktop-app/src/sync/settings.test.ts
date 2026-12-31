@@ -1,11 +1,12 @@
 import { importOperations } from '../connectors/openapi';
 import { afterPull } from '../main/forgetting';
-import { connectorKeys, mcpSecrets } from '../runner/secrets';
+import { mcpSecrets } from '../runner/secrets';
 import { LOCAL_PARTITION, MAX_NAME, NewConnector, PUSHED_TABLES } from '../store/buildStore';
 import { plant, scan } from '../../test/helpers/secretScan';
 import { addressGate } from '../../test/helpers/addressGate';
+import { connectorKeys } from '../../test/helpers/connectorKeys';
 import { answeringGate } from '../../test/helpers/localServerGate';
-import { DEVICE, Harness, harness, LOCAL, NOW, settle, synced, USER } from '../../test/sync/harness';
+import { DEVICE, Harness, harness, LOCAL, NOW, OTHER, settle, synced, USER } from '../../test/sync/harness';
 import type { PushBody } from './syncClient';
 import { BACKOFF_MS, DEBOUNCE_MS, type ThisMac } from './syncEngine';
 
@@ -41,6 +42,9 @@ function specConnector(ref = SPEC, credentialRef = 'EXAMPLE', names = ['list_iss
   return { id: id ?? imported.connectorId, kind: 'openapi', label: imported.label, ref: imported.ref, credentialRef, operations: imported.rows.map((row) => ({ ...row, status: 'active' })) };
 }
 
+/** Where GITHUB and the others take their keys. */
+const AT = { GITHUB: 'https://api.githubcopilot.com', GHE: 'https://gh.example', SHARED: 'https://shared.example' };
+
 const pushesOf = (h: Harness) => h.server.pushes as PushBody[];
 
 describe('SyncEngine: connectors, Mac-run servers and coding preferences (UA-573)', () => {
@@ -59,7 +63,7 @@ describe('SyncEngine: connectors, Mac-run servers and coding preferences (UA-573
       h.store.putConnector(P, WIKI);
       h.store.putConnector(P, GITHUB);
       h.store.putConnector(P, specConnector());
-      await connectorKeys(h.vault).set('GITHUB', { token: decoys.token });
+      await connectorKeys(h.vault).set(P, 'GITHUB', { token: decoys.token }, [AT.GITHUB]);
       h.store.createLocalServer(P, { id: SERVER, name: 'Playwright', command: 'npx', args: ['@playwright/mcp'], secretNames: ['TOKEN'] });
       await mcpSecrets(h.vault).set(SERVER, 'TOKEN', decoys.password);
       h.store.savePreference(P, { scope: 'chat', id: chat.id, level: 'edit', mcpServers: [{ kind: 'connector', id: 'github' }, { kind: 'local', id: SERVER }] });
@@ -82,7 +86,7 @@ describe('SyncEngine: connectors, Mac-run servers and coding preferences (UA-573
       expect(h.server.openKey('someone-else', 'GITHUB')).toBeNull();
       expect(h.server.plainKeys).toEqual([]);
       expect([...h.server.toolCredentials.keys()]).toEqual(['GITHUB']);
-      expect(await connectorKeys(h.vault).get('GITHUB')).toEqual({ token: decoys.token });
+      expect((await connectorKeys(h.vault).read(P, 'GITHUB'))?.credentials).toEqual({ token: decoys.token });
       expect(h.store.connector(P, 'github')).toMatchObject({ inCloud: true });
       expect(h.store.connector(P, 'deepwiki')).toMatchObject({ inCloud: true });
       expect(h.store.connectors(P).find((c) => c.kind === 'openapi')).toMatchObject({ inCloud: false });
@@ -181,17 +185,18 @@ describe('SyncEngine: connectors, Mac-run servers and coding preferences (UA-573
 
     it('keeps a preference waiting with the chat it names rather than refused', async () => {
       h = await harness({ identity: SIGNED_IN, mac: true });
-      const chat = h.store.createConversation(P, { title: 'Chat', projectId: '55555555-5555-4555-8555-555555555555' });
+      const chat = h.store.createConversation(P, { title: 'Chat' });
+      h.server.refuse.set(chat.id, 'SYNC_UNKNOWN_PARENT');
       h.store.savePreference(P, { scope: 'chat', id: chat.id, level: 'read' });
       h.engine.start();
       await synced(h);
       // Once before the pull and once after: the chat waits each time, and its preference with it, never refused.
-      const waiting = [['conversations', 'SYNC_UNKNOWN_PARENT'], ['codingPreferences', 'CONVERSATION_NOT_FOUND']];
+      const waiting = [['conversations', 'SYNC_UNKNOWN_PARENT'], ['pins', 'SYNC_UNKNOWN_CONVERSATION'], ['codingPreferences', 'CONVERSATION_NOT_FOUND']];
       expect(h.server.refusals.map((r) => [r.table, r.code])).toEqual([...waiting, ...waiting]);
       expect(pushesOf(h).filter((p) => p.codingPreferences)).toHaveLength(2);
       expect(h.store.raw('select pending_sync, sync_refused from build_coding_preferences')).toEqual([{ pending_sync: 1, sync_refused: null }]);
 
-      h.server.projects.set('55555555-5555-4555-8555-555555555555', { id: '55555555-5555-4555-8555-555555555555', name: 'Site', createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z' });
+      h.server.refuse.clear();
       await h.engine.syncNow();
       expect(h.server.preferences.get(`chat#${chat.id}`)).toMatchObject({ level: 'read' });
       expect(h.store.pendingCount(P, PUSHED_TABLES)).toBe(0);
@@ -222,7 +227,9 @@ describe('SyncEngine: connectors, Mac-run servers and coding preferences (UA-573
       h.server.storeKey('LINEAR');
       h.server.putLocalServer({ id: SERVER, name: 'Playwright', command: 'npx', args: ['@playwright/mcp'], secretNames: ['TOKEN'], updatedAt: '2026-12-20T00:00:00Z', devices: { [WORK_MAC.id]: { name: WORK_MAC.name, at: '2026-12-20T00:00:00Z' } } });
       h.server.preferences.set(`project#${project}`, { scope: 'project', id: project, level: 'edit', mcpServers: [{ kind: 'connector', id: 'linear' }], setAt: '2026-12-20T00:00:00Z', updatedAt: '2026-12-20T00:00:00Z' });
-      for (const ref of ['LINEAR', 'WEB_SEARCH', 'SHARED']) await connectorKeys(h.vault).set(ref, { token: 'x' });
+      for (const ref of ['LINEAR', 'WEB_SEARCH', 'SHARED']) await connectorKeys(h.vault).set(P, ref, { token: 'x' }, [AT.SHARED]);
+      await connectorKeys(h.vault).set(LOCAL_PARTITION, 'SHARED', { token: 'of This Mac' }, [AT.SHARED]);
+      await connectorKeys(h.vault).set(OTHER.id, 'LINEAR', { token: 'of another account' });
       await mcpSecrets(h.vault).set(SERVER, 'TOKEN', 'kept here');
       h.store.putConnector(LOCAL_PARTITION, { ...WIKI, id: 'mine', credentialRef: 'SHARED' });
 
@@ -248,8 +255,9 @@ describe('SyncEngine: connectors, Mac-run servers and coding preferences (UA-573
       expect(h.store.connectors(P)).toEqual([]);
       expect(h.store.localServer(P, SERVER)).toBeNull();
       expect(h.store.preference(P, 'project', project)).toMatchObject({ mcpServers: [] });
-      // The removed connectors' keys go, but never a built-in tool's, nor one a connector here still uses; the removed server's secrets go.
-      expect(connectorKeys(h.vault).refs().sort()).toEqual(['SHARED', 'WEB_SEARCH']);
+      // The removed connectors' keys go, but never a built-in tool's, nor This Mac's or another account's of the same name; the removed server's secrets go.
+      expect(connectorKeys(h.vault).refs(P)).toEqual(['WEB_SEARCH']);
+      expect([connectorKeys(h.vault).has(LOCAL_PARTITION, 'SHARED'), connectorKeys(h.vault).has(OTHER.id, 'LINEAR')]).toEqual([true, true]);
       expect(await mcpSecrets(h.vault).has(SERVER, 'TOKEN')).toBe(false);
       expect(h.log).toHaveBeenCalledWith('settings pulled', { written: 1, removed: 4 });
     });
@@ -358,7 +366,7 @@ describe('SyncEngine: connectors, Mac-run servers and coding preferences (UA-573
     it("seals a key again once when the cloud's key changed, and waits for the next run when the cloud can't take it", async () => {
       h = await harness({ identity: SIGNED_IN, mac: true, deps: { windowOpen: () => false } });
       h.store.putConnector(P, GITHUB);
-      await connectorKeys(h.vault).set('GITHUB', { token: 'gh-key' });
+      await connectorKeys(h.vault).set(P, 'GITHUB', { token: 'gh-key' }, [AT.GITHUB]);
       h.server.staleKeyIds = ['kms-key-0'];
       h.engine.start();
       await synced(h);
@@ -366,7 +374,7 @@ describe('SyncEngine: connectors, Mac-run servers and coding preferences (UA-573
       expect(h.store.connector(P, 'github')).toMatchObject({ inCloud: true });
 
       h.store.putConnector(P, { ...GITHUB, id: 'gh_enterprise', ref: 'https://gh.example/mcp', credentialRef: 'GHE' });
-      await connectorKeys(h.vault).set('GHE', { token: 'ghe-key' });
+      await connectorKeys(h.vault).set(P, 'GHE', { token: 'ghe-key' }, [AT.GHE]);
       h.server.sealingUnavailable = 1;
       await h.engine.syncNow();
       expect(h.server.toolCredentials.has('GHE')).toBe(false);
@@ -381,12 +389,12 @@ describe('SyncEngine: connectors, Mac-run servers and coding preferences (UA-573
       h = await harness({ identity: LOCAL, mac: true });
       h.store.putConnector(LOCAL_PARTITION, GITHUB);
       h.store.createLocalServer(LOCAL_PARTITION, { id: SERVER, name: 'Playwright', command: 'npx', args: [], secretNames: [] });
-      await connectorKeys(h.vault).set('GITHUB', { token: 'gh-key' });
+      await connectorKeys(h.vault).set(LOCAL_PARTITION, 'GITHUB', { token: 'gh-key' }, [AT.GITHUB]);
       h.engine.start();
       h.identity.set(SIGNED_IN);
       await synced(h);
       expect(h.engine.status().offer).toMatchObject({ connectors: 2, conversations: 0 });
-      expect(h.engine.status().offer?.keys).toEqual([{ name: 'GitHub', replaces: false }]);
+      expect(h.engine.status().offer?.keys).toEqual([{ name: 'GitHub', replaces: false, connectorKey: 'GITHUB' }]);
       expect(h.engine.status().local).toEqual({ conversations: 0, agents: 0, jobs: 0, instructions: 0, parts: 0, connectors: 2 });
       h.engine.dismissAttachOffer();
       await h.engine.syncNow();
@@ -402,7 +410,8 @@ describe('SyncEngine: connectors, Mac-run servers and coding preferences (UA-573
       expect(h.server.tools.get('github')).toMatchObject({ url: GITHUB.ref });
       expect(h.server.localServers.get(SERVER)).toMatchObject({ name: 'Playwright' });
       expect(h.server.openKey(P, 'GITHUB')).toEqual({ token: 'gh-key' });
-      expect(await connectorKeys(h.vault).get('GITHUB')).toEqual({ token: 'gh-key' });
+      expect((await connectorKeys(h.vault).read(P, 'GITHUB'))?.credentials).toEqual({ token: 'gh-key' });
+      expect(connectorKeys(h.vault).has(LOCAL_PARTITION, 'GITHUB')).toBe(false);
       expect(h.engine.status().local.connectors).toBe(0);
     });
 

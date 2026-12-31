@@ -8,6 +8,10 @@ nonisolated struct SealingKey: Codable, Equatable {
     let algorithm: String
     /// Base64 of the SubjectPublicKeyInfo DER.
     let publicKey: String
+    /// The cloud takes the addresses a connector's key is for; one that doesn't say so refuses them.
+    var takesAddresses: Bool?
+    /// The cloud lets a saved key name the one that it may replace; one that doesn't say so refuses that.
+    var takesKnownSavedAt: Bool?
 }
 
 /// A credential map sealed on this device (sealed key v1): only the cloud's KMS key can open it,

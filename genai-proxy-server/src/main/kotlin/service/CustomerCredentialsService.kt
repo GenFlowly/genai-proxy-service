@@ -1,18 +1,20 @@
 package com.genflowly.service
 
 import com.genflowly.models.AIVendor
+import com.genflowly.models.VectorDBConfigStatus
+import com.genflowly.models.VectorDBConfigStatusValue
 import com.genflowly.models.toProviderString
 import com.genflowly.di.AppScope
 import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.KeyMessage
 import com.genflowly.observability.Metrics
 import com.genflowly.messages.conflict
+import com.genflowly.messages.invalidInput
 import com.genflowly.messages.requireInput
 import com.genflowly.models.api.GetToolCredentialStatusListResponse
 import com.genflowly.models.api.SealedCredential
 import com.genflowly.models.api.StoreToolCredentialsResponse
 import com.genflowly.models.api.ToolCredentialStatus
-import com.genflowly.providers.EncodingServerClient
 import com.genflowly.providers.KMSProvider
 import com.genflowly.providers.KeyContext
 import com.genflowly.providers.KeyValidationResult
@@ -20,18 +22,27 @@ import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.SealingKey
 import com.genflowly.providers.SealingKeyProvider
 import com.genflowly.providers.SealingUnavailableException
+import com.genflowly.DynamoDBConstants
+import com.genflowly.DynamoDBConstants.BUILT_IN_TOOL_TYPES
 import com.genflowly.DynamoDBConstants.KEY_SET_ON_WEBSITE
 import com.genflowly.repository.CustomerCredentialsRepository
 import com.genflowly.repository.CustomerDeviceRepository
 import com.genflowly.repository.CustomerProfileRepository
+import com.genflowly.repository.KeyAddressList
+import com.genflowly.repository.KeyPlace
+import com.genflowly.repository.KeySave
+import com.genflowly.utils.KeyAddress
 import com.genflowly.utils.desktopRunnerId
-import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import mu.KotlinLogging
 import java.util.Base64
+import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 
 private val logger = KotlinLogging.logger {}
+
+/** Tries to store a vendor's model among the others' when these change at the same time. */
+private const val MODEL_SAVE_ATTEMPTS = 5
 
 /**
  * Customer-owned secret configuration: AI vendor API keys, external tool
@@ -48,7 +59,6 @@ class CustomerCredentialsService(
     private val kmsProvider: KMSProvider,
     private val customerCredentialsRepository: CustomerCredentialsRepository,
     private val customerProfileRepository: CustomerProfileRepository,
-    private val encodingServerClient: EncodingServerClient,
     private val retrievalServerClient: RetrievalServerClient,
     private val vendorAllowlistService: VendorAllowlistService,
     private val appScope: AppScope,
@@ -67,12 +77,19 @@ class CustomerCredentialsService(
      * kind for a week on prod; the Backend Services dashboard charts it per day.
      */
     private val refusePlaintextVendorKeys: Boolean = false,
-    private val accountEmbeddingModel: AccountEmbeddingModelService? = null,
-    private val engineVectors: com.genflowly.providers.EngineVectorsClient? = null,
+    /**
+     * KEY_ADDRESS_MIGRATION=apply: a connector's key must name the addresses it may be sent to
+     * ([KeyAddressMigration]). `connector_key_without_addresses_total` counts those that don't.
+     */
+    private val requireKeyAddresses: Boolean = false,
+    private val keyAddresses: ConnectorKeyAddresses? = null,
     /** The account's Macs, so a key saved from one is recorded as set on that Mac (UA-634). */
     private val devices: CustomerDeviceRepository? = null,
     /** Resolves a typed vector-DB endpoint's host, which must reach only public addresses (PublicUrls). */
     private val hostResolver: com.genflowly.utils.HostResolver = com.genflowly.utils.HostResolver.SYSTEM,
+    /** What the customer's background runs hold back from: a saved key may open it. */
+    private val holds: BackgroundRunHolds? = null,
+    private val olderItems: OlderItems? = null,
 ) {
 
     /**
@@ -85,31 +102,17 @@ class CustomerCredentialsService(
         return name.ifEmpty { KEY_SET_ON_WEBSITE }
     }
 
-    /**
-     * An embedding key appeared or changed (UA-637): the account's vectors follow its model, re-embedded by
-     * the engine in the background on that key, chats only while the account indexes them (the engine reads the
-     * preference itself). Fire-and-forget; a failure only logs, the next change tries again.
-     */
-    private fun reembedAsync(customerId: String) {
-        val resolver = accountEmbeddingModel ?: return
-        val engine = engineVectors ?: return
-        appScope.launch {
-            runCatching {
-                val model = resolver.resolve(customerId) ?: return@runCatching
-                val reply = engine.reembed(customerId, model.id)
-                if (!reply.ok) logger.info { "Re-embed for $customerId on ${model.id} not started: ${reply.status}" }
-            }.onFailure { logger.warn(it) { "Re-embed after the embedding key change failed for $customerId" } }
-        }
-    }
-
     // ─── AI vendor API keys ───────────────────────────────────────────────────
 
-    /** Stores the key without a vendor check: as typed ([apiKey], encrypted here) or [sealed] on the device. */
-    suspend fun storeApiKey(
-        customerId: String, aiVendor: String, apiKey: String? = null, sealed: SealedCredential? = null, setOn: String = KEY_SET_ON_WEBSITE,
-    ): Boolean {
-        customerCredentialsRepository.saveCustomerApiKey(customerId, aiVendor, storedKeyValue(customerId, aiVendor, apiKey, sealed, "token"), setOn)
-        return true
+    /**
+     * The row of the key [name] as its save left it. Every kind of key is refused here, with the name the sender gave it.
+     * @throws com.genflowly.messages.ConflictException KEY_CHANGED_MEANWHILE when another key is stored than the one its sender knew.
+     * @throws com.genflowly.messages.InvalidInputException KEY_TYPE_ON_WEBSITE for one that would take the stored key's list away.
+     */
+    private fun savedRow(saved: KeySave, name: String): Map<String, AttributeValue> = when (saved) {
+        is KeySave.Saved -> saved.row
+        KeySave.AnotherKey -> conflict(KeyMessage.KEY_CHANGED_MEANWHILE, "name" to name)
+        KeySave.Listed -> invalidInput(KeyMessage.KEY_TYPE_ON_WEBSITE)
     }
 
     /**
@@ -134,7 +137,8 @@ class CustomerCredentialsService(
      * Validates the key against the vendor (one cheap authenticated call via
      * the retrieval-server) and stores it encrypted only when valid. Returns
      * the resulting status either way — invalid keys are never stored, and a
-     * refusal carries only its code ([refusalOf]).
+     * refusal carries only its code ([refusalOf]). With [knownSavedAt] a valid
+     * key replaces only the one saved then ([StoreToolCredentialsRequest]).
      */
     suspend fun validateAndStoreVendorKey(
         customerId: String,
@@ -142,8 +146,10 @@ class CustomerCredentialsService(
         apiKey: String?,
         sealed: SealedCredential? = null,
         setOn: String = KEY_SET_ON_WEBSITE,
+        knownSavedAt: String? = null,
     ): com.genflowly.models.AIVendorAPIKeyStatus {
-        val result = stageAndValidate(customerId, vendor.name, vendor.toProviderString(), apiKey, sealed, "llm", setOn)
+        if (vendor.name == com.genflowly.models.EmbeddingVendor.OPENAI.name) olderItems?.noteFamily(customerId)
+        val (result, savedAt) = stageAndValidate(customerId, vendor.name, vendor.toProviderString(), apiKey, sealed, "llm", setOn, knownSavedAt)
 
         return if (result.valid) {
             logger.info { "API Key validated and stored for vendor $vendor" }
@@ -154,13 +160,13 @@ class CustomerCredentialsService(
             // of it — is known before any embedding picker opens.
             if (vendor.name == com.genflowly.models.EmbeddingVendor.OPENAI.name) {
                 embeddingModelCatalogService.probeOnKeyChangeAsync(customerId, com.genflowly.models.EmbeddingVendor.OPENAI)
-                reembedAsync(customerId)
             }
             com.genflowly.models.AIVendorAPIKeyStatus(
                 aiVendor = vendor,
                 isAPIKeyValid = true,
                 status = com.genflowly.models.APIKeyStatus.VALID,
-                updateSuccessful = true
+                updateSuccessful = true,
+                savedAt = savedAt,
             )
         } else {
             logger.warn { "API key for vendor $vendor not saved: ${refusalOf(result).name}" }
@@ -180,26 +186,34 @@ class CustomerCredentialsService(
      * with the vendor by id (UA-507): the proxy never decrypts. A valid key is
      * promoted to the vendor's row; a refused one, or one whose check could
      * not run, is removed again, so nothing ever serves a key the vendor has
-     * not taken.
+     * not taken. A key whose place another save took meanwhile was not checked,
+     * unless it is the stored one by now: an app that lost the answer sends the
+     * same sealed key again, and the first of the two checks stored it.
+     * The verdict, and when the key was saved if it was.
      */
     private suspend fun stageAndValidate(
         customerId: String, storedVendor: String, provider: String, apiKey: String?, sealed: SealedCredential?, kind: String,
-        setOn: String = KEY_SET_ON_WEBSITE,
-    ): KeyValidationResult {
+        setOn: String, knownSavedAt: String?,
+    ): Pair<KeyValidationResult, String?> {
         val encrypted = storedKeyValue(customerId, storedVendor, apiKey, sealed, kind)
         customerCredentialsRepository.saveStagedApiKey(customerId, storedVendor, encrypted)
         val result = try {
             retrievalServerClient.validateStoredKey(provider, customerId = customerId, storedVendor = storedVendor, staged = true)
         } catch (e: Exception) {
-            customerCredentialsRepository.deleteStagedApiKey(customerId, storedVendor)
+            customerCredentialsRepository.deleteStagedApiKey(customerId, storedVendor, encrypted)
             throw e
         }
-        if (result.valid) {
-            customerCredentialsRepository.promoteStagedApiKey(customerId, storedVendor, setOn)
-        } else {
-            customerCredentialsRepository.deleteStagedApiKey(customerId, storedVendor)
+        suspend fun overtaken(): Pair<KeyValidationResult, String?> {
+            val savedAt = customerCredentialsRepository.savedAtOfApiKey(customerId, storedVendor, encrypted)
+            return KeyValidationResult(valid = savedAt != null, unavailable = savedAt == null) to savedAt
         }
-        return result
+        if (!result.valid) {
+            return if (customerCredentialsRepository.deleteStagedApiKey(customerId, storedVendor, encrypted)) result to null else overtaken()
+        }
+        val saved = customerCredentialsRepository.promoteStagedApiKey(customerId, storedVendor, encrypted, setOn, knownSavedAt) ?: return overtaken()
+        val row = savedRow(saved, storedVendor)
+        holds?.forget(customerId)
+        return result to KeyPlace.VENDOR.savedAt(row)
     }
 
     /**
@@ -240,6 +254,8 @@ class CustomerCredentialsService(
         thinkingLevel: String? = null
     ) {
         val normalizedThinking = thinkingLevel?.takeIf { it.isNotBlank() }
+        // Read before anything is stored: a request that can't read them leaves all as it was.
+        var stored = customerProfileRepository.storedModels(customerId)
         customerCredentialsRepository.updateCustomerVendorConfig(
             customerId = customerId,
             aiVendor = vendor.name,
@@ -247,19 +263,12 @@ class CustomerCredentialsService(
             priority = priority,
             thinkingLevel = normalizedThinking
         )
-        val current = runCatching { customerProfileRepository.getAIConfigPreferences(customerId) }
-            .getOrNull()?.preferredModels.orEmpty()
-        val existing = current.firstOrNull { it.aiVendor == vendor }
-        val updated = current.filterNot { it.aiVendor == vendor } +
-            com.genflowly.models.AIConfig(
-                aiVendor = vendor, model = model, maxTokens = existing?.maxTokens,
-                thinkingLevel = normalizedThinking
-            )
-        customerProfileRepository.savePreferences(
-            customerId = customerId,
-            preferredModels = updated,
-            otherPreferences = null
-        )
+        val config = com.genflowly.models.AIConfig(aiVendor = vendor, model = model, thinkingLevel = normalizedThinking)
+        repeat(MODEL_SAVE_ATTEMPTS) {
+            if (customerProfileRepository.saveVendorModel(customerId, stored, config)) return
+            stored = customerProfileRepository.storedModels(customerId)
+        }
+        error("The models of $customerId kept changing")
     }
 
     /**
@@ -360,21 +369,25 @@ class CustomerCredentialsService(
         apiKey: String?,
         sealed: SealedCredential? = null,
         setOn: String = KEY_SET_ON_WEBSITE,
+        knownSavedAt: String? = null,
     ): com.genflowly.models.EmbeddingKeyStatus {
         if (!vendor.embeds) {
             // A Hub token is not an inference key — there is no provider call
             // to validate it against, and nothing to probe. Store as-is.
-            storeApiKey(customerId = customerId, aiVendor = vendor.name, apiKey = apiKey, sealed = sealed, setOn = setOn)
+            val encrypted = storedKeyValue(customerId, vendor.name, apiKey, sealed, "token")
+            val row = savedRow(customerCredentialsRepository.saveCustomerApiKey(customerId, vendor.name, encrypted, setOn, knownSavedAt), vendor.name)
             logger.info { "Stored $vendor token without provider validation" }
             customerEntitlementService.refresh(customerId)
             return com.genflowly.models.EmbeddingKeyStatus(
                 vendor = vendor,
                 isAPIKeyValid = true,
                 status = com.genflowly.models.APIKeyStatus.VALID,
-                updateSuccessful = true
+                updateSuccessful = true,
+                savedAt = KeyPlace.VENDOR.savedAt(row),
             )
         }
-        val result = stageAndValidate(customerId, vendor.name, vendor.toProviderString(), apiKey, sealed, "embedding", setOn)
+        olderItems?.noteFamily(customerId)
+        val (result, savedAt) = stageAndValidate(customerId, vendor.name, vendor.toProviderString(), apiKey, sealed, "embedding", setOn, knownSavedAt)
 
         return if (result.valid) {
             logger.info { "Embedding API key validated and stored for vendor $vendor" }
@@ -382,12 +395,12 @@ class CustomerCredentialsService(
             // Discover which models THIS key can actually embed, so the model
             // picker is accurate by the time the customer opens it.
             embeddingModelCatalogService.probeOnKeyChangeAsync(customerId, vendor)
-            reembedAsync(customerId)
             com.genflowly.models.EmbeddingKeyStatus(
                 vendor = vendor,
                 isAPIKeyValid = true,
                 status = com.genflowly.models.APIKeyStatus.VALID,
-                updateSuccessful = true
+                updateSuccessful = true,
+                savedAt = savedAt,
             )
         } else {
             logger.warn { "Embedding key for vendor $vendor not saved: ${refusalOf(result).name}" }
@@ -470,7 +483,8 @@ class CustomerCredentialsService(
                     else -> com.genflowly.models.APIKeyStatus.INVALID
                 },
                 code = KeyMessage.KEY_EMBEDDING_KEY_CANNOT_EMBED.name.takeIf { cannotEmbed },
-                params = mapOf("vendor" to vendor.name).takeIf { cannotEmbed }
+                params = mapOf("vendor" to vendor.name).takeIf { cannotEmbed },
+                savedAt = item?.let(KeyPlace.VENDOR::savedAt),
             )
         }
     }
@@ -480,13 +494,14 @@ class CustomerCredentialsService(
      * tokens (HUGGINGFACE): the OPENAI row doubles as the LLM key, and VOYAGE
      * removal would strand stored embedding-model preferences and collections.
      */
-    suspend fun deleteEmbeddingKey(customerId: String, vendor: com.genflowly.models.EmbeddingVendor) {
+    suspend fun deleteEmbeddingKey(customerId: String, vendor: com.genflowly.models.EmbeddingVendor, knownSavedAt: String? = null) {
         requireInput(
             !vendor.embeds,
             KeyMessage.KEY_EMBEDDING_KEY_NOT_DELETABLE,
             "vendor" to com.genflowly.models.EmbeddingVendor.HUGGINGFACE.name
         )
-        customerCredentialsRepository.deleteCustomerApiKey(customerId, vendor.name)
+        if (knownSavedAt == null) customerCredentialsRepository.deleteCustomerApiKey(customerId, vendor.name)
+        else removeKnownKey(KeyPlace.VENDOR, customerId, vendor.name, knownSavedAt)
         customerEntitlementService.refresh(customerId)
     }
 
@@ -497,7 +512,8 @@ class CustomerCredentialsService(
      * device (UA-635) as one blob over the `{"endpoint","token"}` document, kept under the row's
      * endpoint attribute as it came, so the readers' "has a connection" checks hold. A typed
      * endpoint must be https on a public host name, port 443 or 19530 (PublicUrls); a sealed one
-     * the proxy can't read is checked by the engine when it connects.
+     * the proxy can't read is checked by the engine when it connects. [knownSavedAt] as in
+     * [StoreToolCredentialsRequest]; the address is part of what is saved, so another one is another key.
      */
     suspend fun storeCustomerVectorDBConfig(
         customerId: String,
@@ -506,10 +522,13 @@ class CustomerCredentialsService(
         token: String?,
         sealed: SealedCredential? = null,
         setOn: String = KEY_SET_ON_WEBSITE,
-    ): Boolean {
+        knownSavedAt: String? = null,
+    ): VectorDBConfigStatus {
         requireInput(sealed == null || (endpoint.isNullOrEmpty() && token.isNullOrEmpty()), KeyMessage.KEY_SEALED_INVALID, "field" to "endpoint")
-        if (sealed != null) {
-            customerCredentialsRepository.saveCustomerVectorDBConfig(customerId, vendor, sealedValue(sealed), encryptedToken = null, setOn = setOn)
+        val saved = if (sealed != null) {
+            customerCredentialsRepository.saveCustomerVectorDBConfig(
+                customerId, vendor, sealedValue(sealed), encryptedToken = null, setOn = setOn, known = knownSavedAt,
+            )
         } else {
             requireInput(!endpoint.isNullOrBlank(), GeneralMessage.MISSING_PARAMETER, "name" to "endpoint")
             requireInput(!token.isNullOrBlank(), GeneralMessage.MISSING_PARAMETER, "name" to "token")
@@ -519,29 +538,17 @@ class CustomerCredentialsService(
             requireInput(refusal == null, KeyMessage.KEY_VECTOR_DB_ENDPOINT_REFUSED, "reason" to refusal?.code)
             val encryptedEndpoint = kmsProvider.encrypt(checkNotNull(endpoint), KeyContext.UNBOUND)
             val encryptedToken = kmsProvider.encrypt(checkNotNull(token), KeyContext.UNBOUND)
-            customerCredentialsRepository.saveCustomerVectorDBConfig(customerId, vendor, encryptedEndpoint, encryptedToken, setOn)
+            customerCredentialsRepository.saveCustomerVectorDBConfig(customerId, vendor, encryptedEndpoint, encryptedToken, setOn, knownSavedAt)
         }
+        val row = savedRow(saved, vendor)
         customerEntitlementService.refresh(customerId)
-        return true
+        return VectorDBConfigStatus(
+            vendor, isConfigValid = true, VectorDBConfigStatusValue.PRESENT, updateSuccessful = true, savedAt = KeyPlace.VECTOR_DB.savedAt(row),
+        )
     }
 
-    suspend fun getCustomerVectorDBConfigStatusList(customerId: String): List<com.genflowly.models.VectorDBConfigStatus> {
+    suspend fun getCustomerVectorDBConfigStatusList(customerId: String): List<VectorDBConfigStatus> {
         return customerCredentialsRepository.getCustomerVectorDBConfigStatusList(customerId)
-    }
-
-    /**
-     * Fire-and-forget check that the customer's vector collections exist on the
-     * encoding server. A best-effort onboarding enhancement — requires the
-     * caller's auth header, skipped when none is available.
-     */
-    fun ensureCollectionsExistAsync(customerId: String, authHeader: String?) {
-        if (authHeader != null) {
-            appScope.launch {
-                if (customerEntitlementService.getOrNull(customerId)?.canIndex == false) return@launch
-                val prefs = runCatching { customerProfileRepository.getAIConfigPreferences(customerId) }.getOrNull()
-                encodingServerClient.ensureCollections(customerId, authHeader, prefs?.embeddingModel)
-            }
-        }
     }
 
     // ─── Tool credentials ─────────────────────────────────────────────────────
@@ -551,8 +558,17 @@ class CustomerCredentialsService(
 
     /**
      * Stores [credentials] KMS-encrypted, or a key [sealed] on the device as it came ([sealedValue]).
-     * @throws com.genflowly.messages.InvalidInputException KEY_SEALED_INVALID for a sealed key of the wrong shape.
-     * @throws com.genflowly.messages.ConflictException KEY_SEALING_KEY_CHANGED for one sealed with a key that isn't the current one.
+     * A connector's key may be sent to [addresses] and nowhere else ([ConnectorKeyAddresses]); they
+     * replace those of the key before it. A Mac app that names no addresses sends its own copy of a key
+     * by itself wherever the stored one doesn't go to a connector's address, so without them a key
+     * [fromMac] never replaces one that has a list. [fromMac] is what the client says of itself: it keeps
+     * an app from mixing up two keys. A caller without it replaces the stored key only by one it has.
+     * With [knownSavedAt] the key replaces only the one saved then ([StoreToolCredentialsRequest.knownSavedAt]).
+     * @throws com.genflowly.messages.InvalidInputException KEY_SEALED_INVALID for a sealed key of the wrong shape,
+     *   KEY_ADDRESS_INVALID for an address that isn't public or in its exact form, KEY_TYPE_ON_WEBSITE for a key
+     *   [fromMac] that would take the stored one's list away.
+     * @throws com.genflowly.messages.ConflictException KEY_SEALING_KEY_CHANGED for one sealed with a key that isn't the current one,
+     *   KEY_CHANGED_MEANWHILE when the stored key isn't the one [knownSavedAt] names.
      * @throws SealingUnavailableException when the current sealing key can't be read.
      */
     suspend fun storeToolCredentials(
@@ -562,6 +578,10 @@ class CustomerCredentialsService(
         credentials: Map<String, String>?,
         settings: Map<String, String>? = null,
         sealed: SealedCredential? = null,
+        addresses: List<String>? = null,
+        fromMac: Boolean = false,
+        knownSavedAt: String? = null,
+        setOn: String = KEY_SET_ON_WEBSITE,
     ): StoreToolCredentialsResponse {
         requireInput(!credentials.isNullOrEmpty() || sealed != null || settings != null, KeyMessage.KEY_TOOL_CREDENTIALS_EMPTY)
         requireInput(sealed == null || credentials.isNullOrEmpty(), KeyMessage.KEY_SEALED_INVALID, "field" to "credentials")
@@ -569,6 +589,9 @@ class CustomerCredentialsService(
             Metrics.count("credential_plaintext_received_total", 1.0, "result" to if (refusePlaintextCredentials) "refused" else "accepted")
             requireInput(!refusePlaintextCredentials, KeyMessage.KEY_PLAINTEXT_REFUSED)
         }
+        val hasKey = sealed != null || !credentials.isNullOrEmpty()
+        requireInput(hasKey || knownSavedAt == null, KeyMessage.KEY_TOOL_CREDENTIALS_EMPTY)
+        requireAddresses(toolType, hasKey, addresses)
         settings?.let { validateToolSettings(it) }
         val encrypted = when {
             sealed != null -> sealedValue(sealed)
@@ -576,23 +599,54 @@ class CustomerCredentialsService(
             else -> null
         }
         val settingsJson = settings?.let { Json.encodeToString(it) }
-        customerCredentialsRepository.saveCustomerToolCredentials(
-            customerId, toolType, authType, encrypted, settingsJson
+        val unlisted = hasKey && addresses == null && toolType !in BUILT_IN_TOOL_TYPES
+        val saved = customerCredentialsRepository.saveCustomerToolCredentials(
+            customerId, toolType, authType, encrypted, settingsJson, setOn, addresses = addresses?.distinct(), unlessListed = unlisted && fromMac,
+            knownSavedAt = knownSavedAt,
         )
+        if (unlisted) countUnlisted(refused = saved !is KeySave.Saved)
+        val row = savedRow(saved, toolType)
         customerEntitlementService.refresh(customerId)
-        // Read back so `connected` reflects what is actually stored — a
-        // settings-only save on an item with no key must not report connected.
-        val item = customerCredentialsRepository.getCustomerToolCredentials(customerId, toolType)
-        return StoreToolCredentialsResponse(
-            toolCredentialStatus = ToolCredentialStatus(
-                toolType = toolType,
-                authType = item?.get("authType")?.s() ?: authType,
-                connected = !item?.get("credentials")?.s().isNullOrBlank(),
-                connectedAt = item?.get("createdAt")?.s(),
-                settings = parseToolSettings(item?.get(com.genflowly.DynamoDBConstants.TOOL_SETTINGS_KEY)?.s()),
-            )
-        )
+        // From the row, not from the request: settings saved where no key is stored are not connected.
+        return StoreToolCredentialsResponse(statusOf(toolType, row, authType))
     }
+
+    private fun statusOf(toolType: String, row: Map<String, AttributeValue>, authType: String = "api_key", works: Boolean = true) = ToolCredentialStatus(
+        toolType = toolType,
+        authType = row[DynamoDBConstants.TOOL_AUTH_TYPE_KEY]?.s() ?: authType,
+        connected = works && isConnected(toolType, row),
+        connectedAt = row["createdAt"]?.s(),
+        settings = parseToolSettings(row[DynamoDBConstants.TOOL_SETTINGS_KEY]?.s()),
+        addresses = addressesShown(toolType, row),
+        savedAt = KeyPlace.TOOL.savedAt(row),
+    )
+
+    private suspend fun requireAddresses(toolType: String, hasKey: Boolean, addresses: List<String>?) {
+        if (addresses != null) {
+            requireInput(hasKey, KeyMessage.KEY_TOOL_CREDENTIALS_EMPTY)
+            ConnectorKeyAddresses.requireOwnName(toolType)
+            requireInput(addresses.size in 1..KeyAddress.MAX_PER_KEY, KeyMessage.KEY_ADDRESS_INVALID, "address" to "${addresses.size}")
+            addresses.forEach { address ->
+                requireInput(KeyAddress.isListable(address, hostResolver), KeyMessage.KEY_ADDRESS_INVALID, "address" to address.take(200))
+            }
+        } else if (hasKey && toolType !in BUILT_IN_TOOL_TYPES) {
+            ConnectorKeyAddresses.requireOwnName(toolType)
+            // Once every key has its list the engine sends one without it nowhere, whatever the switch says now.
+            val refused = requireKeyAddresses || customerCredentialsRepository.isKeyAddressMigrationDone()
+            if (refused) countUnlisted(refused = true)
+            requireInput(!refused, KeyMessage.KEY_PLAINTEXT_REFUSED)
+        }
+    }
+
+    private fun countUnlisted(refused: Boolean) =
+        Metrics.count("connector_key_without_addresses_total", 1.0, "result" to if (refused) "refused" else "accepted")
+
+    /** Whether a key is stored that goes anywhere: one with an empty list has to be typed again. */
+    private fun isConnected(toolType: String, row: Map<String, AttributeValue>): Boolean =
+        KeyPlace.TOOL.holdsKey(row) && addressesShown(toolType, row)?.isEmpty() != true
+
+    private fun addressesShown(toolType: String, row: Map<String, AttributeValue>): List<String>? =
+        if (toolType in BUILT_IN_TOOL_TYPES) null else KeyAddressList.read(row)
 
     /**
      * What a sealed key is stored as: [SealedCredential.STORED_PREFIX] and base64 of its JSON,
@@ -636,22 +690,26 @@ class CustomerCredentialsService(
             runCatching { Json.decodeFromString<Map<String, String>>(it) }.getOrNull()
         }
 
+    /** The keys stored, each [ToolCredentialStatus.connected] while a connector or tool that uses it can use it. */
     suspend fun listToolCredentialStatuses(customerId: String): GetToolCredentialStatusListResponse {
-        val statuses = customerCredentialsRepository.listCustomerToolCredentials(customerId).map { item ->
-            ToolCredentialStatus(
-                toolType = item["toolType"]?.s() ?: "",
-                authType = item["authType"]?.s() ?: "api_key",
-                connected = !item["credentials"]?.s().isNullOrBlank(),
-                connectedAt = item["createdAt"]?.s(),
-                settings = parseToolSettings(item[com.genflowly.DynamoDBConstants.TOOL_SETTINGS_KEY]?.s()),
-            )
+        val items = customerCredentialsRepository.listCustomerToolCredentials(customerId)
+        val worksSomewhere = keyAddresses?.worksSomewhere(customerId, items) ?: { true }
+        val statuses = items.map { item ->
+            val toolType = item[DynamoDBConstants.TOOL_TYPE_KEY]?.s() ?: ""
+            statusOf(toolType, item, works = worksSomewhere(toolType))
         }
         return GetToolCredentialStatusListResponse(toolCredentialStatuses = statuses)
     }
 
-    suspend fun removeToolCredentials(customerId: String, toolType: String) {
-        customerCredentialsRepository.deleteCustomerToolCredentials(customerId, toolType)
+    suspend fun removeToolCredentials(customerId: String, toolType: String, knownSavedAt: String? = null) {
+        if (knownSavedAt == null) customerCredentialsRepository.deleteCustomerToolCredentials(customerId, toolType)
+        else removeKnownKey(KeyPlace.TOOL, customerId, toolType, knownSavedAt)
         customerEntitlementService.refresh(customerId)
+    }
+
+    /** @throws com.genflowly.messages.ConflictException KEY_CHANGED_NOT_REMOVED when another key is stored than the one [known] names. */
+    private suspend fun removeKnownKey(place: KeyPlace, customerId: String, name: String, known: String) {
+        if (!customerCredentialsRepository.removeKnownKey(place, customerId, name, known)) conflict(KeyMessage.KEY_CHANGED_NOT_REMOVED, "name" to name)
     }
 
     /**
@@ -661,6 +719,7 @@ class CustomerCredentialsService(
      * vector DB stay there. Returns how many credentials were removed.
      */
     suspend fun deleteAllCredentials(customerId: String): Int {
+        olderItems?.noteFamily(customerId)
         val keys = customerCredentialsRepository.deleteAllCustomerApiKeys(customerId)
         val vectorDb = if (customerCredentialsRepository.deleteCustomerVectorDBConfig(customerId)) 1 else 0
         val tools = customerCredentialsRepository.removeAllToolCredentials(customerId)

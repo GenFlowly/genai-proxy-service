@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as cdk from 'aws-cdk-lib';
-import { flyioSecretNames } from '../lib/flyio-iam-stack';
 import { DEPLOY_BRANCHES, deployRoleVariable, GitHubOidcStack, oidcSubject } from '../lib/github-oidc-stack';
 import { buildStacks, flat, list, logicalIdOf, resourcesOfType, statements, STAGES_UNDER_TEST, toJson, walk } from './stacks';
 
@@ -91,15 +90,6 @@ for (const stage of STAGES_UNDER_TEST) {
       assert.deepEqual(actions.filter((a) => forbidden.test(a) && !tableCheck.includes(a)), [], `no ${forbidden}`);
     }
     assert.ok(deployStatements.every((s) => s.statement.Effect === 'Allow'));
-  });
-
-  test(`${stage}: the deploy role reads exactly the stage's Fly secrets, by name (UA-678, UA-694)`, () => {
-    const names = Object.values(flyioSecretNames(stage));
-    assert.deepEqual(
-      allowed('secretsmanager:GetSecretValue').sort(),
-      names.map((n) => `arn:<Partition>:secretsmanager:<Region>:<AccountId>:secret:${n}-??????`).sort()
-    );
-    assert.ok(names.every((n) => n.includes(`-${stage}-`)));
   });
 
   test(`${stage}: the deploy role writes the Mac release bucket the S3 stack makes, and pushes only the stage's encoding images`, () => {

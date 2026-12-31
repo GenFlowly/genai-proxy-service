@@ -75,7 +75,6 @@ interface VersionedAdapter {
     /**
      * Checks [snapshot] and returns the writes that publish it as [version],
      * each conditioned on [published] (null: a new item) still being current.
-     * [bearerToken] is the author's, for work that follows on their behalf.
      */
     suspend fun publish(
         authorId: String,
@@ -83,7 +82,6 @@ interface VersionedAdapter {
         published: Published?,
         snapshot: JsonElement,
         version: Int,
-        bearerToken: String? = null,
     ): Publication
 
     /** [snapshot], a version of an item of [ownerId]'s, as text for [customerId], for comparing versions. */
@@ -107,9 +105,9 @@ interface VersionedAdapter {
 
     /**
      * [publish] as the system re-renders the item: nobody's visibility applies
-     * and nothing that follows a person's commit runs. As [publish] by default.
+     * and nothing that follows a person's commit runs. The Build sync shows it with [syncUpdatedAt], when given.
      */
-    suspend fun republish(authorId: String, id: String, published: Published, snapshot: JsonElement, version: Int): Publication =
+    suspend fun republish(authorId: String, id: String, published: Published, snapshot: JsonElement, version: Int, syncUpdatedAt: String? = null): Publication =
         publish(authorId, id, published, snapshot, version)
 
     /** The versions it had before the versioning system kept them: by default, the published copy. */
@@ -124,6 +122,9 @@ interface VersionedAdapter {
         )
     )
 }
+
+/** An edit a Mac pushed after making it: made at [editedAt], shown by the Build sync with [shownAt], later than the version before it. */
+data class PushedEdit(val editedAt: String, val shownAt: String)
 
 /**
  * The one versioning system for every kind of item: drafts that save as a
@@ -249,7 +250,6 @@ class VersioningService(
         type: VersionedType,
         id: String,
         req: CommitRequest,
-        bearerToken: String? = null,
         admin: Boolean = false,
     ): CommitResponse {
         val adapter = adapter(type)
@@ -271,7 +271,7 @@ class VersioningService(
         }
         adopt(adapter, id, published)
         val next = published.version + 1
-        val publication = adapter.publish(customerId, id, published, snapshot, next, bearerToken)
+        val publication = adapter.publish(customerId, id, published, snapshot, next)
         val reason = when {
             admin -> VersionReason.ADMIN
             created -> VersionReason.CREATED
@@ -317,7 +317,6 @@ class VersioningService(
         reason: VersionReason,
         message: String? = null,
         details: Map<String, String> = emptyMap(),
-        bearerToken: String? = null,
     ): Int {
         val adapter = adapter(type)
         val published = editable(adapter, authorId, id)
@@ -326,7 +325,7 @@ class VersioningService(
         if (canonical(adapter.comparable(normalized)) == canonical(adapter.comparable(published.snapshot))) return published.version
         adopt(adapter, id, published)
         val next = published.version + 1
-        val publication = adapter.publish(authorId, id, published, normalized, next, bearerToken)
+        val publication = adapter.publish(authorId, id, published, normalized, next)
         val row = VersionRow(
             version = next,
             ownerId = published.ownerId,
@@ -344,28 +343,34 @@ class VersioningService(
     }
 
     /**
-     * Commits [snapshot] as the system's change to an item on its owner's
-     * behalf, authored by [authorId] (a part re-rendered into the
-     * instructions that follow it): no one's editability or visibility is
-     * checked, and nothing else is skipped. A snapshot identical to the
-     * published one commits nothing; returns the version published afterwards.
+     * Commits [snapshot], made from version [base], as the system's change to
+     * an item on its owner's behalf, authored by [authorId] (a part
+     * re-rendered into the instructions that follow it): no one's editability
+     * or visibility is checked, and nothing else is skipped. Refused with
+     * VERSION_DRAFT_CHANGED once another version than [base] is published. A
+     * snapshot identical to the published one commits nothing; returns the
+     * version published afterwards. [pushed] says when an edit that a Mac made earlier was made.
      */
     suspend fun commitSystem(
         authorId: String,
         type: VersionedType,
         id: String,
+        base: Int,
         snapshot: JsonElement,
         reason: VersionReason,
         details: Map<String, String> = emptyMap(),
+        pushed: PushedEdit? = null,
     ): Int {
         val adapter = adapter(type)
         val published = adapter.publishedForSystem(id) ?: notFound(VersionMessage.VERSION_ITEM_NOT_FOUND)
+        if (published.version != base) conflict(VersionMessage.VERSION_DRAFT_CHANGED)
         val normalized = adapter.normalize(snapshot)
         if (canonical(normalized) == canonical(published.snapshot)) return published.version
         adopt(adapter, id, published)
         val next = published.version + 1
-        val publication = adapter.republish(authorId, id, published, normalized, next)
+        val publication = adapter.republish(authorId, id, published, normalized, next, pushed?.shownAt)
         val row = VersionRow(
+            editedAt = pushed?.editedAt,
             version = next,
             ownerId = published.ownerId,
             authorId = authorId,
@@ -379,6 +384,13 @@ class VersioningService(
         publication.afterCommit()
         return next
     }
+
+    /**
+     * When somebody last edited an item, whose latest version is [version], made at [madeAt]: the versions a part's
+     * change made of an instruction ([VersionReason.OF_A_PART]) hold its last edit and aren't one.
+     */
+    suspend fun editedAt(type: VersionedType, id: String, version: Int, madeAt: String?): String? =
+        repo.changedAt(type, id, version, except = VersionReason.OF_A_PART) ?: madeAt
 
     /**
      * Whether a draft started from [base] still commits onto [current]: every

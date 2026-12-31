@@ -29,7 +29,6 @@ import com.genflowly.repository.MemoryHistory
 import com.genflowly.repository.MemoryRepository
 import com.genflowly.repository.MemorySnapshot
 import com.genflowly.repository.ProjectRepository
-import com.genflowly.repository.PurgeRepository
 import com.genflowly.utils.HeapWeight
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
@@ -40,7 +39,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.flow.toSet
-import kotlinx.coroutines.launch
 import org.slf4j.LoggerFactory
 
 class MemoryNotFoundException : Exception(MemoryMessage.MEMORY_NOT_FOUND.english), HasServerMessage {
@@ -84,8 +82,7 @@ data class MemorySettings(
 class MemoryService(
     private val memoryRepository: MemoryRepository,
     private val customerProfileRepository: CustomerProfileRepository,
-    private val memoryVectorService: MemoryVectorService,
-    private val purgeRepository: PurgeRepository,
+    private val cleanup: MemoryCleanup,
     private val projectRepository: ProjectRepository,
     private val conversationService: ConversationService,
     private val appScope: AppScope,
@@ -144,7 +141,6 @@ class MemoryService(
             cause = MemoryChangeCause(MemoryChangeType.ADDED_BY_YOU),
         )
         Metrics.count("memory_user_change_total", 1.0, "operation" to "create")
-        appScope.launch { memoryVectorService.encode(customerId, memory) }
         return memory
     }
 
@@ -160,9 +156,7 @@ class MemoryService(
             throw refusal(customerId, memoryId)
         }
         Metrics.count("memory_user_change_total", 1.0, "operation" to "edit")
-        val updated = getMemory(customerId, memoryId)
-        appScope.launch { memoryVectorService.encode(customerId, updated) }
-        return updated
+        return getMemory(customerId, memoryId)
     }
 
     /**
@@ -223,15 +217,18 @@ class MemoryService(
      * With [projectId] on a memory shared by several projects, removes it from
      * that project only and returns false. Otherwise deletes it everywhere —
      * the memory, its change and usage logs, its vectors — and returns true.
-     * [cause] is set when extraction, not the customer, made the call.
+     * [cause] is set when extraction, not the customer, made the call, and
+     * [seen] is the memory as its model read it: one changed since stays.
+     * @throws MemoryConflictException when it changed since it was read.
      */
     suspend fun deleteMemory(
         customerId: String,
         memoryId: String,
         projectId: String? = null,
         cause: MemoryChangeCause? = null,
+        seen: CustomerMemory? = null,
     ): Boolean {
-        val memory = getMemory(customerId, memoryId)
+        val memory = seen ?: getMemory(customerId, memoryId)
         if (projectId != null) {
             val placement = memory.placements.firstOrNull { it.projectId == projectId }
                 ?: throw MemoryRequestException(MemoryMessage.MEMORY_NOT_IN_PROJECT)
@@ -248,7 +245,7 @@ class MemoryService(
                 return false
             }
         }
-        deleteEverywhere(customerId, memoryId, cause ?: MemoryChangeCause(MemoryChangeType.REMOVED_BY_YOU))
+        deleteEverywhere(customerId, memoryId, cause ?: MemoryChangeCause(MemoryChangeType.REMOVED_BY_YOU), seen = seen)
         if (cause == null) Metrics.count("memory_user_change_total", 1.0, "operation" to "delete")
         return true
     }
@@ -262,26 +259,15 @@ class MemoryService(
         deleteEverywhere(customerId, memoryId, cause, at, opId)
 
     /**
-     * Forget everything: hard-deletes every memory and its change and usage
-     * logs, then their embeddings asynchronously. Returns how many memories
-     * were deleted.
+     * Forget everything: hard-deletes every memory, then in the background
+     * what else holds them and the runs that learned them ([MemoryCleanup]).
+     * Returns how many memories were deleted.
      */
     suspend fun deleteAllMemories(customerId: String): Int {
+        val runs = cleanup.requestRuns(customerId)
         val memoryIds = memoryRepository.memories(customerId).map { it.memoryId }.toList()
             .filter { memoryRepository.deleteMemory(customerId, it) }
-        appScope.launch {
-            try {
-                purgeRepository.deleteAllMemoryHistory(customerId)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                logger.error("Error deleting memory history for $customerId", e)
-            }
-            memoryIds.forEach {
-                memoryVectorService.delete(customerId, it)
-                memoryRepository.deleteVersions(it)
-            }
-        }
+        cleanup.start(customerId, memoryIds, runs)
         logger.info("Deleted {} memories for customer {}", memoryIds.size, customerId)
         return memoryIds.size
     }
@@ -410,60 +396,12 @@ class MemoryService(
         cause: MemoryChangeCause,
         at: String? = null,
         opId: String? = null,
+        seen: CustomerMemory? = null,
     ) {
-        // The conversations that learned it and the runs that wrote it, read before its history goes
-        val changes = try {
-            MemoryHistory.changesOf(memoryRepository.versionsOf(memoryId)) + memoryRepository.getChanges(customerId, memoryId)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            emptyList()
+        if (!memoryRepository.deleteMemory(customerId, memoryId, cause, at, opId, seen)) {
+            throw if (seen == null) MemoryNotFoundException() else refusal(customerId, memoryId)
         }
-        val conversationIds = changes.mapNotNull { it.conversationId }.distinct()
-        val runIds = changes.mapNotNull { it.runId }.distinct()
-        if (!memoryRepository.deleteMemory(customerId, memoryId, cause, at, opId)) throw MemoryNotFoundException()
-        // Off the request path, like the history purge: the replies that listed
-        // it stop showing it
-        appScope.launch {
-            conversationIds.forEach { conversationId ->
-                try {
-                    conversationService.removeLearnedFact(conversationId, memoryId, customerId)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    logger.warn("Could not remove memory $memoryId from the replies of $conversationId: ${e.message}")
-                }
-            }
-        }
-        appScope.launch {
-            runIds.forEach { runId ->
-                try {
-                    forgetInRun(customerId, runId, memoryId)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    logger.warn("Could not remove memory $memoryId from run $runId: ${e.message}")
-                }
-            }
-        }
-        appScope.launch {
-            try {
-                purgeRepository.deleteMemoryHistory(customerId, memoryId)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                logger.error("Error deleting history of memory $memoryId", e)
-            }
-            memoryVectorService.delete(customerId, memoryId)
-            memoryRepository.deleteVersions(memoryId)
-        }
-    }
-
-    /** Re-encodes the memory for search after its text changed. */
-    fun reindex(customerId: String, memoryId: String) {
-        appScope.launch {
-            memoryRepository.getMemory(customerId, memoryId)?.let { memoryVectorService.encode(customerId, it) }
-        }
+        cleanup.start(customerId, listOf(memoryId))
     }
 
     /** Where [placements] apply, in words: "Profile · core", "Project Launch · episodic". */
@@ -489,16 +427,6 @@ class MemoryService(
             customers = pending.map { it.first }.distinct().size,
             moved = moved,
             applied = apply,
-        )
-    }
-
-    /** Runs outlive a memory because they explain its siblings, so they keep only that it existed. */
-    private suspend fun forgetInRun(customerId: String, runId: String, memoryId: String) {
-        val run = memoryRepository.getRun(customerId, runId) ?: return
-        if (run.operations.none { it.memoryId == memoryId && (it.text != null || it.reason != null) }) return
-        memoryRepository.putRun(
-            customerId,
-            run.copy(operations = run.operations.map { if (it.memoryId == memoryId) it.copy(text = null, reason = null) else it })
         )
     }
 
@@ -528,9 +456,7 @@ class MemoryService(
                 async {
                     id to try {
                         ConversationInfo(conversationService.getConversationTitle(id, customerId), available = true)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
+                    } catch (e: ConversationAccessDeniedException) {
                         ConversationInfo(title = null, available = false)
                     }
                 }

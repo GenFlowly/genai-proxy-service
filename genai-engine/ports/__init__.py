@@ -2,7 +2,7 @@
 
 Two kinds:
 
-* Object ports (storage, blobs, vectors, search, credentials, gateway, mcp, sync): a
+* Object ports (storage, blobs, search, credentials, gateway, mcp, sync, clock): a
   Protocol in ports/<name>.py. A host installs an implementation at startup
   with `ports.install(name, impl)`; the engine asks `ports.installed(name)` at
   the seam. Nothing installed means the cloud path, which is the engine's
@@ -28,7 +28,7 @@ class NotWired(RuntimeError):
         self.feature = feature
 
 
-NAMES = ("storage", "blobs", "vectors", "search", "credentials", "gateway", "mcp", "sync")
+NAMES = ("storage", "blobs", "search", "credentials", "gateway", "mcp", "sync", "clock")
 
 _lock = threading.Lock()
 _installed: dict[str, object] = {}

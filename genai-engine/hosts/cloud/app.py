@@ -41,7 +41,9 @@ from encoding_library.observability import configure_observability, gauge, set_r
 from encoding_library.utils import secrets_cache
 from graph import allocator, vector_db_endpoints
 from graph.attachment_cache import CACHE as ATTACHMENT_CACHE
+from ports.cloud import rag
 
+import content_logging
 import service_auth
 from routes import validation
 from routes.connectors import router as connectors_router
@@ -50,7 +52,6 @@ from routes.device_keys import router as device_keys_router
 from routes.embedding_providers import router as embedding_providers_router
 from routes.model_metadata import router as model_metadata_router
 from routes.models import router as models_router
-from routes.notes import router as notes_router
 from routes.probe_models import router as probe_models_router
 from routes.providers import router as providers_router
 from routes.retrieve import router as retrieve_router
@@ -60,7 +61,6 @@ from routes.call_control import router as call_control_router
 from routes.realtime_secret import router as realtime_secret_router
 from routes.validate_key import router as validate_key_router
 from routes.vector_db_clusters import router as vector_db_clusters_router
-from routes.vectors import router as vectors_router
 from routes.voice import router as voice_router
 
 # Durable-runs bootstrap. Importing this constructs the DBOS singleton IF
@@ -113,8 +113,12 @@ LOG_LEVEL = getattr(
     logging.INFO,
 )
 setup_logging("retrieval-server", level=LOG_LEVEL)
+content_logging.guard_error_texts()
 logger = logging.getLogger(__name__)
 PRICE_MAP = price_map.assert_local()
+# How long a stop leaves the open streams; whoever watched one comes back to it. After that the replies of ended runs
+# are waited for, as long as they are tried for (lifespan). kill_timeout in fly*.toml is longer than the two together.
+STOP_STREAMS_SEC = 5
 
 
 def _purge_expired_caches() -> int:
@@ -124,15 +128,14 @@ def _purge_expired_caches() -> int:
 
 
 def _warm_platform_keys() -> None:
-    """Loads the LLM and EMBEDDING platform keys once at boot, so the first
-    PAYGO call waits on no Query or Decrypt. A failure only logs: the pool
-    loads on first use instead."""
-    from encoding_library.utils.platform_keys import KIND_EMBEDDING, KIND_LLM, default_pool
-    for kind in (KIND_LLM, KIND_EMBEDDING):
-        try:
-            default_pool().entries(kind)
-        except Exception as e:
-            logger.warning("Platform key pool: %s not loaded at boot (%s)", kind, type(e).__name__)
+    """Loads the LLM platform keys once at boot, so the first PAYGO call waits
+    on no Query or Decrypt. A failure only logs: the pool loads on first use
+    instead."""
+    from encoding_library.utils.platform_keys import KIND_LLM, default_pool
+    try:
+        default_pool().entries(KIND_LLM)
+    except Exception as e:
+        logger.warning("Platform key pool: %s not loaded at boot (%s)", KIND_LLM, type(e).__name__)
 
 
 @asynccontextmanager
@@ -143,9 +146,19 @@ async def lifespan(app: FastAPI):
     if durable_runtime is not None:
         await durable_runtime.startup()
     threading.Thread(target=_warm_platform_keys, name="platform-key-warmup", daemon=True).start()
-    memory_release = asyncio.create_task(allocator.release_periodically(_purge_expired_caches))
+    threading.Thread(target=rag.check, name="rag-check", daemon=True).start()
+    tasks = [asyncio.create_task(allocator.release_periodically(_purge_expired_caches))]
+    if turns_router is not None and durable_runtime is not None and durable_runtime.dbos_constructed():
+        import replies_due
+
+        tasks.append(asyncio.create_task(replies_due.loop()))
     yield
-    memory_release.cancel()
+    for task in tasks:
+        task.cancel()
+    if turns_router is not None:
+        from turn_semantics import turn as turns
+
+        await turns.replies_stored(turns.REPLY_SAVE_SEC + turns.SAVE_WAIT_SEC)
     if durable_runtime is not None:
         await durable_runtime.shutdown()
 
@@ -189,14 +202,12 @@ app.include_router(probe_models_router)
 app.include_router(providers_router)
 app.include_router(embedding_providers_router)
 app.include_router(model_metadata_router)
-app.include_router(notes_router)
 app.include_router(search_router)
 app.include_router(tools_router)
 app.include_router(connectors_router)
 app.include_router(voice_router)
 app.include_router(validate_key_router)
 app.include_router(vector_db_clusters_router)
-app.include_router(vectors_router)
 app.include_router(realtime_secret_router)
 app.include_router(call_control_router)
 # 404s unless MEMORY_DEBUG_ENDPOINT=1 (investigation windows only).
@@ -208,7 +219,7 @@ async def health():
     return {"status": "healthy", "price_map": PRICE_MAP}
 
 
-if __name__ == "__main__":
+def serve() -> None:
     import socket
 
     import uvicorn
@@ -222,5 +233,9 @@ if __name__ == "__main__":
     sock = socket.create_server(("", port), family=socket.AF_INET6, dualstack_ipv6=True)
     # Same level for uvicorn's own loggers — silences per-request access lines
     # (incl. /health polling) in production.
-    uvicorn.run(app, fd=sock.fileno(), log_level=LOG_LEVEL)
+    # log_config=None: its lines go through this app's handler, as JSON, not through plain-text ones of its own.
+    uvicorn.run(app, fd=sock.fileno(), log_level=LOG_LEVEL, log_config=None, timeout_graceful_shutdown=STOP_STREAMS_SEC)
 
+
+if __name__ == "__main__":
+    serve()

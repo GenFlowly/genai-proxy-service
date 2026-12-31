@@ -5,11 +5,15 @@ import com.genflowly.models.AIConfig
 import com.genflowly.models.AIVendor
 import com.genflowly.models.Message
 import com.genflowly.models.retrieval.StreamChunk
+import com.genflowly.providers.EngineAnswerLostException
+import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.RunsClient
+import io.mockk.Called
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
@@ -39,13 +43,14 @@ class GenerationFailedTest {
 
     private val conversationService = mockk<ConversationService>(relaxed = true)
     private val runsClient = mockk<RunsClient>()
+    private val retrievalService = mockk<RetrievalServerClient>(relaxed = true)
 
     private val orchestrator = GenerationOrchestrator(
         // The customer holds a key for every vendor; it is never read here (UA-508).
         mockk<CustomerCredentialsService>(relaxed = true) { coEvery { hasCustomerApiKey(any(), any()) } returns true },
         mockk(relaxed = true),          // instructionService
         conversationService,
-        mockk(relaxed = true),          // retrievalService
+        retrievalService,
         mockk(relaxed = true),          // requestValidator
         mockk(relaxed = true),          // modelCatalogService
         mockk(relaxed = true),          // memoryService
@@ -59,7 +64,7 @@ class GenerationFailedTest {
 
     init {
         coEvery { conversationService.resolveWritableConversationId(cust, any(), any(), any(), any()) } returns "conv-1"
-        coEvery { conversationService.findActiveTurnUserMessage(any(), any(), any(), any()) } returns null
+        coEvery { conversationService.findActiveTurnUserMessage(any(), any(), any(), any(), any()) } returns null
         coEvery {
             runsClient.startRun(
                 customerId = any(), client = any(), query = any(), llmProvider = any(), llmModel = any(),
@@ -114,6 +119,25 @@ class GenerationFailedTest {
             """{"error":"Your OpenAI key was rejected.","code":"PROVIDER_KEY_REJECTED","params":{"vendor":"OpenAI"},"detail":"401 invalid_api_key"}""",
             reply.errorJson,
         )
+    }
+
+    @Test
+    fun `a turn whose run may have started isn't generated a second time`() = runBlocking {
+        coEvery {
+            runsClient.startRun(
+                customerId = any(), client = any(), query = any(), llmProvider = any(), llmModel = any(),
+                llmMaxTokens = any(), conversationHistory = any(), systemPrompt = any(), agentic = any(),
+                queryImages = any(), queryFiles = any(), tools = any(), toolChoice = any(),
+                toolResults = any(), responseSchema = any(), memoryEnabled = any(), requestSource = any(),
+                graphId = any(), thinkingLevel = any(), runId = any(), memoryContext = any(), entitlements = any(),
+                turnId = any(), testRun = any()
+            )
+        } throws EngineAnswerLostException(null, null)
+        val frames = withTimeout(5_000) {
+            orchestrator.processTextGenerateStreamRequest(aiConfig, "", "", "hi", "conv-1", null, "REACT_APP", cust).flow.toList()
+        }
+        assertTrue(frames.last().contains("TURN_CONNECTION_LOST"), frames.toString())
+        verify { retrievalService wasNot Called }
     }
 
     @Test

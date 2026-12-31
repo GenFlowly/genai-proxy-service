@@ -11,9 +11,10 @@ import type { ServerGet } from '../forward';
 import { bodyOf, isString, refuse } from '../handlers/replies';
 import type { FacadeRequest, HostIdentity } from '../types';
 import { ActivityEvent, CodingStepPlan, CodingTurnLog, persistedActivity } from './activity';
-import { RUNNER_CODES, turnError, type TurnError } from './messages';
+import { REPLY_NOT_SAVED, RUNNER_CODES, turnError, type TurnError } from './messages';
 import { DoneStatus, errFrame, StreamTimers, TurnStream } from './stream';
 import { renderTemplate, type TemplateState } from './template';
+import { describeError } from '../../runner/log';
 
 /** coding_agent.DEFAULT_TIME_LIMIT_MINUTES and MAX_TIME_LIMIT_MINUTES */
 export const DEFAULT_TIME_LIMIT_MINUTES = 30;
@@ -282,7 +283,7 @@ export class LocalOrchestrator {
           try {
             await this.options.pullBeforeTurn(found.id);
           } catch (failure) {
-            this.log('pull before turn failed', { conversationId: found.id, message: (failure as Error).message });
+            this.log('pull before turn failed', { conversationId: found.id, error: describeError(failure) });
           }
           // Another request for the same prompt may have started the turn while the pull ran.
           const meanwhile = this.byConversation.get(found.id);
@@ -349,7 +350,7 @@ export class LocalOrchestrator {
     try {
       return (await fetchInstruction(this.options.server, this.options.store, partition, prompt.instructionId, prompt.instructionVersion)) ?? local;
     } catch (failure) {
-      this.log('instruction not fetched', { message: (failure as Error).message });
+      this.log('instruction not fetched', { error: describeError(failure) });
       return local;
     }
   }
@@ -500,7 +501,7 @@ export class LocalOrchestrator {
         for (const event of turn.log.turnEnd('error')) emit(event);
       }
     } catch (failure) {
-      this.log('turn failed', { runId: turn.runId, message: (failure as Error).message });
+      this.log('turn failed', { runId: turn.runId, error: describeError(failure) });
       error = turnError('TURN_FAILED');
       status = 'error';
       try {
@@ -511,7 +512,10 @@ export class LocalOrchestrator {
         // The stream had already ended.
       }
     }
-    this.persist(turn, input, answer, error);
+    if (!this.persist(turn, input, answer, error) && !error) {
+      error = turnError(REPLY_NOT_SAVED);
+      status = 'error';
+    }
     turn.stream.end(status, error);
     this.forget(turn);
   }
@@ -604,10 +608,10 @@ export class LocalOrchestrator {
 
   /**
    * The assistant message, with the activity log as the proxy keeps it and, for a failed turn, the
-   * error the stream's error frame carried, once the turn ended however it did. A test run saves nothing.
+   * error the stream's error frame carried, once the turn ended however it did. False when it couldn't be saved; a test run has nothing to save.
    */
-  private persist(turn: Turn, input: { vendor: string; model: string | null; previousMessageId: string | null }, answer: string, error: TurnError | null): void {
-    if (!turn.conversationId) return;
+  private persist(turn: Turn, input: { vendor: string; model: string | null; previousMessageId: string | null }, answer: string, error: TurnError | null): boolean {
+    if (!turn.conversationId) return true;
     try {
       this.options.store.appendMessage(turn.partition, {
         id: turn.responseMessageId,
@@ -620,8 +624,10 @@ export class LocalOrchestrator {
         aiVendor: input.vendor,
         model: input.model,
       });
+      return true;
     } catch (failure) {
-      this.log('reply not saved', { runId: turn.runId, message: (failure as Error).message });
+      this.log('reply not saved', { runId: turn.runId, error: describeError(failure) });
+      return false;
     }
   }
 

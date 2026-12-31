@@ -1,4 +1,4 @@
-import { addressNotAllowedText } from '../connectors/mcpRemote';
+import { addressNotAllowedText, keyNotAllowedText } from '../connectors/mcpRemote';
 import { FACADE_CODES, FacadeCode, Feature } from './types';
 
 /** The header a generation answers with, naming the conversation the turn went into. */
@@ -33,11 +33,18 @@ const ENGLISH: Record<FacadeCode, (params: Record<string, string>) => string> = 
   OFFLINE: (params) => `Unbiase AI can't be reached right now, and ${params.feature ?? 'this'} needs it.`,
   NOT_IMPLEMENTED_LOCALLY: () => "This isn't available on this Mac yet.",
   ENGINE_STARTING: () => 'Starting the engine…',
+  ENGINE_STOPPED: () => 'The engine stopped before it answered. This may have been done, so check before you try again.',
+  ANSWER_LOST: () => 'Something went wrong. This may have been done, so check before you try again.',
   ENGINE_FAILED: () => "The engine couldn't start.",
-  NO_INTERNET: () => 'No internet. Replies need your model provider; search, memory and notes still work here.',
+  ACCOUNT_CHANGED: () => "You switched accounts, so this wasn't done.",
+  NO_INTERNET: () => 'No internet. Replies need your model provider; search and memory still work here.',
   VENDOR_UNREACHABLE: () => "Your model provider couldn't be reached. Check the connection and try again.",
   KEY_REPLACED_ELSEWHERE: (params) => `Your ${params.vendor ?? ''} key was replaced on ${params.setOn ?? 'another device'} (${params.replacedAt ?? 'another day'}). The newer key is the one in use.`,
+  KEY_CHANGED_MEANWHILE: (params) => `Another key for ${params.name ?? 'a connector'} was saved in the cloud in the meantime, so this one wasn't saved there. To use it everywhere, type it again.`,
+  SIGN_OUT_AFTER_SYNC: () => 'This Mac is still syncing. Signing out goes on as soon as that is done.',
   CONNECTOR_ADDRESS_NOT_ALLOWED: (params) => addressNotAllowedText(params.address ?? 'That address'),
+  CONNECTOR_KEY_NOT_ALLOWED: (params) => keyNotAllowedText(params.address ?? 'its address'),
+  KEY_NAME_INVALID: () => "The key's name has an invisible character in it that can't be used. Type the name again.",
 };
 
 /** A server message in the proxy's envelope: `code` and `params` for the apps, `error` for anyone else. */

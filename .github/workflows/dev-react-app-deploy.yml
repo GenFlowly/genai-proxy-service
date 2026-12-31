@@ -8,6 +8,7 @@ on:
       - 'genai-react-app/**'
       - '.github/workflows/dev-react-app-deploy.yml'
       - '.github/actions/github-packages-token/**'
+      - 'tools/ci/npm/pages/**'
   workflow_dispatch:
 
 # One deploy at a time, so the newest push is the last one published. A newer push waits, and
@@ -46,6 +47,10 @@ jobs:
       # Before any cloud credential is in the job: install scripts run here.
       - name: Install dependencies
         working-directory: genai-react-app
+        run: npm ci
+
+      - name: Install wrangler
+        working-directory: tools/ci/npm/pages
         run: npm ci
 
       # The stage's OIDC deploy role (GitHubOidcStack), named by the repository variable
@@ -96,4 +101,4 @@ jobs:
         working-directory: genai-react-app
         # wrangler must stay on v3: in v4 the `pages` commands deploy
         # to Workers instead of the classic Pages project.
-        run: npx --yes wrangler@3.114.17 pages deploy build --project-name=genflowly-react-app --branch=development --commit-dirty=true
+        run: ../tools/ci/npm/pages/node_modules/.bin/wrangler pages deploy build --project-name=genflowly-react-app --branch=development --commit-dirty=true

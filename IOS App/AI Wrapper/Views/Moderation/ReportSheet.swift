@@ -8,7 +8,7 @@ struct ReportSheet: View {
     @ObservedObject var moderation: SharedItemModeration
     let onGone: () -> Void
 
-    private enum Phase { case editing, sending, failed, sent }
+    private enum Phase: Equatable { case editing, sending, sent, failed(String) }
 
     @State private var form = ReportForm()
     @State private var phase = Phase.editing
@@ -97,8 +97,8 @@ struct ReportSheet: View {
             .foregroundStyle(AppTheme.textMuted)
             .tint(AppTheme.primary)
 
-        if phase == .failed {
-            Text(L("moderation.report.failed"))
+        if case .failed(let reason) = phase {
+            Text(reason)
                 .webText(14, lineHeight: 20)
                 .foregroundStyle(AppTheme.danger)
                 .accessibilityIdentifier("report-error")
@@ -227,12 +227,13 @@ struct ReportSheet: View {
     private func send() async {
         guard let reason = form.reason, let item = moderation.item else { return }
         phase = .sending
+        let details = form.trimmedDetails
+        guard let answer = await auth.ask({ try await ModerationService.report(token: $0, item: item, reason: reason, details: details) }) else { return }
         do {
-            let token = try await auth.getAccessTokenSilently()
-            try await ModerationService.report(token: token, item: item, reason: reason, details: form.trimmedDetails)
+            try answer.get()
             phase = .sent
         } catch {
-            phase = .failed
+            phase = .failed(error.changeFailure(L("moderation.report.failed")))
         }
     }
 }

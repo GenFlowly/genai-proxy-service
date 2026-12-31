@@ -2,10 +2,10 @@ package com.genflowly.activity.generation
 
 import com.genflowly.Routes
 import com.genflowly.messages.GenerationMessage
+import com.genflowly.messages.TurnMessage
 import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.utils.authenticatedAzp
-import com.genflowly.utils.bearerToken
 import com.genflowly.utils.developerApiKeyId
 import com.genflowly.utils.ensureAiDataConsent
 import com.genflowly.utils.requireAuthenticatedCustomerId
@@ -19,6 +19,7 @@ import com.genflowly.models.BatchGenerateTextResponse
 import com.genflowly.models.GenerateTextRequest
 import com.genflowly.models.GenerateTextResponse
 import com.genflowly.models.Message
+import kotlinx.serialization.Serializable
 import org.slf4j.LoggerFactory
 import com.genflowly.service.EnginePathSwitch
 import com.genflowly.providers.EngineIdentity
@@ -71,7 +72,7 @@ fun Route.registerGenerateTextRoutes(
                     body<BatchGenerateTextResponse>()
                 }
                 code(HttpStatusCode.BadRequest) {
-                    description = "Malformed request body or empty aiConfig list"
+                    description = "Malformed request body, empty aiConfig list, or a message that takes more than can be stored (GENERATION_MESSAGE_TOO_LONG)"
                     body<ErrorResponse>()
                 }
                 code(HttpStatusCode.Forbidden) {
@@ -79,7 +80,7 @@ fun Route.registerGenerateTextRoutes(
                     body<ErrorResponse>()
                 }
                 code(HttpStatusCode.PayloadTooLarge) {
-                    description = "CONVERSATION_FULL: the conversation takes no more turns"
+                    description = "CONVERSATION_FULL: the conversation takes no more turns. CONVERSATION_TURN_FULL: this one takes no more replies, a new prompt does"
                     body<ErrorResponse>()
                 }
                 code(HttpStatusCode.ServiceUnavailable) {
@@ -87,7 +88,9 @@ fun Route.registerGenerateTextRoutes(
                     body<ErrorResponse>()
                 }
                 code(HttpStatusCode.InternalServerError) {
-                    description = "Unexpected server error"
+                    description = "Unexpected server error. TURN_CONNECTION_LOST: the turn was started and only its answer didn't arrive, so its " +
+                            "models may have answered and used tokens. Before you send it again, look for the replies with GET /api/v1/chat and " +
+                            "`params.conversationId`; one with `inFlight` is still being written"
                     body<ErrorResponse>()
                 }
             }
@@ -125,15 +128,18 @@ fun Route.registerGenerateTextRoutes(
                 }
 
                 // The engine path (UA-583); a request the engine doesn't take runs on the Kotlin path.
-                if (engineRelay != null && enginePath.pathFor(customerId) == GenerationPath.ENGINE) {
+                if (engineRelay != null && enginePath.pathFor(customerId) == GenerationPath.ENGINE &&
                     generationOrchestrator.validateCallerInput(
                         customerId, request.aiConfig, request.prompt.attachments, request.tools,
                         request.toolResults, request.responseSchema, request.agentId, request.conversationId,
+                        request.prompt, request.selectedResponseId,
                     )
+                ) {
                     val answered = engineRelay.complete(
                         EngineIdentity(customerId, client), engineJson.encodeToString(GenerateTextRequest.serializer(), request),
                     )
                     if (answered != null) {
+                        replies(answered).forEach { it.tellIndex(customerId, exchangeSideEffects) }
                         call.respondText(answered, ContentType.Application.Json)
                         return@post
                     }
@@ -173,10 +179,7 @@ fun Route.registerGenerateTextRoutes(
                     exchangeSideEffects.launchAsync(
                         customerId = customerId,
                         conversationId = message.conversationId,
-                        client = client,
-                        userText = request.prompt.prompt,
                         responseMessageId = message.messageId,
-                        bearerToken = call.bearerToken(),
                         learnFromConversation = request.learnFromConversation,
                         // Every vendor's response is saved before this point, so
                         // the turn is complete
@@ -193,6 +196,23 @@ fun Route.registerGenerateTextRoutes(
 
 
 private val toolCallsJsonParser = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+
+/** One reply of the engine's answer; [code] says when it isn't stored yet. */
+@Serializable
+private data class EngineReply(val conversationId: String? = null, val messageId: String? = null, val code: String? = null) {
+    fun tellIndex(customerId: String, sideEffects: ExchangeSideEffects) {
+        val (conversation, reply) = (conversationId ?: return) to (messageId ?: return)
+        if (code == TurnMessage.TURN_REPLY_NOT_SAVED.name) sideEffects.expectReply(customerId, conversation, reply)
+        else sideEffects.replySaved(customerId, conversation, reply)
+    }
+}
+
+@Serializable
+private data class EngineAnswer(val results: List<EngineReply> = emptyList())
+
+/** The replies in the engine's [answer], whose rows it stores itself; none when it can't be read. */
+private fun replies(answer: String): List<EngineReply> =
+    runCatching { toolCallsJsonParser.decodeFromString(EngineAnswer.serializer(), answer) }.getOrNull()?.results.orEmpty()
 
 private fun createResponse(message: Message): GenerateTextResponse {
     return GenerateTextResponse(

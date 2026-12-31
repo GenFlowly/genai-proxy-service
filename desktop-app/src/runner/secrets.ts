@@ -23,13 +23,15 @@ export function keychainOnly(encryptor: Encryptor, mockKeychain: boolean): Encry
 
 /**
  * Who a secret belongs to (UA-463): `mcp` for local MCP servers' secrets, keyed "<server id>/<NAME>";
- * `app` for the app's own, keyed by name (appSecrets.ts); `connector` for remote connectors' keys,
- * keyed by credentialRef, each the JSON credential map (P-UA-41); `llm`, `embedding`, `vectordb` and
- * `search` for the vendor keys the engine's gateway injects (I-9 rule 2), keyed "<partition>/<vendor>".
+ * `app` for the app's own, keyed by name (appSecrets.ts); `connector-key` for remote connectors' keys,
+ * keyed "<partition>/<credentialRef>", each the JSON credential map (connectors/keys.ts); `connector`
+ * for the same by credentialRef alone, as versions before UA-663 kept them for every account at once,
+ * and for a built-in tool's key; `llm`, `embedding`, `vectordb` and `search` for the vendor keys the
+ * engine's gateway injects (I-9 rule 2), keyed "<partition>/<vendor>".
  */
-export type SecretNamespace = 'mcp' | 'app' | 'connector' | VendorKeyNamespace;
+export type SecretNamespace = 'mcp' | 'app' | 'connector' | 'connector-key' | VendorKeyNamespace;
 export type VendorKeyNamespace = 'llm' | 'embedding' | 'vectordb' | 'search';
-export const SECRET_NAMESPACES: readonly SecretNamespace[] = ['mcp', 'app', 'connector', 'llm', 'embedding', 'vectordb', 'search'];
+export const SECRET_NAMESPACES: readonly SecretNamespace[] = ['mcp', 'app', 'connector', 'connector-key', 'llm', 'embedding', 'vectordb', 'search'];
 
 /** The one file every secret the app keeps lives in, in its profile. */
 export const SECRETS_FILE = 'secrets.json';
@@ -217,43 +219,6 @@ export function mcpSecretNames(vault: Secrets): SecretNames {
 export type CredentialMap = Record<string, string>;
 
 /**
- * The `connector` namespace (P-UA-41): a remote connector's key, by its credentialRef, kept as the
- * JSON credential map. Only the facade's tool-credential routes write one and only the app's own
- * connector calls read one; neither a page nor a CLI ever gets a value.
- */
-export interface ConnectorKeys {
-  /** The map, or null when none is kept or it can't be read. */
-  get(credentialRef: string): Promise<CredentialMap | null>;
-  /** Whether one is kept, without reading it. */
-  has(credentialRef: string): boolean;
-  /** The credentialRefs kept. */
-  refs(): string[];
-  set(credentialRef: string, credentials: CredentialMap): Promise<void>;
-  delete(credentialRef: string): Promise<void>;
-}
-
-/** The `connector` namespace of a vault. */
-export function connectorKeys(vault: Secrets): ConnectorKeys {
-  return {
-    get: async (credentialRef) => {
-      const text = await vault.get('connector', credentialRef);
-      if (text === null) return null;
-      try {
-        const parsed: unknown = JSON.parse(text);
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-        return Object.fromEntries(Object.entries(parsed as Record<string, unknown>).filter((e): e is [string, string] => typeof e[1] === 'string'));
-      } catch {
-        return null;
-      }
-    },
-    has: (credentialRef) => vault.names('connector').includes(credentialRef),
-    refs: () => vault.names('connector'),
-    set: (credentialRef, credentials) => vault.set('connector', credentialRef, JSON.stringify(credentials)),
-    delete: (credentialRef) => vault.delete('connector', credentialRef),
-  };
-}
-
-/**
  * The vendor keys (I-9 rule 2): one per partition and vendor in each namespace. Only the engine's
  * gateway reads a value, to put it on a vendor call; the page and the sidecar never get one.
  */
@@ -392,65 +357,21 @@ export class MemorySecrets implements SecretStore {
 /** The vendor name a staged key is kept under: `<partition>/<vendor>#staged` beside the one in use. */
 export const STAGED_KEY_SUFFIX = '#staged';
 
-/** A vendor key This Mac holds that an attach would move to the account (UA-666). */
-export interface AttachableVendorKey {
+/** Which vendor key of a partition one is. */
+export interface VendorKeyName {
   namespace: VendorKeyNamespace;
   /** The vault's name of the vendor: openai, anthropic, voyage, zilliz, tavily. */
   vendor: string;
-  /** True when the account already holds a key for that vendor on this Mac, so moving this one replaces it. */
-  replaces: boolean;
 }
 
-/**
- * The local partition's vendor keys as "Sync this Mac" moves them (I-9 rule 9, UA-666): the sidecar's
- * partition attach moves the `VendorKeys` name rows, this moves the values beside them, else the
- * account's turns find no key and nothing goes up. The account's keys here (set as the account or
- * pulled from the cloud) stand for the cloud's: the offer flags such a vendor and the person
- * confirms the replacement explicitly before the move.
- */
-export interface AttachableVendorKeys {
-  /** Every key under `from`, flagged where `to` already has that vendor's. */
-  list(from: string, to: string): AttachableVendorKey[];
-  /**
-   * Moves every key under `from` (and its staged twin) to `to`. One `to` already holds is replaced
-   * when `replace` says the person confirmed it; otherwise the account's stays and the local one goes.
-   */
-  move(from: string, to: string, replace: (key: Pick<AttachableVendorKey, 'namespace' | 'vendor'>) => boolean): Promise<{ moved: number; dropped: number }>;
-}
+/** The vault namespaces a partition's vendor keys live in, keyed `<partition>/<vendor>` (I-9 rule 2). */
+export const VENDOR_KEY_NAMESPACES: readonly VendorKeyNamespace[] = ['llm', 'embedding', 'vectordb', 'search'];
 
-const VENDOR_KEY_NAMESPACES: readonly VendorKeyNamespace[] = ['llm', 'embedding', 'vectordb', 'search'];
-
-export function attachableVendorKeys(vault: Secrets): AttachableVendorKeys {
-  const entries = (namespace: VendorKeyNamespace, partition: string) => {
-    const prefix = `${partition}/`;
-    return vault.names(namespace).filter((name) => name.startsWith(prefix) && !name.slice(prefix.length).includes('/')).map((name) => name.slice(prefix.length));
-  };
-  return {
-    list: (from, to) => VENDOR_KEY_NAMESPACES.flatMap((namespace) => {
-      const held = new Set(entries(namespace, to));
-      return entries(namespace, from).filter((rest) => !rest.endsWith(STAGED_KEY_SUFFIX)).map((vendor) => ({ namespace, vendor, replaces: held.has(vendor) }));
-    }),
-    async move(from, to, replace) {
-      let moved = 0;
-      let dropped = 0;
-      for (const namespace of VENDOR_KEY_NAMESPACES) {
-        const held = new Set(entries(namespace, to));
-        for (const rest of entries(namespace, from)) {
-          const vendor = rest.endsWith(STAGED_KEY_SUFFIX) ? rest.slice(0, -STAGED_KEY_SUFFIX.length) : rest;
-          const value = held.has(rest) && !replace({ namespace, vendor }) ? null : await vault.get(namespace, `${from}/${rest}`);
-          // Unreadable (locked with a key this Mac lost) counts as missing: nothing to move.
-          if (value !== null) {
-            await vault.set(namespace, `${to}/${rest}`, value);
-            moved += 1;
-          } else {
-            dropped += 1;
-          }
-          await vault.delete(namespace, `${from}/${rest}`);
-        }
-      }
-      return { moved, dropped };
-    },
-  };
+/** The vendor keys this Mac holds for the partition, one that is only staged among them. */
+export function vendorKeysOf(vault: Pick<Secrets, 'names'>, partition: string): VendorKeyName[] {
+  const prefix = `${partition}/`;
+  return VENDOR_KEY_NAMESPACES.flatMap((namespace) => [...new Set(vault.names(namespace).filter((name) => name.startsWith(prefix)).map((name) => name.slice(prefix.length).replace(STAGED_KEY_SUFFIX, '')))]
+    .filter((vendor) => vendor !== '' && !vendor.includes('/')).map((vendor) => ({ namespace, vendor })));
 }
 
 /** The LLM vendors' names to the person, as the sidecar's keys sync labels them (engine/graph/credentials.py). */

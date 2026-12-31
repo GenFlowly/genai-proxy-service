@@ -19,8 +19,6 @@ data class ServingConfig(
     val apiDocsEnabled: Boolean = false,
     /** REQUEST_BODY_LIMIT_BYTES: the largest request body any route reads; a larger one is 413. */
     val requestBodyLimitBytes: Long = DEFAULT_REQUEST_BODY_LIMIT_BYTES,
-    /** SYNC_VECTORS_BODY_LIMIT_BYTES: the largest body of a Mac's vector push, whose rows carry whole embeddings. */
-    val syncVectorsBodyLimitBytes: Long = DEFAULT_SYNC_VECTORS_BODY_LIMIT_BYTES,
     /** RATE_LIMIT_PER_IP_PER_MINUTE: requests a minute one client IP (an IPv6 /64) may make; 0 turns the limit off. */
     val rateLimitPerIpPerMinute: Int = DEFAULT_RATE_LIMIT_PER_IP_PER_MINUTE,
     /**
@@ -48,7 +46,6 @@ data class ServingConfig(
 ) {
     companion object {
         const val DEFAULT_REQUEST_BODY_LIMIT_BYTES = 8L * 1024 * 1024
-        const val DEFAULT_SYNC_VECTORS_BODY_LIMIT_BYTES = 16L * 1024 * 1024
         const val DEFAULT_RATE_LIMIT_PER_IP_PER_MINUTE = 1200
         const val DEFAULT_REQUEST_BODY_BUDGET_BYTES = 64L * 1024 * 1024
         const val DEFAULT_REQUEST_BODY_CLIENT_BUDGET_BYTES = 16L * 1024 * 1024
@@ -76,7 +73,6 @@ data class ServingConfig(
                 corsAllowedOrigins = list("CORS_ALLOWED_ORIGINS").map { it.trimEnd('/') }.toSet(),
                 apiDocsEnabled = env("API_DOCS_ENABLED")?.trim().equals("true", ignoreCase = true),
                 requestBodyLimitBytes = positiveLong("REQUEST_BODY_LIMIT_BYTES") ?: DEFAULT_REQUEST_BODY_LIMIT_BYTES,
-                syncVectorsBodyLimitBytes = positiveLong("SYNC_VECTORS_BODY_LIMIT_BYTES") ?: DEFAULT_SYNC_VECTORS_BODY_LIMIT_BYTES,
                 rateLimitPerIpPerMinute = env("RATE_LIMIT_PER_IP_PER_MINUTE")?.trim()?.toIntOrNull()?.takeIf { it >= 0 }
                     ?: DEFAULT_RATE_LIMIT_PER_IP_PER_MINUTE,
                 requestBodyBudgetBytes = positiveLong("REQUEST_BODY_BUDGET_BYTES") ?: DEFAULT_REQUEST_BODY_BUDGET_BYTES,
@@ -91,7 +87,7 @@ data class ServingConfig(
                         threadBudgetBytes = positiveLong("CONVERSATION_THREAD_BUDGET_BYTES") ?: default.threadBudgetBytes,
                         pullPageHeapBytes = positiveLong("SYNC_PULL_PAGE_HEAP_BYTES") ?: default.pullPageHeapBytes,
                         wait = positiveLong("CONVERSATION_READ_WAIT_MS")?.milliseconds ?: default.wait,
-                        storedBytes = positiveLong("CONVERSATION_MAX_STORED_BYTES") ?: default.storedBytes,
+                        messages = positiveLong("CONVERSATION_MAX_MESSAGES")?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt() ?: default.messages,
                         pullPageReadBytes = positiveLong("SYNC_PULL_PAGE_READ_BYTES") ?: default.pullPageReadBytes,
                         forkBytesPerHour = positiveLong("CONVERSATION_FORK_BYTES_PER_HOUR") ?: default.forkBytesPerHour,
                     )

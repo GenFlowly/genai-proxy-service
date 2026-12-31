@@ -8,6 +8,7 @@ that token to the browser; the browser then redeems it once against
 customers never need to call OpenAI directly — the vendor key stays inside
 genflowly's credential store.
 """
+import asyncio
 import logging
 
 from fastapi import APIRouter, Request
@@ -75,7 +76,7 @@ async def create_realtime_client_secret(
         service_auth.require_admin(request)
     req.customer_id = service_auth.claimed_customer(request, req.customer_id)
     refuse_body_key(req.api_key, source="voice_secret", vendor="openai")
-    api_key = resolve_api_key("openai", req.customer_id, req.platform_key_id)
+    api_key = await asyncio.to_thread(resolve_api_key, "openai", req.customer_id, req.platform_key_id)
     if not api_key:
         return RealtimeClientSecretResponse(model=req.model, error="no OpenAI key for this customer")
     attempts = [True, False] if req.input_transcription_model else [True]

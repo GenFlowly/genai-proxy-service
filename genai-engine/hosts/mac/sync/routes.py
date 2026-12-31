@@ -1,21 +1,22 @@
 """Electron's handle on the sync client, on the api socket (HMAC like every route):
 
-  POST /engine/sync/account {mode, partition, user, appVersion, runnerId, deviceName, apiOrigin}
+  POST /engine/sync/account {mode, partition, user, runnerId, deviceName, accounts, leaving?}
       on every identity change: signedIn starts the account's loop, cached waits
-      offline and probes, local or none stops it (phase signedOut).
+      offline and probes, local or none stops it (phase signedOut). 409 for an account whose
+      data is being removed from this Mac; `leaving`: the app removed it and is still signing out.
+      `accounts`: those the app has a line for (hosts/mac/removals.py).
   POST /engine/sync/now     a forced run (a halted client tries too); the status after it.
   POST /engine/sync/changed something of this Mac's the sidecar doesn't see changed (a server's
-      secret kept or removed): a run follows as after a local write.
+      secret kept or removed, its registration): a run follows as after a local write.
   GET  /engine/sync/status  the last SyncStatus.
 """
-import os
 import re
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from hosts.mac import sync
-from hosts.mac.identity import MODES
+from hosts.mac import removals, sync
+from hosts.mac.identity import MODES, NOT_SIGNED_IN
 
 router = APIRouter(prefix="/engine/sync")
 _PARTITION = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
@@ -41,14 +42,16 @@ async def account(request: Request):
         return JSONResponse({"code": "INVALID_BODY"}, status_code=400)
     mode = body.get("mode")
     partition = body.get("partition")
-    api_origin = body.get("apiOrigin") or os.environ.get("ENGINE_SYNC_API_ORIGIN") or ""
     if mode not in (*MODES, "none") or (mode in ("signedIn", "cached") and (
-            not isinstance(partition, str) or not _PARTITION.match(partition) or not api_origin)):
+            not isinstance(partition, str) or not _PARTITION.match(partition))):
         return JSONResponse({"code": "INVALID_BODY"}, status_code=400)
-    client.account(mode=mode, partition=partition if isinstance(partition, str) else None,
-                   user=body.get("user") if isinstance(body.get("user"), dict) else None,
-                   app_version=str(body.get("appVersion") or ""), runner_id=str(body.get("runnerId") or ""),
-                   device_name=str(body.get("deviceName") or ""), api_origin=str(api_origin))
+    if isinstance(body.get("accounts"), list):
+        removals.list_accounts([a for a in body["accounts"] if isinstance(a, str)])
+    if not client.account(mode=mode, partition=partition if isinstance(partition, str) else None,
+                          user=body.get("user") if isinstance(body.get("user"), dict) else None,
+                          runner_id=str(body.get("runnerId") or ""), device_name=str(body.get("deviceName") or ""),
+                          leaving=body.get("leaving") is True):
+        return JSONResponse({"code": NOT_SIGNED_IN}, status_code=409)
     return client.status()
 
 

@@ -71,6 +71,10 @@ class VersioningTest(unittest.TestCase):
     def save(self, base, rev, snapshot, who=ME, item="ITEM-1"):
         return versions.save_draft(self.storage, who, TYPE, item, {"baseVersion": base, "rev": rev, "snapshot": snapshot})
 
+    def rev(self, item="ITEM-1"):
+        """The number of the draft's last save, as the page has it from the answer."""
+        return versions.draft(self.storage, ME, TYPE, item)["draft"]["rev"]
+
     def commit(self, rev, message=None, who=ME, item="ITEM-1"):
         return versions.commit_draft(self.storage, who, TYPE, item, {"rev": rev, "message": message})
 
@@ -85,11 +89,12 @@ class VersioningTest(unittest.TestCase):
 
     def test_a_draft_is_saved_normalized_and_a_stale_rev_is_refused(self):
         saved = self.save(3, None, {"text": "new", "extra": 1})
-        self.assertEqual(1, saved["draft"]["rev"])
         self.assertEqual(text("new"), saved["snapshot"])
         self.assertEqual(409, self.refused(self.save, 3, None, text("other")).status)
         self.assertEqual("VERSION_DRAFT_CHANGED", self.refused(self.save, 3, None, text("other")).code)
-        self.assertEqual(2, self.save(3, 1, text("other"))["draft"]["rev"])
+        rev = saved["draft"]["rev"]
+        self.assertNotEqual(rev, self.save(3, rev, text("other"))["draft"]["rev"])
+        self.assertEqual("VERSION_DRAFT_CHANGED", self.refused(self.save, 3, rev, text("late")).code)
 
     def test_an_invalid_snapshot_is_refused(self):
         e = self.refused(self.save, 3, None, {"nope": 1})
@@ -104,7 +109,7 @@ class VersioningTest(unittest.TestCase):
 
     def test_commit_makes_the_next_version_publishes_it_and_ends_the_draft(self):
         self.save(3, None, text("v4 text"))
-        self.assertEqual({"version": 4}, self.commit(1, "  Shorter intro  "))
+        self.assertEqual({"version": 4}, self.commit(self.rev(), "  Shorter intro  "))
         row = versions.get_version(self.storage, ME, TYPE, "ITEM-1", 4)
         self.assertEqual(["COMMITTED", "Shorter intro", ME], [row["reason"], row["message"], row["authorId"]])
         self.assertEqual(["v4 text"], self.stub.published_log)
@@ -112,7 +117,7 @@ class VersioningTest(unittest.TestCase):
 
     def test_a_commit_from_a_draft_before_the_latest_version_is_refused(self):
         self.save(2, None, text("old base"))
-        e = self.refused(self.commit, 1)
+        e = self.refused(self.commit, self.rev())
         self.assertEqual((409, "VERSION_CHANGED_SINCE_DRAFT", {"base": "2", "current": "3"}), (e.status, e.code, e.params))
         self.assertEqual([], self.stub.published_log)
 
@@ -122,19 +127,19 @@ class VersioningTest(unittest.TestCase):
 
     def test_a_draft_with_no_changes_has_nothing_to_commit_and_is_dropped(self):
         self.save(3, None, text("v3 text"))
-        e = self.refused(self.commit, 1)
+        e = self.refused(self.commit, self.rev())
         self.assertEqual((400, "VERSION_NOTHING_TO_COMMIT", {"version": "3"}), (e.status, e.code, e.params))
         self.assertIsNone(versions.get_draft(self.storage, ME, TYPE, "ITEM-1"))
         self.assertEqual("VERSION_NOTHING_TO_COMMIT", self.refused(self.commit, 1).code)
 
     def test_a_message_over_the_limit_is_refused(self):
         self.save(3, None, text("new"))
-        e = self.refused(self.commit, 1, "x" * 501)
+        e = self.refused(self.commit, self.rev(), "x" * 501)
         self.assertEqual(("VERSION_MESSAGE_TOO_LONG", {"max": "500"}), (e.code, e.params))
 
     def test_restore_puts_an_old_version_into_the_draft_and_its_commit_says_so(self):
         self.save(3, None, text("v4 text"))
-        self.commit(1)
+        self.commit(self.rev())
         draft = versions.restore(self.storage, ME, TYPE, "ITEM-1", {"version": 3})
         self.assertEqual(text("v3 text"), draft["snapshot"])
         self.assertEqual((3, 4), (draft["draft"]["restoredFrom"], draft["draft"]["baseVersion"]))
@@ -146,9 +151,9 @@ class VersioningTest(unittest.TestCase):
 
     def test_history_lists_versions_newest_first_a_page_at_a_time_with_the_draft(self):
         self.save(3, None, text("v4 text"))
-        self.commit(1)
+        self.commit(self.rev())
         self.save(4, None, text("v5 text"))
-        self.commit(1)
+        self.commit(self.rev())
         self.save(5, None, text("draft"))
         first = versions.history(self.storage, ME, TYPE, "ITEM-1", limit=2)
         rest = versions.history(self.storage, ME, TYPE, "ITEM-1", before=first["nextBefore"], limit=2)
@@ -187,7 +192,7 @@ class VersioningTest(unittest.TestCase):
         versions.commit_system(self.storage, ME, TYPE, "ITEM-1", text("re-rendered"), author_id=ME,
                                reason=versions.PART_UPDATED)
         self.assertTrue(versions.draft(self.storage, ME, TYPE, "ITEM-1")["rebaseable"])
-        self.assertEqual({"version": 5}, self.commit(1))
+        self.assertEqual({"version": 5}, self.commit(self.rev()))
 
     def test_commit_without_a_draft_creates_or_commits_nothing_when_unchanged(self):
         created = versions.commit(self.storage, ME, TYPE, "NEW", text("first"), author_id=ME, reason=versions.CREATED)
@@ -199,17 +204,108 @@ class VersioningTest(unittest.TestCase):
     def test_discarding_a_new_items_draft_discards_the_item(self):
         self.stub.items["DRAFTY"] = {"version": 0, "text": "", "owner": ME}
         started = versions.start_draft(self.storage, ME, TYPE, "DRAFTY", text("hello"))
-        self.assertEqual((0, 1), (started["publishedVersion"], started["draft"]["rev"]))
+        self.assertEqual(0, started["publishedVersion"])
         self.assertEqual("VERSION_DRAFT_CHANGED",
                          self.refused(versions.discard_draft, self.storage, ME, TYPE, "DRAFTY", "5").code)
-        versions.discard_draft(self.storage, ME, TYPE, "DRAFTY", "1")
+        versions.discard_draft(self.storage, ME, TYPE, "DRAFTY", str(started["draft"]["rev"]))
         self.assertEqual(["DRAFTY"], self.stub.discards)
+
+    def test_a_discard_that_names_no_draft_leaves_the_one_there_is(self):
+        """What a window sends that knows of no draft, while another one has just started one (UA-876)."""
+        self.assertIsNone(versions.discard_draft(self.storage, ME, TYPE, "ITEM-1")["draft"])
+        self.stub.items["DRAFTY"] = {"version": 0, "text": "", "owner": ME}
+        versions.start_draft(self.storage, ME, TYPE, "DRAFTY", text("hello"))
+        self.typed(None, 0)
+        for item in ("ITEM-1", "DRAFTY"):
+            before = versions.draft(self.storage, ME, TYPE, item)
+            for rev in (None, ""):
+                e = self.refused(versions.discard_draft, self.storage, ME, TYPE, item, rev)
+                self.assertEqual((409, "VERSION_DRAFT_CHANGED"), (e.status, e.code))
+            self.assertEqual(before, versions.draft(self.storage, ME, TYPE, item))
+        self.assertEqual([], self.stub.discards)
 
     def test_the_first_commit_of_a_new_item_is_created(self):
         self.stub.items["DRAFTY"] = {"version": 0, "text": "", "owner": ME}
         versions.start_draft(self.storage, ME, TYPE, "DRAFTY", text("hello"))
-        self.assertEqual({"version": 1}, self.commit(1, item="DRAFTY"))
+        self.assertEqual({"version": 1}, self.commit(self.rev("DRAFTY"), item="DRAFTY"))
         self.assertEqual("CREATED", versions.get_version(self.storage, ME, TYPE, "DRAFTY", 1)["reason"])
+
+    # One draft open in two windows (UA-874): the first one stays open with the number of its last save while the second one
+    # publishes or discards that draft and writes another.
+
+    def restore(self, rev, version=3):
+        return versions.restore(self.storage, ME, TYPE, "ITEM-1", {"version": version, "rev": rev})
+
+    def discard(self, rev):
+        return versions.discard_draft(self.storage, ME, TYPE, "ITEM-1", str(rev))
+
+    def write(self, how, times):
+        """A new draft, saved this many times: the number of its last save."""
+        rev = None
+        for n in range(times):
+            rev = how(rev, n)["draft"]["rev"]
+        return rev
+
+    def typed(self, rev, n):
+        return self.save(self.stub.items["ITEM-1"]["version"], rev, text(f"typed {n}"))
+
+    def restored(self, rev, n):
+        return self.restore(rev)
+
+    def refused_all(self, stale):
+        before = versions.draft(self.storage, ME, TYPE, "ITEM-1")
+        published = before["publishedVersion"]
+        for send in (lambda: self.typed(stale, 0), lambda: self.restore(stale, published), lambda: self.commit(stale),
+                     lambda: self.discard(stale)):
+            e = self.refused(send)
+            self.assertEqual((409, "VERSION_DRAFT_CHANGED"), (e.status, e.code))
+            self.assertEqual(before, versions.draft(self.storage, ME, TYPE, "ITEM-1"))
+
+    def number_as_before(self, rev):
+        """Gives the draft the number it had when a draft's saves were counted from 1."""
+        row = versions.get_draft(self.storage, ME, TYPE, "ITEM-1")
+        self.storage.put_item(ME, versions.TABLE, {**row, "rev": rev})
+
+    def test_a_window_with_a_draft_that_is_gone_changes_nothing_of_the_next_one(self):
+        self.save(3, None, text("v4 text"))
+        self.commit(self.rev())
+        for how in (self.typed, self.restored):
+            for end in (self.commit, self.discard):
+                with self.subTest(how=how.__name__, end=end.__name__):
+                    stale = self.write(how, 3)
+                    end(stale)
+                    rev = None
+                    for n in range(5):
+                        rev = how(rev, 10 + n)["draft"]["rev"]
+                        self.refused_all(stale)
+                    self.discard(rev)
+
+    def test_a_new_items_first_number_is_never_that_of_a_later_draft(self):
+        self.stub.items["ITEM-1"] = {"version": 0, "text": "", "owner": ME}
+        first = versions.start_draft(self.storage, ME, TYPE, "ITEM-1", text("hello"))["draft"]["rev"]
+        self.commit(first)
+        rev = None
+        for n in range(3):
+            rev = self.typed(rev, n)["draft"]["rev"]
+            self.refused_all(first)
+
+    def test_a_draft_from_before_the_numbers_were_drawn_goes_on_by_its_number(self):
+        self.write(self.typed, 1)
+        self.number_as_before(3)
+        self.assertGreater(self.typed(3, 1)["draft"]["rev"], 3)
+        self.number_as_before(1)
+        self.assertEqual({"version": 4}, self.commit(1))
+        self.write(self.typed, 1)
+        self.number_as_before(2)
+        self.assertIsNone(self.discard(2)["draft"])
+
+    def test_every_save_has_a_number_of_its_own_that_the_page_reads_exactly(self):
+        revs, rev = [], None
+        for n in range(50):
+            rev = self.typed(rev, n)["draft"]["rev"]
+            revs.append(rev)
+        self.assertEqual(50, len(set(revs)))
+        self.assertTrue(all(2**32 <= r < 2**53 and int(float(r)) == r for r in revs))
 
 
 if __name__ == "__main__":

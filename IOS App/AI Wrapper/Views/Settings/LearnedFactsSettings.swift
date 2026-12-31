@@ -110,15 +110,9 @@ struct MemorySettingsView: View {
         pending[key] = checked
         defer { pending[key] = nil }
         do {
-            let token = try await auth.getAccessTokenSilently()
-            switch key {
-            case .learnFromChats:
-                try await SaveAIConfigService.savePreferences(token: token, memoryLearnFromChats: checked)
-                auth.mergePreferences(memoryLearnFromChats: checked)
-            case .useInReplies:
-                try await SaveAIConfigService.savePreferences(token: token, memoryUseInReplies: checked)
-                auth.mergePreferences(memoryUseInReplies: checked)
-            }
+            let (learn, use) = key == .learnFromChats ? (checked, nil) : (nil, checked)
+            guard try await auth.ask({ try await SaveAIConfigService.savePreferences(token: $0, memoryLearnFromChats: learn, memoryUseInReplies: use) })?.get() != nil else { return }
+            auth.mergePreferences(memoryLearnFromChats: learn, memoryUseInReplies: use)
         } catch {
             let message = error.localizedDescription
             toasts.showToast(message.isEmpty ? L("settingsPage.learnedFacts.saveErrorToast") : message)
@@ -140,8 +134,9 @@ struct SearchIndexSettingsView: View {
 
     private var isOn: Bool { saving ?? (auth.aiConfigPreferences?.indexChats == true) }
 
-    private var databaseReady: Bool {
-        auth.vectorDBConfigStatusList.contains { $0.status == "PRESENT" }
+    /// Where to set up what is missing. Nil when nothing is, as far as anybody knows.
+    static func setUpPage(databaseReady: Bool?, searchKeyReady: Bool?) -> AppRouter.SettingsSection? {
+        databaseReady == false ? .vectorDb : searchKeyReady == false ? .embeddingKeys : nil
     }
 
     private var searchKeyReady: Bool? {
@@ -164,14 +159,14 @@ struct SearchIndexSettingsView: View {
             ) { checked in Task { await toggle(checked) } }
             if auth.hasOwnKeys {
                 SettingsRow(label: L("settingsPage.searchIndex.needsTitle"), stack: false, separated: true) {
-                    if !databaseReady || searchKeyReady == false {
-                        SettingsLink(text: L("settingsPage.searchIndex.setUp")) {
-                            router.navigate(.settings(databaseReady ? .embeddingKeys : .vectorDb))
-                        }
+                    if let page = Self.setUpPage(databaseReady: auth.hasVectorDB, searchKeyReady: searchKeyReady) {
+                        SettingsLink(text: L("settingsPage.searchIndex.setUp")) { router.navigate(.settings(page)) }
                     }
                 } extra: {
                     WrapRow(spacing: 6, lineSpacing: 6) {
-                        StatusPill(kind: databaseReady ? .ok : .unset, text: L(databaseReady ? "settingsPage.searchIndex.databaseReady" : "settingsPage.searchIndex.databaseNotSet"))
+                        if let databaseReady = auth.hasVectorDB {
+                            StatusPill(kind: databaseReady ? .ok : .unset, text: L(databaseReady ? "settingsPage.searchIndex.databaseReady" : "settingsPage.searchIndex.databaseNotSet"))
+                        }
                         if let searchKeyReady {
                             StatusPill(kind: searchKeyReady ? .ok : .unset, text: L(searchKeyReady ? "settingsPage.searchIndex.keyReady" : "settingsPage.searchIndex.keyNotSet"))
                         }
@@ -214,8 +209,7 @@ struct SearchIndexSettingsView: View {
         saving = checked
         defer { saving = nil }
         do {
-            let token = try await auth.getAccessTokenSilently()
-            try await SaveAIConfigService.savePreferences(token: token, indexChats: checked)
+            guard try await auth.ask({ try await SaveAIConfigService.savePreferences(token: $0, indexChats: checked) })?.get() != nil else { return }
             auth.mergePreferences(indexChats: checked)
         } catch {
             let message = error.localizedDescription

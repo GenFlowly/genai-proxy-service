@@ -7,12 +7,12 @@ import com.genflowly.models.Message
 import com.genflowly.models.retrieval.StreamChunk
 import com.genflowly.models.retrieval.parseRetrievalEvent
 import com.genflowly.repository.ConversationRepository
+import com.genflowly.repository.storesMessages
 import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.ShareRepository
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
-import io.mockk.slot
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -20,8 +20,6 @@ import mu.KLogger
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.GetItemResponse
-import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
-import software.amazon.awssdk.services.dynamodb.model.PutItemResponse
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -62,10 +60,9 @@ class MessageSourcesRoundTripTest {
     fun `the repository stores and reads back the whole list`() = runTest {
         val ddb = mockk<DynamoDbClient>()
         val repository = ConversationRepository(ddb, mockk<KLogger>(relaxed = true), mockk(relaxed = true))
-        val put = slot<PutItemRequest>()
-        every { ddb.putItem(capture(put)) } returns PutItemResponse.builder().build()
+        val rows = ddb.storesMessages()
         every { ddb.getItem(any<GetItemRequest>()) } answers {
-            GetItemResponse.builder().item(put.captured.item()).build()
+            GetItemResponse.builder().item(rows.single()).build()
         }
 
         repository.createMessage(assistant())
@@ -87,7 +84,7 @@ class MessageSourcesRoundTripTest {
             role = "user", customerId = "cust-1", sequence = 1, systemPrompt = "", aiConfig = emptyList(),
             previousMessageId = null,
         )
-        coEvery { conversationRepo.getConversationById("conv-1") } returns
+        coEvery { conversationRepo.getConversationById("conv-1", any()) } returns
             Conversation(conversationId = "conv-1", customerId = "cust-1", client = "REACT_APP")
         conversationRepo.opens("conv-1", listOf(user, assistant()))
         coEvery { shareRepo.getConversationShare(any(), any()) } returns null

@@ -6,28 +6,39 @@ that follow it), Code agents, coding jobs, the settings (connectors, Mac-run
 servers, coding preferences, each Mac's keys) with their snapshot and hash, last
 writer wins by updatedAt, a clock clamp, a cursor over every change, the
 server's caps and codes, and the knobs a test turns (failures, dropped
-connections, lost replies, a minimum app version). In-process on a loopback
-port the OS picks. It answers Chat rows only when asked with `spaces`, and the
-memory operations only when asked with `kinds=memoryOps` (one CREATE per live
-memory the first time, the cursor remembering with a trailing `m`); a push's
+connections, lost replies, a minimum app version).
+
+It is as strict as the proxy wherever one of them compares times. A pushed row
+is taken only when it is later than what is there, never at the same time, and
+one that isn't is dropped without a word. A conversation has three clocks:
+`updatedAt` for its title, project, agent and read mark, `pinUpdatedAt` for its
+pin, and `activityAt`, which orders the lists and which no push compares. The
+website moves them as the proxy's own routes do (web_title and the others). A
+part, an instruction and an agent get the server's time, not the Mac's. A pushed
+instruction is compared with its last edit (`editedAt`): a version that a part's
+change or deletion made of it is none (VersionReason.OF_A_PART), and a part it
+places that is gone by now is the text it last showed there.
+
+It is reached as the sidecar reaches the proxy, through the app:
+harness.FakeCloud calls `respond`. It answers Chat rows only when asked with
+`spaces`, and the memory operations only when asked with `kinds=memoryOps` (one
+CREATE per live memory the first time, the cursor remembering with a trailing
+`m`). A pull from the start leaves out what the account no longer has, and says
+nothing of it (the cursor's `h`: up to which change that is); a push's
 `memoryOps` apply once by id in the order they happened, a later change winning
 (UA-632), and its `usage` rows add to the rollup once each by the Mac's number
 (UA-639).
 
 Also the blob sync's server half (UA-638): `/api/v1/sync/blobs` answering
-presigned-looking URLs on this same server, and `/s3/<key>` taking a PUT and
-serving a GET of the bytes in `blobs`, the fake bucket.
+presigned-looking URLs of the fake bucket, `blobs`, which `respond_s3` serves.
 """
 import hashlib
 import json
 import re
-import socket
 import threading
 import time
 import uuid
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable, Optional
-from urllib.parse import parse_qs, urlparse
 
 UUID_V4 = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", re.I)
 # Any RFC 4122 UUID, for messages alone (BuildSyncService.UUID): the engine names a turn's messages by
@@ -38,11 +49,17 @@ RUNNER_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 LOCAL_SERVER_ID = re.compile(r"^lms_[0-9a-f]{32}$")
 NAME_SHAPE = re.compile(r"^[a-z][a-z0-9_]{2,63}$")
 CLOCK_AHEAD_S = 5 * 60
+MAX_TITLE_LENGTH = 200
+NEW_CONVERSATION = {"title": None, "projectId": None, "pinnedAt": None, "pinUpdatedAt": None, "lastReadAt": None, "lastReplyAt": None,
+                    "agentId": None, "parentConversationId": None, "space": "build"}
 MAX_ROWS = 500
 MAX_BYTES = 5 * 1024 * 1024
+# What the database keeps of one row: the server refuses a larger one, whatever it is, and takes the rest. A job is many rows there.
+MAX_ROW_BYTES = 400 * 1024
 DEFAULT_LIMIT = 200
 MAX_LIMIT = 200
 FAKE_ACCOUNT = "me"
+BUCKET = "https://attachments.test/"
 SETTINGS_TABLES = ("connectors", "localMcpServers", "codingPreferences")
 SCOPES = ("chat", "project", "agent")
 LEVELS = ("read", "edit", "edit_and_run")
@@ -59,6 +76,11 @@ def iso(seconds: float) -> str:
     from hosts.mac.sync.state import iso as _iso
 
     return _iso(seconds)
+
+
+def _agent_id() -> str:
+    """As the proxy's generateGraphId: a form its push doesn't take back for an agent (`_bad_id`)."""
+    return f"GRP{uuid.uuid4().hex[:12].upper()}"
 
 
 def _version(text: str) -> tuple:
@@ -88,10 +110,14 @@ class FakeSyncServer:
         self.local_servers: dict[str, dict] = {}
         self.preferences: dict[str, dict] = {}
         self.tool_credentials: set[str] = set()
+        # The `savedAt` of each, which a server before UA-890 (None) doesn't say.
+        self.key_times: Optional[dict[str, str]] = {}
         # The memories by id and every operation by id (`seq` None for one taken without a change); ids to refuse as a lost race.
         self.memories: dict[str, dict] = {}
         self.memory_ops: dict[str, dict] = {}
         self.memory_changed: set[str] = set()
+        # The ids of parts, instructions and agents that other changes keep overtaking.
+        self.overtaken: set[str] = set()
         # The usage rollup by `usageDate` and the last number added per Mac (the runner id).
         self.usage: dict[str, dict] = {}
         self.usage_seq: dict[str, int] = {}
@@ -100,6 +126,8 @@ class FakeSyncServer:
         self.pushes: list[dict] = []
         self.pulls: list[dict] = []
         self.refusals: list[dict] = []
+        # (table, id) of a row to refuse whatever is in it, to the code it gets; a job goes by its job id, a usage row by its day.
+        self.refuse: dict[tuple[str, str], str] = {}
         # {"status", "body"?, "remaining"}: the next n calls answer this instead.
         self.failures: Optional[dict] = None
         # Connections closed without an answer (no connection), and push replies lost after they were applied.
@@ -114,89 +142,55 @@ class FakeSyncServer:
         self.blob_gets: list[str] = []
         self.blob_url_ttl_s = 900
         self.lock = threading.RLock()
-        self._server: Optional[ThreadingHTTPServer] = None
-        self._thread: Optional[threading.Thread] = None
 
-    # --- lifecycle -----------------------------------------------------------------
-    def start(self) -> "FakeSyncServer":
-        server = self
-
-        class Handler(BaseHTTPRequestHandler):
-            protocol_version = "HTTP/1.1"
-
-            def log_message(self, *args):
-                pass
-
-            def _handle(self):
-                with server.lock:
-                    if server.drops > 0:
-                        server.drops -= 1
-                        drop = True
-                    else:
-                        drop = False
-                if drop:
-                    self.close_connection = True
-                    try:
-                        self.connection.shutdown(socket.SHUT_RDWR)
-                    except OSError:
-                        pass
-                    return
-                length = int(self.headers.get("content-length") or 0)
-                raw = self.rfile.read(length) if length else b""
-                url = urlparse(self.path)
-                headers = {k.lower(): v for k, v in self.headers.items()}
-                if url.path.startswith("/s3/"):
-                    answer = server.respond_s3(self.command, url.path[len("/s3/"):], headers, raw)
-                else:
-                    answer = server.respond(self.command, url.path, {k: v[-1] for k, v in parse_qs(url.query).items()},
-                                            headers, raw.decode("utf-8"))
-                if answer is None:
-                    self.close_connection = True
-                    try:
-                        self.connection.shutdown(socket.SHUT_RDWR)
-                    except OSError:
-                        pass
-                    return
-                status, body = answer
-                if isinstance(body, bytes):
-                    payload, content_type = body, server.blob_types.get(url.path[len("/s3/"):], "application/octet-stream")
-                else:
-                    payload, content_type = json.dumps(body).encode("utf-8"), "application/json"
-                self.send_response(status)
-                self.send_header("content-type", content_type)
-                self.send_header("content-length", str(len(payload)))
-                self.end_headers()
-                self.wfile.write(payload)
-
-            do_GET = do_POST = do_PUT = _handle
-
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self._server.daemon_threads = True
-        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
-        self._thread.start()
-        return self
-
-    def stop(self) -> None:
-        if self._server is not None:
-            self._server.shutdown()
-            self._server.server_close()
-            self._thread.join(5)
-
-    @property
-    def url(self) -> str:
-        host, port = self._server.server_address[:2]
-        return f"http://{host}:{port}"
+    def dropped(self) -> bool:
+        """Whether this call finds no connection."""
+        with self.lock:
+            self.drops, dropped = max(0, self.drops - 1), self.drops > 0
+            return dropped
 
     # --- what another client did -------------------------------------------------------
     def now_iso(self) -> str:
         return iso(self.clock())
 
     def put_conversation(self, row: dict) -> None:
+        """The row as another client left it at its `updatedAt`, its pin with it unless that has a time of its own."""
         with self.lock:
-            base = {"title": None, "projectId": None, "pinnedAt": None, "lastReadAt": None, "lastReplyAt": None,
-                    "agentId": None, "parentConversationId": None, "client": "REACT_APP", "space": "build"}
-            self.conversations[row["id"]] = {**base, **self.conversations.get(row["id"], {}), **row}
+            existing = self.conversations.get(row["id"], {})
+            pinned = {"pinUpdatedAt": row.get("updatedAt")} if row.get("pinnedAt") != existing.get("pinnedAt") else {}
+            self.conversations[row["id"]] = {**NEW_CONVERSATION, "client": "REACT_APP", **existing, "activityAt": row.get("updatedAt"), **pinned, **row}
             self._record("conversations", row["id"])
+
+    def _web(self, conversation_id: str, clock: Optional[str], touches: bool, **changes) -> None:
+        """One of the proxy's own writes to a conversation (ConversationRepository.stampSynced): `clock` is now, and so is its activity when it `touches`."""
+        with self.lock:
+            row, now = self.conversations[conversation_id], self.now_iso()
+            row.update({**changes, **({clock: now} if clock else {}), **({"activityAt": now} if touches else {})})
+            self._record("conversations", conversation_id)
+
+    def _is_chat(self, conversation_id: str) -> bool:
+        return self.conversations[conversation_id].get("space") == "chat"
+
+    def web_title(self, conversation_id: str, title: str) -> None:
+        self._web(conversation_id, "updatedAt", self._is_chat(conversation_id), title=title)
+
+    def web_pin(self, conversation_id: str, pinned: bool = True) -> None:
+        self._web(conversation_id, "pinUpdatedAt", self._is_chat(conversation_id), pinnedAt=self.now_iso() if pinned else None)
+
+    def web_project(self, conversation_id: str, project_id: Optional[str]) -> None:
+        self._web(conversation_id, "updatedAt", project_id is not None, projectId=project_id)
+
+    def web_read(self, conversation_id: str) -> None:
+        self._web(conversation_id, "updatedAt", False, lastReadAt=self.now_iso())
+
+    def web_turn(self, conversation_id: str, prompt: str, reply: str) -> None:
+        """A turn on the website: its two messages, the time of its reply, and the person reads it."""
+        with self.lock:
+            asked, answered = str(uuid.uuid4()), str(uuid.uuid4())
+            self.put_message({"id": asked, "conversationId": conversation_id, "role": "user", "text": prompt})
+            self.put_message({"id": answered, "conversationId": conversation_id, "role": "assistant", "text": reply, "previousMessageId": asked})
+            self._web(conversation_id, None, True, lastReplyAt=self.now_iso())
+            self.web_read(conversation_id)
 
     def put_project(self, row: dict) -> None:
         with self.lock:
@@ -220,7 +214,7 @@ class FakeSyncServer:
     def put_agent(self, row: dict) -> dict:
         """A Code agent made or changed on the website: `spec` as the export gives it."""
         with self.lock:
-            agent_id = row.get("id") or str(uuid.uuid4())
+            agent_id = row.get("id") or _agent_id()
             agent = {"id": agent_id, "clientId": None, "updatedAt": self.now_iso(), **self.agents.get(agent_id, {}), **row}
             self.agents[agent_id] = agent
             self._record("agents", agent_id)
@@ -242,7 +236,7 @@ class FakeSyncServer:
             part_id = id or f"PRT-{uuid.uuid4()}"
             item = self.parts.get(part_id) or {"id": part_id, "clientId": None, "deletedAt": None, "creator": creator, "role": role,
                                                 "creatorName": creator_name, "visibility": visibility, "versions": []}
-            item.update({"name": name, "updatedAt": stamp})
+            item.update({"name": name, "updatedAt": stamp, "editedAt": stamp})
             item["versions"].append({"name": name, "text": text})
             self.parts[part_id] = item
             self._record("parts", part_id)
@@ -250,13 +244,16 @@ class FakeSyncServer:
             return item
 
     def put_instruction(self, *, id: Optional[str] = None, name: str, blocks: list, creator: str = FAKE_ACCOUNT, role: str = "OWNER",
-                        updated_at: Optional[str] = None) -> dict:
-        """An instruction made or changed on another client: its blocks rendered here as its next version."""
+                        updated_at: Optional[str] = None, edited: bool = True) -> dict:
+        """An instruction made or changed on another client: its blocks rendered here as its next version.
+        Not `edited`: a part's deletion made it."""
         with self.lock:
             instruction_id = id or f"INS-{uuid.uuid4()}"
             item = self.instructions.get(instruction_id) or {"id": instruction_id, "clientId": None, "deletedAt": None, "creator": creator,
                                                               "role": role, "creatorName": None, "versions": []}
             item.update({"name": name, "updatedAt": updated_at or self.now_iso()})
+            if edited:
+                item["editedAt"] = item["updatedAt"]
             item["versions"].append(self._rendered(name, blocks))
             self.instructions[instruction_id] = item
             self._record("instructions", instruction_id)
@@ -269,6 +266,19 @@ class FakeSyncServer:
                 stamp = deleted_at or self.now_iso()
                 item.update({"deletedAt": stamp, "updatedAt": stamp})
                 self._record(table, item_id)
+
+    def web_delete_part(self, part_id: str) -> None:
+        """Deleted by its creator: a box of it in their own instructions becomes the text it showed."""
+        from items.instructions import part_as_text
+
+        with self.lock:
+            for item in [i for i in self.instructions.values() if not i.get("deletedAt")]:
+                latest = item["versions"][-1]
+                if not any(b.get("type") == "part" and b.get("partId") == part_id for b in latest["blocks"]):
+                    continue
+                shown = (latest["frozen"].get(part_id) or {}).get("text", "")
+                self.put_instruction(id=item["id"], name=item["name"], blocks=part_as_text(latest["blocks"], part_id, shown), edited=False)
+            self.delete_item("parts", part_id)
 
     def text_of(self, instruction_id: str) -> str:
         item = self.instructions.get(instruction_id)
@@ -322,9 +332,11 @@ class FakeSyncServer:
             self.tools[name] = {"name": name, "provider": "http", "origin": "manual", "originRef": "", "label": "", "credentialRef": "",
                                 "createdAt": at, "updatedAt": at}
 
-    def store_key(self, tool_type: str) -> None:
+    def store_key(self, tool_type: str, saved_at: Optional[str] = None) -> None:
         with self.lock:
             self.tool_credentials.add(tool_type)
+            if self.key_times is not None:
+                self.key_times[tool_type] = saved_at or self.now_iso()
 
     def put_local_server(self, row: dict) -> dict:
         with self.lock:
@@ -366,7 +378,7 @@ class FakeSyncServer:
             preference["mcpServers"] = [s for s in preference["mcpServers"] if not (s["kind"] == ref["kind"] and s["id"] == ref["id"])]
 
     def settings(self) -> dict:
-        """The pull's settings snapshot (BuildSyncService.settings): each list in id order, and the SHA-256 of the three."""
+        """The pull's settings snapshot (BuildSyncService.settings): each list in id order, and the SHA-256 of them all."""
         from items.connectors import label_for, slug_for
 
         tools = list(self.tools.values())
@@ -401,6 +413,8 @@ class FakeSyncServer:
                                    "updatedAt": p.get("updatedAt") or p["setAt"]}
                                   for p in sorted(self.preferences.values(), key=lambda p: (p["scope"], p["id"]))],
         }
+        if self.key_times is not None:
+            body["connectorKeys"] = [{"credentialRef": ref, "savedAt": self.key_times[ref]} for ref in sorted(self.tool_credentials & set(self.key_times))]
         digest = hashlib.sha256(json.dumps(body, separators=(",", ":")).encode("utf-8")).hexdigest()
         return {"hash": digest, **body}
 
@@ -489,15 +503,16 @@ class FakeSyncServer:
             if method == "GET":
                 since = query.get("since")
                 had_history = bool(since) and since.endswith("m")
-                seq = since[:-1] if had_history else since
-                if seq is not None and not seq.isdigit():
+                at = re.fullmatch(r"(\d+)(?:h(\d+))?m?", since) if since else None
+                if since and at is None:
                     return 400, {"code": "SYNC_CURSOR_INVALID"}
+                seq, history_to = (int(at[1]), int(at[2] or 0)) if at else (0, self.seq)
                 spaces = set((query.get("spaces") or "build").split(","))
                 kinds = {k.strip() for k in (query.get("kinds") or "").split(",") if k.strip()}
                 unknown = next((k for k in kinds if k not in KINDS), None)
                 if unknown is not None:
                     return 400, {"code": "SYNC_KIND_INVALID", "params": {"kind": unknown}}
-                return 200, self._pull_page(int(seq) if seq else 0, int(query.get("limit") or DEFAULT_LIMIT),
+                return 200, self._pull_page(seq, history_to, int(query.get("limit") or DEFAULT_LIMIT),
                                             query.get("settingsHash"), spaces, kinds, had_history)
             if len(text) > MAX_BYTES:
                 return 413, {"code": "SYNC_TOO_LARGE"}
@@ -521,8 +536,8 @@ class FakeSyncServer:
         self.blob_asks.append(body)
         if len(put) + len(get) > 100:
             return 413, {"code": "SYNC_TOO_LARGE"}
-        return 200, {"put": {key: f"{self.url}/s3/{key}" for key in put if key not in self.blobs},
-                     "get": {key: f"{self.url}/s3/{key}" for key in get if key in self.blobs},
+        return 200, {"put": {key: BUCKET + key for key in put if key not in self.blobs},
+                     "get": {key: BUCKET + key for key in get if key in self.blobs},
                      "missing": [key for key in get if key not in self.blobs],
                      "expiresAt": iso(self.clock() + self.blob_url_ttl_s)}
 
@@ -558,9 +573,27 @@ class FakeSyncServer:
                     return {"code": "SYNC_BAD_ID", "params": {"table": table, "id": str(item_id)}}
         return None
 
+    def _not_refused(self, table: str, sent, rejected: list[dict]):
+        if not isinstance(sent, list) or not all(isinstance(row, dict) for row in sent):
+            return sent
+        kept = []
+        for row in sent:
+            named = str(row["record"]["jobId"] if table == "jobs" else row["usageDate"] if table == "usage"
+                        else f"{row['scope']}#{row['id']}" if table == "codingPreferences" else row.get("id"))
+            code = self.refuse.get((table, named)) or ("SYNC_ROW_TOO_LARGE" if table != "jobs" and len(json.dumps(row)) > MAX_ROW_BYTES else None)
+            if code is None:
+                kept.append(row)
+            else:
+                rejected.append({"table": table, "id": str(row["seq"]) if table == "usage" else named, "code": code})
+        return kept
+
     def _apply_push(self, body: dict, device_id: Optional[str] = None) -> dict:
+        from hosts.mac.sync.rows import _instant, after
+
         rejected: list[dict] = []
         clamped: list[dict] = []
+        cloud_times = body.get("cloudTimes") is True
+        body = {table: self._not_refused(table, sent, rejected) for table, sent in body.items() if table != "cloudTimes"}
         part_ids: dict[str, str] = {}
         instruction_ids: dict[str, str] = {}
         agent_ids: dict[str, str] = {}
@@ -571,7 +604,7 @@ class FakeSyncServer:
 
         def clamp(table: str, row: dict) -> str:
             updated_at = str(row.get("updatedAt"))
-            if updated_at <= limit:
+            if not after(updated_at, limit):
                 return updated_at
             taken = self.now_iso()
             clamped.append({"table": table, "id": row["id"], "updatedAt": taken})
@@ -580,8 +613,23 @@ class FakeSyncServer:
         def known(table: dict, item_id: str) -> Optional[dict]:
             return next((i for i in table.values() if i["id"] == item_id or i.get("clientId") == item_id), None)
 
+        def overtaken(table: str, row: dict, existing: Optional[dict]) -> bool:
+            if not existing or existing["id"] not in self.overtaken:
+                return False
+            rejected.append({"table": table, "id": row["id"], "code": "SYNC_UNKNOWN_PARENT", "params": {"id": row["id"]}})
+            return True
+
+        def times(updated_at: str, existing: dict) -> dict:
+            """When a pushed edit counts from, and the time a pull shows it with: later than the version's before it."""
+            if not cloud_times:
+                return {}
+            made = min(_instant(updated_at), _instant(self.now_iso()))
+            return {"editedAt": iso(made.timestamp()), "updatedAt": iso(max(made, _instant(existing["updatedAt"])).timestamp() + 0.001)}
+
         for row in rows("parts"):
             existing = known(self.parts, str(row["id"]))
+            if overtaken("parts", row, existing):
+                continue
             snapshot = row.get("snapshot") if isinstance(row.get("snapshot"), dict) else {}
             if (not existing and not UUID_V4.match(str(row["id"]))) or (existing and (existing["role"] == "VIEW" or existing.get("deletedAt"))):
                 rejected.append({"table": "parts", "id": row["id"], "code": "SYNC_FORBIDDEN", "params": {"id": row["id"], "table": "parts"}})
@@ -597,12 +645,15 @@ class FakeSyncServer:
                                          "creator": FAKE_ACCOUNT, "role": "OWNER", "creatorName": None, "visibility": "private",
                                          "versions": [{"name": name, "text": snapshot["text"]}]}
                 self._record("parts", server_id)
-            elif existing["updatedAt"] < updated_at:
-                self.put_part(id=existing["id"], name=name, text=snapshot["text"], updated_at=self.now_iso())
+            elif after(updated_at, existing.get("editedAt") or existing["updatedAt"]) and existing["versions"][-1] != {"name": name, "text": snapshot["text"]}:
+                taken = times(updated_at, existing)
+                self.put_part(id=existing["id"], name=name, text=snapshot["text"], updated_at=self.now_iso()).update(taken)
             if server_id != row["id"]:
                 part_ids[str(row["id"])] = server_id
         for row in rows("instructions"):
             existing = known(self.instructions, str(row["id"]))
+            if overtaken("instructions", row, existing):
+                continue
             if (not existing and not UUID_V4.match(str(row["id"]))) or (existing and (existing["role"] == "VIEW" or existing.get("deletedAt"))):
                 rejected.append({"table": "instructions", "id": row["id"], "code": "SYNC_FORBIDDEN", "params": {"id": row["id"], "table": "instructions"}})
                 continue
@@ -619,6 +670,12 @@ class FakeSyncServer:
                     blocks.append(block)
                     continue
                 part = known(self.parts, part_ids.get(block["partId"], block["partId"]))
+                shown = next((v["frozen"][part["id"]] for v in reversed((existing or {}).get("versions") or [])
+                              if part and part.get("deletedAt") and part["id"] in v["frozen"]), None)
+                if shown:
+                    pinned_past = True
+                    blocks.append({"type": "text", "text": shown["text"]})
+                    continue
                 if not part or part.get("deletedAt"):
                     unknown_part = unknown_part or block["partId"]
                     blocks.append(block)
@@ -636,11 +693,12 @@ class FakeSyncServer:
             name = row["name"] if isinstance(row.get("name"), str) else str(snapshot.get("name") or "")
             latest = existing["versions"][-1] if existing and existing["versions"] else None
             same = latest is not None and latest["name"] == name and json.dumps(latest["blocks"]) == json.dumps(blocks)
-            if not existing or (existing["updatedAt"] < updated_at and not same):
+            if not existing or (after(updated_at, existing["editedAt"]) and not same):
                 if not existing:
                     self.instructions[server_id] = {"id": server_id, "clientId": str(row["id"]), "updatedAt": "", "deletedAt": None, "name": name,
                                                     "creator": FAKE_ACCOUNT, "role": "OWNER", "creatorName": None, "versions": []}
-                self.put_instruction(id=server_id, name=name, blocks=blocks, updated_at=self.now_iso())
+                taken = times(updated_at, existing) if existing and not pinned_past else {}
+                self.put_instruction(id=server_id, name=name, blocks=blocks, updated_at=self.now_iso()).update(taken)
             if server_id != row["id"]:
                 instruction_ids[str(row["id"])] = server_id
             if pinned_past:
@@ -651,10 +709,10 @@ class FakeSyncServer:
                 rejected.append({"table": "agents", "id": row["id"], "code": "SYNC_AGENT_INVALID"})
                 continue
             existing = next((a for a in self.agents.values() if a.get("clientId") == row["id"] or a["id"] == row["id"]), None)
-            server_id = existing["id"] if existing else str(uuid.uuid4())
+            server_id = existing["id"] if existing else _agent_id()
             updated_at = clamp("agents", row)
-            if not existing or (existing["updatedAt"] < updated_at and not existing.get("deletedAt")):
-                self.agents[server_id] = {"id": server_id, "clientId": str(row["id"]), "updatedAt": updated_at, "spec": spec}
+            if not existing or (after(updated_at, existing["updatedAt"]) and not existing.get("deletedAt")):
+                self.agents[server_id] = {"id": server_id, "clientId": str(row["id"]), "updatedAt": self.now_iso(), "spec": spec}
                 self._record("agents", server_id)
             agent_ids[str(row["id"])] = server_id
         settings = _SettingsPush(self, rejected, clamped, agent_ids)
@@ -679,11 +737,8 @@ class FakeSyncServer:
                         rejected.append({"table": "tombstones", "id": row["id"], "code": "PART_IN_USE",
                                          "params": {"names": ", ".join(i["name"] for i in blocking), "count": str(len(placing)), "blocking": str(len(blocking))}})
                         continue
-                    for own in placing:
-                        latest = own["versions"][-1]
-                        self.put_instruction(id=own["id"], name=own["name"], blocks=[
-                            {"type": "text", "text": (latest["frozen"].get(item["id"]) or {}).get("text", "")}
-                            if b.get("type") == "part" and b.get("partId") == item["id"] else b for b in latest["blocks"]])
+                    self.web_delete_part(item["id"])
+                    continue
                 self.delete_item(table, item["id"], self.now_iso())
                 continue
             store = {"conversations": self.conversations, "projects": self.projects}.get(table)
@@ -705,35 +760,34 @@ class FakeSyncServer:
                                         "createdAt": (existing or {}).get("createdAt") or row.get("createdAt"), "updatedAt": updated_at}
             self._record("projects", row["id"])
         for row in rows("conversations"):
-            existing = self.conversations.get(row["id"])
-            if existing and existing.get("deletedAt"):
-                continue
-            if row.get("projectId") and row["projectId"] not in self.projects:
-                rejected.append({"table": "conversations", "id": row["id"], "code": "SYNC_UNKNOWN_PARENT"})
-                continue
-            agent_id = row.get("agentId")
-            if isinstance(agent_id, str):
-                agent_id = agent_ids.get(agent_id, agent_id)
-            if agent_id and not str(agent_id).startswith("bundled:") and agent_id not in self.agents:
-                rejected.append({"table": "conversations", "id": row["id"], "code": "SYNC_UNKNOWN_AGENT"})
-                continue
+            existing, space = self.conversations.get(row["id"]), row.get("space") or "build"
             updated_at = clamp("conversations", row)
-            if existing and existing["updatedAt"] >= updated_at:
+            # A chat has no agent of its own, and a project the account doesn't have is none.
+            agent_id = row.get("agentId") if space == "build" else None
+            if isinstance(agent_id, str) and UUID_V4.match(agent_id):
+                agent_id = agent_ids.get(agent_id) or next((a["id"] for a in self.agents.values() if a.get("clientId") == agent_id), None)
+                if agent_id is None:
+                    rejected.append({"table": "conversations", "id": row["id"], "code": "SYNC_UNKNOWN_AGENT"})
+                    continue
+            project = self.projects.get(row.get("projectId") or "")
+            # The times are DynamoDB strings: compared as text.
+            if existing and (existing.get("deletedAt") or existing["space"] != space or existing["updatedAt"] >= updated_at):
                 continue
-            self.conversations[row["id"]] = {"pinnedAt": None, "lastReplyAt": None, "parentConversationId": None, **(existing or {}),
-                                             "id": row["id"], "title": row.get("title"), "projectId": row.get("projectId"),
-                                             "lastReadAt": row.get("lastReadAt"), "agentId": agent_id, "client": row.get("client"),
-                                             "space": row.get("space") or "build",
-                                             "createdAt": (existing or {}).get("createdAt") or row.get("createdAt"), "updatedAt": updated_at}
+            sent = {"lastReadAt": row.get("lastReadAt"), "lastReplyAt": row.get("lastReplyAt"), "agentId": agent_id}
+            self.conversations[row["id"]] = {
+                **NEW_CONVERSATION, "id": row["id"], "client": row.get("client"), "createdAt": row.get("createdAt"), "activityAt": updated_at, "space": space,
+                **(existing or {}), **{k: v for k, v in sent.items() if v is not None}, "title": (row.get("title") or "")[:MAX_TITLE_LENGTH] or None,
+                "projectId": row["projectId"] if project and not project.get("deletedAt") else None, "updatedAt": updated_at,
+                **({"activityAt": self.now_iso()} if space == "chat" else {})}
             self._record("conversations", row["id"])
         for row in rows("pins"):
-            existing = self.conversations.get(row["id"])
-            if not existing or existing.get("deletedAt"):
+            existing, updated_at = self.conversations.get(row["id"]), clamp("pins", row)
+            if not existing:
+                rejected.append({"table": "pins", "id": row["id"], "code": "SYNC_UNKNOWN_CONVERSATION"})
                 continue
-            updated_at = clamp("pins", row)
-            if existing["updatedAt"] > updated_at:
+            if existing.get("deletedAt") or existing["space"] != (row.get("space") or "build") or (existing["pinUpdatedAt"] or "") >= updated_at:
                 continue
-            self.conversations[row["id"]] = {**existing, "pinnedAt": row.get("pinnedAt"), "updatedAt": max(existing["updatedAt"], updated_at)}
+            existing.update({"pinnedAt": row.get("pinnedAt"), "pinUpdatedAt": updated_at, **({"activityAt": self.now_iso()} if existing["space"] == "chat" else {})})
             self._record("conversations", row["id"])
         for row in rows("messages"):
             if row["id"] in self.messages:
@@ -750,6 +804,11 @@ class FakeSyncServer:
                 if named and named in self.instructions else {}
             self.messages[row["id"]] = {**rest, **instruction, "sequence": self._sequence_for(row["conversationId"])}
             self._record("messages", row["id"])
+            chat = self.conversations[row["conversationId"]]
+            chat["activityAt"] = self.now_iso()
+            if chat["space"] == "chat" and row.get("role") == "assistant":
+                chat["lastReplyAt"] = row.get("createdAt")
+            self._record("conversations", row["conversationId"])
         for entry in rows("jobs"):
             record = entry.get("record") if isinstance(entry.get("record"), dict) else {}
             job_id = str(record.get("jobId"))
@@ -815,8 +874,8 @@ class FakeSyncServer:
             elif not isinstance(row.get("createdAt"), str):
                 bad(op_id, "createdAt")
             else:
-                parsed.append({**row, "createdAt": min(row["createdAt"], limit)})
-        for row in sorted(parsed, key=lambda r: (r["createdAt"], r["id"])):
+                parsed.append({**row, "createdAt": self.now_iso() if after(row["createdAt"], limit) else row["createdAt"]})
+        for row in sorted(parsed, key=lambda r: (_ms(r["createdAt"]), r["id"])):
             op_id, target, op = row["id"], row["target"], row["op"]
             if op_id in self.memory_ops:
                 continue
@@ -902,7 +961,11 @@ class FakeSyncServer:
         self.usage_seq[device_id] = last
         return last
 
-    def _pull_page(self, since: int, limit_asked: int, settings_hash: Optional[str], spaces: set, kinds: Optional[set] = None,
+    def _not_in_history(self, table: str, item_id: str) -> bool:
+        """What BuildSyncService.historyItems and memoryHistory leave out: deletions, and what became of a memory."""
+        return table == "memoryOps" or table in ("agents", "parts", "instructions") and bool(getattr(self, table)[item_id].get("deletedAt"))
+
+    def _pull_page(self, since: int, history_to: int, limit_asked: int, settings_hash: Optional[str], spaces: set, kinds: Optional[set] = None,
                    had_history: bool = False) -> dict:
         limit = min(max(1, limit_asked or DEFAULT_LIMIT), MAX_LIMIT)
         ops = "memoryOps" in (kinds or set())
@@ -921,7 +984,9 @@ class FakeSyncServer:
                         "text": memory["text"], "placements": memory["placements"], "kind": memory["kind"],
                         **({"category": memory["category"]} if memory.get("category") else {}),
                         **({"sourceType": memory["sourceType"]} if memory.get("sourceType") else {})})
-        for _, table, item_id in due:
+        for seq, table, item_id in due:
+            if seq <= history_to and self._not_in_history(table, item_id):
+                continue
             if table == "conversations":
                 row = self.conversations[item_id]
                 if row.get("space", "build") not in spaces:
@@ -929,8 +994,9 @@ class FakeSyncServer:
                 if row.get("deletedAt"):
                     page["tombstones"].append({"table": "conversations", "id": item_id, "deletedAt": row["deletedAt"], "space": row.get("space", "build")})
                 else:
-                    page["conversations"].append({**row, "activityAt": row["updatedAt"]})
-                    page["pins"].append({"id": item_id, "pinnedAt": row.get("pinnedAt"), "updatedAt": row["updatedAt"], "space": row.get("space", "build")})
+                    page["conversations"].append({k: v for k, v in row.items() if k != "pinUpdatedAt"})
+                    page["pins"].append({"id": item_id, "pinnedAt": row.get("pinnedAt"), "space": row.get("space", "build"),
+                                         "updatedAt": row["pinUpdatedAt"] or row["pinnedAt"] or row.get("createdAt")})
             elif table == "projects":
                 row = self.projects[item_id]
                 if row.get("space", "build") not in spaces:
@@ -961,7 +1027,8 @@ class FakeSyncServer:
                 page["memoryOps"].append({k: v for k, v in self.memory_ops[item_id].items() if k != "seq"})
         last = due[-1][0] if due else since
         settings = self.settings()
-        return {"cursor": str(last) + ("m" if ops or had_history else ""), "hasMore": any(c[0] > last and (ops or c[1] != "memoryOps") for c in self.changes),
+        in_history = f"h{history_to}" if last < history_to else ""
+        return {"cursor": str(last) + in_history + ("m" if ops or had_history else ""), "hasMore": any(c[0] > last and (ops or c[1] != "memoryOps") for c in self.changes),
                 **page, **({"settings": settings} if settings["hash"] != settings_hash else {})}
 
 

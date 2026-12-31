@@ -12,6 +12,7 @@ import { useVendorDisplayNames } from '../../../hooks/useVendorDisplayNames'
 import { SettingsFrame } from './SettingsFrame'
 import { useSettingsShell } from '../SettingsShellContext'
 import { keyStatusText } from '../../../utils/serverMessage'
+import { keyChangeErrorText } from '../../../services/keyChanges'
 import styles from './AISettings.module.scss'
 
 const ALL_VENDOR_IDS = Object.values(AIVendor) as string[]
@@ -25,6 +26,7 @@ export function AISettings(): React.ReactElement {
         getAccessTokenSilently,
         isAuthenticated,
         updateVendorApiKeyStatus,
+        reloadKeys,
         aiVendorAPIKeyStatusList,
         aiConfigPreferences,
     } = useAuth()
@@ -109,7 +111,10 @@ export function AISettings(): React.ReactElement {
     const handleSaveKey = async (vendor: string, apiKey: string) => {
         requireAuth()
         const token = await getAccessTokenSilently()
-        const response = await storeCustomerVendorApiKey(token, { aiVendor: vendor, apiKey })
+        const response = await storeCustomerVendorApiKey(token, { aiVendor: vendor, apiKey }).catch(error => {
+            void reloadKeys()
+            throw new Error(keyChangeErrorText(error, vendorDisplayName(vendor), ''))
+        })
         if (response.apiKeyStatus.updateSuccessful) {
             updateVendorApiKeyStatus(response.apiKeyStatus)
         }

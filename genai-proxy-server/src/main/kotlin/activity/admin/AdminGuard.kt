@@ -12,7 +12,9 @@ import com.genflowly.messages.KeyMessage
 import com.genflowly.messages.NotFoundException
 import com.genflowly.messages.ServerMessage
 import com.genflowly.messages.errorResponse
+import com.genflowly.messages.refusal
 import com.genflowly.messages.respondMessage
+import com.genflowly.messages.respondRefusal
 import com.genflowly.models.api.AdminAuditEntry
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.observability.Metrics
@@ -143,7 +145,7 @@ private val MUTATIONS = setOf(HttpMethod.Post, HttpMethod.Put, HttpMethod.Patch,
 private const val MAX_TARGET_LENGTH = 256
 
 /** Path parameters that name what an admin route changes, most specific first. */
-private val TARGET_PARAMETERS = listOf("keyId", "customerId", "aiVendor", "vendor", "requestType", "entityId", "graphId", "helperId")
+private val TARGET_PARAMETERS = listOf("keyId", "customerId", "targetCustomerId", "aiVendor", "vendor", "requestType", "entityId", "graphId", "helperId")
 
 /** The raw request body, when a route handler receives it and before anything parses it. */
 private object RequestBodyReceived : Hook<suspend (ApplicationCall, ByteReadChannel) -> ByteReadChannel> {
@@ -339,6 +341,7 @@ suspend inline fun ApplicationCall.respondingAdminErrors(
     } catch (e: ForbiddenException) {
         respond(HttpStatusCode.Forbidden, errorResponse(e.serverMessage, e.params))
     } catch (e: Exception) {
+        e.refusal()?.let { return respondRefusal(it) }
         logger.error(failure, e.redactedForLog())
         respondMessage(HttpStatusCode.InternalServerError, GeneralMessage.INTERNAL_ERROR)
     }

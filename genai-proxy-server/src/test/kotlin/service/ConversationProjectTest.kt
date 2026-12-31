@@ -36,7 +36,7 @@ class ConversationProjectTest {
     private val projectRepo = mockk<ProjectRepository>()
     private val service = ConversationManagementService(
         conversationService, conversationRepo, mockk(relaxed = true), projectRepo,
-        mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
+        mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
         mockk(relaxed = true), com.genflowly.di.AppScope(), mockk(relaxed = true), ContentFilter(emptyList())
     )
 
@@ -44,7 +44,7 @@ class ConversationProjectTest {
         coEvery { conversationService.getConversationRole(conv, customerId) } returns role
         coEvery { conversationRepo.getConversationAttributes(conv, customerId) } returns ConversationAttributes()
         if (role == ShareRole.OWNER) {
-            coEvery { conversationRepo.getConversationById(conv) } returns
+            coEvery { conversationRepo.getConversationById(conv, any()) } returns
                 com.genflowly.models.Conversation(conversationId = conv, customerId = customerId, client = "REACT_APP")
         }
     }

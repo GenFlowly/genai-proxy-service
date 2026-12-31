@@ -60,9 +60,17 @@ class ClientRateLimiter(
                 bucket.tokens -= wanted
                 return null
             }
-            return ceil((wanted - bucket.tokens) / refillPerNano / 1_000_000_000.0).toLong().coerceAtLeast(1)
+            return secondsToRefill(wanted - bucket.tokens)
         }
     }
+
+    /** The seconds until [client] may take [tokens], at least 1; takes none. */
+    fun secondsUntil(client: String, tokens: Double): Long {
+        val bucket = buckets[client] ?: return 1
+        return synchronized(bucket) { secondsToRefill(min(tokens, burst) - bucket.tokens - (nanoTime() - bucket.updatedAt) * refillPerNano) }
+    }
+
+    private fun secondsToRefill(tokens: Double): Long = ceil(tokens / refillPerNano / 1_000_000_000.0).toLong().coerceAtLeast(1)
 
     /** Returns [tokens] a [tryAcquire] took for something that then wasn't done; the bucket never holds more than a full one. */
     fun giveBack(client: String, tokens: Double) {

@@ -10,6 +10,7 @@ const SERVER_MESSAGES: Record<string, string> = {
     INVALID_REQUEST: 'Invalid request',
     INVALID_REQUEST_FORMAT: 'Invalid request format',
     INVALID_REQUEST_BODY: 'Invalid request body',
+    ITEM_TOO_LARGE: 'This is too long to save. Make it shorter and try again.',
     MISSING_PARAMETER: 'Missing {name}',
     ACCESS_DENIED: 'Access denied',
     FORBIDDEN: 'Forbidden',

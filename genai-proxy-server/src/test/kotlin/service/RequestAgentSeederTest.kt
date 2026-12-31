@@ -98,7 +98,7 @@ class RequestAgentSeederTest {
         assertEquals("MEMORY", createReq.captured.category)
         val node = createReq.captured.nodes.single()
         val config = Json.parseToJsonElement(node.config).jsonObject
-        assertEquals("gpt-5", config["model_preference"]!!.jsonObject["model"]!!.jsonPrimitive.content)
+        assertEquals("gpt-5.6-sol", config["model_preference"]!!.jsonObject["model"]!!.jsonPrimitive.content)
         assertEquals("4000", config["max_tokens"]!!.jsonPrimitive.content)
         assertEquals("none", config["thinking_level"]!!.jsonPrimitive.content)
         assertEquals("json", config["output_format"]!!.jsonPrimitive.content)

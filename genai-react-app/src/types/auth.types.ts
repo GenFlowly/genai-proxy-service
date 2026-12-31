@@ -30,6 +30,9 @@ export interface AuthContextType {
     // No Auth0 session once the SDK has loaded: nothing account-specific can
     // load, so UI asks the user to log in instead of reporting it empty.
     isSignedOut: boolean;
+    // The host announced another account and the page still holds the one before:
+    // nothing of an account is on the page until it is forgotten.
+    isSwitchingAccount: boolean;
     // True while the background /onboard sync is in flight for an
     // authenticated user; strict isAuthenticated stays false until it succeeds
     isOnboarding: boolean;
@@ -52,6 +55,7 @@ export interface AuthContextType {
         isConfigValid: boolean;
         status: VectorDBConfigStatusValue;
         updateSuccessful: boolean;
+        savedAt?: string | null;
     }[];
     updateVendorApiKeyStatus: (status: AIVendorAPIKeyStatus) => void;
     updateVectorDBConfigStatus: (status: StoreCustomerVectorDBConfigResponse['configStatus']) => void;
@@ -63,6 +67,8 @@ export interface AuthContextType {
     refreshInstructions: () => Promise<void>;
     /** Re-runs the /onboard sync, e.g. after a change that invalidates the cached key statuses. */
     resyncAccount: () => void;
+    /** Asks again which AI provider keys and which vector database are stored. Never fails: the lists then stay as they are. */
+    reloadKeys: () => Promise<void>;
     updateInstruction: (instruction: InstructionResponse) => void;
     customerName?: string;
     customerPicture?: string;

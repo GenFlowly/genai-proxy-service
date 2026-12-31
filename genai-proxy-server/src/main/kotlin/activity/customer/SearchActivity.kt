@@ -2,6 +2,7 @@ package com.genflowly.activity.customer
 
 import com.genflowly.Routes
 import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.respondInternalError
 import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.SearchCustomerResponse
@@ -14,9 +15,6 @@ import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import io.ktor.server.auth.jwt.JWTPrincipal
 import io.ktor.server.auth.principal
-import mu.KotlinLogging
-
-private val logger = KotlinLogging.logger {}
 
 fun Route.registerSearchRoutes(
     customerProfileService: CustomerProfileService,
@@ -68,8 +66,7 @@ fun Route.registerSearchRoutes(
 
                 call.respond(HttpStatusCode.OK, customerProfileService.searchByUsername(username, excluded))
             } catch (e: Exception) {
-                logger.error("Failed to search by username", e)
-                call.respond(HttpStatusCode.InternalServerError)
+                call.respondInternalError(e)
             }
         }
     }

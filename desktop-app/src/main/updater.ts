@@ -1,4 +1,4 @@
-import type { LogFields } from '../runner/log';
+import { describeError, LogFields } from '../runner/log';
 import type { Timers } from '../runner/runner';
 import type { UpdateFiles } from './updateFiles';
 
@@ -189,12 +189,6 @@ export function releaseFor(feed: Feed, currentVersion: string, hostArch: string,
     if (!best || isNewer(release.version, best.version)) best = release;
   }
   return best ?? (isNewer(newest.version, currentVersion) ? newest : null);
-}
-
-/** An error's message for the log, with any URL taken out: a download's address is signed. */
-export function logMessage(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error);
-  return message.replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, '[url]').slice(0, 300);
 }
 
 /**
@@ -449,7 +443,7 @@ export class Updater {
     try {
       response = await this.fetchImpl(this.options.feedUrl, { signal: AbortSignal.timeout(FEED_TIMEOUT_MS) });
     } catch (error) {
-      this.options.log('update feed unreachable', { message: logMessage(error) });
+      this.options.log('update feed unreachable', { error: describeError(error) });
       return undefined;
     }
     if (response.status === 404) {
@@ -543,16 +537,16 @@ export class Updater {
     this.emit();
     try {
       const feed = await this.readFeed();
-      if (feed === undefined) throw new Error('The feed could not be read');
-      if (feed === null) throw new Error('The feed offers no release');
+      if (feed === undefined) throw new Error('FEED_UNREADABLE');
+      if (feed === null) throw new Error('FEED_WITHOUT_RELEASE');
       const release = releaseFor(feed, this.options.currentVersion, this.arch, this.macOS);
-      if (!release) throw new Error(`The feed offers ${feed.currentRelease.version}, which is not later than this version`);
-      if (!runsOn(release.arch, this.arch)) throw new Error(`The feed offers a release for ${release.arch}, which this Mac (${this.arch}) can't run`);
-      if (!macOSAllows(release.minimumMacOS, this.macOS)) throw new Error(`The feed offers a release for macOS ${release.minimumMacOS}, above this Mac's ${this.macOS}`);
-      if (this.staged && !isNewer(release.version, this.staged)) throw new Error(`The feed offers ${release.version}, which is not later than the one downloaded`);
-      if (!release.url) throw new Error('The feed has no download link');
+      if (!release) throw new Error('FEED_NOT_LATER');
+      if (!runsOn(release.arch, this.arch)) throw new Error('FEED_FOR_ANOTHER_ARCH');
+      if (!macOSAllows(release.minimumMacOS, this.macOS)) throw new Error('FEED_FOR_A_LATER_MACOS');
+      if (this.staged && !isNewer(release.version, this.staged)) throw new Error('FEED_NOT_LATER');
+      if (!release.url) throw new Error('FEED_WITHOUT_LINK');
       // The zip is checked against the feed's digest before Squirrel sees it (UA-711): a release without one isn't installed.
-      if (!release.sha256) throw new Error('The feed gives no SHA-256 for the download');
+      if (!release.sha256) throw new Error('FEED_WITHOUT_DIGEST');
       if (attempt !== this.attempt) return;
       if (release.version !== this.target) {
         this.target = release.version;
@@ -618,7 +612,7 @@ export class Updater {
     });
     updater.on('error', (error) => {
       if (this.phase === 'downloading') return this.failed(error);
-      this.options.log('update error', { message: logMessage(error) });
+      this.options.log('update error', { error: describeError(error) });
       if (this.restarting) this.callOffRestart();
     });
   }
@@ -627,7 +621,7 @@ export class Updater {
   private failed(error: unknown): void {
     this.attempt++;
     void this.options.files.discard();
-    this.options.log('update failed', { version: this.target, message: logMessage(error) });
+    this.options.log('update failed', { version: this.target, error: describeError(error) });
     if (this.staged) {
       this.phase = 'ready';
       this.target = this.staged;
@@ -667,11 +661,11 @@ export class Updater {
     const ending: Promise<void>[] = [];
     if (host.jobRunning()) {
       log('update: ending the coding job to restart');
-      ending.push(host.endJob().catch((error: unknown) => log('update: the job did not end', { message: logMessage(error) })));
+      ending.push(host.endJob().catch((error: unknown) => log('update: the job did not end', { error: describeError(error) })));
     }
     if (host.importRunning()) {
       log('update: cancelling the import to restart');
-      ending.push(host.cancelImport().catch((error: unknown) => log('update: the import did not stop', { message: logMessage(error) })));
+      ending.push(host.cancelImport().catch((error: unknown) => log('update: the import did not stop', { error: describeError(error) })));
     }
     await Promise.all(ending);
     this.install();
@@ -686,7 +680,7 @@ export class Updater {
     try {
       this.options.autoUpdater.quitAndInstall();
     } catch (error) {
-      this.options.log('update error', { message: logMessage(error) });
+      this.options.log('update error', { error: describeError(error) });
       this.callOffRestart();
     }
   }

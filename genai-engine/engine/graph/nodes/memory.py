@@ -2,14 +2,17 @@ import asyncio
 import logging
 import os
 import re
+import threading
 from datetime import datetime, timezone
 from typing import Optional
 
 from encoding_library.observability import count, observe
+from graph import off_loop
 from graph.bounded_cache import BoundedCache
-from graph.entitlements import can_search_vectors
+from graph.entitlements import can_search
 from graph.state import RetrievalState
 import ports
+from ports import clock
 from ports.cloud.lazy import boto3, Key
 
 logger = logging.getLogger(__name__)
@@ -40,8 +43,6 @@ _DEFAULT_MAX_MEMORIES = 20
 # recall off.
 _DEFAULT_RECALL_TOP_K = 4
 _DEFAULT_RECALL_MIN_SCORE = 0.5
-# Same Milvus search params the request schema defaults to (models.py).
-_RECALL_SEARCH_PARAMS = {"metric_type": "COSINE", "params": {"nprobe": 10}}
 
 # EPISODIC ranking blends recency into the cosine score (generative-agents
 # style additive boost): ranking = cosine + weight * 0.5**(age_days/half_life).
@@ -55,6 +56,11 @@ _RECALL_SEARCH_PARAMS = {"metric_type": "COSINE", "params": {"nprobe": 10}}
 _DEFAULT_RECALL_RECENCY_WEIGHT = 0.2
 _DEFAULT_RECALL_HALF_LIFE_DAYS = 30.0
 
+# What a reply waits for its memories at most, then it goes on without them.
+_LOAD_SECONDS = 8.0
+# The search keeps 2 of them for what the words found: a vendor that hangs holds the reply up for 4.
+_RECALL_SECONDS = 6.0
+
 _CACHE_TTL_SECONDS = 60
 _CACHE_MAX_SIZE = 256
 
@@ -63,12 +69,8 @@ _dynamodb = None
 # customer_id -> ALL memory items. CORE filtering and EPISODIC lookup both
 # read from this one cached DDB query.
 _memory_cache = BoundedCache(_CACHE_MAX_SIZE, ttl_seconds=_CACHE_TTL_SECONDS)
-
-# customer_id -> {(model_type, model_name): [collection]}. Listing/describing
-# collections costs Zilliz round-trips on a node that runs every turn; memory
-# collections only change when a customer's first memory is encoded, so short
-# staleness is harmless.
-_collection_cache = BoundedCache(_CACHE_MAX_SIZE, ttl_seconds=_CACHE_TTL_SECONDS)
+_memory_change_lock = threading.Lock()
+_memory_changes = 0
 
 
 def _get_dynamodb():
@@ -103,9 +105,21 @@ def _get_cached_memories(customer_id: str) -> list[dict]:
     cached = _memory_cache.get(customer_id)
     if cached is not None:
         return cached
+    changes = _memory_changes
     memories = _load_memories(customer_id)
-    _memory_cache.set(customer_id, memories)
+    with _memory_change_lock:
+        if changes == _memory_changes:
+            _memory_cache.set(customer_id, memories)
     return memories
+
+
+def forget_cached_memories(customer_id: str) -> None:
+    """For a host that changed the customer's memories: the next reply reads them again, and a load that began before
+    the change keeps nothing."""
+    global _memory_changes
+    with _memory_change_lock:
+        _memory_changes += 1
+        _memory_cache.pop(customer_id, None)
 
 
 def kind_here(item: dict, project_id: Optional[str]) -> Optional[str]:
@@ -191,81 +205,14 @@ def record_usage(
     loop.run_in_executor(None, _write_usage, customer_id, memory_context, list(used), source)
 
 
-# ── EPISODIC recall (vector search over the shared memory collections) ──
+# ── EPISODIC recall ──
 #
-# The write side embeds every memory into the shared 'memory_{model}'
-# collection, stamped with the customer_id partition key (/encode-memory);
-# this is the read side: embed the current message, search those collections
-# customer-scoped, and join hits back to DynamoDB by memory_key. DDB stays the
-# source of truth — a hit whose key is no longer stored (deleted memory, stale
-# vector) or is a CORE memory already injected above is dropped. CORE beyond
-# the max_memories cap is NOT injected, so it stays recall-eligible here
-# instead of silently disappearing.
-
-
-def _milvus_client(customer_id: str):
-    # Lazy import: pymilvus must not be a price of importing this module.
-    from ports.cloud.lazy import cloud_module
-
-    from graph import vector_db_endpoints
-
-    get_milvus_client = cloud_module("encoding_library.utils.vector_db", "memory recall").get_milvus_client
-    vector_db_endpoints.install()
-    return get_milvus_client(customer_id)
-
-
-def _embed_query(
-    customer_id: str, query: str, model_type: Optional[str], model_name: Optional[str]
-) -> Optional[list]:
-    # Lazy import: the embedding stack loads models into process memory.
-    from encoding_library.utils.embedding_utils import create_embeddings
-    from graph.nodes.retrieval import customer_embedding_model
-
-    encoder = customer_embedding_model(customer_id, model_type, model_name)
-    embeddings = create_embeddings([query], encoder, customer_id=customer_id)
-    if not embeddings:
-        return None
-    return embeddings[0].get("vector")
-
-
-def _is_memory_collection(name: str) -> bool:
-    # Lazy import: pymilvus/boto3-adjacent modules must not be a price of
-    # importing this module.
-    from ports.cloud.lazy import cloud_module
-
-    collection_data_type = cloud_module("encoding_library.utils.vector_db", "memory recall").collection_data_type
-
-    return collection_data_type(name) == "memory"
-
-
-def _memory_collections(client, customer_id: str, fallback_model: tuple) -> dict:
-    """The shared memory collections grouped by embedding model, read from the
-    collection-description metadata (same convention as the retrieval node);
-    cached per customer (the Milvus client — and so the visible collections —
-    is resolved per customer). Searches against these collections must be
-    customer-scoped. The request-supplied fallback model only applies to
-    collections without metadata, so caching across requests is safe in
-    practice."""
-    cached = _collection_cache.get(customer_id)
-    if cached is not None:
-        return cached
-
-    from encoding_library.utils.model_registry import parse_collection_description, resolve_model
-
-    grouped: dict = {}
-    for name in client.list_collections():
-        if not _is_memory_collection(name):
-            continue
-        model = resolve_model(*fallback_model)
-        try:
-            meta = parse_collection_description(client.describe_collection(name).get("description"))
-            if meta:
-                model = resolve_model(meta.get("model_type"), meta.get("model_name"))
-        except Exception as e:
-            logger.warning("Could not read metadata for collection '%s': %s", name, e)
-        grouped.setdefault(model, []).append(name)
-    _collection_cache.set(customer_id, grouped)
-    return grouped
+# The current message is asked of the host's index (the Mac's own, or the
+# cloud's unified one) and what it finds is joined to the stored memories by
+# key: DynamoDB stays the source of truth, so a deleted memory, or a CORE one
+# already injected above, never comes back. CORE beyond the max_memories cap
+# is NOT injected, so it stays recall-eligible here instead of silently
+# disappearing.
 
 
 def _parse_timestamp(value) -> Optional[datetime]:
@@ -306,58 +253,30 @@ def _local_scores(local, customer_id: str, query: str, recallable_by_key: dict, 
     return best_score
 
 
-def _cloud_scores(state: RetrievalState, customer_id: str, query: str, recallable_by_key: dict, top_k: int,
-                  min_score: float) -> dict[str, float]:
-    """Raw cosine per recallable memory from the customer's memory collections."""
-    # Lazy import, same reason as _milvus_client.
-    from ports.cloud.lazy import cloud_module
+def unified_matches(customer_id: str, query: str, among, top_k: int, min_score: float, *, use: str,
+                    min_score_given: bool = True) -> dict[str, Optional[float]]:
+    """The memories of [among] the unified index finds, best first, each with
+    its raw cosine; None for one only its words found. Blocks."""
+    from ports.cloud import rag
 
-    customer_filter = cloud_module("encoding_library.utils.vector_db", "memory recall").customer_filter
+    answer = rag.search(customer_id, query, use=use, kinds=[rag.MEMORY], top_n=max(top_k * 4, 16),
+                        floor=min_score if min_score_given else None, default_floor=min_score,
+                        keep=lambda found: found.key in among)
+    return {found.key: found.cosine for found in answer.found}
 
-    client = _milvus_client(customer_id)
-    grouped = _memory_collections(
-        client, customer_id, (state.get("model_type"), state.get("model_name"))
-    )
-    if not grouped:
-        return {}
 
-    best_score: dict[str, float] = {}
-    for (model_type, model_name), collection_names in grouped.items():
-        vector = _embed_query(customer_id, query, model_type, model_name)
-        if vector is None:
-            count("embedding_failure_total", source="memory_recall", model=model_name or "")
-            logger.error(
-                "Node memory: query embedding failed for model %s/%s", model_type, model_name
-            )
-            continue
-        for collection_name in collection_names:
-            search_res = client.search(
-                collection_name=collection_name,
-                data=[vector],
-                # Shared collection: scope to this customer's rows.
-                filter=customer_filter(customer_id),
-                # Over-fetch: shown-CORE hits (already injected), stale
-                # vectors and other projects' memories are dropped after the
-                # search, so the floor must survive that.
-                limit=max(top_k * 4, 16),
-                search_params=_RECALL_SEARCH_PARAMS,
-                output_fields=["memory_key"],
-            )
-            for hits in search_res:
-                for hit in hits:
-                    score = hit.get("distance", 0.0)
-                    key = (hit.get("entity") or {}).get("memory_key")
-                    if not key or key not in recallable_by_key:
-                        continue
-                    # Observed BEFORE the floor so the score distribution in
-                    # Grafana shows what the current floor cuts — the data for
-                    # tuning recall_min_score.
-                    observe("memory_recall_score", score)
-                    if score < min_score:
-                        continue
-                    if score > best_score.get(key, -1.0):
-                        best_score[key] = score
-    return best_score
+def _unified_scores(customer_id: str, query: str, recallable_by_key: dict, top_k: int, min_score: float,
+                    min_score_given: bool) -> dict[str, float]:
+    """Raw cosine per recallable memory from the unified index. One only its
+    words found ranks as one at the floor."""
+    from ports.cloud import rag
+
+    matches = unified_matches(customer_id, query, recallable_by_key, top_k, min_score, use=rag.RECALL,
+                              min_score_given=min_score_given)
+    for score in matches.values():
+        if score is not None:
+            observe("memory_recall_score", score)
+    return {key: min_score if score is None else score for key, score in matches.items()}
 
 
 def _recall_episodic(
@@ -367,11 +286,14 @@ def _recall_episodic(
     min_score: float,
     recency_weight: float,
     half_life_days: float,
+    min_score_given: bool = True,
 ) -> list[dict]:
     """Stored memories related to the current message, best ranking first:
     [{"memory": <ddb item>, "score": float}], at most top_k. Ranking blends
     the raw cosine with a bounded recency boost; "score" stays the raw cosine
-    (it is what the floor gated and what the metric observed)."""
+    (it is what the floor gated and what the metric observed).
+    min_score_given False: min_score is the node's default, which a
+    deployment's floor for recall replaces."""
     query = (state.get("original_query") or "").strip()
     if not query:
         return []
@@ -379,11 +301,11 @@ def _recall_episodic(
     if (local := ports.installed("search")) is not None:
         best_score = _local_scores(local, customer_id, query, recallable_by_key, top_k, min_score)
     else:
-        best_score = _cloud_scores(state, customer_id, query, recallable_by_key, top_k, min_score)
+        best_score = _unified_scores(customer_id, query, recallable_by_key, top_k, min_score, min_score_given)
     if not best_score:
         return []
 
-    now = datetime.now(timezone.utc)
+    now = clock.now()
     use_recency = recency_weight > 0 and half_life_days > 0
 
     def _ranking(kv: tuple[str, float]) -> float:
@@ -458,11 +380,11 @@ def memory(node_id: Optional[str] = None):
         more "always-relevant" facts than every turn can carry, which is a
         curation problem to fix at the source.
       - EPISODIC memories (plus overflow CORE) are recalled per message: the
-        current query is embedded and searched against the customer's memory
-        vector collections; hits at or above recall_min_score (raw cosine) are
+        current query is searched among the customer's memories; hits at or
+        above recall_min_score (raw cosine) are
         ranked by cosine + a bounded recency boost and the top recall_top_k
         are injected under a "possibly relevant" header. Recall is
-        best-effort — any failure degrades to the CORE-only block, never
+        best-effort — any failure, _RECALL_SECONDS running out included, degrades to the CORE-only block, never
         breaks generation.
 
     Governance stays upstream: the node is inert unless the request carries
@@ -503,7 +425,8 @@ def memory(node_id: Optional[str] = None):
         )
 
         try:
-            memories = _get_cached_memories(state["customer_id"])
+            memories = await asyncio.wait_for(
+                asyncio.to_thread(_get_cached_memories, state["customer_id"]), _LOAD_SECONDS)
         except Exception:
             # Memory must never break generation — but count the degradation:
             # without this, memory being silently down is invisible to alarms.
@@ -536,23 +459,26 @@ def memory(node_id: Optional[str] = None):
         recallable_by_key.update({i["memoryId"]: i for i in overflow_core})
 
         recalled: list[dict] = []
-        # EPISODIC recall embeds the message and searches the vector DB, so
-        # it needs both; without them only CORE memories apply.
-        if recall_top_k > 0 and recallable_by_key and can_search_vectors(state.get("entitlements")):
+        # Without a search for this customer only CORE memories apply.
+        if recall_top_k > 0 and recallable_by_key and can_search(state.get("entitlements")):
             try:
-                recalled = _recall_episodic(
+                recalled = await off_loop.search(
+                    state["customer_id"],
+                    _RECALL_SECONDS,
+                    _recall_episodic,
                     state,
                     recallable_by_key,
                     recall_top_k,
                     recall_min_score,
                     recall_recency_weight,
                     recall_half_life_days,
+                    raw_min_score is not None,
                 )
-            except Exception:
+            except Exception as e:
                 count("memory_recall_failure_total", source="node")
-                logger.exception(
-                    "EPISODIC recall failed for %s; continuing with CORE only",
-                    state["customer_id"],
+                logger.warning(
+                    "EPISODIC recall failed for %s (%s); continuing with CORE only",
+                    state["customer_id"], getattr(e, "code", None) or type(e).__name__,
                 )
 
         used = [(i["memoryId"], "core") for i in core[:max_memories] if i.get("memoryId")]

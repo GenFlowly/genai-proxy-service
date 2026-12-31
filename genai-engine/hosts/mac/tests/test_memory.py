@@ -6,12 +6,14 @@ import json
 import os
 import shutil
 import tempfile
+import threading
 import unittest
+from unittest import mock
+from unittest.mock import patch
 
 import ports
-from hosts.mac import db, memory, search
+from hosts.mac import db, memory, rag, search
 from hosts.mac.storage import SqliteStorage
-from hosts.mac.vectors import SqliteVectors
 
 PROXY_PROMPTS = os.path.join(os.path.dirname(__file__), "..", "..", "..", "..", "genai-proxy-server", "src", "main",
                              "resources", "config", "prompts")
@@ -25,7 +27,7 @@ class _Memory(unittest.TestCase):
         db.migrate(path)
         self.database = db.Database(path)
         self.addCleanup(self.database.close)
-        self.store = SqliteStorage(self.database, vectors=SqliteVectors(self.database))
+        self.store = SqliteStorage(self.database)
         ports.install("storage", self.store)
         self.addCleanup(ports.uninstall, "storage")
         self.service = memory.install(self.store)
@@ -107,6 +109,28 @@ class RowsTest(_Memory):
         rest = self.service.usage_page("local", made["memoryId"], 2, first["nextCursor"])
         self.assertEqual([i["messageId"] for i in rest["items"]], ["R0"])
         self.assertIsNone(rest["nextCursor"])
+
+    def test_a_load_that_began_before_a_deletion_does_not_bring_the_memory_back(self):
+        from graph.nodes import memory as node
+
+        made = self.service.create("local", {"text": "Lives in Lisbon", "kind": "CORE"})
+        node._memory_cache.clear()
+        read, deleted, stored = threading.Event(), threading.Event(), self.store.memories
+
+        def slow_memories(account_id):
+            rows = stored(account_id)
+            read.set()
+            deleted.wait(5)
+            return rows
+
+        with patch.object(self.store, "memories", slow_memories):
+            load = threading.Thread(target=node._get_cached_memories, args=("local",))
+            load.start()
+            self.assertTrue(read.wait(5))
+            self.service.delete("local", made["memoryId"])
+            deleted.set()
+            load.join(5)
+        self.assertEqual(node._get_cached_memories("local"), [])
 
     def test_the_memory_node_reads_the_rows_and_delete_all_empties_them(self):
         from graph.nodes import memory as node
@@ -195,6 +219,109 @@ class LearnTest(_Memory):
         texts = {m["memoryId"]: m["text"] for m in self.service.list("local")}
         self.assertEqual(texts, {profile["memoryId"]: "Lives in Braga.", elsewhere["memoryId"]: "Other project fact."})
 
+    def learn_while(self, work, operations, project=None):
+        """Learns from an exchange, with `work` done while the model answers: the outcome of each operation."""
+        self.conversation(project=project)
+        self.message("U1", "Actually I live in Braga now.")
+        self.message("R1", "Noted.", role="assistant", prev="U1")
+        self.answer = {"operations": operations}
+        complete = self.learner.complete
+
+        async def slow(*args):
+            answer = await complete(*args)
+            await asyncio.to_thread(work)
+            return answer
+
+        with mock.patch.object(self.learner, "complete", slow):
+            self.learn("R1", project=project)
+        run = self.store.query("local", "CustomerMemory", prefix="MEMRUN#")[0]
+        return [o["outcome"] for o in run["operations"]]
+
+    def state(self, memory_id):
+        """The memory as it stands, and the operations that made it so."""
+        row = self.store.get_item("local", "CustomerMemory", {"memoryId": memory_id})
+        return row, [(o["op"], o["type"]) for o in self.service.rows.operations("local", memory_id)]
+
+    def test_what_a_person_did_to_a_memory_during_the_model_call_stays(self):
+        memory.register_projects(lambda account, project: True)
+        does = {
+            "edited": lambda m: self.service.edit("local", m, {"text": "Lives in Lisbon.", "baseVersion": 1}),
+            "edited back": lambda m: [self.service.edit("local", m, {"text": text, "baseVersion": v}) for text, v in (("x", 1), ("Lives in Porto.", 2))],
+            "moved": lambda m: self.service.move("local", m, {"fromProjectId": "P1", "toProjectId": "P2", "kind": "CORE"}),
+            "put in another project too": lambda m: self.service.copy("local", m, {"fromProjectId": "P1", "toProjectId": "P2"}),
+            "deleted": lambda m: self.service.delete("local", m),
+            "changed on another device": lambda m: self.service.rows.apply_remote_op("local", {
+                "id": "MEMOP#0000000000001#1", "op": "SET_TEXT", "target": m, "text": "Lives in Lisbon.", "version": 2, "type": "EDITED_BY_YOU",
+                "createdAt": "2099-01-01T00:00:00.000Z"}),
+        }
+        for what, work in does.items():
+            for op in ({"op": "UPDATE", "text": "Lives in Braga."}, {"op": "DELETE"}):
+                with self.subTest(what, op=op["op"]):
+                    self.store.remove_partition("local", delete_workflows=lambda ids: None)
+                    made = self.service.create("local", {"text": "Lives in Porto.", "kind": "CORE", "projectId": "P1"})["memoryId"]
+                    left = []
+
+                    def person():
+                        work(made)
+                        left.append(self.state(made))
+
+                    self.assertEqual(self.learn_while(person, [{**op, "memoryId": made, "reason": "Moved"}], "P1"), ["noop"])
+                    self.assertEqual([self.state(made)], left)
+
+    def test_a_memory_used_or_left_alone_during_the_model_call_is_still_updated_and_deleted(self):
+        used = self.service.create("local", {"text": "Lives in Porto.", "kind": "CORE"})["memoryId"]
+        gone = self.service.create("local", {"text": "Has a dog.", "kind": "CORE"})["memoryId"]
+
+        def used_in_a_reply():
+            self.store.update_item("local", "CustomerMemory", {"memoryId": used}, {"hitCount": 3, "lastUsedAt": "2099-01-01T00:00:00Z"})
+
+        self.assertEqual(self.learn_while(used_in_a_reply, [{"op": "UPDATE", "memoryId": used, "text": "Lives in Braga."},
+                                                           {"op": "DELETE", "memoryId": gone}]), ["applied", "applied"])
+        self.assertEqual((self.state(used)[0]["text"], self.state(used)[0]["hitCount"], self.state(gone)[0]), ("Lives in Braga.", 3, None))
+
+    def test_a_run_may_change_one_memory_twice(self):
+        made = self.service.create("local", {"text": "Lives in Porto.", "kind": "CORE"})["memoryId"]
+        ops = [{"op": "UPDATE", "memoryId": made, "text": "Lives in Braga."}, {"op": "UPDATE", "memoryId": made, "text": "Lives in Braga, Portugal."}]
+        self.assertEqual(self.learn_while(lambda: None, ops), ["applied", "applied"])
+        self.assertEqual((self.state(made)[0]["text"], self.state(made)[0]["version"]), ("Lives in Braga, Portugal.", 3))
+
+    def test_a_change_looks_at_the_memory_and_writes_it_in_one_write(self):
+        """An edit from another thread falls before all of the model's change or after it, and so with a person's."""
+        memory.register_projects(lambda account, project: True)
+        changes = {
+            "the model's update": lambda m: self.learner._apply("local", {"op": "UPDATE", "memoryId": m, "text": "Lives in Braga."},
+                                                                {m: shown}, "C1", None, {}, "run", []),
+            "the model's deletion": lambda m: self.learner._apply("local", {"op": "DELETE", "memoryId": m}, {m: shown}, "C1", None, {}, "run", []),
+            "a move": lambda m: self.service.move("local", m, {"fromProjectId": "P1", "toProjectId": "P2"}),
+            "a copy": lambda m: self.service.copy("local", m, {"fromProjectId": "P1", "toProjectId": "P2"}),
+            "a removal": lambda m: self.service.delete("local", m),
+            "an edit": lambda m: self.service.edit("local", m, {"text": "Lives in Faro.", "baseVersion": 1}),
+        }
+        for what, change in changes.items():
+            with self.subTest(what):
+                made = self.service.create("local", {"text": "Lives in Porto.", "kind": "CORE", "projectId": "P1"})["memoryId"]
+                shown = self.service.rows.get("local", made)
+                look, threads, refused = self.store.get_item, [], []
+
+                def other():
+                    try:
+                        self.service.edit("local", made, {"text": "Lives in Lisbon.", "baseVersion": 1})
+                    except memory.MemoryRefused as e:
+                        refused.append(e.code)
+
+                def looking(account, table, key):
+                    row = look(account, table, key)
+                    if threading.current_thread() is threading.main_thread() and not threads:
+                        threads.append(threading.Thread(target=other))
+                        threads[0].start()
+                        threads[0].join(0.3)
+                    return row
+
+                with mock.patch.object(self.store, "get_item", looking):
+                    change(made)
+                threads[0].join()
+                self.assertEqual(refused, ["MEMORY_NOT_FOUND" if what in ("the model's deletion", "a removal") else "MEMORY_VERSION_CONFLICT"])
+
     def test_a_turn_below_the_threshold_waits_and_is_learned_from_once(self):
         self.conversation()
         self.message("U1", "hello")
@@ -214,6 +341,44 @@ class LearnTest(_Memory):
         self.assertIn("[3] User: I like jazz.", self.calls[1]["user"])
         self.learn("R2", deferred=True)
         self.assertEqual(len(self.calls), 2)
+
+    def test_a_removal_of_the_account_ends_what_is_being_learned_and_nothing_of_it_is_written_afterwards(self):
+        self.conversation()
+        self.message("U1", "I am a chef.")
+        self.message("R1", "Cool.", role="assistant", prev="U1")
+        self.answer = {"operations": [{"op": "ADD", "text": "Is a chef.", "kind": "CORE"}]}
+        os.environ["MEMORY_FLUSH_DELAY_SEC"] = "0.05"
+        self.addCleanup(os.environ.pop, "MEMORY_FLUSH_DELAY_SEC", None)
+        config = {"aiVendor": "OPENAI", "model": "gpt-test"}
+
+        async def removed():
+            asked, answered = asyncio.Event(), asyncio.Event()
+            complete = self.learner.complete
+
+            async def slow(*args):
+                asked.set()
+                await answered.wait()
+                return await complete(*args)
+
+            self.learner.complete = slow
+            self.learner.after_turn("local", "C1", "R1", config, None)
+            await asked.wait()
+            # A turn that waits to be learned from, too.
+            self.learner._defer("local", "C2", "R1", config, None)
+            def going_on():
+                return [len(self.learner._tasks), len([t for t in self.learner._flushes.values() if not t.done()])]
+
+            await self.learner.leave("another")
+            self.assertEqual(going_on(), [1, 1])
+            await self.learner.leave("local")
+            self.assertEqual(going_on(), [0, 0])
+            self.store.remove_partition("local", delete_workflows=lambda ids: None)
+            answered.set()
+            await asyncio.sleep(0.2)
+
+        asyncio.run(removed())
+        self.assertEqual(self.database.conn().execute("SELECT tbl, pk FROM items WHERE account_id = 'local'").fetchall(), [])
+        self.assertEqual(self.calls, [])
 
     def test_without_a_model_or_with_learning_off_nothing_is_learned(self):
         self.conversation()
@@ -251,7 +416,7 @@ class LearnTest(_Memory):
                          ("anthropic", "claude-test"))
 
     def test_learned_memories_are_found_by_search(self):
-        idx = search.install(self.database, SqliteVectors(self.database), self.store)
+        idx = search.install(self.database, rag.open_rag(self.database, None), self.store)
         self.addCleanup(search.reset)
         self.conversation()
         self.message("U1", "I am allergic to peanuts.")
@@ -259,8 +424,8 @@ class LearnTest(_Memory):
         self.answer = {"operations": [{"op": "ADD", "text": "Is allergic to peanuts.", "kind": "EPISODIC"}]}
         self.learn("R1")
         search.indexer()._apply_queued()
-        self.assertEqual([h.doc_id.split(":", 1)[0] for h in idx.keyword("peanuts", ["local"], kinds=["memory"])],
-                         ["memory"])
+        hits, *_ = idx.find("peanuts", "local", kinds=["memory"], top_n=5)
+        self.assertEqual([h.text for h in hits], ["Is allergic to peanuts."])
 
 
 class HelpersTest(unittest.TestCase):

@@ -12,7 +12,9 @@ import com.genflowly.config.configureRequestErrors
 import com.genflowly.di.AppScope
 import com.genflowly.messages.ConversationRefusedException
 import com.genflowly.models.ApiKeyPrincipal
-import com.genflowly.models.retrieval.StreamChunk
+import com.genflowly.models.BatchGenerateTextResponse
+import com.genflowly.models.api.ErrorResponse
+import com.genflowly.providers.EngineAnswerLostException
 import com.genflowly.providers.EngineStream
 import com.genflowly.providers.EngineTurnsClient
 import com.genflowly.providers.RunsClient
@@ -38,14 +40,20 @@ import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.routing.routing
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
+import io.mockk.clearMocks
 import io.mockk.coEvery
 import io.mockk.coVerify
-import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import java.io.File
+import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -62,8 +70,9 @@ class EnginePathRoutesTest {
     private val engine = mockk<EngineTurnsClient>()
     private val relay = EngineTurnRelay(engine, runs)
     private val memoryExtraction = mockk<com.genflowly.service.MemoryExtractionService>(relaxed = true)
-    private val indexing = mockk<com.genflowly.service.ConversationIndexingService>(relaxed = true)
-    private val sideEffects = ExchangeSideEffects(memoryExtraction, indexing, AppScope())
+    private val conversations = mockk<com.genflowly.service.ConversationService>(relaxed = true)
+    private val index = mockk<com.genflowly.service.IndexEvents>(relaxed = true)
+    private val sideEffects = ExchangeSideEffects(memoryExtraction, AppScope(), index)
     private var engineRunStarts = true
 
     private val requestJson = """
@@ -92,7 +101,7 @@ class EnginePathRoutesTest {
             )
         } returns GenerationOrchestrator.StreamExecutionResult("CONV-K", "MSG-K", flowOf("from kotlin"), "RESP-K")
         coEvery { orchestrator.cancelGeneration(any(), any()) } returns false
-        coEvery { orchestrator.validateCallerInput(any(), any(), any(), any(), any(), any(), any(), any()) } returns Unit
+        coEvery { orchestrator.validateCallerInput(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) } returns true
     }
 
     /** [session]: the caller is a signed-in session of [caller]'s, as the Mac app is; else a developer key of theirs. */
@@ -110,7 +119,7 @@ class EnginePathRoutesTest {
                 registerGenerateTextStreamRoutes(orchestrator, mockk(relaxed = true), sideEffects, enginePath = switch, engineRelay = relay)
                 registerGenerateTextRoutes(orchestrator, mockk(relaxed = true), sideEffects, enginePath = switch, engineRelay = relay)
                 registerCancelGenerationRoute(orchestrator, mockk(relaxed = true), relay)
-                registerRunRoutes(runs, profiles, mockk(relaxed = true), relay)
+                registerRunRoutes(runs, profiles, conversations, relay, exchangeSideEffects = sideEffects)
             }
         }
     }
@@ -142,12 +151,12 @@ class EnginePathRoutesTest {
         assertEquals("RESP-E", response.headers["X-Response-Message-Id"])
         assertEquals(null, response.headers["X-Engine-Run-Id"])
         kotlinPathRan(0)
-        io.mockk.verify(timeout = 5_000) { indexing.indexExchangeAsync(customer, "CONV-E", "web", "hi", "RESP-E", "gfy_test") }
+        io.mockk.verify(timeout = 5_000) { index.expectReply(any(), "CONV-E", "RESP-E") }
     }
 
     @Test
     fun `a turn the checks refuse never reaches the engine, on either route`() = testApplication {
-        coEvery { orchestrator.validateCallerInput(customer, any(), any(), any(), any(), any(), any(), "CONV-FULL") } throws ConversationRefusedException.full()
+        coEvery { orchestrator.validateCallerInput(customer, any(), any(), any(), any(), any(), any(), "CONV-FULL", any(), any()) } throws ConversationRefusedException.full()
         app(onEngine)
         application { configureRequestErrors() }
         val full = requestJson.replace("\"conversationId\":null", "\"conversationId\":\"CONV-FULL\"")
@@ -170,6 +179,20 @@ class EnginePathRoutesTest {
     }
 
     @Test
+    fun `a turn in a chat that is too long for the engine runs on the Kotlin path, on either route`() = testApplication {
+        coEvery { orchestrator.validateCallerInput(customer, any(), any(), any(), any(), any(), any(), "CONV-LONG", any(), any(), any()) } returns false
+        app(onEngine)
+        val long = requestJson.replace("\"conversationId\":null", "\"conversationId\":\"CONV-LONG\"")
+        for ((route, body) in listOf(Routes.GENERATE_TEXT_STREAM to long, Routes.GENERATE_TEXT to long.replace(Regex("\"aiConfig\":(\\{[^}]*\\})"), "\"aiConfig\":[$1]"))) {
+            client.post(route) { bearerAuth("gfy_test"); contentType(ContentType.Application.Json); setBody(body) }
+        }
+        coVerify(exactly = 0) { engine.streamTurn(any(), any()) }
+        coVerify(exactly = 0) { engine.completeTurn(any(), any()) }
+        kotlinPathRan(1)
+        coVerify(exactly = 1) { orchestrator.processTextGenerateRequest(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
+    }
+
+    @Test
     fun `everyone else stays on the Kotlin path`() = testApplication {
         app(EnginePathSwitch.OFF)
         assertEquals(" from kotlin", turn().bodyAsText())
@@ -177,18 +200,85 @@ class EnginePathRoutesTest {
         coVerify(exactly = 0) { engine.streamTurn(any(), any()) }
     }
 
+    private suspend fun ApplicationTestBuilder.turnWithoutAStream(): HttpResponse = client.post(Routes.GENERATE_TEXT) {
+        bearerAuth("gfy_test")
+        contentType(ContentType.Application.Json)
+        setBody(requestJson.replace(Regex("\"aiConfig\":(\\{[^}]*\\})"), "\"aiConfig\":[$1]"))
+    }
+
+    private fun kotlinPathNeverAnswered() = coVerify(exactly = 0) {
+        orchestrator.processTextGenerateRequest(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+    }
+
     @Test
     fun `the non-streaming route answers from the engine`() = testApplication {
         app(onEngine)
-        val batch = """
-            {"aiConfig":[{"aiVendor":"OPENAI","model":"gpt-5.4-nano"}],
-             "prompt":{"instructionId":"","instructionVersion":"","prompt":"hi"},
-             "selectedResponseId":null,"conversationId":null,"client":"web"}
-        """.trimIndent()
-        val answered = client.post(Routes.GENERATE_TEXT) { bearerAuth("gfy_test"); contentType(ContentType.Application.Json); setBody(batch) }
+        val answered = turnWithoutAStream()
         assertEquals(HttpStatusCode.OK, answered.status)
         assertContains(answered.bodyAsText(), "\"text\":\"from the engine\"")
-        coVerify(exactly = 0) { orchestrator.processTextGenerateRequest(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
+        kotlinPathNeverAnswered()
+    }
+
+    @Test
+    fun `a model that failed in the engine's answer reads as one that failed, not as an empty reply`() = testApplication {
+        coEvery { engine.completeTurn(any(), any()) } returns File("../genai-engine/tests/fixtures/turn_results.json").readText()
+        app(onEngine)
+        val results = Json { ignoreUnknownKeys = true }.decodeFromString<BatchGenerateTextResponse>(turnWithoutAStream().bodyAsText()).results
+        assertEquals(listOf("r0", "r1", null, null, null, null), results.map { it.messageId })
+        for (answered in results.take(2)) assertEquals(null, answered.error)
+        for (failed in results.drop(2)) {
+            assertTrue(failed.text!!.isNotBlank())
+            val error = failed.error!!.jsonObject
+            assertTrue(error.getValue("error").jsonPrimitive.content.isNotBlank())
+            assertTrue(error.getValue("code").jsonPrimitive.content.isNotBlank())
+        }
+        kotlinPathNeverAnswered()
+    }
+
+    @Test
+    fun `an answer that is lost once the engine took the turn says where to look, and nothing runs it again`() = testApplication {
+        val lost = EngineAnswerLostException("CONV-E", IOException("reset by 10.0.0.7"))
+        coEvery { engine.completeTurn(any(), any()) } throws lost
+        coEvery { engine.streamTurn(any(), any()) } throws lost
+        app(onEngine)
+        for (answered in listOf(turnWithoutAStream(), turn())) {
+            assertEquals(HttpStatusCode.InternalServerError, answered.status)
+            val error = Json.decodeFromString<ErrorResponse>(answered.bodyAsText())
+            assertEquals("TURN_CONNECTION_LOST", error.code)
+            assertEquals(mapOf("conversationId" to "CONV-E"), error.params)
+            assertFalse("10.0.0.7" in answered.bodyAsText())
+        }
+        kotlinPathNeverAnswered()
+        kotlinPathRan(0)
+    }
+
+    @Test
+    fun `the index is told that a reply is stored only when the engine says so, on either route`() = testApplication {
+        app(onEngine)
+        fun toldOf(expected: Int, stored: Int) {
+            coVerify(exactly = expected) { index.expectReply(any(), "CONV-E", "RESP-E") }
+            coVerify(exactly = stored) { index.saved(any()) }
+            clearMocks(index, answers = false)
+        }
+        fun stream(end: String) = coEvery { engine.streamTurn(any(), any()) } returns EngineStream(
+            mapOf("X-Conversation-Id" to "CONV-E", "X-Response-Message-Id" to "RESP-E", "X-Engine-Run-Id" to "eng_CU-1_x"), flowOf(end),
+        )
+        turn().bodyAsText()
+        toldOf(expected = 1, stored = 1)
+        stream("{\"t\":\"done\",\"status\":\"error\",\"c\":\"TURN_REPLY_NOT_SAVED\"}\n")
+        turn().bodyAsText()
+        toldOf(expected = 1, stored = 0)
+        stream("{\"t\":\"c\",\"v\":\"broken off\"}\n")
+        turn().bodyAsText()
+        toldOf(expected = 1, stored = 0)
+
+        val reply = "\"text\":\"hi\",\"conversationId\":\"CONV-E\",\"messageId\":\"RESP-E\""
+        coEvery { engine.completeTurn(any(), any()) } returns "{\"results\":[{$reply}]}"
+        turnWithoutAStream()
+        toldOf(expected = 1, stored = 1)
+        coEvery { engine.completeTurn(any(), any()) } returns "{\"results\":[{$reply,\"code\":\"TURN_REPLY_NOT_SAVED\"}]}"
+        turnWithoutAStream()
+        toldOf(expected = 1, stored = 0)
     }
 
     @Test
@@ -205,6 +295,29 @@ class EnginePathRoutesTest {
         assertEquals(HttpStatusCode.OK, resumed.status)
         assertEquals(HttpStatusCode.NotFound, client.post("/api/v1/runs/$theirs/resume") { bearerAuth("gfy_test"); setBody("{}") }.status)
         coVerify(exactly = 1) { runs.resumeRun(customer, mine, "{}") }
+    }
+
+    @Test
+    fun `whoever watches a run to its end has the index told of its reply`() = testApplication {
+        val mine = EngineRuns.newRunId(customer)
+        app(onEngine, session = true)
+        coEvery { conversations.replyOfRun(any(), any(), any()) } returns null
+        coEvery { conversations.replyOfRun(customer, "CONV-E", mine) } returns "RESP-E"
+        suspend fun watch(end: String, conversation: String = "?conversationId=CONV-E") {
+            coEvery { engine.reattach(any(), any(), any()) } returns EngineStream(emptyMap(), flowOf(end))
+            assertEquals(HttpStatusCode.OK, client.get("/api/v1/runs/$mine/stream$conversation") { bearerAuth("gfy_test") }.also { it.bodyAsText() }.status)
+        }
+        fun told(times: Int) {
+            coVerify(exactly = times) { index.expectReply(any(), "CONV-E", "RESP-E") }
+            coVerify(exactly = times) { index.saved(any()) }
+        }
+        watch("{\"t\":\"c\",\"v\":\"broken off\"}\n")
+        watch("{\"t\":\"done\",\"status\":\"error\"}\n")
+        watch("{\"t\":\"done\",\"status\":\"ok\"}\n", conversation = "")
+        watch("{\"t\":\"done\",\"status\":\"ok\"}\n", conversation = "?conversationId=another")
+        told(0)
+        watch("{\"t\":\"done\",\"status\":\"ok\"}\n")
+        told(1)
     }
 
     /** The real checks: the orchestrator's own validation, with a real GenerationRequestValidator. */

@@ -2,7 +2,7 @@
 
 {"token": "<base64 32 bytes>", "apiSocket": "<path>", "hostSocket": "<path>",
  "dataDir": "<path>", "modelsDir": "<path>", "engineVersion": "<version>",
- "crashReports": bool, "wokeFromSleep": bool}
+ "crashReports": bool, "wokeFromSleep": bool, "downloadedModelsDir": "<path>"}
 """
 import base64
 import json
@@ -29,6 +29,8 @@ class LaunchConfig:
     crash_reports: bool = False
     # This launch is the wake after a sleep that parked the sidecar mid-run (durability.note_sleep_pause).
     woke_from_sleep: bool = False
+    # The models the person downloaded, beside the ones in models_dir.
+    downloaded_models_dir: str | None = None
 
     def __repr__(self) -> str:
         return (f"LaunchConfig(api_socket={self.api_socket!r}, host_socket={self.host_socket!r}, "
@@ -73,10 +75,14 @@ def parse(line: str, own_version: str) -> LaunchConfig:
     for name in ("dataDir", "modelsDir"):
         if not os.path.isabs(raw[name]):
             raise LaunchError(f"{name} is not an absolute path")
+    downloaded = raw.get("downloadedModelsDir")
+    if downloaded is not None and not (isinstance(downloaded, str) and os.path.isabs(downloaded)):
+        raise LaunchError("downloadedModelsDir is not an absolute path")
     return LaunchConfig(
         token=token, api_socket=raw["apiSocket"], host_socket=raw["hostSocket"],
         data_dir=raw["dataDir"], models_dir=raw["modelsDir"], engine_version=raw["engineVersion"],
         crash_reports=raw.get("crashReports") is True, woke_from_sleep=raw.get("wokeFromSleep") is True,
+        downloaded_models_dir=downloaded,
     )
 
 

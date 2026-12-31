@@ -84,6 +84,11 @@
     font-size: 0.8125rem;
 }
 
+/* A row of its own element keeps the list's two columns. */
+.kvRow {
+    display: contents;
+}
+
 .kv dt {
     color: var(--color-text-muted);
 }

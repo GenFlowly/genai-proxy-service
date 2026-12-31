@@ -30,6 +30,18 @@ primary_region = "iad"
   # writes BYOK/PAYGO onto unclassed profiles, "dry-run" only logs the counts,
   # "off" skips it. It never runs while PAYGO_ENABLED is off.
   CUSTOMER_CLASS_MIGRATION = "off"
+  # Connector keys name the addresses they may be sent to (KeyAddressMigration).
+  # "dry-run" only logs how many keys have none; "apply" refuses to save one
+  # without, gives those stored without one the addresses of the connectors that
+  # use them, and makes the engine send a key without addresses nowhere. It stays
+  # "dry-run" until a Mac app that sends the addresses with a key is released.
+  # Setting it back undoes none of that: development.md has the way back (UA-810).
+  KEY_ADDRESS_MIGRATION = "dry-run"
+  # The index of the stage: its queue of events, the table that says how far a
+  # customer's deletion is, and the function the admin panel's index card asks.
+  INDEX_EVENTS_QUEUE = "encoding-service-development-index-events"
+  INDEX_QUEUE_TABLE = "encoding-service-development-embedding-queue"
+  INDEX_STATUS_FUNCTION = "encoding-service-development-index-status-lambda"
 
 [http_service]
   internal_port = 8080

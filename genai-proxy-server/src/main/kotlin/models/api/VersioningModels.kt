@@ -22,6 +22,7 @@ data class VersionSummary(
 @Serializable
 data class DraftSummary(
     val baseVersion: Int,
+    /** Names this save of the draft, to send back with the next change: a new number each time, not a count. */
     val rev: Long,
     val updatedAt: String,
     val restoredFrom: Int? = null,

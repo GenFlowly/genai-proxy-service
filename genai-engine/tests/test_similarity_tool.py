@@ -1,6 +1,6 @@
 """
-similarity tool: clusters by embedding similarity, limits, errors the model
-can read, and the customer's embedding model. The embedding call is stubbed
+similarity tool: clusters by embedding similarity, limits, and errors the
+model can read. The embedding call is stubbed
 with vectors whose cosine similarities are known.
 
 Run with `python -m unittest tests.test_similarity_tool`.
@@ -10,6 +10,7 @@ import math
 import unittest
 from unittest.mock import patch
 
+from encoding_library.core.embed.protocol import EmbeddingError
 from langchain_core.messages import AIMessage, ToolMessage
 
 import graph.nodes.llm_node as llm_node_module
@@ -18,6 +19,7 @@ from graph.dynamic_graph import _build_workflow
 from graph.similarity_tool import SimilarityTool
 from graph_tools.base import ToolContext
 from graph_tools.storage import ArtifactStore
+from ports.cloud import rag
 
 # Cosine similarities: the two height claims 0.97; the two date claims 0.92;
 # height vs date 0 or ~0.1.
@@ -40,38 +42,23 @@ def _context(threshold=None):
     return ToolContext(customer_id="cust-1", store=_NoStore(), runtime={"similarity_threshold": threshold})
 
 
-def _fake_embeddings(texts, encoder, customer_id=None):
-    return [{"text": t, "vector": VECTORS[t], "index": i} for i, t in enumerate(texts)]
-
-
 class _Embedding:
     def __init__(self, missing_key=False):
         self.missing_key, self.calls = missing_key, 0
 
+    def _embed(self, customer_id, texts):
+        self.calls += 1
+        if self.missing_key:
+            raise rag.NoKey()
+        return "voyage-4-large", [VECTORS[text] for text in texts]
+
     def __enter__(self):
-        from encoding_library.utils.embedding_utils import EmbeddingKeyMissing
-
-        def encoder(customer_id, model_type, model_name):
-            if self.missing_key:
-                raise EmbeddingKeyMissing(model_type)
-            return object()
-
-        def embed(texts, enc, customer_id=None):
-            self.calls += 1
-            return _fake_embeddings(texts, enc, customer_id)
-
-        self._patches = [
-            patch.object(similarity_tool, "embedding_model_of", return_value=("voyage", "voyage-4-large")),
-            patch("graph.nodes.retrieval.customer_embedding_model", side_effect=encoder),
-            patch("encoding_library.utils.embedding_utils.create_embeddings", side_effect=embed),
-        ]
-        for p in self._patches:
-            p.start()
+        self._patch = patch.object(rag, "embed_texts", side_effect=self._embed)
+        self._patch.start()
         return self
 
     def __exit__(self, *exc):
-        for p in self._patches:
-            p.stop()
+        self._patch.stop()
 
 
 async def _run(args, missing_key=False, threshold=None):
@@ -135,47 +122,21 @@ class SimilarityToolTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("No embedding key on this account", result.content)
 
 
-class RefusedKeyTest(unittest.IsolatedAsyncioTestCase):
-    async def test_a_refused_key_reads_as_such(self):
-        class AuthenticationError(Exception):
-            pass
-
-        with patch.object(similarity_tool, "embedding_model_of", return_value=("voyage", "voyage-4-large")), \
-                patch("graph.nodes.retrieval.customer_embedding_model", return_value=object()), \
-                patch("encoding_library.utils.embedding_utils.create_embeddings",
-                      side_effect=AuthenticationError("Provided API key is invalid.")):
+class FailedCallTest(unittest.IsolatedAsyncioTestCase):
+    async def _run(self, error):
+        with patch.object(rag, "embed_texts", side_effect=error), self.assertLogs(similarity_tool.logger) as logs:
             result = await SimilarityTool().run({"texts": CLAIMS}, _context())
+        self.assertNotIn(CLAIMS[0]["text"], "\n".join(logs.output))
+        return result.content
 
-        self.assertEqual(result.content, similarity_tool.KEY_REFUSED_MESSAGE)
+    async def test_a_refused_key_reads_as_such(self):
+        refused = EmbeddingError("key_rejected", "voyage embeddings: HTTP 401")
+        self.assertEqual(await self._run(refused), similarity_tool.KEY_REFUSED_MESSAGE)
 
-
-class EmbeddingModelTest(unittest.TestCase):
-    def _model(self, item):
-        class _Table:
-            def get_item(self, **kwargs):
-                return {"Item": item} if item is not None else {}
-
-        class _DDB:
-            def Table(self, name):
-                assert name == "CustomerPreferences"
-                return _Table()
-
-        with patch("graph.credentials._shared_clients", return_value=(_DDB(), None)):
-            return similarity_tool.embedding_model_of("cust-1")
-
-    def test_the_customers_one_embedding_model(self):
-        self.assertEqual(self._model({"embeddingModel": "text-embedding-3-small"}), ("openai", "text-embedding-3-small"))
-        self.assertEqual(self._model({"embeddingModel": "voyage-3.5"}), ("voyage", "voyage-3.5"))
-        self.assertEqual(self._model({"embeddingModelConversations": "voyage-3-lite"}), ("voyage", "voyage-3-lite"))
-
-    def test_the_model_the_proxy_shows_wins_when_the_fields_differ(self):
-        both = {"embeddingModel": "text-embedding-3-small", "embeddingModelConversations": "voyage-3-lite"}
-        self.assertEqual(self._model(both), ("voyage", "voyage-3-lite"))
-        self.assertEqual(self._model({"embeddingModelNotes": "voyage-3.5"}), ("voyage", "voyage-3.5"))
-
-    def test_the_platform_default_model_before_one_is_chosen(self):
-        self.assertEqual(self._model(None), ("voyage", "voyage-4-large"))
-        self.assertEqual(self._model({"embeddingModel": " "}), ("voyage", "voyage-4-large"))
+    async def test_any_other_failure_leaves_the_grouping_to_the_model_and_no_text_in_the_log(self):
+        for error in (EmbeddingError("rate_limited", retriable=True), RuntimeError(CLAIMS[0]["text"])):
+            with self.subTest(type(error).__name__):
+                self.assertIn("Group the texts yourself", await self._run(error))
 
 
 class _Aligner:

@@ -1,19 +1,26 @@
 package com.genflowly.repository
 
+import java.math.BigDecimal
+import java.math.MathContext
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
+import com.genflowly.config.databaseBusy
+import com.genflowly.config.requestHasStored
 import com.genflowly.models.AIConfig
+import software.amazon.awssdk.core.exception.SdkException
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.BatchGetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.BatchWriteItemRequest
+import software.amazon.awssdk.services.dynamodb.model.DynamoDbException
 import software.amazon.awssdk.services.dynamodb.model.KeysAndAttributes
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryResponse
+import software.amazon.awssdk.services.dynamodb.model.TransactionCanceledException
 import software.amazon.awssdk.services.dynamodb.model.WriteRequest
 import com.genflowly.models.AIVendor
 
@@ -63,9 +70,11 @@ internal fun attributeValueToAiConfig(attributeValue: AttributeValue): List<AICo
 
 /**
  * BatchWriteItem with retry of unprocessed (throttled) items — up to 3
- * attempts with linear backoff — so a partial batch never silently drops rows.
+ * attempts with linear backoff. One that is still partial then fails with
+ * [databaseBusy]: the rows it did store are stored the same way again.
  */
 internal suspend fun DynamoDbClient.batchWriteWithRetry(requestItems: Map<String, List<WriteRequest>>) {
+    val storedBefore = requestHasStored()
     var request = BatchWriteItemRequest.builder().requestItems(requestItems).build()
     var response = batchWriteItem(request)
     var retries = 0
@@ -75,12 +84,13 @@ internal suspend fun DynamoDbClient.batchWriteWithRetry(requestItems: Map<String
         request = BatchWriteItemRequest.builder().requestItems(response.unprocessedItems()).build()
         response = batchWriteItem(request)
     }
+    if (response.hasUnprocessedItems() && response.unprocessedItems().isNotEmpty()) throw databaseBusy(storedBefore)
 }
 
 /**
  * BatchGetItem with chunking (100-key API limit) and retry of unprocessed
- * (throttled) keys — up to 3 attempts with linear backoff, mirroring
- * [batchWriteWithRetry] — so a partial batch never silently drops rows.
+ * (throttled) keys — up to 3 attempts with linear backoff. Keys left over then
+ * fail the read with [databaseBusy]: a row left out would read as gone.
  */
 internal suspend fun DynamoDbClient.batchGetWithRetry(
     tableName: String,
@@ -106,7 +116,8 @@ internal suspend fun DynamoDbClient.batchGetWithRetry(
             )
             results.addAll(response.responses()[tableName].orEmpty())
             val unprocessed = response.unprocessedKeys()[tableName]?.keys().orEmpty()
-            if (unprocessed.isEmpty() || retries >= 3) break
+            if (unprocessed.isEmpty()) break
+            if (retries >= 3) throw databaseBusy()
             retries++
             delay(200L * retries)
             requestKeys = unprocessed
@@ -175,3 +186,57 @@ internal fun DynamoDbClient.queryFirst(request: QueryRequest, count: Int): List<
 /** Where the page after this one starts; null when this was the last. */
 internal fun QueryResponse.nextKey(): Map<String, AttributeValue>? =
     lastEvaluatedKey().takeIf { hasLastEvaluatedKey() && it.isNotEmpty() }
+
+/**
+ * Whether DynamoDB refused a write for the size of what it stores, which the same write always meets again: an item over
+ * 400 KB, or the items of a transaction over 4 MB. There is no error code of its own for it, so its words tell, alone or
+ * as the reason a transaction was cancelled for: exactly these, since its other refusals name sizes and limits too (of an
+ * expression, of a key) or quote the request. How DynamoDB counts an item is its own, so nothing here counts bytes.
+ */
+internal fun Throwable.isTooLargeForDynamoDb(): Boolean = calledInvalid(TOO_LARGE)
+
+/** Whether DynamoDB refused a request for an id longer than a key may be: no text is too long, and nobody made such an id by writing. */
+internal fun Throwable.hasTooLongKeyForDynamoDb(): Boolean = calledInvalid(TOO_LONG_KEY)
+
+private fun Throwable.calledInvalid(words: Regex): Boolean = when (this) {
+    is TransactionCanceledException -> cancellationReasons().any { it.code() == "ValidationError" && it.message()?.matches(words) == true }
+    is DynamoDbException -> awsErrorDetails()?.errorCode() == "ValidationException" && awsErrorDetails()?.errorMessage()?.matches(words) == true
+    else -> false
+}
+
+/** Whether DynamoDB refused a write for what it is: its size, its form. The same write meets that again; one of fewer rows may not. */
+internal fun DynamoDbException.isRefusedAsInvalid(): Boolean =
+    if (this is TransactionCanceledException) cancellationReasons().any { it.code() == "ValidationError" }
+    else awsErrorDetails()?.errorCode() == "ValidationException"
+
+/**
+ * Whether this failure is a database call's that may go through another time. A request DynamoDB calls invalid is none:
+ * it is refused every time.
+ */
+internal fun Throwable.isFailedDatabaseCall(): Boolean = generateSequence(this) { it.cause }.take(8).firstOrNull { it is SdkException }
+    ?.let { (it as? DynamoDbException)?.awsErrorDetails()?.errorCode() != "ValidationException" } ?: false
+
+private val TOO_LARGE = Regex(
+    "Item size (to update )?has exceeded the maximum allowed size.*|One or more parameter values were invalid: Size limit exceeded.*|Transaction payload size cannot exceed .*",
+    RegexOption.DOT_MATCHES_ALL,
+)
+
+private val TOO_LONG_KEY = Regex(
+    "One or more parameter values were invalid: Size of (hashkey|rangekey) has exceeded .*|Hash primary key values must be under \\d+ bytes.*",
+    RegexOption.DOT_MATCHES_ALL,
+)
+
+/**
+ * [text] as a number DynamoDB stores, rounded to the 38 digits it keeps; null when it isn't one, or is larger or
+ * smaller than DynamoDB takes. The length is checked before the text is read: reading one of millions of digits takes minutes.
+ */
+internal fun dynamoNumber(text: String): BigDecimal? {
+    if (text.length > MAX_NUMBER_CHARS) return null
+    val number = text.toBigDecimalOrNull()?.round(MathContext(DYNAMO_DIGITS)) ?: return null
+    if (number.signum() == 0) return BigDecimal.ZERO
+    return number.takeIf { it.precision().toLong() - it.scale() - 1 in DYNAMO_EXPONENTS }
+}
+
+private const val MAX_NUMBER_CHARS = 200
+private const val DYNAMO_DIGITS = 38
+private val DYNAMO_EXPONENTS = -130L..125L

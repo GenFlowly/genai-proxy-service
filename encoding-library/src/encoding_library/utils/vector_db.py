@@ -7,8 +7,11 @@ import threading
 from collections import OrderedDict
 
 import boto3
-from typing import List, Optional, Tuple
+from botocore.config import Config
+from typing import Optional, Tuple
 
+from encoding_library.core.config import RagConfig
+from encoding_library.core.net.time_limit import seconds_left
 from encoding_library.observability import count
 from encoding_library.utils import sealed_keys
 from encoding_library.utils.retry import RetryingProxy, retry_call
@@ -17,8 +20,13 @@ from encoding_library.utils.secrets_cache import kms_decrypt
 logger = logging.getLogger(__name__)
 
 region_name = os.environ.get('AWS_REGION', 'us-east-1')
-dynamodb = boto3.resource('dynamodb', region_name=region_name)
-kms_client = boto3.client('kms', region_name=region_name)
+# A customer's cluster is not reached before both have answered: a host that is stopped at a limit cannot wait
+# the driver's 60 seconds for each try. The tries are for a short throttle, which not every caller tries again after.
+AWS_SECONDS = RagConfig.aws_timeout_from_env()
+AWS_CONFIG = Config(connect_timeout=AWS_SECONDS, read_timeout=AWS_SECONDS,
+                    retries={"mode": "standard", "total_max_attempts": 4})
+dynamodb = boto3.resource('dynamodb', region_name=region_name, config=AWS_CONFIG)
+kms_client = boto3.client('kms', region_name=region_name, config=AWS_CONFIG)
 
 VECTOR_DB_TABLE_NAME = os.environ.get('CUSTOMER_VECTOR_DB_CONFIG_TABLE', 'CustomerVectorDBConfig')
 vector_db_table = dynamodb.Table(VECTOR_DB_TABLE_NAME)
@@ -55,6 +63,18 @@ class NoPlatformVectorDB(VectorDBNotConfigured):
         self.args = ("No platform vector database is available for this account right now.",)
 
 
+class VectorDBUnusable(Exception):
+    """The customer's row names a cluster of their own, and no client can be
+    made of it. That is no VectorDBNotConfigured: the cluster may hold their
+    vectors, so whoever deletes them has not deleted them yet."""
+
+    code = "vector_db_unusable"
+
+    def __init__(self, customer_id: str):
+        self.customer_id = customer_id
+        super().__init__(self.code)
+
+
 class TenantIsolationError(Exception):
     """A call on a platform cluster that isn't scoped to the customer the
     client was issued to. Raised before anything reaches Milvus."""
@@ -67,6 +87,13 @@ def _config_item(customer_id: str) -> dict:
     return response.get('Item') or {}
 
 
+def _has_connection(item: dict) -> bool:
+    """Whether a CustomerVectorDBConfig row holds a whole connection: one
+    sealed on the device is under `endpoint` alone, without a `token`."""
+    endpoint = item.get('endpoint')
+    return sealed_keys.is_sealed(endpoint) or bool(endpoint and item.get('token'))
+
+
 def _own_credentials(customer_id: str, item: dict) -> Tuple[str, str]:
     endpoint = item.get('endpoint')
     if sealed_keys.is_sealed(endpoint):
@@ -77,7 +104,7 @@ def _own_credentials(customer_id: str, item: dict) -> Tuple[str, str]:
             {"customerId": customer_id, "vectorDb": item.get('vendor') or ''},
         ))
         return document['endpoint'], document['token']
-    if not endpoint or not item.get('token'):
+    if not _has_connection(item):
         cluster_id = item.get(PLATFORM_CLUSTER_ATTRIBUTE) or None
         if cluster_id is None:
             count("vector_db_not_configured_total")
@@ -131,6 +158,8 @@ def _record_vector_db_op(customer_id: str, op_name: str, success: bool) -> None:
 _MILVUS_CACHE_MAX = 64
 _milvus_cache: "OrderedDict[tuple, object]" = OrderedDict()
 _milvus_cache_lock = threading.Lock()
+# One try to connect; all of them end within core.net.time_limit, where a caller has set one.
+CONNECT_SECONDS = 10.0
 
 
 def _cached_milvus_client(endpoint: str, token: str):
@@ -142,15 +171,13 @@ def _cached_milvus_client(endpoint: str, token: str):
             return client
 
     from pymilvus import MilvusClient
-    client = retry_call(
-        MilvusClient,
-        uri=endpoint,
-        token=token,
-        timeout=10.0,
-        secure=endpoint.startswith("https://"),
-        operation="milvus.connect",
-    )
-    logger.info("MilvusClient connected for %s", endpoint)
+
+    def connect():
+        return MilvusClient(uri=endpoint, token=token, timeout=min(CONNECT_SECONDS, seconds_left()),
+                            secure=endpoint.startswith("https://"))
+
+    client = retry_call(connect, operation="milvus.connect", time_left=seconds_left)
+    logger.info("MilvusClient connected")
 
     evicted = []
     with _milvus_cache_lock:
@@ -259,27 +286,58 @@ def get_milvus_client(customer_id: str, record_usage: bool = True, assign: bool 
     return _platform_client(customer_id, cluster, record_usage)
 
 
+class _OpenedOnUse:
+    """A client that is made when something is first asked of it. What keeps
+    it from being made is raised then, and every time again."""
+
+    __slots__ = ("_open", "_client")
+
+    def __init__(self, open_client):
+        self._open = open_client
+        self._client = None
+
+    def __getattr__(self, name: str):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        if self._client is None:
+            self._client = self._open()
+        return getattr(self._client, name)
+
+
 def get_milvus_clients_for_delete(customer_id: str) -> list:
     """
-    Every cluster that may hold the customer's vectors, for deleting them:
-    their own (endpoint and token on their row) and the platform cluster
-    their row is assigned to, which keeps the vectors they wrote while on
-    PAYGO after they connect their own. One GetItem on their row; never
-    assigns a cluster. Raises VectorDBNotConfigured when there is neither,
-    platform_vector_db.PlatformClusterUnavailable (not a
-    VectorDBNotConfigured) when the assigned cluster can't be reached, so a
-    purge fails and retries instead of leaving the vectors behind.
+    Every cluster that may hold the customer's vectors, for deleting them one
+    after the other: the platform cluster their row is assigned to, which
+    keeps the vectors they wrote while on PAYGO after they connect their own,
+    then their own (the connection on their row, sealed on the device or not).
+    One GetItem on their row; never assigns a cluster.
+
+    Theirs behind ours is opened by the first call made on it; alone, it is
+    opened here. What keeps it from being opened is raised then:
+    VectorDBUnusable when the row's connection is not whole, else the failure
+    itself. So a cluster of theirs that is gone keeps no vectors on ours, and
+    a purge that missed it fails and is tried again.
+
+    Raises VectorDBNotConfigured, nothing to delete, only when there is
+    neither, and platform_vector_db.PlatformClusterUnavailable (not a
+    VectorDBNotConfigured) when the assigned cluster can't be used.
     """
     from encoding_library.utils import platform_vector_db
 
     item = _config_item(customer_id)
+
+    def own():
+        endpoint, token = _own_credentials(customer_id, item) if _has_connection(item) else (None, None)
+        if not endpoint or not token:
+            raise VectorDBUnusable(customer_id)
+        return _own_client(customer_id, endpoint, token, record_usage=True)
+
     clients = []
-    if item.get('endpoint') and item.get('token'):
-        endpoint, token = _own_credentials(customer_id, item)
-        clients.append(_own_client(customer_id, endpoint, token, record_usage=True))
     cluster = platform_vector_db.deletable_cluster(customer_id, item.get(PLATFORM_CLUSTER_ATTRIBUTE))
     if cluster is not None:
         clients.append(_platform_client(customer_id, cluster, record_usage=True))
+    if item.get('endpoint'):
+        clients.append(_OpenedOnUse(own) if clients else own())
     if not clients:
         raise VectorDBNotConfigured(customer_id)
     return clients
@@ -312,13 +370,15 @@ def is_platform_client(client) -> bool:
 #     or customer_filter(cid, extra) with `extra` one parenthesized group
 #     (string literals skipped, the group closing at the very end), so the
 #     customer term is AND-ed with everything else. `ids`, `expr`,
-#     `partition_names` are refused. search also takes a key allow-list on
-#     the instructions and parts collections (`instruction_key in ["…", …]`,
-#     `part_key in ["…", …]`): the unified search's lookup of shared
-#     instructions and parts, whose keys the proxy has already checked the
-#     caller may read.
+#     `partition_names` are refused. search also takes a key allow-list
+#     (`instruction_key in ["…", …]` on the instructions collections,
+#     `part_key in ["…", …]` on those and the parts collections): the unified
+#     search's lookup of shared instructions and parts, whose keys the proxy
+#     has already checked the caller may read. A key is never empty: an empty
+#     instruction_key marks a part's row, whichever customer's it is.
 #   * insert, upsert: every row must carry customer_id == cid.
-#   * create_collection: only a shared '{type}_{model}' name, with a schema
+#   * create_collection: only a shared '{type}_{model}' or 'rag_vectors_{size}'
+#     name, with a schema
 #     whose customer_id field is the partition key.
 #   * list_collections, has_collection, describe_collection: metadata only.
 #   * get, drop_collection, flush, iterators and everything else: refused.
@@ -328,8 +388,8 @@ _GUARD_LOCAL_CALLS = frozenset({"create_schema", "create_field_schema", "prepare
 _REFUSED_KWARGS = ("ids", "pks", "expr", "partition_names", "partition_name")
 _MAX_FILTER_LENGTH = 65_536
 _KEYED_FILTERS = {
-    data_type: re.compile(field + r' in \["(?:[^"\\]|\\.)*"(?:, "(?:[^"\\]|\\.)*")*\]')
-    for data_type, field in (("instructions", "instruction_key"), ("parts", "part_key"))
+    collection_type: re.compile(fields + r' in \["(?:[^"\\]|\\.)+"(?:, "(?:[^"\\]|\\.)+")*\]')
+    for collection_type, fields in (("instructions", "(?:instruction_key|part_key)"), ("parts", "part_key"))
 }
 
 
@@ -456,15 +516,14 @@ class TenantGuardedClient:
         return self._inner.insert(collection_name=collection_name, data=rows, **kwargs)
 
     def upsert(self, collection_name, data, **kwargs):
-        self._check_kwargs("upsert", kwargs)
-        rows = self._check_rows("upsert", data)
-        return self._inner.upsert(collection_name=collection_name, data=rows, **kwargs)
+        # Milvus deletes an upsert's row ids in every partition, whoever owns the row there.
+        self._refuse("upsert", "it would remove other customers' rows with the same id")
 
     def create_collection(self, collection_name, *args, schema=None, **kwargs):
         if args:
             self._refuse("create_collection", "quick-setup collections are not allowed")
         if collection_data_type(str(collection_name)) is None:
-            self._refuse("create_collection", "only shared '{type}_{model}' collections are allowed")
+            self._refuse("create_collection", "only shared collections are allowed")
         fields = getattr(schema, "fields", None) or []
         if not any(getattr(f, "name", None) == CUSTOMER_ID_FIELD and getattr(f, "is_partition_key", False)
                    for f in fields):
@@ -483,24 +542,24 @@ class TenantGuardedClient:
 # customers × types collections and exceeded Zilliz's per-DB collection quota.
 
 CUSTOMER_ID_FIELD = "customer_id"
-CUSTOMER_ID_MAX_LENGTH = 64
 
-# First '_'-segment of a shared collection name → the data type it holds.
+# First '_'-segment of a shared collection name → the data type it holds. The
+# instructions collections hold the parts' rows too; a parts
+# collection is an earlier one, which is read and cleaned up but never made.
 KNOWN_TYPE_TOKENS = ("email", "notes", "memory", "conversation", "instructions", "parts")
 
 
-def shared_collection_name(type_token: str, model_name: str = None) -> str:
-    """Shared collection for a data type + embedding model (platform default
-    model when None). type_token must be one of KNOWN_TYPE_TOKENS."""
-    from encoding_library.utils.model_registry import resolve_model
-
-    _, resolved_name = resolve_model(None, model_name)
-    return f"{type_token}_{resolved_name.replace('-', '_')}"
+# The collections by vector size (encoding_library.adapters.zilliz), which hold every data type but notes and emails.
+VECTORS_BY_SIZE = "rag_vectors"
+_BY_SIZE_NAME = re.compile(VECTORS_BY_SIZE + r"_[1-9][0-9]*")
 
 
 def collection_data_type(name: str) -> str:
-    """Data-type token of a shared collection name, or None for anything else
-    (legacy per-customer collections, unknown names)."""
+    """Data-type token of a shared collection name, VECTORS_BY_SIZE for one of
+    those, or None for anything else (legacy per-customer collections, unknown
+    names)."""
+    if _BY_SIZE_NAME.fullmatch(name):
+        return VECTORS_BY_SIZE
     token = name.split("_", 1)[0]
     return token if token in KNOWN_TYPE_TOKENS else None
 
@@ -516,36 +575,3 @@ def customer_filter(customer_id: str, extra: str = None) -> str:
     equality lets Milvus prune to the customer's partition."""
     base = f'{CUSTOMER_ID_FIELD} == "{escape_filter_value(customer_id)}"'
     return f"{base} and ({extra})" if extra else base
-
-
-def add_customer_id_field(schema) -> None:
-    """Add the customer_id partition-key field to a collection schema. Every
-    shared-collection schema must include this."""
-    from pymilvus import DataType
-
-    schema.add_field(
-        field_name=CUSTOMER_ID_FIELD,
-        datatype=DataType.VARCHAR,
-        max_length=CUSTOMER_ID_MAX_LENGTH,
-        is_partition_key=True,
-    )
-
-
-def ensure_collection(client, collection_name: str, schema, index_params) -> bool:
-    """Create a collection if missing, tolerating a concurrent creator (two
-    lambdas racing the same first write). Returns True when this call created
-    it."""
-    if client.has_collection(collection_name):
-        return False
-    try:
-        client.create_collection(
-            collection_name=collection_name, schema=schema, index_params=index_params
-        )
-        return True
-    except Exception:
-        # Lost a creation race → the collection exists now; anything else is a
-        # real failure the caller must see.
-        if client.has_collection(collection_name):
-            logger.info(f"Collection '{collection_name}' was created concurrently")
-            return False
-        raise

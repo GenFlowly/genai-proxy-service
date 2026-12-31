@@ -5,7 +5,7 @@ import { createFacade, FacadeOptions, onboardBody, toFacadeRequest } from './fac
 import { HandlerRegistry } from './registry';
 import { json, ndjson } from './respond';
 import { buildRoutes } from './routes';
-import { FACADE_CODES, HOST_TOKEN_MARKER, HostIdentity, Route } from './types';
+import { FACADE_CODES, hostToken, HOST_TOKEN_MARKER, HostIdentity, partitionOf, Route } from './types';
 
 const LOCAL: HostIdentity = { mode: 'local', user: { id: 'local', name: 'This Mac' } };
 const CACHED: HostIdentity = { mode: 'cached', user: { id: 'cus_1', name: 'Neel' } };
@@ -58,6 +58,8 @@ describe('the facade', () => {
   let token: string | null = TOKEN;
   const log = jest.fn();
   const accountGone = jest.fn();
+  // Whose token there is; a test signs somebody else in while a call is on its way.
+  let signedInNow = 'cus_1';
   const registry = new HandlerRegistry();
   registry.registerAll(emptyHandlers());
   registry.register('conversations.list', async (request) => json({ conversations: [], partition: request.partition, space: request.query.get('space') }));
@@ -76,17 +78,20 @@ describe('the facade', () => {
     routes: buildRoutes(),
     registry,
     identity: () => identity,
-    token: async () => token,
+    token: async (account) => (account === signedInNow ? token : null),
     apiOrigin: api.origin,
+    online: () => true,
     fetch: (url, init) => fetch(url, init),
     userAgent: 'GenflowlyDesktop/0.2.1 test',
     accountGone,
     log,
   });
+  /** What the page sends for the account in use. */
+  const auth = () => `Bearer ${hostToken(partitionOf(identity) ?? 'local')}`;
   const call = (method: string, pathAndQuery: string, init: { body?: unknown; headers?: Record<string, string>; routes?: Route[]; engine?: FacadeOptions['engine'] } = {}) =>
     createFacade({ ...options(), ...(init.routes && { routes: init.routes }), ...(init.engine && { engine: init.engine }) })(new Request(`${ORIGIN}/api${pathAndQuery}`, {
       method,
-      headers: { authorization: `Bearer ${HOST_TOKEN_MARKER}`, 'content-type': 'application/json', 'x-trace': 'kept', ...init.headers },
+      headers: { authorization: auth(), 'content-type': 'application/json', 'x-trace': 'kept', ...init.headers },
       ...(init.body !== undefined && { body: JSON.stringify(init.body) }),
     }));
 
@@ -96,6 +101,7 @@ describe('the facade', () => {
     api.seen.length = 0;
     identity = LOCAL;
     token = TOKEN;
+    signedInNow = 'cus_1';
     log.mockClear();
     accountGone.mockClear();
   });
@@ -112,7 +118,7 @@ describe('the facade', () => {
       try {
         const response = await createFacade({ ...options(), onboardClaims: () => CLAIMS })(new Request(`${ORIGIN}/api/v1/onboard`, {
           method: 'POST',
-          headers: { authorization: `Bearer ${HOST_TOKEN_MARKER}`, 'content-type': 'application/json' },
+          headers: { authorization: auth(), 'content-type': 'application/json' },
           body: JSON.stringify({ sub: 'cus_1', id: 'cus_1', customerId: 'cus_1', name: 'Neel', email: 'n@example.com', client: 'REACT_APP', locale: 'en' }),
         }));
         expect(response.status).toBe(200);
@@ -242,7 +248,7 @@ describe('the facade', () => {
       const send = (who: HostIdentity) => {
         identity = who;
         return createFacade({ ...options(), registry: forwarding, routes })(new Request(`${ORIGIN}/api/v1/generate-text-stream?x=1`, {
-          method: 'POST', headers: { authorization: `Bearer ${HOST_TOKEN_MARKER}`, 'content-type': 'application/json' }, body: JSON.stringify({ prompt: 'hi', agentId: 'srv' }),
+          method: 'POST', headers: { authorization: auth(), 'content-type': 'application/json' }, body: JSON.stringify({ prompt: 'hi', agentId: 'srv' }),
         }));
       };
       const local = await send(LOCAL);
@@ -266,7 +272,7 @@ describe('the facade', () => {
     it('answers 500 in the envelope when a handler throws, without the failure’s text', async () => {
       const broken = new HandlerRegistry();
       broken.register('conversations.list', async () => { throw new Error('the table /Users/x/store.sqlite is locked'); });
-      const response = await createFacade({ ...options(), registry: broken })(new Request(`${ORIGIN}/api/v1/conversations?space=build`));
+      const response = await createFacade({ ...options(), registry: broken })(new Request(`${ORIGIN}/api/v1/conversations?space=build`, { headers: { authorization: auth() } }));
       expect(response.status).toBe(500);
       const body = await response.json();
       expect(body.code).toBe('INTERNAL_ERROR');
@@ -339,9 +345,18 @@ describe('the facade', () => {
       }
     });
 
+    it("isn't sent with another account's token when that one signed in meanwhile (UA-859)", async () => {
+      identity = SIGNED_IN;
+      signedInNow = 'cus_2';
+      for (const [method, route] of [['DELETE', '/v1/tools/wiki'], ['DELETE', '/v1/account'], ['GET', '/v1/instructions']]) {
+        expect([route, (await call(method, route)).status]).toEqual([route, 503]);
+      }
+      expect(api.seen).toEqual([]);
+    });
+
     it("answers OFFLINE when the server can't be reached, or there is no token to send", async () => {
       identity = SIGNED_IN;
-      const unreachable = await createFacade({ ...options(), apiOrigin: 'http://127.0.0.1:9' })(new Request(`${ORIGIN}/api/v1/instructions`, { headers: { authorization: `Bearer ${HOST_TOKEN_MARKER}` } }));
+      const unreachable = await createFacade({ ...options(), apiOrigin: 'http://127.0.0.1:9' })(new Request(`${ORIGIN}/api/v1/instructions`, { headers: { authorization: auth() } }));
       expect(unreachable.status).toBe(503);
       expect((await unreachable.json()).code).toBe('OFFLINE');
       token = null;
@@ -350,29 +365,138 @@ describe('the facade', () => {
       expect(api.seen).toHaveLength(0);
     });
 
-    it('refuses a page that sends a real-looking token of its own, and takes one with no Authorization header', async () => {
+    it.each([
+      ['a change whose connection broke', 'POST', 'net::ERR_CONNECTION_RESET', 502, FACADE_CODES.ANSWER_LOST],
+      ['a deletion the network changed under', 'DELETE', 'net::ERR_NETWORK_CHANGED', 502, FACADE_CODES.ANSWER_LOST],
+      ['a change that waited too long, sent or not', 'POST', 'net::ERR_CONNECTION_TIMED_OUT', 502, FACADE_CODES.ANSWER_LOST],
+      ['a read', 'GET', 'net::ERR_CONNECTION_RESET', 503, FACADE_CODES.OFFLINE],
+      // Chromium may have sent it before, and says how its last try failed.
+      ['a change whose network was gone at the last try', 'POST', 'net::ERR_INTERNET_DISCONNECTED', 502, FACADE_CODES.ANSWER_LOST],
+    ])('says what became of %s (UA-851)', async (_what, method, reason, status, code) => {
       identity = SIGNED_IN;
-      const odd = await createFacade(options())(new Request(`${ORIGIN}/api/v1/instructions`, { headers: { authorization: 'Bearer something-else' } }));
-      expect(odd.status).toBe(400);
-      const bare = await createFacade(options())(new Request(`${ORIGIN}/api/v1/instructions`));
-      expect(bare.status).toBe(200);
-      expect(api.seen).toHaveLength(1);
-      expect(api.seen[0].headers.authorization).toBe(`Bearer ${TOKEN}`);
+      const cut = createFacade({ ...options(), fetch: async () => { throw new Error(reason); } });
+      const response = await cut(new Request(`${ORIGIN}/api/v1/instructions`, { method, headers: { authorization: auth() } }));
+      expect([response.status, (await response.json()).code]).toEqual([status, code]);
+    });
+
+    it("a change doesn't go out while this Mac has no way to our API, and is OFFLINE; a read is tried", async () => {
+      identity = SIGNED_IN;
+      const cut = createFacade({ ...options(), online: () => false });
+      const send = async (method: string) => (await cut(new Request(`${ORIGIN}/api/v1/instructions`, { method, headers: { authorization: auth() } }))).status;
+      expect([await send('POST'), await send('DELETE'), api.seen.length, await send('GET'), api.seen.length]).toEqual([503, 503, 0, 200, 1]);
     });
 
     it('tells the identity service when the server says the account is gone, on the account routes only', async () => {
       identity = SIGNED_IN;
-      api.reply = (_seen, res) => res.writeHead(410).end();
+      const gone = (status: number, body?: unknown) => { api.reply = (_seen, res) => res.writeHead(status, { 'content-type': 'application/json' }).end(body === undefined ? '' : JSON.stringify(body)); };
       try {
+        // A route that isn't there says nothing about the account (UA-663).
+        for (const [status, body] of [[404], [410], [404, { code: 'NOT_FOUND' }], [404, 'ACCOUNT_PROFILE_NOT_FOUND'], [500, { code: 'ACCOUNT_PROFILE_NOT_FOUND' }]] as [number, unknown?][]) {
+          gone(status, body);
+          expect((await call('GET', '/v1/profile')).status).toBe(status);
+          await call('POST', '/v1/onboard', { body: {} });
+        }
+        expect(accountGone).not.toHaveBeenCalled();
+        gone(404, { code: 'ACCOUNT_PROFILE_NOT_FOUND', params: {} });
         await call('GET', '/v1/instructions');
         expect(accountGone).not.toHaveBeenCalled();
-        await call('GET', '/v1/profile');
+        const answer = await call('GET', '/v1/profile');
+        // The page still gets the answer, whole.
+        expect([answer.status, await answer.json()]).toEqual([404, { code: 'ACCOUNT_PROFILE_NOT_FOUND', params: {} }]);
         expect(accountGone).toHaveBeenCalledTimes(1);
         await call('POST', '/v1/onboard', { body: {} });
         expect(accountGone).toHaveBeenCalledTimes(2);
+        expect(accountGone).toHaveBeenLastCalledWith('cus_1');
       } finally {
         api.reply = (seen, res) => res.end(JSON.stringify({ echoed: seen.url }));
       }
+    });
+  });
+
+  describe('the account a call was made for (UA-846)', () => {
+    const OTHER: HostIdentity = { mode: 'signedIn', user: { id: 'cus_2', name: 'Ben' } };
+    const CHANGES: [string, string, unknown][] = [
+      ['POST', '/v1/generate-text-stream', { prompt: 'hi', conversationId: '' }],
+      ['POST', '/v1/project', { name: 'Site' }],
+      ['DELETE', '/v1/conversation/c1', undefined],
+      ['POST', '/v1/memories', { content: 'Likes tea' }],
+      ['DELETE', '/v1/developer/api-keys/k1', undefined],
+      ['POST', '/v1/onboard', { locale: 'en' }],
+    ];
+    const answered = jest.fn();
+    /** Every local handler answers, and says whose partition it was asked for. */
+    const everywhere = new HandlerRegistry();
+    everywhere.registerAll(Object.fromEntries(buildRoutes().flatMap((route) => (route.handlerName ? [[route.handlerName, async (request: { partition: string }) => { answered(request.partition); return json({}); }]] : []))));
+    const send = (who: HostIdentity, authorization: string | null, method: string, path: string, body?: unknown, extra: Partial<FacadeOptions> = {}) => {
+      identity = who;
+      return createFacade({ ...options(), registry: everywhere, ...extra })(new Request(`${ORIGIN}/api${path}`, {
+        method, headers: { 'content-type': 'application/json', ...(authorization !== null && { authorization }) }, ...(body !== undefined && { body: JSON.stringify(body) }),
+      }));
+    };
+    const named = (account: string) => `Bearer ${hostToken(account)}`;
+    beforeEach(() => answered.mockClear());
+
+    it.each([
+      ['a switch', 'cus_1', OTHER], ['a sign-out', 'cus_1', LOCAL], ['a sign-in', 'local', SIGNED_IN], ['the start of the app, before it knows', 'cus_1', { mode: 'none' } as HostIdentity],
+    ])('after %s every call of the account before is refused with ACCOUNT_CHANGED, at each try: no handler runs and nothing reaches our API', async (_what, account, now) => {
+      for (const [method, path, body] of CHANGES) {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const response = await send(now, named(account), method, path, body);
+          expect([method, path, response.status, (await response.json()).code]).toEqual([method, path, 409, FACADE_CODES.ACCOUNT_CHANGED]);
+        }
+      }
+      expect((await send(now, named(account), 'GET', '/v1/conversations?space=chat')).status).toBe(409);
+      expect(answered).not.toHaveBeenCalled();
+      expect(api.seen).toEqual([]);
+      expect(JSON.stringify(log.mock.calls)).not.toContain(account === 'local' ? hostToken('local') : account);
+    });
+
+    it('the account in use is answered: This Mac without an account, remembered while offline, and signed in again under the same id', async () => {
+      for (const [who, account] of [[LOCAL, 'local'], [CACHED, 'cus_1'], [SIGNED_IN, 'cus_1'], [{ mode: 'none' }, 'local']] as [HostIdentity, string][]) {
+        expect((await send(who, named(account), 'POST', '/v1/project', { name: 'Site' })).status).toBe(200);
+        expect(answered).toHaveBeenLastCalledWith(account);
+      }
+    });
+
+    it('the name is only compared: it never chooses whose data is read, however it is written', async () => {
+      for (const forged of ['cus_2', 'local ', 'LOCAL', '', 'cus_1/../cus_2']) {
+        expect([forged, (await send(SIGNED_IN, named(forged), 'GET', '/v1/conversations?space=chat')).status]).toEqual([forged, 409]);
+      }
+      expect(answered).not.toHaveBeenCalled();
+    });
+
+    it('a call that says no account is refused, and so is one with the marker alone or something else in its place', async () => {
+      for (const authorization of [null, `Bearer ${HOST_TOKEN_MARKER}`, HOST_TOKEN_MARKER, hostToken('cus_1'), 'Bearer something-else', 'Bearer ']) {
+        for (const [method, path, body] of CHANGES) {
+          const response = await send(SIGNED_IN, authorization, method, path, body);
+          expect([authorization, path, response.status, (await response.json()).code]).toEqual([authorization, path, 400, 'INVALID_AUTHORIZATION']);
+        }
+      }
+      expect(answered).not.toHaveBeenCalled();
+      expect(api.seen).toEqual([]);
+    });
+
+    it("only an attachment's bytes are read without a name, as an image asks for them; a write there needs one", async () => {
+      const content = '/v1/attachments/0a0a0a0a-0a0a-0a0a-0a0a-0a0a0a0a0a0a/content';
+      expect((await send(SIGNED_IN, null, 'GET', content)).status).toBe(200);
+      expect((await send(SIGNED_IN, 'Bearer something-else', 'GET', content)).status).toBe(400);
+      expect((await send(SIGNED_IN, null, 'GET', '/v1/attachments/url?attachmentId=a')).status).toBe(400);
+      expect((await send(SIGNED_IN, null, 'PUT', content, {})).status).toBe(400);
+      expect((await send(OTHER, named('cus_1'), 'GET', content)).status).toBe(409);
+      expect((await send(OTHER, named('cus_1'), 'PUT', content, {})).status).toBe(409);
+    });
+
+    it("somebody else signed in while the token was fetched: nothing goes out, with neither account's token", async () => {
+      const asked: string[] = [];
+      for (const [method, path, body] of CHANGES.slice(3)) {
+        const response = await send(SIGNED_IN, named('cus_1'), method, path, body, {
+          token: async (account) => { asked.push(account); identity = OTHER; return TOKEN; },
+          onboardClaims: () => ({ sub: 'auth0|ben' }),
+        });
+        expect([path, response.status, (await response.json()).code]).toEqual([path, 409, FACADE_CODES.ACCOUNT_CHANGED]);
+      }
+      expect(asked).toEqual(['cus_1', 'cus_1', 'cus_1']);
+      expect(api.seen).toEqual([]);
     });
   });
 

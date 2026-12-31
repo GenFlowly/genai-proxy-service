@@ -33,6 +33,8 @@ export const endpoints = {
         `${BASE}${API_PREFIX}/admin/customers/usage?${usageQuery(customerId, from, to)}`,
     customerUsageCsv: (customerId: string, from: string, to: string) =>
         `${BASE}${API_PREFIX}/admin/customers/usage.csv?${usageQuery(customerId, from, to)}`,
+    customerIndex: (customerId: string) => `${BASE}${API_PREFIX}/admin/customers/${encodeURIComponent(customerId)}/index`,
+    customerReindex: (customerId: string) => `${BASE}${API_PREFIX}/admin/customers/${encodeURIComponent(customerId)}/index/reindex`,
     paygoLimits: `${BASE}${API_PREFIX}/admin/paygo-limits`,
     agents: `${BASE}${API_PREFIX}/agents`,
     agentsGraph: `${BASE}${API_PREFIX}/agents/graph`,

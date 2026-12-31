@@ -23,7 +23,7 @@ The routes (routes/memory.py) answer the proxy's /memories* shapes, so the
 Memory page works as This Mac with no change.
 """
 import asyncio
-import datetime
+import functools
 import json
 import logging
 import os
@@ -33,6 +33,9 @@ import time
 import uuid
 from dataclasses import dataclass
 from typing import Callable, Optional
+
+from hosts.mac.threads import in_thread
+from ports import clock
 
 logger = logging.getLogger(__name__)
 
@@ -85,7 +88,7 @@ class MemoryRefused(Exception):
 
 
 def now_iso() -> str:
-    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    return clock.now_iso("milliseconds")
 
 
 # --- placements ------------------------------------------------------------------
@@ -146,15 +149,25 @@ _last_op_ms = 0
 _op_lock = threading.Lock()
 
 
+def _stamp_after(memory: dict) -> str:
+    """Now, but later than the memory's last change: a clock that stands still or goes back would make this one lose to it."""
+    from hosts.mac.sync.rows import after, just_after
+
+    stamp, last = now_iso(), str(memory.get("updatedAt") or "")
+    return just_after(last) if last and not after(stamp, last) else stamp
+
+
 def _op_clock() -> int:
     """Milliseconds, strictly rising in this process, so the log's keys sort in the order of its operations."""
     global _last_op_ms
     with _op_lock:
-        _last_op_ms = max(int(time.time() * 1000), _last_op_ms + 1)
+        _last_op_ms = max(int((time.time() + clock.ahead_s()) * 1000), _last_op_ms + 1)
         return _last_op_ms
 
+
 class MemoryStore:
-    """The memories, their change log, usage and runs, over the storage port."""
+    """The memories, their change log, usage and runs, over the storage port. A change and its operation
+    are one write."""
 
     def __init__(self, storage):
         self.storage = storage
@@ -174,8 +187,7 @@ class MemoryStore:
         return row
 
     def _op(self, account_id: str, memory: dict, op: str, cause: Cause, *, previous_text=None,
-            from_=None, to=None) -> None:
-        stamp = now_iso()
+            from_=None, to=None, stamp: str) -> None:
         op_id = f"{OP}{_op_clock():013d}#{uuid.uuid4()}"
         body = {
             "memoryId": op_id, "op": op, "target": memory["memoryId"], "version": memory.get("version"),
@@ -203,34 +215,50 @@ class MemoryStore:
             "placements": stored, "category": category, "sourceType": source_type, "sourceId": source_id,
             "createdAt": stamp, "updatedAt": stamp, "version": 1, "hitCount": 0,
         }
-        self.storage.put_item(account_id, TABLE, row)
-        self._op(account_id, row, "CREATE", cause)
-        return row
+        def write(_conn):
+            self.storage.put_item(account_id, TABLE, row)
+            self._op(account_id, row, "CREATE", cause, stamp=stamp)
+            return row
+
+        return self.storage.db.write(write)
 
     def set_text(self, account_id: str, memory: dict, text: str, cause: Cause) -> dict:
-        changes = {"text": text, "updatedAt": now_iso(), "version": int(memory.get("version") or 1) + 1}
-        updated = self.storage.update_item(account_id, TABLE, {"memoryId": memory["memoryId"]}, changes)
-        if updated is None:
-            raise MemoryRefused(404, "MEMORY_NOT_FOUND")
-        self._op(account_id, updated, "SET_TEXT", cause, previous_text=memory.get("text"))
-        return updated
+        stamp = _stamp_after(memory)
+        changes = {"text": text, "updatedAt": stamp, "version": int(memory.get("version") or 1) + 1}
+
+        def write(_conn):
+            updated = self.storage.update_item(account_id, TABLE, {"memoryId": memory["memoryId"]}, changes)
+            if updated is None:
+                raise MemoryRefused(404, "MEMORY_NOT_FOUND")
+            self._op(account_id, updated, "SET_TEXT", cause, previous_text=memory.get("text"), stamp=stamp)
+            return updated
+
+        return self.storage.db.write(write)
 
     def set_placements(self, account_id: str, memory: dict, placements: list[dict], cause: Cause,
                        from_: list[dict], to: list[dict]) -> dict:
-        stored = placement_map(placements)
+        stored, stamp = placement_map(placements), _stamp_after(memory)
         changes = {"placements": stored, "kind": stored.get(PROFILE) or placements[0]["kind"],
-                   "updatedAt": now_iso(), "version": int(memory.get("version") or 1) + 1}
-        updated = self.storage.update_item(account_id, TABLE, {"memoryId": memory["memoryId"]}, changes)
-        if updated is None:
-            raise MemoryRefused(404, "MEMORY_NOT_FOUND")
-        self._op(account_id, updated, "SET_PLACEMENTS", cause, from_=from_, to=to)
-        return updated
+                   "updatedAt": stamp, "version": int(memory.get("version") or 1) + 1}
+
+        def write(_conn):
+            updated = self.storage.update_item(account_id, TABLE, {"memoryId": memory["memoryId"]}, changes)
+            if updated is None:
+                raise MemoryRefused(404, "MEMORY_NOT_FOUND")
+            self._op(account_id, updated, "SET_PLACEMENTS", cause, from_=from_, to=to, stamp=stamp)
+            return updated
+
+        return self.storage.db.write(write)
 
     def delete(self, account_id: str, memory: dict, cause: Cause) -> None:
         """The memory and its usage go, and its history with them; one DELETE operation stays for sync."""
-        memory_id = memory["memoryId"]
-        self._remove(account_id, memory_id)
-        self._op(account_id, {"memoryId": memory_id, "version": int(memory.get("version") or 1) + 1}, "DELETE", cause)
+        def write(_conn):
+            last = self.get(account_id, memory["memoryId"]) or memory
+            self._remove(account_id, memory["memoryId"])
+            self._op(account_id, {"memoryId": memory["memoryId"], "version": int(last.get("version") or 1) + 1}, "DELETE", cause,
+                     stamp=_stamp_after(last))
+
+        self.storage.db.write(write)
 
     def _remove(self, account_id: str, memory_id: str) -> None:
         """The memory, its history and its usage go; what stands for it afterwards is the caller's one DELETE."""
@@ -327,7 +355,7 @@ def _forget_cached(account_id: str) -> None:
     try:
         from graph.nodes import memory as node
 
-        node._memory_cache.pop(account_id, None)
+        node.forget_cached_memories(account_id)
     except Exception:
         pass
 
@@ -339,6 +367,17 @@ def valid_text(text) -> str:
     if len(trimmed) > MAX_TEXT_CHARS:
         raise MemoryRefused(400, "MEMORY_TEXT_TOO_LONG", max=MAX_TEXT_CHARS)
     return trimmed
+
+
+def _in_one_write(change):
+    """A change of a memory looks at it and writes it in one write, so none is made on what it no longer is."""
+    @functools.wraps(change)
+    def one_write(self, account_id, *args, **kwargs):
+        out = self.storage.db.write(lambda _conn: change(self, account_id, *args, **kwargs))
+        _forget_cached(account_id)
+        return out
+
+    return one_write
 
 
 class MemoryService:
@@ -364,6 +403,7 @@ class MemoryService:
         _forget_cached(account_id)
         return view(row)
 
+    @_in_one_write
     def edit(self, account_id: str, memory_id: str, body: dict) -> dict:
         memory = self.rows.require(account_id, memory_id)
         text = valid_text(body.get("text"))
@@ -372,10 +412,9 @@ class MemoryService:
             raise MemoryRefused(409, "MEMORY_VERSION_CONFLICT", version=version)
         if text == memory.get("text"):
             return view(memory)
-        updated = self.rows.set_text(account_id, memory, text, Cause("EDITED_BY_YOU"))
-        _forget_cached(account_id)
-        return view(updated)
+        return view(self.rows.set_text(account_id, memory, text, Cause("EDITED_BY_YOU")))
 
+    @_in_one_write
     def move(self, account_id: str, memory_id: str, body: dict) -> dict:
         memory = self.rows.require(account_id, memory_id)
         current = placement_list(memory.get("placements"))
@@ -393,10 +432,9 @@ class MemoryService:
         if placement_map(following) == placement_map(current):
             raise MemoryRefused(400, "MEMORY_ALREADY_APPLIED_THERE")
         moved = current if to_project is None else [source]
-        updated = self.rows.set_placements(account_id, memory, following, Cause("MOVED"), moved, [target])
-        _forget_cached(account_id)
-        return view(updated)
+        return view(self.rows.set_placements(account_id, memory, following, Cause("MOVED"), moved, [target]))
 
+    @_in_one_write
     def copy(self, account_id: str, memory_id: str, body: dict) -> dict:
         memory = self.rows.require(account_id, memory_id)
         current = placement_list(memory.get("placements"))
@@ -412,10 +450,9 @@ class MemoryService:
             raise MemoryRefused(400, "MEMORY_NOT_APPLIED_THERE")
         self._project_exists(account_id, to_project)
         target = {"projectId": to_project, "kind": _kind(body.get("kind"))}
-        updated = self.rows.set_placements(account_id, memory, current + [target], Cause("COPIED"), [source], [target])
-        _forget_cached(account_id)
-        return view(updated)
+        return view(self.rows.set_placements(account_id, memory, current + [target], Cause("COPIED"), [source], [target]))
 
+    @_in_one_write
     def delete(self, account_id: str, memory_id: str, project_id: Optional[str] = None,
                cause: Optional[Cause] = None) -> bool:
         memory = self.rows.require(account_id, memory_id)
@@ -427,10 +464,8 @@ class MemoryService:
             if len(current) > 1:
                 self.rows.set_placements(account_id, memory, [p for p in current if p is not placement],
                                          cause or Cause("REMOVED_FROM_PROJECT"), [placement], [])
-                _forget_cached(account_id)
                 return False
         self.rows.delete(account_id, memory, cause or Cause("REMOVED_BY_YOU"))
-        _forget_cached(account_id)
         return True
 
     def delete_all(self, account_id: str) -> int:
@@ -734,14 +769,24 @@ class Learner:
         self.complete = complete
         self._locks: dict[tuple[str, str], asyncio.Lock] = {}
         self._flushes: dict[tuple[str, str], asyncio.Task] = {}
-        self._tasks: set[asyncio.Task] = set()
+        self._tasks: dict[asyncio.Task, str] = {}
 
     def after_turn(self, account_id: str, conversation_id: str, reply_id: str, ai_config: dict,
                    project_id: Optional[str]) -> None:
         task = asyncio.get_running_loop().create_task(
             self.learn(account_id, conversation_id, reply_id, ai_config, project_id, deferred=False))
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
+        self._tasks[task] = account_id
+        task.add_done_callback(lambda t: self._tasks.pop(t, None))
+
+    async def leave(self, account_id: str) -> None:
+        """The account's rows are about to go from this Mac: what is learned from its chats now, or was about to
+        be, ends first, with the write it is in."""
+        ending = [t for t, account in self._tasks.items() if account == account_id]
+        ending += [t for (account, _), t in self._flushes.items() if account == account_id and not t.done()]
+        for task in ending:
+            task.cancel()
+        if ending:
+            await asyncio.wait(ending)
 
     async def idle(self) -> None:
         while self._tasks or any(not t.done() for t in self._flushes.values()):
@@ -749,19 +794,14 @@ class Learner:
                                  return_exceptions=True)
 
     def _thread(self, account_id: str, conversation_id: str, head: str) -> list[dict]:
-        messages = {m["messageId"]: m for m in self.storage.conversation_messages(account_id, conversation_id)}
-        thread, current, seen = [], head, set()
-        while current and current in messages and current not in seen:
-            seen.add(current)
-            thread.append(messages[current])
-            current = messages[current].get("previousMessageId") or None
-        thread.reverse()
-        return thread
+        from items import messages
+
+        return messages.thread(self.storage.conversation_messages(account_id, conversation_id), head)
 
     async def _settle(self, account_id: str, reply_id: str, facts: list[dict]) -> None:
         # Off the loop thread: a write that waits for the file would otherwise hold the loop the checkpointer needs to commit.
         try:
-            await asyncio.to_thread(self.storage.update_item, account_id, "Message", {"messageId": reply_id},
+            await in_thread(self.storage.update_item, account_id, "Message", {"messageId": reply_id},
                                     {"learnedFactsJson": json.dumps(facts, separators=(",", ":"))})
         except Exception:
             logger.warning("The learned facts of reply %s could not be written", reply_id, exc_info=True)
@@ -780,11 +820,11 @@ class Learner:
         if not settings_of(account_id)["learnFromChats"] or not consented(account_id):
             await self._settle(account_id, reply_id, [])
             return
-        thread = await asyncio.to_thread(self._thread, account_id, conversation_id, reply_id)
+        thread = await in_thread(self._thread, account_id, conversation_id, reply_id)
         if not thread:
             await self._settle(account_id, reply_id, [])
             return
-        processed = await asyncio.to_thread(self.rows.mark, account_id, conversation_id)
+        processed = await in_thread(self.rows.mark, account_id, conversation_id)
         fresh = len(thread) - (processed or 0)
         if fresh < 1:
             await self._settle(account_id, reply_id, [])
@@ -793,7 +833,7 @@ class Learner:
         if not deferred and fresh < threshold:
             self._defer(account_id, conversation_id, reply_id, ai_config, project_id)
             return
-        model = await asyncio.to_thread(pick_model, self.storage, account_id, ai_config)
+        model = await in_thread(pick_model, self.storage, account_id, ai_config)
         if model is None:
             logger.info("Memory extraction for %s skipped: no model with a key on this Mac", conversation_id)
             await self._settle(account_id, reply_id, [])
@@ -804,7 +844,7 @@ class Learner:
         message_ids = {i: m["messageId"] for i, m in enumerate(recent, start=1)}
         added, run_id = await self._extract(account_id, "\n".join(lines), conversation_id, project_id,
                                             message_ids, reply_id, model)
-        await asyncio.to_thread(self.rows.set_mark, account_id, conversation_id, len(thread))
+        await in_thread(self.rows.set_mark, account_id, conversation_id, len(thread))
         await self._settle(account_id, reply_id, [{"memoryId": m["memoryId"], "text": m["text"], "kind": m["kind"],
                                              "runId": run_id} for m in added])
 
@@ -848,19 +888,19 @@ class Learner:
         run_id = str(uuid.uuid4())
         started = time.monotonic()
         started_at = now_iso()
-        existing = await asyncio.to_thread(self._existing, account_id, project_id, content)
+        existing = await in_thread(self._existing, account_id, project_id, content)
         user = (_prompt("memory-extraction.user.txt")
                 .replace("{{existingMemories}}", json.dumps([v for _, v in existing], ensure_ascii=False))
                 .replace("{{sourceType}}", "conversation").replace("{{content}}", content))
         raw, usage = await self.complete(account_id, model[0], model[1], _prompt("memory-extraction.system.txt"), user)
         operations = parse_operations(raw)
-        by_id = {m["memoryId"]: m for m, _ in existing}
+        seen = {m["memoryId"]: m for m, _ in existing}
         added: list[dict] = []
         recorded = []
         for op in operations:
             before = len(added)
             try:
-                changed = await asyncio.to_thread(self._apply, account_id, op, by_id, conversation_id, project_id,
+                changed = await in_thread(self._apply, account_id, op, seen, conversation_id, project_id,
                                                   message_ids, run_id, added)
                 outcome = "applied" if changed else "noop"
             except Exception:
@@ -880,7 +920,7 @@ class Learner:
             "outputTokens": usage["output"], "costUsd": None,
             "operations": recorded[:MAX_RUN_OPERATIONS], "truncated": len(recorded) > MAX_RUN_OPERATIONS,
         }
-        await asyncio.to_thread(self.rows.put_run, account_id, run)
+        await in_thread(self.rows.put_run, account_id, run)
         _forget_cached(account_id)
         return added, run_id
 
@@ -890,7 +930,7 @@ class Learner:
                      message_ids.get(index) if isinstance(index, int) else None, None,
                      (op.get("reason") or "").strip()[:MAX_REASON_CHARS] or None, run_id)
 
-    def _apply(self, account_id, op, by_id, conversation_id, project_id, message_ids, run_id, added) -> bool:
+    def _apply(self, account_id, op, seen, conversation_id, project_id, message_ids, run_id, added) -> bool:
         name = str(op.get("op")).upper()
         text = fit_text(op["text"].strip()) if isinstance(op.get("text"), str) and op["text"].strip() else None
         if name == "ADD":
@@ -901,24 +941,33 @@ class Learner:
                                       conversation_id, self._cause("LEARNED", op, conversation_id, message_ids, run_id))
             added.append(memory)
             return True
-        target = by_id.get(op.get("memoryId"))
-        if name == "UPDATE":
-            if target is None or not text or text == target.get("text"):
-                return False
-            self.rows.set_text(account_id, target, text, self._cause("UPDATED", op, conversation_id, message_ids, run_id))
-            return True
-        if name == "DELETE":
+        if name not in ("UPDATE", "DELETE") or op.get("memoryId") not in seen:
+            return False
+
+        def change(_conn) -> bool:
+            target = self._as_seen(account_id, seen[op["memoryId"]])
             if target is None:
                 return False
+            if name == "UPDATE":
+                if not text or text == target.get("text"):
+                    return False
+                cause = self._cause("UPDATED", op, conversation_id, message_ids, run_id)
+                seen[op["memoryId"]] = self.rows.set_text(account_id, target, text, cause)
+                return True
             in_project = project_id if project_id and any(
                 p["projectId"] == project_id for p in placement_list(target.get("placements"))) else None
-            try:
-                self.service.delete(account_id, target["memoryId"], in_project,
-                                    cause=self._cause("REMOVED_FROM_PROJECT", op, conversation_id, message_ids, run_id))
-            except MemoryRefused:
-                return False
+            self.service.delete(account_id, target["memoryId"], in_project,
+                                cause=self._cause("REMOVED_FROM_PROJECT", op, conversation_id, message_ids, run_id))
             return True
-        return False
+
+        return self.storage.db.write(change)
+
+    def _as_seen(self, account_id: str, seen: dict) -> Optional[dict]:
+        """The memory now, if it is still the one the model was shown. The model answers seconds later: what a
+        person, another chat or another device made of the memory by then stays."""
+        now = self.rows.get(account_id, seen["memoryId"])
+        same = now is not None and all(now.get(field) == seen.get(field) for field in ("version", "text", "placements"))
+        return now if same else None
 
 
 # --- the process's service ---------------------------------------------------------------

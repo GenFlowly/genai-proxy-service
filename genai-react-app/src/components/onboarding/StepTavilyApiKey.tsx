@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { InputTextWithHint } from '@genflowly/component-library'
 import { useAuth } from '../../context/AuthContext'
 import { getToolCredentialStatuses, storeToolCredentials } from '../../services/customerToolsService'
+import { keyChangeErrorText } from '../../services/keyChanges'
 import { OnboardingStepShell } from './OnboardingStepShell'
 import { OnboardingStepProps } from './OnboardingStep.types'
 
@@ -19,24 +20,16 @@ export function StepTavilyApiKey({ onBack, onNext, isLastStep, finishing }: Onbo
     const [message, setMessage] = useState<string | null>(null)
     const [messageKind, setMessageKind] = useState<'success' | 'error' | null>(null)
 
-    useEffect(() => {
+    const loadStatus = useCallback(async () => {
         if (!isAuthenticated) return
-        let cancelled = false
-        void (async () => {
-            try {
-                const token = await getAccessTokenSilently()
-                const { toolCredentialStatuses } = await getToolCredentialStatuses(token)
-                if (!cancelled) {
-                    setAlreadyConfigured(
-                        !!toolCredentialStatuses.find(s => s.toolType === WEB_SEARCH_TOOL_TYPE)?.connected
-                    )
-                }
-            } catch (err) {
-                console.error('StepTavilyApiKey: failed to fetch tool credential status', err)
-            }
-        })()
-        return () => { cancelled = true }
+        try {
+            const { toolCredentialStatuses } = await getToolCredentialStatuses(await getAccessTokenSilently())
+            setAlreadyConfigured(!!toolCredentialStatuses.find(s => s.toolType === WEB_SEARCH_TOOL_TYPE)?.connected)
+        } catch (err) {
+            console.error('StepTavilyApiKey: failed to fetch tool credential status', err)
+        }
     }, [isAuthenticated, getAccessTokenSilently])
+    useEffect(() => { void loadStatus() }, [loadStatus])
 
     const handleContinue = async () => {
         const key = keyInput.trim()
@@ -55,7 +48,8 @@ export function StepTavilyApiKey({ onBack, onNext, isLastStep, finishing }: Onbo
             }, customerId)
             onNext()
         } catch (err) {
-            setMessage(err instanceof Error ? err.message : t('onboarding.genericSaveError'))
+            void loadStatus()
+            setMessage(keyChangeErrorText(err, t('settingsPage.toolsSettings.builtInWebSearchLabel'), t('onboarding.genericSaveError')))
             setMessageKind('error')
         } finally {
             setBusy(false)
@@ -73,8 +67,8 @@ export function StepTavilyApiKey({ onBack, onNext, isLastStep, finishing }: Onbo
             onContinue={() => void handleContinue()}
             continueLabel={isLastStep ? t('onboarding.finish') : t('onboarding.saveAndContinue')}
             busy={busy || finishing}
-            message={alreadyConfigured ? t('onboarding.alreadyConfigured') : message}
-            messageKind={alreadyConfigured ? 'success' : messageKind}
+            message={message ?? (alreadyConfigured ? t('onboarding.alreadyConfigured') : null)}
+            messageKind={message === null && alreadyConfigured ? 'success' : messageKind}
         >
             <InputTextWithHint
                 hint={t('settingsPage.toolsSettings.builtInKeyHint')}

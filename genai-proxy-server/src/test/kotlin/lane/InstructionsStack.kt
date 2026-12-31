@@ -10,8 +10,8 @@ import com.genflowly.DynamoDBConstants.PART_TABLE
 import com.genflowly.DynamoDBConstants.SHARED_INSTRUCTIONS_TABLE
 import com.genflowly.contract.DynamoDbLocal
 import com.genflowly.di.AppScope
-import com.genflowly.providers.EncodingServerClient
 import com.genflowly.providers.RetrievalServerClient
+import com.genflowly.providers.SearchAnswer
 import com.genflowly.providers.SearchVectorHit
 import com.genflowly.repository.BuildSyncSequenceRepository
 import com.genflowly.repository.CacheVersionRepository
@@ -25,6 +25,7 @@ import com.genflowly.repository.SyncChangeRepository
 import com.genflowly.service.BlockService
 import com.genflowly.service.CacheVersionService
 import com.genflowly.service.ContentFilter
+import com.genflowly.service.IndexEvents
 import com.genflowly.service.InstructionService
 import com.genflowly.service.InstructionVersionAdapter
 import com.genflowly.service.PartRenderCascade
@@ -46,12 +47,16 @@ import software.amazon.awssdk.services.dynamodb.DynamoDbClient
  * Parts and instructions on DynamoDB Local, wired as di/Modules.kt wires them:
  * the real repositories, sharing, cache versions, the Build sync feed, the
  * versioning service and the render cascade. Only what leaves the proxy is a
- * stub: the encoding server, the persona model and the retrieval server,
+ * stub: the persona model and the retrieval server,
  * whose vector search answers the first [SEMANTIC_HITS] part ids it is
  * allowed (so search builds a mixed semantic and keyword answer). No one is
  * blocked. [ddb] is DynamoDB Local's client, or one that also counts calls.
  */
-class InstructionsStack(private val ddb: DynamoDbClient = DynamoDbLocal.client) {
+class InstructionsStack(
+    private val ddb: DynamoDbClient = DynamoDbLocal.client,
+    /** Has the index drop what is deleted. */
+    index: IndexEvents? = null,
+) {
     private val logger = KotlinLogging.logger("InstructionsStack")
 
     val partRepository = PartRepository(ddb, logger)
@@ -59,16 +64,15 @@ class InstructionsStack(private val ddb: DynamoDbClient = DynamoDbLocal.client) 
     private val versions = EntityVersionRepository(ddb, logger)
     private val followers = PartFollowerRepository(ddb)
     private val profiles = CustomerProfileRepository(ddb, logger)
-    private val feed = SyncChangeRepository(ddb, BuildSyncSequenceRepository(ddb, logger), logger)
+    val feed = SyncChangeRepository(ddb, BuildSyncSequenceRepository(ddb, logger))
     private val cacheVersions = CacheVersionService(CacheVersionRepository(ddb))
     private val sharedUsers = SharedUsersResolver(shares, profiles)
     private val entitlements = entitlementServiceWith()
     private val scope = AppScope()
-    private val encoding = mockk<EncodingServerClient>(relaxed = true)
-    private val retrieval = mockk<RetrievalServerClient>(relaxed = true).also { client ->
+    val retrieval = mockk<RetrievalServerClient>(relaxed = true).also { client ->
         coEvery { client.search(any(), any(), any(), any(), any()) } answers {
-            val allowed = arg<Map<String, List<String>>?>(4)?.values?.flatten().orEmpty()
-            allowed.take(minOf(arg<Int>(2), SEMANTIC_HITS)).map { SearchVectorHit("PART", it, "", 0.5, "", 1, "") }
+            val allowed = arg<Map<String, Map<String, List<String>>>?>(4)?.values?.flatMap { it.values.flatten() }.orEmpty()
+            SearchAnswer(allowed.take(minOf(arg<Int>(2), SEMANTIC_HITS)).map { SearchVectorHit("PART", it, "", 0.5, IN_EVERY_TEXT, 1, "") })
         }
     }
     private val blocks = mockk<BlockService>(relaxed = true).also {
@@ -89,15 +93,15 @@ class InstructionsStack(private val ddb: DynamoDbClient = DynamoDbLocal.client) 
             override suspend fun freeze(customerId: String, instructionId: String, partId: String) =
                 cascade.freeze(customerId, instructionId, partId)
         },
-        cacheVersions = cacheVersions, sharedUsers = sharedUsers, encoding = encoding, retrieval = retrieval,
-        entitlements = entitlements, appScope = scope, syncChanges = feed,
+        cacheVersions = cacheVersions, sharedUsers = sharedUsers, retrieval = retrieval,
+        entitlements = entitlements, appScope = scope, syncChanges = feed, index = index,
     )
 
     val instructions: InstructionService = InstructionService(
         InstructionRepository(ddb, logger), shares, profiles, sharedUsers, mockk(relaxed = true), mockk(relaxed = true),
-        encoding, retrieval, scope, entitlements, blocks, ContentFilter(emptyList()), versions,
+        retrieval, scope, entitlements, blocks, ContentFilter(emptyList()), versions,
         parts = parts, followers = followers, healer = RenderHealer { cascade.heal(it) },
-        cacheVersions = cacheVersions, syncChanges = feed,
+        cacheVersions = cacheVersions, syncChanges = feed, index = index,
     ).also { instructionService = it }
 
     val versioning = VersioningService(
@@ -119,6 +123,9 @@ class InstructionsStack(private val ddb: DynamoDbClient = DynamoDbLocal.client) 
 
     companion object {
         const val SEMANTIC_HITS = 10
+
+        /** A chunk every part of the lane still has, so each hit is a result. */
+        const val IN_EVERY_TEXT = "."
 
         /** Empties every table the stack reads or writes. */
         fun recreateTables() = DynamoDbLocal.recreate(

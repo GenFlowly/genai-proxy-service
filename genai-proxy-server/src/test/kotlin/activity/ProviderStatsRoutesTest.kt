@@ -64,7 +64,7 @@ class ProviderStatsRoutesTest {
             routes:
               - { from: START, to: agent }
               - { from: agent, to: END }
-        """.trimIndent(), "yaml", null).agent.graphId
+        """.trimIndent(), "yaml").agent.graphId
     }
 
     private fun row(customer: String, run: String, at: String, vendor: String, claims: Int) =

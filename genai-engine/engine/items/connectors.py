@@ -178,7 +178,7 @@ def delete(storage, account_id: str, connector_id: str) -> dict:
     row = mcp_row(storage, account_id, connector_id)
     if row is not None:
         storage.delete_item(account_id, TABLE, {"toolId": connector_id})
-        common.tombstone(storage, account_id, TABLE, connector_id)
+        common.tombstone(storage, account_id, TABLE, connector_id, last=row.get("updatedAt"))
         coding_preferences.forget_server(storage, account_id, {"kind": "connector", "id": connector_id})
         return {"id": connector_id, "removed": len(_manifest(row)), "rowsDeleted": 1}
     group = _spec_groups(_rows(storage, account_id)).get(connector_id)
@@ -186,7 +186,7 @@ def delete(storage, account_id: str, connector_id: str) -> dict:
         for tool in group:
             storage.delete_item(account_id, TABLE, {"toolId": tool["toolId"]})
         # One tombstone for the spec, under the id sync names it by (its slug), not one per operation.
-        common.tombstone(storage, account_id, TABLE, connector_id)
+        common.tombstone(storage, account_id, TABLE, connector_id, last=max(tool.get("updatedAt") or "" for tool in group))
         coding_preferences.forget_server(storage, account_id, {"kind": "connector", "id": connector_id})
         return {"id": connector_id, "removed": len(group), "rowsDeleted": len(group)}
     server = mcp_servers.get(storage, account_id, connector_id)
@@ -202,6 +202,16 @@ def _string_map(value) -> Optional[dict]:
     if not isinstance(value, dict) or not all(isinstance(v, str) for v in value.values()):
         return None
     return value
+
+
+def key_name(value) -> str:
+    """The name a connector gives its key, or a key is kept under; "" without one. One with U+0085 in it is
+    refused, as in the cloud: strip() takes that off an end and the app's half doesn't, so the key would be
+    kept under another name than the connector asks for. tests/fixtures/key_names.json has the cases."""
+    name = value if isinstance(value, str) else ""
+    if "\x85" in name:
+        raise Refused(400, "KEY_NAME_INVALID")
+    return name.strip()
 
 
 def _require_no_plain_key(headers: dict) -> None:
@@ -244,6 +254,13 @@ def _tool_record(row: dict) -> dict:
     return {k: row.get(k) for k in fields if k in row}
 
 
+def _time_for(storage, account_id: str, connector_id: str) -> str:
+    """When a connector saved now was changed: later than the deletion of one with its name, which the cloud
+    may still have, since the deletion doesn't go up any more."""
+    deleted = storage.get_item(account_id, common.TOMBSTONES, {"tombstoneKey": f"{TABLE}#{connector_id}"})
+    return common.later_than((deleted or {}).get("updatedAt"))
+
+
 def connect_mcp(storage, account_id: str, body, device: Optional[dict] = None) -> dict:
     """POST /connectors/mcp/connect {serverUrl, tools, label?, name?, credentialRef?, headers?}: the approved tools
     pinned on one row. Discovery happened before, in the app."""
@@ -271,8 +288,8 @@ def connect_mcp(storage, account_id: str, body, device: Optional[dict] = None) -
         raise Refused(400, "CONNECTOR_NAME_TAKEN", name=connector_name_from(label, server_url))
     # The id is derived from the whole label, so one longer than the limit keeps the id it has.
     label = short_label(label)
-    credential_ref = body["credentialRef"].strip() if isinstance(body.get("credentialRef"), str) else ""
-    stamp = common.now_iso()
+    credential_ref = key_name(body.get("credentialRef"))
+    stamp = _time_for(storage, account_id, connector_id)
     old = storage.get_item(account_id, TABLE, {"toolId": connector_id})
     count = len(tools)
     row = {"toolId": connector_id, "name": connector_id,
@@ -318,8 +335,7 @@ def import_openapi(storage, account_id: str, body, device: Optional[dict] = None
     duplicates = sorted({n for n in names if names.count(n) > 1})
     if duplicates:
         raise Refused(400, "CONNECTOR_IMPORT_DUPLICATE_NAMES", names=", ".join(duplicates))
-    credential_ref = body["credentialRef"].strip() if isinstance(body.get("credentialRef"), str) else ""
-    stamp = common.now_iso()
+    credential_ref = key_name(body.get("credentialRef"))
     rows, failures = [], []
     for op in operations:
         row = {"toolId": op["name"].strip(), "name": op["name"].strip(),
@@ -327,7 +343,7 @@ def import_openapi(storage, account_id: str, body, device: Optional[dict] = None
                "parameters": _json_text(op.get("parameters")), "provider": "http", "request": _json_text(op.get("request")),
                "credentialRef": credential_ref, "responseTransform": _json_text(op.get("responseTransform")),
                "status": "active", "version": 1, "origin": "openapi", "originRef": ref, "lastDryRunAt": "",
-               "discoveredTools": "", "createdAt": stamp, "updatedAt": stamp}
+               "discoveredTools": ""}
         if not customer_tools.build_tools(row):
             failures.append(op["name"].strip())
         rows.append(row)
@@ -337,6 +353,8 @@ def import_openapi(storage, account_id: str, body, device: Optional[dict] = None
     connector_id = available_id(storage, account_id, slug_for(ref), ref, "-")
     if not connector_id:
         raise Refused(400, "CONNECTOR_NAME_TAKEN", name=slug_for(ref))
+    stamp = _time_for(storage, account_id, connector_id)
+    rows = [{**row, "createdAt": stamp, "updatedAt": stamp} for row in rows]
     for row in rows:
         storage.put_item(account_id, TABLE, row)
         common.forget_tombstone(storage, account_id, TABLE, row["toolId"])
@@ -369,7 +387,7 @@ def store_credential(storage, account_id: str, body) -> dict:
         raise Refused(400, "INVALID_REQUEST_FORMAT")
     if body.get("sealed") is not None or body.get("credentials"):
         raise Refused(400, "INVALID_REQUEST")
-    tool_type = body["toolType"].strip() if isinstance(body.get("toolType"), str) else ""
+    tool_type = key_name(body.get("toolType"))
     if not tool_type:
         raise common.missing("toolType")
     settings = _string_map(body.get("settings"))

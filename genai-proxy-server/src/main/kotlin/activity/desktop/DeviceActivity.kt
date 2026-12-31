@@ -58,6 +58,8 @@ const val MAX_DEVICE_NAME_CHARS = 128
 /** A P-256 SPKI public key is 91 bytes; anything much longer isn't one. */
 private const val MAX_PUBLIC_KEY_CHARS = 512
 private const val MAX_APP_VERSION_CHARS = 64
+/** Room for the name of every kind of key an account can have. */
+private const val MAX_AGAIN_CHARS = 2_000
 
 /** The one curve a device key is made on. */
 const val DEVICE_KEY_ALG = "P-256"
@@ -188,8 +190,11 @@ fun Route.registerDeviceRoutes(
             description = "Mac app only. The Mac proves it holds its device key: $DEVICE_CHALLENGE_HEADER and " +
                 "$DEVICE_SIGNATURE_HEADER from POST /devices/{deviceId}/challenge (403 DEVICE_PROOF_INVALID for a signature " +
                 "that doesn't verify or a challenge used or expired; 403 DEVICE_PROOF_REQUIRED without them once the proof " +
-                "is required). ?since=<instant> narrows to keys set after it. { keys[{ kind, vendor, updatedAt, setOn, blob }], now }: " +
-                "each key encrypted for this Mac's device key by the engine (the proxy can't open it), one audit delivery per key. " +
+                "is required). ?since=<instant> narrows to keys set after it (or up to a minute before, which the Mac may have already), and those &again=<kind>/<vendor>,... names (a key that was " +
+                "undelivered before). { keys[{ kind, vendor, updatedAt, setOn, blob }], " +
+                "undelivered[{ kind, vendor, updatedAt }], now }: " +
+                "each key encrypted for this Mac's device key by the engine (the proxy can't open it), one audit delivery per key; " +
+                "undelivered are those it couldn't open. updatedAt is the key's savedAt, which a save names in knownSavedAt. " +
                 "403 DEVICE_REVOKED once the account revoked the Mac, 404 DEVICE_NOT_FOUND for one it never registered, " +
                 "503 KEY_STORE_UNAVAILABLE while the engine can't re-wrap."
         }) {
@@ -207,6 +212,8 @@ fun Route.registerDeviceRoutes(
                 runCatching { Instant.parse(raw) }.getOrNull()
                     ?: return@get call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT)
             }
+            val again = call.request.queryParameters["again"].orEmpty()
+            if (again.length > MAX_AGAIN_CHARS) return@get call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT)
             val record = devices.get(customerId, deviceId)
                 ?: return@get call.respondMessage(HttpStatusCode.NotFound, DeviceMessage.DEVICE_NOT_FOUND, "deviceId" to deviceId)
             if (record.device.revokedAt != null) return@get call.respondMessage(HttpStatusCode.Forbidden, DeviceMessage.DEVICE_REVOKED)
@@ -217,7 +224,7 @@ fun Route.registerDeviceRoutes(
                 if (!valid) return@get call.respondMessage(HttpStatusCode.Forbidden, DeviceMessage.DEVICE_PROOF_INVALID)
             }
             try {
-                call.respond(keyDelivery.deliver(customerId, record, since))
+                call.respond(keyDelivery.deliver(customerId, record, since, again.split(',').filter { it.isNotBlank() }.toSet()))
             } catch (e: KeyDeliveryUnavailableException) {
                 call.respondMessage(HttpStatusCode.ServiceUnavailable, KeyMessage.KEY_STORE_UNAVAILABLE)
             }

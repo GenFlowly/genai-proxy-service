@@ -34,7 +34,7 @@ struct CredentialSealingTests {
     }
 
     /// A throwaway RSA-4096 pair, the size of the cloud's key, and its public half as base64 SPKI.
-    private func keyPair() throws -> (privateKey: SecKey, spki: String, pkcs1: Data) {
+    func keyPair() throws -> (privateKey: SecKey, spki: String, pkcs1: Data) {
         let attributes: [CFString: Any] = [kSecAttrKeyType: kSecAttrKeyTypeRSA, kSecAttrKeySizeInBits: 4096]
         var error: Unmanaged<CFError>?
         let privateKey = try #require(SecKeyCreateRandomKey(attributes as CFDictionary, &error))
@@ -48,7 +48,7 @@ struct CredentialSealingTests {
         try open(sealed, with: privateKey, aad: CredentialSealing.aad(customerId: customerId, toolType: toolType))
     }
 
-    private func open(_ sealed: SealedCredential, with privateKey: SecKey, aad: Data) throws -> Data {
+    func open(_ sealed: SealedCredential, with privateKey: SecKey, aad: Data) throws -> Data {
         var error: Unmanaged<CFError>?
         let wrapped = try #require(Data(base64Encoded: sealed.wrappedKey))
         let rawKey = try #require(SecKeyCreateDecryptedData(privateKey, .rsaEncryptionOAEPSHA256, wrapped as CFData, &error) as Data?)
@@ -159,5 +159,29 @@ struct CredentialSealingTests {
         #expect(Set((try #require(JSONValue.parse(embedding)).pairs ?? []).map(\.0)) == ["vendor", "sealed"])
         let vectorDb = try JSONEncoder().encode(StoreCustomerVectorDBConfigBody(vendor: "Zilliz", sealed: sealed))
         #expect(Set((try #require(JSONValue.parse(vectorDb)).pairs ?? []).map(\.0)) == ["vendor", "sealed"])
+    }
+
+    /// UA-810: the phone reads a URL as the engine and the proxy do, so a key is saved for the address its requests go to.
+    @Test func anAddressIsReadAsTheCloudReadsIt() throws {
+        struct Cases: Decodable {
+            struct Case: Decodable { let url: String; let address: String? }
+            let addresses: [Case]
+        }
+        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let cases = try JSONDecoder().decode(Cases.self, from: Data(contentsOf: repo.appendingPathComponent("genai-engine/tests/fixtures/key_addresses.json")))
+        #expect(cases.addresses.count > 20)
+        for one in cases.addresses { #expect(KeyAddress.of(one.url) == one.address, "\(one.url)") }
+        #expect(KeyAddress.shown("https://crm.example.com:8443") == "crm.example.com:8443")
+    }
+
+    /// UA-810: a key goes with the addresses it was typed for, but not to a cloud that would refuse them.
+    @Test func theAddressesGoWithTheKeyWhereTheCloudTakesThem() throws {
+        let pair = try keyPair()
+        let sealed = try CredentialSealing.seal(["token": "t"], customerId: "CU1", toolType: "NOTION",
+                                                with: SealingKey(keyId: "k", algorithm: "RSAES_OAEP_SHA_256", publicKey: pair.spki))
+        let request = StoreToolCredentialsRequest(toolType: "NOTION", authType: "api_key", credentials: ["token": "t"],
+                                                  addresses: ["https://MCP.example.com/mcp", "https://mcp.example.com", "http://nas.local"])
+        #expect(StoreToolCredentialsBody(request, sealed: sealed, takesAddresses: true).addresses == ["https://mcp.example.com", "http://nas.local"])
+        #expect(StoreToolCredentialsBody(request, sealed: sealed, takesAddresses: false).addresses == nil)
     }
 }

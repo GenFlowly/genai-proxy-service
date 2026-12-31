@@ -25,6 +25,8 @@ data class Instruction(
     val frozen: Map<String, FrozenPart> = emptyMap(),
     /** The Mac app's own id of an instruction it made offline; kept on v1 only. */
     val syncClientId: String? = null,
+    /** The time the Build sync shows this version with, when an edit pushed by a Mac made it; else [createdAt]. */
+    @Transient val syncUpdatedAt: String? = null,
 ) {
     /** The blocks, one text block holding [instructions] when it has no others. */
     val content: List<InstructionBlock> get() = blocks ?: listOf(TextBlock(instructions))

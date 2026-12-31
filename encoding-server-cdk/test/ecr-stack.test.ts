@@ -13,7 +13,7 @@ for (const stage of [STAGES.BETA, STAGES.PROD]) {
   const repositories = Object.values(resources).filter((r) => r.Type === 'AWS::ECR::Repository');
 
   test(`${stage}: every repository scans each image on push`, () => {
-    assert.equal(repositories.length, 5);
+    assert.deepEqual(repositories.map((r) => r.Properties.RepositoryName), [`encoding-service-${stage}-index-repo`]);
     for (const repo of repositories) {
       assert.deepEqual(repo.Properties.ImageScanningConfiguration, { ScanOnPush: true }, repo.Properties.RepositoryName);
     }

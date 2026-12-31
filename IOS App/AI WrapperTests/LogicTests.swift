@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import SwiftData
 import SwiftUI
 import UIKit
 @testable import AI_Wrapper
@@ -1945,11 +1946,10 @@ struct KeySettingsTests {
         #expect(AISettingsView.modelOptions(vendor: "GEMINI", live: [.gemini: []], catalog: catalog) == ["gemini-chat"])
     }
 
-    @Test func aKeyRefusalShowsItsCodeElseTheStatus() {
-        #expect(VendorKeySaveResult(success: false, code: "KEY_REJECTED", params: nil, status: "invalid").message
+    @Test func aKeyRefusalShowsItsCodeElseThePagesWords() {
+        #expect(VendorKeySaveResult(success: false, code: "KEY_REJECTED", params: nil).message
             == L("serverMessages.KEY_REJECTED"))
-        #expect(VendorKeySaveResult(success: false, code: nil, params: nil, status: "invalid").message == "invalid")
-        #expect(VendorKeySaveResult(success: false, code: nil, params: nil, status: nil).message == nil)
+        #expect(VendorKeySaveResult(success: false, code: nil, params: nil).message == nil)
     }
 
     @Test func statusTextReadsLikeTheBrowsers() {
@@ -2024,6 +2024,8 @@ struct StartupTests {
             view as? ComposerUITextView ?? view.subviews.lazy.compactMap(editor).first
         }
         let view = try #require(editor(in: host.view))
+        // It takes the focus: no keyboard over the pages that other tests measure.
+        view.inputView = UIView()
         for typed in ["ggh", "\n", "\n", "hhhj", "\n", "\n", "\n", "ghhhhj", "\n", "\n"] {
             view.selectedTextRange = view.textRange(from: view.endOfDocument, to: view.endOfDocument)
             view.insertText(typed)
@@ -2044,6 +2046,20 @@ struct StreamRecoveryTests {
 
     @Test func aFailureAfterSomeTextLooksOnce() {
         #expect(ConversationStore.recoveryAttempts(after: failed, streamedText: true) == 1)
+    }
+
+    /// The reply comes whole, then the server says that it couldn't store it: the text stays, and
+    /// nothing is looked up that could take its place.
+    @Test func aReplyThatCouldNotBeSavedKeepsItsTextAndSaysSo() throws {
+        var text = ""
+        let callbacks = StreamCallbacks(onDelta: { text += $0 })
+        _ = try GenerateTextStreamService.processLine(#"{"t":"c","v":"The whole answer.","s":1}"#, callbacks)
+        let error = try #require(throws: StreamGenerationError.self) {
+            try GenerateTextStreamService.processLine(#"{"t":"done","status":"error","m":"x","c":"TURN_REPLY_NOT_SAVED","s":2}"#, callbacks)
+        }
+        #expect(text == "The whole answer.")
+        #expect(error.message == "This response may not be saved. Copy it if you want to keep it: it might not be here the next time you open this chat.")
+        #expect(ConversationStore.recoveryAttempts(after: error, streamedText: true) == 0)
     }
 
     @Test func aCutStreamKeepsPolling() {
@@ -2116,7 +2132,7 @@ struct RefreshModelsTests {
         #expect(store.modelsByVendor[.openai] == ["stale"])
         store.setSelectedModel(for: .openai, model: "gpt-saved")
 
-        await store.refreshModels(token: "t", vendors: [])
+        await store.refreshModels(vendors: [])
 
         #expect(store.modelsByVendor.isEmpty)
         #expect(CacheStore.shared.read([AIVendorModelList].self, key: key) == nil)
@@ -2127,6 +2143,22 @@ struct RefreshModelsTests {
 @Suite("Logout wipe")
 @MainActor
 struct LogoutWipeTests {
+    /// The app's store is every other test's too. `wipe` can't wait, so none of them runs before its rows are back.
+    private func leavingTheStoreToTheOthers(_ wipe: () -> Void) {
+        let rows = (try? CacheStore.shared.context.fetch(FetchDescriptor<CacheEntry>()))?.map { ($0.key, $0.data, $0.version) } ?? []
+        wipe()
+        for (key, data, version) in rows { CacheStore.shared.context.insert(CacheEntry(key: key, data: data, version: version)) }
+        CacheStore.shared.save()
+    }
+
+    @Test func theRowsOfTheOtherTestsAreBackAfterAWipe() {
+        let key = "LogoutWipeTests-\(UUID().uuidString)"
+        CacheStore.shared.write("theirs", key: key, version: 7)
+        leavingTheStoreToTheOthers { CacheStore.shared.reset() }
+        #expect(CacheStore.shared.readEnvelope(String.self, key: key).map { $0.value == "theirs" && $0.version == 7 } == true)
+        CacheStore.shared.remove(key)
+    }
+
     @Test(.timeLimit(.minutes(1))) func leavesOnlyTheTheme() async throws {
         let domain = "LogoutWipeTests-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: domain))
@@ -2140,19 +2172,23 @@ struct LogoutWipeTests {
         try Data("picked".utf8).write(to: temporary.appendingPathComponent("picked.pdf"))
 
         let cacheKey = "CU-wipe-\(UUID().uuidString)_instructions"
-        CacheStore.shared.writeString("cached", key: cacheKey)
+        var kept: String? = "not wiped"
         let url = try #require(URL(string: "https://example.test/api/v1/chat"))
         let response = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
         URLCache.shared.storeCachedResponse(CachedURLResponse(response: response, data: Data("conversation".utf8)), for: URLRequest(url: url))
         #expect(URLCache.shared.cachedResponse(for: URLRequest(url: url)) != nil)
 
         await withCheckedContinuation { wiped in
-            LocalSessionData.wipe(defaults: defaults, domain: domain, temporaryDirectory: temporary) { wiped.resume() }
+            leavingTheStoreToTheOthers {
+                CacheStore.shared.writeString("cached", key: cacheKey)
+                LocalSessionData.wipe(defaults: defaults, domain: domain, temporaryDirectory: temporary) { wiped.resume() }
+                kept = CacheStore.shared.readString(cacheKey)
+            }
         }
 
         #expect(defaults.string(forKey: "theme") == "dark")
         #expect(defaults.string(forKey: "anything") == nil)
-        #expect(CacheStore.shared.readString(cacheKey) == nil)
+        #expect(kept == nil)
         #expect(try FileManager.default.contentsOfDirectory(atPath: temporary.path).isEmpty)
         #expect(URLCache.shared.cachedResponse(for: URLRequest(url: url)) == nil)
     }
@@ -2364,10 +2400,22 @@ struct InstructionListSourceTests {
         InstructionResponse(id: "I1", version: number, name: "Name", instruction: "text")
     }
 
+    /// A store of nobody. A new one starts with the account and the lists the shared cache remembers, and another test may
+    /// have put one there: nothing waits in here, so none sees the cache without it.
     private func makeStore() -> AuthStore {
-        let store = AuthStore(auth0: Auth0Service(vault: EmptyVault(), send: { _ in throw URLError(.notConnectedToInternet) }))
-        store.customerInstructions = []
-        return store
+        let key = StorageSuffix.customerIdGlobal
+        let remembered = CacheStore.shared.readString(key)
+        CacheStore.shared.writeString(nil, key: key)
+        defer { CacheStore.shared.writeString(remembered, key: key) }
+        return AuthStore(auth0: Auth0Service(vault: EmptyVault(), send: { _ in throw URLError(.notConnectedToInternet) }))
+    }
+
+    @Test func aListThatAnotherTestLeftInTheCacheIsNotThisStores() {
+        let remembered = CacheStore.shared.readString(StorageSuffix.customerIdGlobal)
+        CacheStore.shared.writeString("CU-LIST", key: StorageSuffix.customerIdGlobal)
+        defer { CacheStore.shared.writeString(remembered, key: StorageSuffix.customerIdGlobal) }
+        #expect(makeStore().customerId == nil)
+        #expect(CacheStore.shared.readString(StorageSuffix.customerIdGlobal) == "CU-LIST")
     }
 
     private func used(_ number: Int, chats: Int) -> InstructionResponse {
@@ -2470,6 +2518,7 @@ struct TapOutsideEndsEditingTests {
     @Test func aTapAnywhereElseStillEndsEditing() throws {
         let text = readOnlyText()
         let input = UITextView(frame: CGRect(x: 0, y: 120, width: 300, height: 40))
+        input.inputView = UIView()
         let elsewhere = UIView(frame: CGRect(x: 0, y: 200, width: 300, height: 40))
         let window = try window(with: text, input, elsewhere)
         defer { window.isHidden = true }
@@ -2599,16 +2648,19 @@ struct MenuFlowTests {
         #expect(!router.isMobileMenuOpen)
     }
 
-    @Test func signingOutReturnsToTheLandingPage() {
-        let router = AppRouter()
-        router.openWithL2Menu(.settings(.account))
+    @Test func anInstructionIsAwaitedWhileAPartIsPickedAndUntilItGoesIn() {
+        let router = AppRouter(signedIn: true)
+        #expect(!router.isAwaited(instruction: "i"))
+        router.addingPartTo = .instruction("i")
+        #expect(router.isAwaited(instruction: "i"))
+        #expect(!router.isAwaited(instruction: "j"))
 
-        router.showLanding()
-
-        #expect(router.route == .chat)
-        #expect(!router.hasEnteredPage)
-        #expect(router.isAppMenuOpen)
-        #expect(!router.isMobileMenuOpen)
+        let part = PartResponse(id: "p", version: 1, name: "Tone", text: "", role: "OWNER", creatorId: "CU", visibility: .private)
+        router.partToAdd = AppRouter.PartToAdd(target: .instruction("i"), part: part, library: false)
+        router.addingPartTo = nil
+        #expect(router.isAwaited(instruction: "i"))
+        router.partToAdd = nil
+        #expect(!router.isAwaited(instruction: "i"))
     }
 
     @Test func theL1MenuIsADrawerOverAPageAndTheWholeScreenSignedOut() {
@@ -2618,9 +2670,6 @@ struct MenuFlowTests {
         router.openWithL2Menu(.chat)
         router.isAppMenuOpen = true
         #expect(router.l1MenuIsDrawer)
-
-        router.showLanding()
-        #expect(!router.l1MenuIsDrawer)
     }
 
     @Test func aTapBesideTheDrawerLeavesTheL2MenuUnderneathOpen() {
@@ -2705,32 +2754,31 @@ struct EdgeSwipeTests {
     }
 }
 
-/// L2-001: a search the API couldn't run reports why, so the app can say search isn't set up.
-struct SearchSetupReasonTests {
-    private func error(_ status: Int, _ body: String?) -> APIError {
-        APIError(status: status, message: "Request failed", body: body.map { Data($0.utf8) })
+/// A search by keyword is an answer, not a failure: the app shows what it found and what a key adds.
+struct SearchNoticeTests {
+    private func decoded<T: Decodable>(_ type: T.Type, _ body: String) throws -> T {
+        try JSONDecoder().decode(type, from: Data(body.utf8))
     }
 
-    @Test func notConfiguredNamesTheMissingSetting() {
-        let vectorDb = SearchSetupReason(error(409, #"{"code":"SEARCH_NOT_CONFIGURED","reason":"VECTOR_DB_NOT_CONFIGURED"}"#))
-        #expect(vectorDb == .vectorDb)
-        #expect(vectorDb?.settingsSection == .vectorDb)
-
-        let embeddingKey = SearchSetupReason(error(409, #"{"code":"SEARCH_NOT_CONFIGURED","reason":"EMBEDDING_KEY_MISSING"}"#))
-        #expect(embeddingKey == .embeddingKey)
-        #expect(embeddingKey?.settingsSection == .embeddingKeys)
+    @Test func everySearchReadsTheNoticeOfItsAnswer() throws {
+        let found = try decoded(SearchResponse.self, #"{"results":[{"type":"memory","key":"M1","snippet":"s"}],"mode":"keyword_only","notice":"SEARCH_KEYWORD_ONLY"}"#)
+        #expect(found.results.map(\.key) == ["M1"])
+        #expect(found.notice == "SEARCH_KEYWORD_ONLY")
+        #expect(try decoded(GetCustomerInstructionListResponse.self, #"{"instructions":[],"notice":"SEARCH_KEYWORD_ONLY"}"#).notice == "SEARCH_KEYWORD_ONLY")
+        #expect(try decoded(PartListResponse.self, #"{"parts":[],"notice":"SEARCH_KEYWORD_ONLY"}"#).notice == "SEARCH_KEYWORD_ONLY")
+        #expect(try decoded(SearchResponse.self, #"{"results":[]}"#).notice == nil, "a server from before the notice")
     }
 
-    @Test func anUnknownReasonFallsBackToTheVectorDb() {
-        #expect(SearchSetupReason(error(409, #"{"code":"SEARCH_NOT_CONFIGURED"}"#)) == .vectorDb)
+    @Test func aSearchByKeywordSaysWhatAKeyAddsAndOpensItsSettings() {
+        #expect(SearchNotice.text("SEARCH_KEYWORD_ONLY") == "Results by keyword. Add an embedding key for meaning-based search.")
+        #expect(SearchNotice.section("SEARCH_KEYWORD_ONLY") == .embeddingKeys)
     }
 
-    @Test func otherFailuresAreNotSetupProblems() {
-        #expect(SearchSetupReason(error(502, #"{"code":"SEARCH_UNAVAILABLE"}"#)) == nil)
-        #expect(SearchSetupReason(error(409, #"{"error":"Username taken"}"#)) == nil)
-        #expect(SearchSetupReason(error(409, nil)) == nil)
-        #expect(SearchSetupReason(error(409, "not json")) == nil)
-        #expect(SearchSetupReason(URLError(.timedOut)) == nil)
+    @Test func nothingIsSaidWithoutACodeThisAppKnows() {
+        for code in [nil, "A_CODE_OF_A_LATER_SERVER"] {
+            #expect(SearchNotice.text(code) == nil)
+            #expect(SearchNotice.section(code) == nil)
+        }
     }
 }
 

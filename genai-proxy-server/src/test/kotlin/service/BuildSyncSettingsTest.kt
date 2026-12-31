@@ -12,15 +12,14 @@ import com.genflowly.DynamoDBConstants.MESSAGE_TABLE
 import com.genflowly.contract.DynamoDbLocal
 import com.genflowly.models.ShareRole
 import com.genflowly.models.api.CustomerTool
-import com.genflowly.models.api.GetToolCredentialStatusListResponse
 import com.genflowly.models.api.MacRef
-import com.genflowly.models.api.ToolCredentialStatus
 import com.genflowly.repository.BuildSyncSequenceRepository
 import com.genflowly.repository.CodingPreferenceRepository
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.CustomerToolsRepository
 import com.genflowly.repository.LocalMcpServerRepository
 import com.genflowly.repository.ProjectRepository
+import com.genflowly.repository.SequenceClock
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -59,23 +58,26 @@ class BuildSyncSettingsTest {
     private val logger = KotlinLogging.logger {}
     private val cid = "CU-ada"
 
-    private val sequence = BuildSyncSequenceRepository(ddb, logger)
+    private val sequence = BuildSyncSequenceRepository(ddb, logger, now = SequenceClock())
     private val conversations = ConversationRepository(ddb, logger, mockk(relaxed = true), sequence)
     private val projects = ProjectRepository(ddb, logger, sequence)
     private val tools = CustomerToolsRepository(ddb, logger)
     private val serverRepo = LocalMcpServerRepository(ddb, logger)
     private val preferenceRepo = CodingPreferenceRepository(ddb, logger)
     private val keys = mutableMapOf<String, Boolean>()
+    private val savedKeys = mutableMapOf<String, String>()
     private val credentials = mockk<CustomerCredentialsService>(relaxed = true).also {
-        coEvery { it.listToolCredentialStatuses(any()) } answers {
-            GetToolCredentialStatusListResponse(keys.map { (ref, connected) -> ToolCredentialStatus(ref, "api_key", connected) })
-        }
         coEvery { it.removeToolCredentials(any(), any()) } answers { keys.remove(secondArg<String>()) }
+    }
+    private val keyAddresses = mockk<ConnectorKeyAddresses>(relaxed = true).also {
+        coEvery { it.goesTo(any()) } answers { { ref, _ -> keys[ref] == true } }
+        coEvery { it.savedKeys(cid) } answers { savedKeys.toMap() }
     }
     private val localServers = LocalMcpServerService(serverRepo, preferenceRepo)
     private val connectors = ConnectorsService(
         tools, Json { ignoreUnknownKeys = true }, HttpClient(MockEngine { respond("{}") }), "http://retrieval:5001",
         localServers = localServers, codingPreferences = preferenceRepo, credentials = credentials,
+        keyAddresses = keyAddresses,
     )
     private val conversationService = mockk<ConversationService>().also {
         coEvery { it.getConversationRole(any(), any()) } returns null
@@ -338,9 +340,11 @@ class BuildSyncSettingsTest {
         val webSearch = com.genflowly.DynamoDBConstants.WEB_SEARCH_TOOL_TYPE
         keys[webSearch] = true
         push("connectors" to listOf(
-            mcp("search", "https://search.example/mcp", at(10), credentialRef = webSearch),
-            mcp("lookup", "https://lookup.example/mcp", at(10), credentialRef = webSearch),
+            mcp("search", "https://search.example/mcp", at(10), credentialRef = ""),
+            mcp("lookup", "https://lookup.example/mcp", at(10), credentialRef = ""),
         ))
+        // As saved before connectors were kept from naming it.
+        tools.listCustomerTools(cid).forEach { tools.saveCustomerTool(cid, it.copy(credentialRef = webSearch)) }
 
         connectors.deleteConnector(cid, "search")
         push("tombstones" to listOf(tombstone("connectors", "lookup")))
@@ -529,6 +533,22 @@ class BuildSyncSettingsTest {
         assertNotEquals(hash, after["hash"]!!.jsonPrimitive.content)
         assertEquals(JsonArray(emptyList()), after["localMcpServers"])
         assertEquals(emptyList(), after["codingPreferences"]!!.jsonArray.single().jsonObject["mcpServers"]!!.jsonArray)
+    }
+
+    @Test
+    fun `the snapshot names every connector key the cloud has and when it was saved, and a key that replaces one changes it (UA-890)`() {
+        fun named(settings: JsonObject) = settings["connectorKeys"]!!.jsonArray.map { key -> key.jsonObject.mapValues { it.value.jsonPrimitive.content } }
+        val none = pull()["settings"]!!.jsonObject
+        assertEquals(emptyList(), named(none))
+
+        savedKeys["NOTION"] = at(2)
+        savedKeys["CRM"] = at(1)
+        val two = pull(none["hash"]!!.jsonPrimitive.content)["settings"]!!.jsonObject
+        assertEquals(listOf(mapOf("credentialRef" to "CRM", "savedAt" to at(1)), mapOf("credentialRef" to "NOTION", "savedAt" to at(2))), named(two))
+        assertNull(pull(two["hash"]!!.jsonPrimitive.content)["settings"])
+
+        savedKeys["CRM"] = at(3)
+        assertEquals(at(3), named(pull(two["hash"]!!.jsonPrimitive.content)["settings"]!!.jsonObject).first()["savedAt"])
     }
 
     @Test

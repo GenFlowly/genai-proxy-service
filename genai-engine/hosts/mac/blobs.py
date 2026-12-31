@@ -7,6 +7,7 @@ temporary file and a rename, so a reader never sees half a blob.
 """
 import os
 import tempfile
+from contextlib import contextmanager
 from typing import Optional
 
 from ports.blobs import BlobNotFound
@@ -69,12 +70,18 @@ class FolderBlobs:
             raise BlobNotFound(key) from e
 
     def write(self, key, data, content_type=None, tags=None):
+        with self.writing(key) as f:
+            f.write(data)
+
+    @contextmanager
+    def writing(self, key):
+        """A file to write the blob into; the blob is there once the block ends, and not at all when it raises."""
         path = self.path(key)
         os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".blob-")
         try:
             with os.fdopen(fd, "wb") as f:
-                f.write(data)
+                yield f
             os.chmod(tmp, 0o600)
             os.replace(tmp, path)
         except BaseException:
@@ -122,12 +129,31 @@ class FolderBlobs:
         shutil.rmtree(source, ignore_errors=True)
         return moved
 
-    def list(self, prefix):
+    def move(self, key: str, to: str) -> bool:
+        """One blob under another key, replacing the one there; False when it isn't here (any more)."""
+        target = self.path(to)
+        os.makedirs(os.path.dirname(target), mode=0o700, exist_ok=True)
+        try:
+            os.replace(self.path(key), target)
+        except FileNotFoundError:
+            return False
+        return True
+
+    def prune(self, prefix: str) -> None:
+        """The folder of a prefix without its empty folders, itself among them."""
+        for folder, _, _ in os.walk(self.path(prefix), topdown=False):
+            try:
+                os.rmdir(folder)
+            except OSError:
+                pass
+
+    def list(self, prefix, unfinished=False):
+        """The keys that begin with the prefix; `unfinished`: also of files a write was cut off in."""
         base = self.root
         out = []
         for folder, _, files in os.walk(base):
             for name in files:
-                if name.startswith(".blob-"):
+                if name.startswith(".blob-") and not unfinished:
                     continue
                 key = os.path.relpath(os.path.join(folder, name), base).replace(os.sep, "/")
                 if key.startswith(prefix):

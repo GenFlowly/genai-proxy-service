@@ -1,5 +1,7 @@
 package com.genflowly.repository
 
+import com.genflowly.config.IndexWrite
+import com.genflowly.config.indexed
 import com.genflowly.DynamoDBConstants.ITEM_SYNC_CLIENT_ID_KEY
 import com.genflowly.DynamoDBConstants.PART_CREATOR_GSI
 import com.genflowly.DynamoDBConstants.PART_CREATOR_KEY
@@ -8,6 +10,7 @@ import com.genflowly.DynamoDBConstants.PART_NAME_KEY
 import com.genflowly.DynamoDBConstants.PART_TABLE
 import com.genflowly.DynamoDBConstants.PART_TEXT_KEY
 import com.genflowly.DynamoDBConstants.PART_VERSION_KEY
+import com.genflowly.DynamoDBConstants.SYNC_UPDATED_AT_KEY
 import com.genflowly.config.ItemLimits
 import com.genflowly.models.Part
 import com.genflowly.utils.HeapWeight
@@ -47,7 +50,7 @@ class PartRepository(
     suspend fun getLatestHead(partId: String): ItemHead? = versions.head(partId)
 
     /** The newest version of each of [partIds] that exists, without its text, in their order. */
-    suspend fun heads(partIds: Collection<String>): List<ItemHead> = versions.heads(partIds)
+    suspend fun heads(partIds: Collection<String>, consistent: Boolean = false): List<ItemHead> = versions.heads(partIds, consistent)
 
     /** The newest version of every part [creator] made, without its text; [found] as [VersionedRows.headsBy] calls it. */
     suspend fun headsBy(creator: String, found: (Int) -> Unit = {}): List<ItemHead> = versions.headsBy(creator, found)
@@ -105,7 +108,7 @@ class PartRepository(
                 .build()
         ).build()
 
-    /** Deletes every version of [partId]; returns how many rows it deleted. */
+    /** Deletes every version of [partId], for a caller whose job tells the index; returns how many rows it deleted. */
     suspend fun delete(partId: String): Int = withContext(Dispatchers.IO) {
         val keys = dynamoDbClient.queryPaginator(
             QueryRequest.builder()
@@ -121,7 +124,7 @@ class PartRepository(
             var attempts = 0
             while (pending.isNotEmpty()) {
                 pending = dynamoDbClient.batchWriteItem(
-                    BatchWriteItemRequest.builder().requestItems(mapOf(PART_TABLE to pending)).build()
+                    BatchWriteItemRequest.builder().requestItems(mapOf(PART_TABLE to pending)).overrideConfiguration { it.indexed(IndexWrite.DeletedByJob) }.build()
                 ).unprocessedItems()[PART_TABLE].orEmpty()
                 check(pending.isEmpty() || ++attempts <= 8) { "DynamoDB left ${pending.size} part row(s) undeleted" }
                 if (pending.isNotEmpty()) kotlinx.coroutines.delay(50L shl attempts)
@@ -139,7 +142,7 @@ class PartRepository(
             PART_CREATOR_KEY to s(part.creator),
             PART_NAME_KEY to s(part.name),
             PART_TEXT_KEY to s(part.text),
-        ) + listOfNotNull(part.syncClientId?.let { ITEM_SYNC_CLIENT_ID_KEY to s(it) })
+        ) + listOfNotNull(part.syncClientId?.let { ITEM_SYNC_CLIENT_ID_KEY to s(it) }, part.syncUpdatedAt?.let { SYNC_UPDATED_AT_KEY to s(it) })
     )
 
     private fun partOf(item: Map<String, AttributeValue>): Part? {
@@ -153,6 +156,7 @@ class PartRepository(
             updatedAt = item["updatedAt"]?.s(),
             syncedWithVectorDb = item[SYNCED_KEY]?.bool() == true,
             syncClientId = item[ITEM_SYNC_CLIENT_ID_KEY]?.s(),
+            syncUpdatedAt = item[SYNC_UPDATED_AT_KEY]?.s(),
         )
     }
 

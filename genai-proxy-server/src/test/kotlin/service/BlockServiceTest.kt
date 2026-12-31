@@ -1,5 +1,7 @@
 package com.genflowly.service
 
+import com.genflowly.repository.SyncChangeRepository
+import io.mockk.coVerifyOrder
 import com.genflowly.models.Conversation
 import com.genflowly.models.Instruction
 import com.genflowly.models.generateCustomerId
@@ -70,8 +72,8 @@ class BlockServiceTest {
             ReceivedShare("conv-ownedByA", c),
             ReceivedShare("conv-unrelated", c)
         )
-        coEvery { conversations.getConversationById("conv-ownedByA") } returns Conversation(conversationId = "conv-ownedByA", customerId = a, client = "web")
-        coEvery { conversations.getConversationById("conv-unrelated") } returns Conversation(conversationId = "conv-unrelated", customerId = c, client = "web")
+        coEvery { conversations.getConversationById("conv-ownedByA", any()) } returns Conversation(conversationId = "conv-ownedByA", customerId = a, client = "web")
+        coEvery { conversations.getConversationById("conv-unrelated", any()) } returns Conversation(conversationId = "conv-unrelated", customerId = c, client = "web")
         coEvery { shares.conversationSharesWith(a) } returns listOf(ReceivedShare("conv-fromB", b))
         coEvery { shares.entitySharesWith(b) } returns listOf(ReceivedShare("INS-ownedByA", c), ReceivedShare("INS-unrelated", c))
         coEvery { shares.entitySharesWith(a) } returns listOf(ReceivedShare("INS-fromB", b))
@@ -102,6 +104,28 @@ class BlockServiceTest {
         assertFailsWith<UserBlockedException> { service.ensureNotBlocked(a, b) }
         service.ensureNotBlocked(a, "PUBLIC")
         coVerify(exactly = 1) { blocks.isBlockedEitherWay(any(), any()) }
+    }
+
+    @Test
+    fun `a block neither stores nor lists an email address as the person's name, rows from before included (UA-808)`() = runTest {
+        coEvery { profiles.getCustomerProfileByCustomerId(b) } returns mapOf(
+            "username" to AttributeValue.builder().s("mara").build(), "name" to AttributeValue.builder().s("mara@example.com").build()
+        )
+        coEvery { shares.conversationSharesWith(any()) } returns emptyList()
+        coEvery { shares.entitySharesWith(any()) } returns emptyList()
+        val saved = slot<CustomerBlock>()
+        coEvery { blocks.block(capture(saved)) } returns Unit
+
+        service.block(a, b)
+
+        assertEquals(null, saved.captured.blockedName)
+        coEvery { blocks.blocksBy(a) } returns listOf(
+            CustomerBlock(a, b, "mara", "mara@example.com", now.toString()),
+            CustomerBlock(a, c, null, "cleo@example.com", now.toString(), "CONVERSATION", "conv-1"),
+        )
+        val listed = service.blockedUsers(a)
+        assertEquals(2, listed.size)
+        assertFalse("@example.com" in Json.encodeToString(listed))
     }
 
     @Test
@@ -159,5 +183,24 @@ class BlockServiceTest {
 
         coVerify(exactly = 1) { blocks.unblock(a, b) }
         coVerify(exactly = 0) { blocks.unblock(a, c) }
+    }
+
+    @Test
+    fun `whoever loses an item by a block hears of it after it is taken away, by a job stored before if not at once`() = runTest {
+        coEvery { shares.conversationSharesWith(any()) } returns emptyList()
+        coEvery { shares.entitySharesWith(b) } returns listOf(ReceivedShare("INS-1", a), ReceivedShare("PRT-1", a))
+        coEvery { shares.entitySharesWith(a) } returns emptyList()
+        val feed = mockk<SyncChangeRepository>(relaxed = true)
+        val telling = BlockService(blocks, shares, purge, conversations, instructions, profiles, ItemReaders(shares, null, feed)) { now }
+
+        coEvery { feed.note(any(), any(), any(), any()) } throws IllegalStateException("contended")
+        telling.block(a, b)
+        coVerifyOrder {
+            feed.tellAgain(listOf(b), "INS-1")
+            feed.tellAgain(listOf(b), "PRT-1")
+            purge.deleteEntitySharesWith(b, listOf("INS-1", "PRT-1"))
+            feed.mark(listOf(b), "instructions", "INS-1", any())
+            feed.mark(listOf(b), "parts", "PRT-1", any())
+        }
     }
 }

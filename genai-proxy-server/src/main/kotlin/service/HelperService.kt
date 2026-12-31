@@ -29,7 +29,6 @@ import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import mu.KotlinLogging
-import software.amazon.awssdk.core.exception.SdkException
 import java.time.Instant
 
 private val logger = KotlinLogging.logger {}
@@ -121,8 +120,9 @@ class HelperService(
         if (byDeveloperKey() && graphRepository.hasCodingStep(customerId)) invalidInput(AgentMessage.AGENT_CODING_INPUT_NEEDS_SESSION)
         val clean = validate(customerId, req, selfId = helperId, existing = existing)
         val helper = clean.copy(id = helperId, createdAt = existing.createdAt, updatedAt = Instant.now().toString())
+        val usedBy = usageByHelper(customerId)[helperId].orEmpty()
         helperRepository.putHelper(customerId, helper)
-        return helper.copy(usedBy = usageByHelper(customerId)[helperId].orEmpty())
+        return helper.copy(usedBy = usedBy)
     }
 
     /**
@@ -132,10 +132,21 @@ class HelperService(
      */
     suspend fun deleteHelper(customerId: String, helperId: String) {
         ownOrThrow(customerId, helperId)
-        // Fails closed: a read that fails must not make the helper look unused.
-        val usedBy = usageByHelper(customerId, failClosed = true)[helperId].orEmpty()
+        val usedBy = usageByHelper(customerId)[helperId].orEmpty()
         if (usedBy.isNotEmpty()) throw HelperInUseException(usedBy)
         helperRepository.deleteHelper(customerId, helperId)
+    }
+
+    /**
+     * Those of [instructionIds] that an agent of [customerId], or a helper of theirs apart from the
+     * [removed] ones, names. A read that fails fails this: it must not make an instruction look unused.
+     */
+    suspend fun instructionsInUse(customerId: String, instructionIds: Collection<String>, removed: Set<String>): Set<String> {
+        val used = helperRepository.listHelpers(customerId).filterNot { it.id in removed }.mapNotNullTo(mutableSetOf()) { it.instructionId }
+        graphRepository.nodePages(customerId, NODE_CONFIG_KEY).collect { page ->
+            page.forEach { node -> instructionIds.filterTo(used) { it in node[NODE_CONFIG_KEY]?.s().orEmpty() } }
+        }
+        return used
     }
 
     /** True when [ownerId]'s agents may list [helperId]: its own helper or a built-in. */
@@ -195,8 +206,8 @@ class HelperService(
         )
     }
 
-    /** helperId → the account's agents whose LLM steps list it. */
-    private suspend fun usageByHelper(customerId: String, failClosed: Boolean = false): Map<String, List<HelperUsage>> = try {
+    /** helperId → the account's agents whose LLM steps list it. A failed read fails: it must not make a helper look unused. */
+    private suspend fun usageByHelper(customerId: String): Map<String, List<HelperUsage>> {
         val listed = HashMap<String, Set<String>>()
         graphRepository.nodePages(customerId, NODE_ID_KEY, NODE_CONFIG_KEY).collect { page ->
             page.forEach { node -> helperIdsOf(node[NODE_CONFIG_KEY]?.s()).toSet().takeIf { it.isNotEmpty() }?.let { listed[node[NODE_ID_KEY]?.s() ?: ""] = it } }
@@ -209,11 +220,7 @@ class HelperService(
                     .forEach { usage.getOrPut(it) { mutableListOf() }.add(HelperUsage(graphId, graph[GRAPH_NAME_KEY]?.s() ?: "")) }
             }
         }
-        usage
-    } catch (e: SdkException) {
-        if (failClosed) throw e
-        logger.error(e) { "Could not read which agents of $customerId use a helper" }
-        emptyMap()
+        return usage
     }
 
     companion object {

@@ -1,7 +1,7 @@
 import { HttpMethod } from '../constants/http'
 import { endpoints } from '../config/endpoints'
 import { fetchWithRetry } from '../utils/apiUtils'
-import { searchErrorFrom } from './searchError'
+import { serverMessageErrorFrom } from '../utils/serverMessage'
 import { Space } from '../models/conversationHistory.models'
 
 export type SearchDataType = 'conversation' | 'memory'
@@ -19,8 +19,10 @@ export interface SearchResultItem {
     match?: 'semantic' | 'keyword'
 }
 
-interface SearchResponse {
+export interface SearchResponse {
     results: SearchResultItem[]
+    // The code of a message about how the search ran (SEARCH_KEYWORD_ONLY).
+    notice?: string | null
 }
 
 /** `space` keeps the conversation hits to that page's; memories aren't in a space. */
@@ -29,7 +31,7 @@ export async function searchContent(
     query: string,
     types: SearchDataType[],
     space?: Space
-): Promise<SearchResultItem[]> {
+): Promise<SearchResponse> {
     const url = `${endpoints.search}?q=${encodeURIComponent(query)}&types=${types.join(',')}${space ? `&space=${space}` : ''}`
     const response = await fetchWithRetry(url, {
         method: HttpMethod.GET,
@@ -40,8 +42,8 @@ export async function searchContent(
     })
 
     if (!response.ok) {
-        throw await searchErrorFrom(response, 'Search failed')
+        throw await serverMessageErrorFrom(response, 'Search failed')
     }
 
-    return ((await response.json()) as SearchResponse).results
+    return (await response.json()) as SearchResponse
 }

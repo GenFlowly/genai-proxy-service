@@ -141,7 +141,7 @@ class CustomerAccountAdminService(
 
     /**
      * Waives the vectors of [customerId]'s open deletion job of [type] (with
-     * [itemId] for one conversation or note) on [adminCustomerId]'s word:
+     * [itemId] for one conversation) on [adminCustomerId]'s word:
      * their vector DB is gone for good. Only a job flagged vectors_unreachable
      * qualifies; it then finishes its other stages without them, and keeps
      * who waived them, when and [reason].
@@ -153,7 +153,7 @@ class CustomerAccountAdminService(
             ?.takeIf { it != com.genflowly.repository.PurgeJobType.TEST_RUN }
             ?: conflict(AdminMessage.ADMIN_PURGE_JOB_NOT_WAIVABLE)
         val key = com.genflowly.repository.PurgeJobRepository.jobKey(jobType, customerId, itemId?.takeIf { it.isNotBlank() })
-        val waived = purgeJobs?.waiveVectors(key, PurgeEscalation.VECTORS_UNREACHABLE, adminCustomerId, trimmed, clock()) ?: false
+        val waived = purgeJobs?.waiveVectors(key, PurgeEscalation.WAIVABLE, adminCustomerId, trimmed, clock()) ?: false
         if (!waived) conflict(AdminMessage.ADMIN_PURGE_JOB_NOT_WAIVABLE)
         logger.warn("Admin {} waived the vectors of deletion job {}", adminCustomerId, key)
     }

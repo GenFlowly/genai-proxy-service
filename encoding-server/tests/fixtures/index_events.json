@@ -1,0 +1,173 @@
+{
+  "about": "Messages of the index-events queue (encoding-server/services/index_events.py). The proxy's tests and the Lambdas' read this file. `sender` says who sends each of the valid ones; `code` is why each of the others is refused.",
+  "valid": [
+    {
+      "name": "an exchange of a conversation was saved",
+      "sender": "proxy",
+      "message": {"v": 1, "event": "upsert", "customerId": "CU-1a2b3c", "kind": "conversation", "itemKey": "msg-0002", "parentKey": "conv-0001", "occurredAt": "2026-12-27T17:00:00Z"}
+    },
+    {
+      "name": "a memory was saved",
+      "sender": "proxy",
+      "message": {"v": 1, "event": "upsert", "customerId": "CU-1a2b3c", "kind": "memory", "itemKey": "MEM#0001", "occurredAt": "2026-12-27T17:00:00.250Z"}
+    },
+    {
+      "name": "an instruction was saved",
+      "sender": "proxy",
+      "message": {"v": 1, "event": "upsert", "customerId": "CU-1a2b3c", "kind": "instruction", "itemKey": "ins-0001", "occurredAt": "2026-12-27T17:00:00Z"}
+    },
+    {
+      "name": "a part was saved",
+      "sender": "proxy",
+      "message": {"v": 1, "event": "upsert", "customerId": "CU-1a2b3c", "kind": "part", "itemKey": "part-0001", "occurredAt": "2026-12-27T17:00:00Z"}
+    },
+    {
+      "name": "a memory was deleted",
+      "sender": "proxy",
+      "message": {"v": 1, "event": "delete", "customerId": "CU-1a2b3c", "kind": "memory", "itemKey": "MEM#0001", "occurredAt": "2026-12-27T17:00:00Z"}
+    },
+    {
+      "name": "one exchange of a conversation was deleted",
+      "sender": "proxy",
+      "message": {"v": 1, "event": "delete", "customerId": "CU-1a2b3c", "kind": "conversation", "itemKey": "msg-0002", "parentKey": "conv-0001", "occurredAt": "2026-12-27T17:00:00Z"}
+    },
+    {
+      "name": "a whole conversation was deleted",
+      "sender": "proxy",
+      "message": {"v": 1, "event": "delete", "customerId": "CU-1a2b3c", "kind": "conversation", "parentKey": "conv-0001", "occurredAt": "2026-12-27T17:00:00Z"}
+    },
+    {
+      "name": "delete my indexed chats",
+      "sender": "proxy",
+      "message": {"v": 1, "event": "delete-vectors", "customerId": "CU-1a2b3c", "kind": "conversation", "occurredAt": "2026-12-27T17:00:00Z"}
+    },
+    {
+      "name": "the customer was deleted",
+      "sender": "proxy",
+      "message": {"v": 1, "event": "delete-customer", "customerId": "CU-1a2b3c", "occurredAt": "2026-12-27T17:00:00Z"}
+    },
+    {
+      "name": "a key was added or the model changed: every kind",
+      "sender": "proxy",
+      "message": {"v": 1, "event": "queue-missing", "customerId": "CU-1a2b3c", "occurredAt": "2026-12-27T17:00:00Z"}
+    },
+    {
+      "name": "index my chats was turned on: one kind",
+      "sender": "proxy",
+      "message": {"v": 1, "event": "queue-missing", "customerId": "CU-1a2b3c", "kind": "conversation", "occurredAt": "2026-12-27T17:00:00Z"}
+    },
+    {
+      "name": "a reindex looks at a memory that nobody saved now",
+      "sender": "indexer",
+      "message": {"v": 1, "event": "upsert", "customerId": "CU-1a2b3c", "kind": "memory", "itemKey": "MEM#0001", "again": true, "occurredAt": "2026-12-27T17:00:00+00:00"}
+    },
+    {
+      "name": "the second pass of an item's deletion",
+      "sender": "indexer",
+      "message": {"v": 1, "event": "delete", "customerId": "CU-1a2b3c", "kind": "memory", "itemKey": "MEM#0001", "pass": 2, "occurredAt": "2026-12-27T17:00:00+00:00"}
+    },
+    {
+      "name": "the second pass of a whole conversation's deletion, its next page",
+      "sender": "indexer",
+      "message": {"v": 1, "event": "delete", "customerId": "CU-1a2b3c", "kind": "conversation", "parentKey": "conv-0001", "pass": 2, "after": "text:msg-0200", "occurredAt": "2026-12-27T17:00:00+00:00"}
+    },
+    {
+      "name": "the second pass of a customer's deletion: one kind",
+      "sender": "indexer",
+      "message": {"v": 1, "event": "delete-customer", "customerId": "CU-1a2b3c", "kind": "memory", "pass": 2, "occurredAt": "2026-12-27T17:00:00+00:00"}
+    },
+    {
+      "name": "the second pass of a customer's deletion: the batch jobs",
+      "sender": "indexer",
+      "message": {"v": 1, "event": "delete-customer", "customerId": "CU-1a2b3c", "pass": 2, "occurredAt": "2026-12-27T17:00:00+00:00"}
+    },
+    {
+      "name": "the second pass of a customer's deletion: the next page, after one that left something",
+      "sender": "indexer",
+      "message": {"v": 1, "event": "delete-customer", "customerId": "CU-1a2b3c", "kind": "conversation", "pass": 2, "after": "vectors:msg-0200", "left": true, "occurredAt": "2026-12-27T17:00:00+00:00"}
+    },
+    {
+      "name": "the second pass of delete my indexed chats",
+      "sender": "indexer",
+      "message": {"v": 1, "event": "delete-vectors", "customerId": "CU-1a2b3c", "kind": "conversation", "pass": 2, "occurredAt": "2026-12-27T17:00:00+00:00"}
+    },
+    {
+      "name": "the next page of the chats that are newer than delete my indexed chats",
+      "sender": "indexer",
+      "message": {"v": 1, "event": "delete-vectors", "customerId": "CU-1a2b3c", "kind": "conversation", "after": "[\"conversation\", \"conv-0001\", \"msg-0002\"]", "occurredAt": "2026-12-27T17:00:00+00:00"}
+    },
+    {
+      "name": "a second look for items without vectors",
+      "sender": "indexer",
+      "message": {"v": 1, "event": "queue-missing", "customerId": "CU-1a2b3c", "pass": 2, "occurredAt": "2026-12-27T17:00:00+00:00"}
+    },
+    {
+      "name": "the next page of the items without vectors",
+      "sender": "indexer",
+      "message": {"v": 1, "event": "queue-missing", "customerId": "CU-1a2b3c", "kind": "memory", "after": "MEM#0500", "occurredAt": "2026-12-27T17:00:00+00:00"}
+    },
+    {
+      "name": "the customer asks for their older items to be embedded again: every kind",
+      "sender": "proxy",
+      "message": {"v": 1, "event": "reindex", "customerId": "CU-1a2b3c", "occurredAt": "2026-12-27T17:00:00Z"}
+    },
+    {
+      "name": "an admin asks for a reindex: one kind",
+      "sender": "proxy",
+      "message": {"v": 1, "event": "reindex", "customerId": "CU-1a2b3c", "kind": "conversation", "occurredAt": "2026-12-27T17:00:00Z"}
+    },
+    {
+      "name": "a deleted chat is still there: a reindex of its exchanges",
+      "sender": "indexer",
+      "message": {"v": 1, "event": "reindex", "customerId": "CU-1a2b3c", "kind": "conversation", "parentKey": "conv-0001", "occurredAt": "2026-12-27T17:00:00Z"}
+    },
+    {
+      "name": "the next page of a reindex",
+      "sender": "indexer",
+      "message": {"v": 1, "event": "reindex", "customerId": "CU-1a2b3c", "after": "[\"conversation\", \"conv-0001\", \"msg-0002\"]", "occurredAt": "2026-12-27T17:00:00+00:00"}
+    },
+    {
+      "name": "a conversation was restored while it was being deleted: a reindex of its exchanges",
+      "sender": "indexer",
+      "message": {"v": 1, "event": "reindex", "customerId": "CU-1a2b3c", "kind": "conversation", "parentKey": "conv-0001", "occurredAt": "2026-12-27T17:00:00+00:00"}
+    }
+  ],
+  "refused": [
+    {"code": "unknown_version", "message": {"v": 2, "event": "upsert", "customerId": "CU-1a2b3c", "kind": "memory", "itemKey": "MEM#0001", "occurredAt": "2026-12-27T17:00:00Z"}},
+    {"code": "unknown_version", "message": {"event": "upsert", "customerId": "CU-1a2b3c", "kind": "memory", "itemKey": "MEM#0001", "occurredAt": "2026-12-27T17:00:00Z"}},
+    {"code": "unknown_event", "message": {"v": 1, "event": "archive", "customerId": "CU-1a2b3c", "kind": "memory", "itemKey": "MEM#0001", "occurredAt": "2026-12-27T17:00:00Z"}},
+    {"code": "unknown_kind", "message": {"v": 1, "event": "upsert", "customerId": "CU-1a2b3c", "kind": "email", "itemKey": "mail-0001", "occurredAt": "2026-12-27T17:00:00Z"}},
+    {"code": "unknown_kind", "message": {"v": 1, "event": "delete-vectors", "customerId": "CU-1a2b3c", "occurredAt": "2026-12-27T17:00:00Z"}},
+    {"code": "unknown_field", "message": {"v": 1, "event": "upsert", "customerId": "CU-1a2b3c", "kind": "memory", "itemKey": "MEM#0001", "title": "x", "occurredAt": "2026-12-27T17:00:00Z"}},
+    {"code": "unknown_field", "message": {"v": 1, "event": "upsert", "customerId": "CU-1a2b3c", "kind": "memory", "itemKey": "MEM#0001", "version": 3, "occurredAt": "2026-12-27T17:00:00Z"}},
+    {"code": "bad_customerId", "message": {"v": 1, "event": "delete-customer", "customerId": "", "occurredAt": "2026-12-27T17:00:00Z"}},
+    {"code": "bad_customerId", "message": {"v": 1, "event": "delete-customer", "customerId": "batch-off:voyage/voyage-4-large", "occurredAt": "2026-12-27T17:00:00Z"}},
+    {"code": "bad_itemKey", "message": {"v": 1, "event": "upsert", "customerId": "CU-1a2b3c", "kind": "memory", "occurredAt": "2026-12-27T17:00:00Z"}},
+    {"code": "bad_itemKey", "message": {"v": 1, "event": "delete", "customerId": "CU-1a2b3c", "kind": "memory", "occurredAt": "2026-12-27T17:00:00Z"}},
+    {"code": "bad_parentKey", "message": {"v": 1, "event": "upsert", "customerId": "CU-1a2b3c", "kind": "conversation", "itemKey": "msg-0002", "occurredAt": "2026-12-27T17:00:00Z"}},
+    {"code": "bad_parentKey", "message": {"v": 1, "event": "delete", "customerId": "CU-1a2b3c", "kind": "conversation", "itemKey": "msg-0002", "occurredAt": "2026-12-27T17:00:00Z"}},
+    {"code": "bad_parentKey", "message": {"v": 1, "event": "delete", "customerId": "CU-1a2b3c", "kind": "memory", "itemKey": "MEM#0001", "parentKey": "conv-0001", "occurredAt": "2026-12-27T17:00:00Z"}},
+    {"code": "bad_pass", "message": {"v": 1, "event": "delete-customer", "customerId": "CU-1a2b3c", "pass": 3, "occurredAt": "2026-12-27T17:00:00Z"}},
+    {"code": "unknown_kind", "message": {"v": 1, "event": "delete-customer", "customerId": "CU-1a2b3c", "kind": "memory", "occurredAt": "2026-12-27T17:00:00Z"}},
+    {"code": "bad_after", "message": {"v": 1, "event": "delete", "customerId": "CU-1a2b3c", "kind": "conversation", "parentKey": "conv-0001", "after": "text:msg-0200", "occurredAt": "2026-12-27T17:00:00Z"}},
+    {"code": "bad_after", "message": {"v": 1, "event": "delete-vectors", "customerId": "CU-1a2b3c", "kind": "conversation", "pass": 2, "after": "[\"conversation\", \"conv-0001\", \"msg-0002\"]", "occurredAt": "2026-12-27T17:00:00Z"}},
+    {"code": "bad_after", "message": {"v": 1, "event": "queue-missing", "customerId": "CU-1a2b3c", "after": "MEM#0500", "occurredAt": "2026-12-27T17:00:00Z"}},
+    {"code": "bad_itemKey", "message": {"v": 1, "event": "upsert", "customerId": "CU-1a2b3c", "kind": "memory", "itemKey": "MEM#\u0000", "occurredAt": "2026-12-27T17:00:00Z"}},
+    {"code": "bad_itemKey", "message": {"v": 1, "event": "delete", "customerId": "CU-1a2b3c", "kind": "memory", "itemKey": "MEM#\ud83d", "occurredAt": "2026-12-27T17:00:00Z"}},
+    {"code": "bad_parentKey", "message": {"v": 1, "event": "delete", "customerId": "CU-1a2b3c", "kind": "conversation", "parentKey": "conv-\u0000", "occurredAt": "2026-12-27T17:00:00Z"}},
+    {"code": "bad_parentKey", "message": {"v": 1, "event": "upsert", "customerId": "CU-1a2b3c", "kind": "conversation", "itemKey": "msg-0002", "parentKey": "conv-\udc00", "occurredAt": "2026-12-27T17:00:00Z"}},
+    {"code": "bad_after", "message": {"v": 1, "event": "queue-missing", "customerId": "CU-1a2b3c", "kind": "memory", "after": "MEM#\ud83d", "occurredAt": "2026-12-27T17:00:00Z"}},
+    {"code": "bad_left", "message": {"v": 1, "event": "delete-customer", "customerId": "CU-1a2b3c", "kind": "memory", "pass": 2, "left": true, "occurredAt": "2026-12-27T17:00:00Z"}},
+    {"code": "bad_left", "message": {"v": 1, "event": "delete-customer", "customerId": "CU-1a2b3c", "kind": "memory", "pass": 2, "after": "text:MEM#0001", "left": 1, "occurredAt": "2026-12-27T17:00:00Z"}},
+    {"code": "bad_again", "message": {"v": 1, "event": "upsert", "customerId": "CU-1a2b3c", "kind": "memory", "itemKey": "MEM#0001", "again": 1, "occurredAt": "2026-12-27T17:00:00Z"}},
+    {"code": "unknown_field", "message": {"v": 1, "event": "reindex", "customerId": "CU-1a2b3c", "again": true, "occurredAt": "2026-12-27T17:00:00Z"}},
+    {"code": "bad_parentKey", "message": {"v": 1, "event": "reindex", "customerId": "CU-1a2b3c", "parentKey": "conv-0001", "occurredAt": "2026-12-27T17:00:00Z"}},
+    {"code": "bad_parentKey", "message": {"v": 1, "event": "reindex", "customerId": "CU-1a2b3c", "kind": "memory", "parentKey": "conv-0001", "occurredAt": "2026-12-27T17:00:00Z"}},
+    {"code": "unknown_kind", "message": {"v": 1, "event": "reindex", "customerId": "CU-1a2b3c", "kind": "email", "occurredAt": "2026-12-27T17:00:00Z"}},
+    {"code": "unknown_field", "message": {"v": 1, "event": "reindex", "customerId": "CU-1a2b3c", "kinds": ["memory", "part"], "occurredAt": "2026-12-27T17:00:00Z"}},
+    {"code": "unknown_field", "message": {"v": 1, "event": "reindex", "customerId": "CU-1a2b3c", "kind": "memory", "itemKey": "MEM#0001", "occurredAt": "2026-12-27T17:00:00Z"}},
+    {"code": "bad_occurredAt", "message": {"v": 1, "event": "delete-customer", "customerId": "CU-1a2b3c", "occurredAt": "0001-01-01T00:00:00+14:00"}},
+    {"code": "bad_occurredAt", "message": {"v": 1, "event": "delete-customer", "customerId": "CU-1a2b3c", "occurredAt": "yesterday"}},
+    {"code": "bad_occurredAt", "message": {"v": 1, "event": "delete-customer", "customerId": "CU-1a2b3c", "occurredAt": "2026-12-27T17:00:00"}}
+  ]
+}

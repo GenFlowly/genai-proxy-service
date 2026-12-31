@@ -9,6 +9,7 @@ import com.genflowly.messages.ModerationMessage
 import com.genflowly.messages.NotFoundException
 import com.genflowly.messages.ListRefusedException
 import com.genflowly.messages.PartMessage
+import com.genflowly.messages.VersionMessage
 import com.genflowly.models.PartScope
 import com.genflowly.models.PartVisibility
 import com.genflowly.models.ShareRole
@@ -19,8 +20,6 @@ import com.genflowly.models.api.PartFollowersResponse
 import com.genflowly.models.api.PartListResponse
 import com.genflowly.models.api.PartResponse
 import com.genflowly.models.api.PartSearchResponse
-import com.genflowly.providers.SearchNotConfiguredException
-import com.genflowly.providers.SearchSetupReason
 import com.genflowly.providers.SearchUnavailableException
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.InstructionService
@@ -99,7 +98,7 @@ class PartRoutesTest {
     @Test
     fun `create answers v1 of the new part`() = testApplication {
         setUp()
-        coEvery { parts.createPart("CU-1", "Citations", "Cite.", "INS-1", "t") } returns part
+        coEvery { parts.createPart("CU-1", "Citations", "Cite.", "INS-1") } returns part
 
         val response = create()
 
@@ -148,12 +147,15 @@ class PartRoutesTest {
     @Test
     fun `search reads its query, scope and limit, and is not mistaken for a part id`() = testApplication {
         setUp()
-        coEvery { parts.searchParts("CU-1", PartScope.LIBRARY, "cite sources", 10) } returns PartSearchResponse(listOf(part))
+        coEvery { parts.searchParts("CU-1", PartScope.LIBRARY, "cite sources", 10) } returns
+            PartSearchResponse(listOf(part), "keyword_only", "SEARCH_KEYWORD_ONLY")
         coEvery { parts.searchParts("CU-1", PartScope.MINE, "", PartService.DEFAULT_PAGE) } returns PartSearchResponse(emptyList())
 
         val found = client.get("/api/v1/parts/search?q=cite%20sources&scope=library&limit=10") { bearerAuth("t") }
         assertEquals(HttpStatusCode.OK, found.status)
-        assertEquals("PRT-1", Json.parseToJsonElement(found.bodyAsText()).jsonObject["parts"]!!.jsonArray.single().jsonObject["id"]?.jsonPrimitive?.content)
+        val body = Json.parseToJsonElement(found.bodyAsText()).jsonObject
+        assertEquals("PRT-1", body["parts"]!!.jsonArray.single().jsonObject["id"]?.jsonPrimitive?.content)
+        assertEquals("keyword_only" to "SEARCH_KEYWORD_ONLY", body["mode"]?.jsonPrimitive?.content to body["notice"]?.jsonPrimitive?.content)
         assertEquals(HttpStatusCode.OK, client.get("/api/v1/parts/search") { bearerAuth("t") }.status)
         coVerify(exactly = 0) { parts.getPart(any(), any()) }
 
@@ -162,18 +164,10 @@ class PartRoutesTest {
     }
 
     @Test
-    fun `a search that can't run answers 409 naming the missing setting, or 502`() = testApplication {
+    fun `a search that can't run answers 502, never no parts`() = testApplication {
         setUp()
-        coEvery { parts.searchParts("CU-1", any(), "db", any()) } throws SearchNotConfiguredException(SearchSetupReason.VECTOR_DB, "No vector DB")
-        coEvery { parts.searchParts("CU-1", any(), "key", any()) } throws SearchNotConfiguredException(SearchSetupReason.EMBEDDING_KEY, "No key")
-        coEvery { parts.searchParts("CU-1", any(), "down", any()) } throws SearchUnavailableException(500, "Search failed: 500")
+        coEvery { parts.searchParts("CU-1", any(), "down", any()) } throws SearchUnavailableException(503, "Search failed: 503")
 
-        for ((q, reason) in listOf("db" to "VECTOR_DB_NOT_CONFIGURED", "key" to "EMBEDDING_KEY_MISSING")) {
-            val response = client.get("/api/v1/parts/search?q=$q") { bearerAuth("t") }
-            val body = Json.parseToJsonElement(response.bodyAsText()).jsonObject
-            assertEquals(HttpStatusCode.Conflict, response.status)
-            assertEquals("SEARCH_NOT_CONFIGURED" to reason, body["code"]?.jsonPrimitive?.content to body["reason"]?.jsonPrimitive?.content)
-        }
         val down = client.get("/api/v1/parts/search?q=down") { bearerAuth("t") }
         assertEquals(HttpStatusCode.BadGateway to "SEARCH_UNAVAILABLE", code(down, down.bodyAsText()))
     }
@@ -219,6 +213,16 @@ class PartRoutesTest {
         val body = used.bodyAsText()
         assertEquals(HttpStatusCode.Conflict to "PART_IN_USE", code(used, body))
         assertEquals("Research", Json.parseToJsonElement(body).jsonObject["params"]!!.jsonObject["names"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun `a part whose instruction keeps being changed answers 409 with a message about the part, not about a draft (UA-848)`() = testApplication {
+        setUp()
+        coEvery { parts.deletePart("CU-1", "PRT-1", true) } throws ConflictException(VersionMessage.VERSION_DRAFT_CHANGED)
+
+        val busy = client.delete("/api/v1/parts/PRT-1?freezeOwn=true") { bearerAuth("t") }
+
+        assertEquals(HttpStatusCode.Conflict to "PART_DELETE_BUSY", code(busy, busy.bodyAsText()))
     }
 
     @Test

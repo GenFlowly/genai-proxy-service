@@ -19,6 +19,10 @@ export interface SealingKey {
   keyId: string;
   algorithm: string;
   publicKey: string;
+  /** The cloud compares a key's `knownSavedAt` with the one it has; an earlier one refuses a save that names it. */
+  takesKnownSavedAt?: boolean;
+  /** The cloud takes the addresses a connector's key is for (cloudAddresses.ts); one that doesn't say so refuses them. */
+  takesAddresses?: boolean;
 }
 
 /** The `sealed` field of POST /tool-credentials: every part standard base64. */

@@ -89,7 +89,7 @@ struct VendorModelSelect: View {
 
     private func loadModels() async {
         let enabled = vendors.filter(isEnabled)
-        guard auth.isAuthenticated, !enabled.isEmpty, let token = try? await auth.getAccessTokenSilently() else { return }
-        await ai.fetchModels(token: token, vendors: enabled)
+        guard auth.isAuthenticated, !enabled.isEmpty else { return }
+        await ai.fetchModels(vendors: enabled)
     }
 }

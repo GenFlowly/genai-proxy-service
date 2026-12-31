@@ -24,6 +24,7 @@ import com.genflowly.utils.profileName
 import com.genflowly.utils.profilePictureUrl
 import kotlinx.coroutines.CancellationException
 import mu.KotlinLogging
+import software.amazon.awssdk.core.exception.SdkException
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import java.time.Instant
 
@@ -51,7 +52,8 @@ class CustomerProfileService(
     private val accounts: CustomerAccountCache =
         CustomerAccountCache(customerProfileRepository, paygoEnabled = appConfig.paygoEnabled),
     /** A FREE customer's usage against the caps, for /onboard. */
-    private val paygoCaps: PaygoCapService? = null
+    private val paygoCaps: PaygoCapService? = null,
+    private val olderItems: OlderItems? = null,
 ) {
 
     suspend fun savePreferences(
@@ -68,6 +70,7 @@ class CustomerProfileService(
         preferredCodeAgentId: String? = null,
         context: com.genflowly.models.ContextPreferences? = null
     ) {
+        if (!embeddingModel.isNullOrBlank()) olderItems?.noteFamily(customerId)
         customerProfileRepository.savePreferences(
             customerId,
             preferredModels,
@@ -88,8 +91,10 @@ class CustomerProfileService(
     suspend fun getContextSettings(customerId: String): com.genflowly.models.ContextSettings =
         customerProfileRepository.getContextSettings(customerId)
 
-    suspend fun replaceUnusableEmbeddingModel(customerId: String, from: String, to: String) =
+    suspend fun replaceUnusableEmbeddingModel(customerId: String, from: String, to: String) {
+        olderItems?.noteFamily(customerId)
         customerProfileRepository.replaceUnusableEmbeddingModel(customerId, from, to)
+    }
 
     /** Whether the customer's chats may go to their vector database, as stored now; throws when it can't be read. */
     suspend fun indexesChats(customerId: String): Boolean = customerProfileRepository.indexesChats(customerId)
@@ -209,7 +214,6 @@ class CustomerProfileService(
         sub: String,
         client: String,
         displayName: String?,
-        authHeader: String? = null,
         userInfo: suspend () -> Auth0UserInfo? = { null },
     ): com.genflowly.models.CustomerProfile {
         val existingCustomer = customerProfileRepository.getCustomerProfile(sub, client)
@@ -226,8 +230,6 @@ class CustomerProfileService(
                 ?: error("Customer profile exists but missing customerId field")
 
             logger.info { "User already onboarded with customerId=$existingCustomerId" }
-
-            customerCredentialsService.ensureCollectionsExistAsync(existingCustomerId, authHeader)
 
             return com.genflowly.models.CustomerProfile(
                 customerId = existingCustomerId,
@@ -252,7 +254,6 @@ class CustomerProfileService(
             verifiedEmail = info?.verifiedEmail,
             name = profileName(info?.name) ?: profileName(displayName),
             picture = profilePictureUrl(info?.picture),
-            authHeader = authHeader
         )
     }
 
@@ -328,7 +329,6 @@ class CustomerProfileService(
         verifiedEmail: String?,
         name: String?,
         picture: String?,
-        authHeader: String?
     ): com.genflowly.models.CustomerProfile {
         val newCustomerId = generateCustomerId()
         val accountClass = AccountClass.PAYGO.takeIf { paygoEnabled }
@@ -354,8 +354,6 @@ class CustomerProfileService(
         // all customers; a customer's first edit forks them a private copy.
 
         logger.info { "New user onboarded with customerId=$newCustomerId" }
-
-        customerCredentialsService.ensureCollectionsExistAsync(newCustomerId, authHeader)
 
         return com.genflowly.models.CustomerProfile(
             customerId = newCustomerId,
@@ -394,7 +392,14 @@ class CustomerProfileService(
         return coroutineScope {
             val aiConfigPreferences = async { getAIConfigPreferences(customerProfile.customerId) }
             val aiVendorAPIKeyStatusList = async { customerCredentialsService.getAIVendorAPIKeyStatusList(customerProfile.customerId) }
-            val vectorDBConfigStatusList = async { customerCredentialsService.getCustomerVectorDBConfigStatusList(customerProfile.customerId) }
+            val vectorDBConfigStatusList = async {
+                try {
+                    customerCredentialsService.getCustomerVectorDBConfigStatusList(customerProfile.customerId)
+                } catch (e: SdkException) {
+                    logger.error(e) { "Signing in ${customerProfile.customerId} without the state of the vector database" }
+                    null
+                }
+            }
             val customerInstructions = async {
                 try {
                     instructionService.getLatestCustomerInstructions(customerProfile.customerId)

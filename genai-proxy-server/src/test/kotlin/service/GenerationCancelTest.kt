@@ -66,7 +66,7 @@ class GenerationCancelTest {
 
     init {
         coEvery { conversationService.resolveWritableConversationId(cust, any(), any(), any(), any()) } returns "conv-1"
-        coEvery { conversationService.findActiveTurnUserMessage(any(), any(), any(), any()) } returns null
+        coEvery { conversationService.findActiveTurnUserMessage(any(), any(), any(), any(), any()) } returns null
         coEvery {
             runsClient.startRun(
                 customerId = any(), client = any(), query = any(), llmProvider = any(), llmModel = any(),

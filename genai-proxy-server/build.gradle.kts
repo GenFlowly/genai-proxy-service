@@ -87,6 +87,10 @@ dependencies {
     implementation("software.amazon.awssdk:s3")
     // Emails content reports through the support topic
     implementation("software.amazon.awssdk:sns")
+    // Tells the keyword and vector index what changed
+    implementation("software.amazon.awssdk:sqs")
+    // Asks the index how a customer's items stand (admin panel)
+    implementation("software.amazon.awssdk:lambda")
     // Core HTTP client (Netty works well in Ktor)
     implementation("software.amazon.awssdk:url-connection-client")
 
@@ -107,6 +111,10 @@ val testEnvironment = mapOf(
     "RETRIEVAL_SERVER_URL" to "http://localhost:9999",
     "KMS_KEY_ID" to "test-key",
     "ATTACHMENTS_BUCKET" to "test-bucket",
+    // Nobody's: a client without a login of its own takes this one before the shell's profile.
+    "AWS_ACCESS_KEY_ID" to "test",
+    "AWS_SECRET_ACCESS_KEY" to "test",
+    "AWS_SESSION_TOKEN" to "",
 )
 
 // Tests that run only on request, never in `test`: "budget" times the
@@ -115,11 +123,15 @@ val testEnvironment = mapOf(
 // measures what reading a conversation takes of production's heap.
 val onRequestTags = mapOf("budget" to "budgetTest", "walkthrough" to "walkthroughTest", "heap" to "heapTest")
 
+// The tests stand in for the engine, whose hits the server itself reads in one place (service/IndexHits.kt).
+tasks.compileTestKotlin { compilerOptions { optIn.add("com.genflowly.providers.UncheckedHits") } }
+
 tasks.test {
     // One JVM runs every class, and MockK keeps what its mocks were called with: 512 MB, the default, is about full.
     maxHeapSize = "1g"
     useJUnitPlatform { excludeTags(*onRequestTags.keys.toTypedArray()) }
     environment(testEnvironment)
+    providers.gradleProperty("heapServerOptions").orNull?.let { systemProperty("heapServerOptions", it) }
 }
 
 onRequestTags.forEach { (tag, taskName) ->

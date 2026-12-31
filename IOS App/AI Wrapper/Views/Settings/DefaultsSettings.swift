@@ -176,9 +176,8 @@ struct DefaultsSettingsView: View {
     }
 
     private func load() async {
-        guard let token = try? await auth.getAccessTokenSilently() else { return }
-        await ai.fetchAgents(token: token, version: auth.cacheVersions?["agents"])
-        await ai.fetchRequestAgents(token: token, version: auth.cacheVersions?["requestAgents"])
+        await ai.fetchAgents(version: auth.cacheVersions?["agents"])
+        await ai.fetchRequestAgents(version: auth.cacheVersions?["requestAgents"])
         apply()
         isLoading = ai.requestAgents == nil
         if isLoading {
@@ -211,29 +210,31 @@ struct DefaultsSettingsView: View {
         isSaving = true
         defer { isSaving = false }
         do {
-            let token = try await auth.getAccessTokenSilently()
-            var changedMapping = false
-            for row in rows {
-                let after = selected[row.key] ?? Self.platformDefault
-                for entry in row.entries {
-                    let before = entry.entry?.enabled == true ? (entry.entry?.graphId ?? Self.platformDefault) : Self.platformDefault
-                    guard after != before else { continue }
-                    changedMapping = true
-                    if after == Self.platformDefault {
-                        try await RequestAgentsService.deleteMapping(token: token, requestType: entry.requestType)
-                    } else {
-                        try await RequestAgentsService.putMapping(token: token, requestType: entry.requestType, graphId: after)
+            guard let changedMapping = try await auth.ask({ token in
+                var changed = false
+                for row in rows {
+                    let after = selected[row.key] ?? Self.platformDefault
+                    for entry in row.entries {
+                        let before = entry.entry?.enabled == true ? (entry.entry?.graphId ?? Self.platformDefault) : Self.platformDefault
+                        guard after != before else { continue }
+                        changed = true
+                        if after == Self.platformDefault {
+                            try await RequestAgentsService.deleteMapping(token: token, requestType: entry.requestType)
+                        } else {
+                            try await RequestAgentsService.putMapping(token: token, requestType: entry.requestType, graphId: after)
+                        }
                     }
                 }
-            }
+                return changed
+            })?.get() else { return }
             if changedMapping {
                 // Mapping writes also retag agents server-side, so both caches refresh now.
-                await ai.fetchRequestAgents(token: token, version: auth.cacheVersions?["requestAgents"], force: true)
-                await ai.fetchAgents(token: token, version: auth.cacheVersions?["agents"], force: true)
+                await ai.fetchRequestAgents(version: auth.cacheVersions?["requestAgents"], force: true)
+                await ai.fetchAgents(version: auth.cacheVersions?["agents"], force: true)
                 apply()
             }
             if !conversationAgentId.isEmpty, conversationAgentId != savedConversationAgentId {
-                try await SaveAIConfigService.savePreferences(token: token, preferredAgentId: conversationAgentId)
+                guard try await auth.ask({ try await SaveAIConfigService.savePreferences(token: $0, preferredAgentId: conversationAgentId) })?.get() != nil else { return }
                 auth.mergePreferences(preferredAgentId: conversationAgentId)
                 ai.selectedAgentId = conversationAgentId
                 ai.persistSelections()
@@ -417,8 +418,7 @@ struct EmbeddingModelsSettingsView: View {
         defer { saving = false }
         let picked = model
         do {
-            let token = try await auth.getAccessTokenSilently()
-            try await SaveAIConfigService.savePreferences(token: token, embeddingModelConversations: picked)
+            guard try await auth.ask({ try await SaveAIConfigService.savePreferences(token: $0, embeddingModelConversations: picked) })?.get() != nil else { return }
             auth.mergePreferences(embeddingModelConversations: picked, embeddingModelNotes: picked, embeddingModel: picked)
             auth.resyncAccount()
             confirmOpen = false

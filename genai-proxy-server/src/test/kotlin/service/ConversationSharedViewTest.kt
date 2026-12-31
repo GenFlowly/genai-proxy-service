@@ -71,7 +71,7 @@ class ConversationSharedViewTest {
 
     @BeforeTest
     fun setUp() {
-        coEvery { conversationRepo.getConversationById(conv) } returns Conversation(conversationId = conv, customerId = owner, client = "REACT_APP")
+        coEvery { conversationRepo.getConversationById(conv, any()) } returns Conversation(conversationId = conv, customerId = owner, client = "REACT_APP")
         coEvery { conversationRepo.getConversationTitle(conv, owner) } returns "Lab results"
         conversationRepo.opens(conv, listOf(
             user("u1", 1, owner, "INS-OWNER", null), reply("a1", 2, owner, "u1"),
@@ -113,6 +113,18 @@ class ConversationSharedViewTest {
         assertEquals("Olivia Owner", first.name)
         assertNull(first.picture)
         assertNull(second.picture)
+    }
+
+    @Test
+    fun `nobody but the person gets the email address that is their profile name (UA-808)`() = runTest {
+        coEvery { profiles.getCustomerProfileByCustomerId(owner) } returns profile("olivia@example.com", "https://img.example/olivia.png")
+        for (viewer in listOf(anonymous, passerby, editor)) {
+            val response = readAs(viewer)
+            assertNull(turn(response, "u1").sender!!.name, viewer)
+            assertFalse("olivia@example.com" in json(response), viewer)
+            assertEquals("Ed Editor", turn(response, "u2").sender!!.name, viewer)
+        }
+        assertEquals("olivia@example.com", turn(readAs(owner), "u1").sender!!.name)
     }
 
     @Test
@@ -161,6 +173,18 @@ class ConversationSharedViewTest {
             val response = readAs(viewer)
             assertEquals("run-1", response.pendingRunId, viewer)
             assertEquals("run-1", turn(response, "u3").responses!!.single { it.inFlight }.runId, viewer)
+        }
+    }
+
+    @Test
+    fun `the id of an engine run, which names its account, goes to that account only`() = runTest {
+        val runId = EngineRuns.newRunId(editor)
+        coEvery { conversationRepo.getPendingRuns(owner, conv) } returns listOf(PendingRun("a3", runId, "OPENAI", "gpt-4o"))
+        for (viewer in listOf(owner, passerby, anonymous, editor)) {
+            val response = readAs(viewer)
+            val inFlight = turn(response, "u3").responses!!.single { it.inFlight }
+            assertEquals("a3", inFlight.messageId, viewer)
+            assertEquals(setOf(runId.takeIf { viewer == editor }), setOf(response.pendingRunId, inFlight.runId), viewer)
         }
     }
 

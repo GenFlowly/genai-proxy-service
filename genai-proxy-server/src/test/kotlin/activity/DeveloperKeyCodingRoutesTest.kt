@@ -62,7 +62,7 @@ class DeveloperKeyCodingRoutesTest {
         coEvery { it.getCustomerIdForToken(any(), any()) } returns "CU1"
     }
     private val appConfig = AppConfig(
-        awsRegion = "us-east-1", retrievalServerUrl = "", encodingServerUrl = null, kmsKeyId = "",
+        awsRegion = "us-east-1", retrievalServerUrl = "", kmsKeyId = "",
         attachmentsBucket = "", adminEmails = emptySet(), adminCustomerIds = emptySet(),
         auth0Domain = null, auth0Audience = null, reactAppAuth0ClientIds = emptySet(),
         adminPanelAuth0ClientIds = emptySet(), adminEmailDomain = "", environment = "development",

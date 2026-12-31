@@ -348,9 +348,10 @@ struct ComposerView: View {
     /// Debounced like the web (storage + token counter, 500ms).
     private func handleChange(_ text: String) {
         saveTask?.cancel()
+        let session = auth.session
         saveTask = Task {
             try? await Task.sleep(nanoseconds: 500_000_000)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, session == auth.session else { return }
             conversation.persistDraft(text, for: blockId)
             conversation.editorPrompt = text
         }
@@ -401,6 +402,7 @@ struct ComposerView: View {
         guard !items.isEmpty else { return }
         let picked = items
         photoItems = []
+        let session = auth.session
         Task {
             var files: [PickedAttachment] = []
             for item in picked {
@@ -409,15 +411,18 @@ struct ComposerView: View {
                 let ext = type?.preferredFilenameExtension ?? "jpg"
                 files.append(PickedAttachment(data: data, fileName: "image-\(UUID().uuidString.prefix(8)).\(ext)", mediaType: type?.preferredMIMEType ?? AttachmentRef.unknownMediaType))
             }
-            addAttachments(files)
+            if session == auth.session { addAttachments(files) }
         }
     }
 
     private func handleFiles(_ urls: [URL]) {
+        let session = auth.session
         Task {
             var files: [PickedAttachment] = []
             for url in urls {
-                guard let data = await Task.detached(operation: { Self.readPickedFile(url) }).value else {
+                let data = await Task.detached(operation: { Self.readPickedFile(url) }).value
+                guard session == auth.session else { return }
+                guard let data else {
                     toasts.showToast(L("conversation.request.attachmentUploadFailed"))
                     continue
                 }
@@ -475,20 +480,23 @@ struct ComposerView: View {
         let original = file.data
         let entry = PendingAttachment(fileName: file.fileName, mediaType: file.mediaType, preview: isPDF ? nil : UIImage(data: original))
         pending.append(entry)
+        let session = auth.session
         Task {
+            var (data, fileName, mediaType) = (original, file.fileName, file.mediaType)
+            if !isPDF, let png = await Task.detached(operation: { ImageDownscale.png(from: original) }).value {
+                (data, fileName, mediaType) = (png, ImageDownscale.pngName(fileName), "image/png")
+            }
+            guard let answer = await auth.ask(in: session, { [data, fileName, mediaType] token in
+                try await AttachmentService.upload(token: token, data: data, fileName: fileName, mediaType: mediaType)
+            }) else { return }
             do {
-                var (data, fileName, mediaType) = (original, file.fileName, file.mediaType)
-                if !isPDF, let png = await Task.detached(operation: { ImageDownscale.png(from: original) }).value {
-                    (data, fileName, mediaType) = (png, ImageDownscale.pngName(fileName), "image/png")
-                }
-                let token = try await auth.getAccessTokenSilently()
-                let ref = try await AttachmentService.upload(token: token, data: data, fileName: fileName, mediaType: mediaType)
+                let ref = try answer.get()
                 if let index = pending.firstIndex(where: { $0.id == entry.id }) {
                     pending[index].isUploading = false
                     pending[index].ref = ref
                 }
             } catch {
-                toasts.showToast(L("conversation.request.attachmentUploadFailed"))
+                toasts.showToast(error.changeFailure(L("conversation.request.attachmentUploadFailed")))
                 pending.removeAll { $0.id == entry.id }
             }
         }

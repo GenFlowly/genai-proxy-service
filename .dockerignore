@@ -1,0 +1,27 @@
+# The engine's image (genai-engine/Dockerfile) and the Lambda images
+# (encoding-server/Dockerfile.*) build from the repository's root, because each
+# installs encoding-library/ from here. Only what they copy reaches a builder:
+# a new source folder needs its line below.
+*
+!encoding-library
+!encoding-server/handlers
+!encoding-server/postgres/grants.sql
+!encoding-server/services
+!encoding-server/requirements*.lock.txt
+!genai-engine/engine
+!genai-engine/hosts/cloud
+!genai-engine/ports
+!genai-engine/requirements.lock.txt
+
+# Never sent, wherever they are: local secrets, tests, caches, build output.
+**/.env
+**/.env.*
+**/.venv*
+**/tests
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/*.egg-info
+encoding-library/build
+encoding-library/dist
+**/*.log

@@ -5,6 +5,7 @@ import com.genflowly.messages.InvalidInputException
 import com.genflowly.messages.KeyMessage
 import com.genflowly.providers.KMSProvider
 import com.genflowly.repository.CustomerCredentialsRepository
+import com.genflowly.repository.KeySave
 import com.genflowly.utils.HostResolver
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -28,12 +29,13 @@ class VectorDbEndpointRulesTest {
         }
     }
     private val service = CustomerCredentialsService(
-        kms, repository, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
+        kms, repository, mockk(relaxed = true), mockk(relaxed = true),
         mockk(relaxed = true), AppScope(), mockk(relaxed = true), mockk(relaxed = true), hostResolver = resolver,
     )
 
     init {
         coEvery { kms.encrypt(any(), any()) } answers { "enc-${firstArg<String>()}" }
+        coEvery { repository.saveCustomerVectorDBConfig(any(), any(), any(), any(), any()) } returns KeySave.Saved(emptyMap())
     }
 
     @Test

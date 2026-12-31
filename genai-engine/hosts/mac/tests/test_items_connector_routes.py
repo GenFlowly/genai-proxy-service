@@ -13,8 +13,8 @@ class ConnectorRoutesTest(ItemRoutes):
                                                                "args": ["-y", "server-files"], "secretNames": ["TOKEN"]})
         self.assertEqual(created.status_code, 201)
         server = created.json()
-        self.assertEqual(set(server) - {"askBeforeAgentUse"},
-                         {"id", "name", "command", "args", "secretNames", "tools", "toolsReportedAt", "createdAt",
+        self.assertEqual(set(server),
+                         {"askBeforeAgentUse", "id", "name", "command", "args", "secretNames", "tools", "toolsReportedAt", "createdAt",
                           "updatedAt", "macs"})
         tools = self.call("PUT", f"/local-mcp-servers/{server['id']}/tools", json={"tools": [{"name": "read_file"}]})
         self.assertEqual(tools.json()["tools"], [{"name": "read_file", "description": None}])

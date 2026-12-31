@@ -47,6 +47,8 @@ export interface WrappedKeyItem {
   /** When the key this Mac has was set, if the sidecar knows; and whether this Mac set it itself. */
   localUpdatedAt?: string | null;
   setHere?: boolean;
+  /** The address the sidecar has beside this Mac's key of a vector DB, which the vault holds without it. */
+  localEndpoint?: string | null;
 }
 
 export interface AcceptedKey {
@@ -58,12 +60,16 @@ export interface AcceptedKey {
 
 export interface WrappedKeysOutcome {
   accepted: AcceptedKey[];
-  kept: { kind: string; vendor: string }[];
+  /** `same`: the cloud's is the key this Mac has, a vector DB's with its address, so the cloud's time for it is the key's own. */
+  kept: { kind: string; vendor: string; same?: true }[];
 }
 
 export interface WrappedKeysPort {
-  /** @throws when this Mac has no device key to open anything with. */
-  apply(partition: string, items: WrappedKeyItem[]): Promise<WrappedKeysOutcome>;
+  /**
+   * `closed`: whether whoever asked has gone; a key may have been set here since, which nothing said of the ones there were counts for.
+   * @throws when this Mac has no device key to open anything with, while a "Sync this Mac" runs, and once the account isn't the one in use or the asker has gone.
+   */
+  apply(partition: string, items: WrappedKeyItem[], closed?: () => boolean): Promise<WrappedKeysOutcome>;
 }
 
 /** How a Mac knows a blob is for its current key: the SHA-256 of the SPKI DER, hex. */
@@ -136,6 +142,10 @@ export interface WrappedKeysDeps {
   deviceId: string;
   /** The device key's private half, PEM; null when this Mac has none yet. */
   privateKey(): Promise<string | null>;
+  /** A "Sync this Mac" runs: what the sidecar said of the keys here may be of before it, so none is taken; it asks again. */
+  syncing(): boolean;
+  /** Whether the account is the one in use at this moment: the keys of one that signed out were deleted, and none comes after. */
+  inUse(partition: string): boolean;
   /** A key the page must hear about: the code and its params, never a value. */
   notice(code: string, params: Record<string, string>): void;
   /** A value kept, for the engine log's scrub list. */
@@ -146,17 +156,21 @@ export interface WrappedKeysDeps {
 /** The host socket's `POST /host/keys/wrapped` behind the vault (module docstring). */
 export function wrappedKeysPort(deps: WrappedKeysDeps): WrappedKeysPort {
   return {
-    async apply(partition, items) {
+    async apply(partition, items, closed = () => false) {
+      if (deps.syncing()) throw new Error('A Sync runs');
       const pem = await deps.privateKey();
       const publicKey = pem ? publicKeyOf(pem) : null;
       if (!pem || !publicKey) throw new Error('This Mac has no device key');
       const myKeyId = deviceKeyId(publicKey);
       const outcome: WrappedKeysOutcome = { accepted: [], kept: [] };
+      const mustBeInUse = () => {
+        if (!deps.inUse(partition)) throw new Error('The account is not in use');
+      };
       for (const item of items) {
         const id = { kind: item.kind, vendor: item.vendor };
-        const keep = (reason: string) => {
+        const keep = (reason: string, same = false) => {
           deps.log('pulled key kept', { ...id, reason });
-          outcome.kept.push(id);
+          outcome.kept.push({ ...id, ...(same && { same }) });
         };
         if (item.blob.deviceKeyId !== myKeyId) {
           keep('another device key');
@@ -181,16 +195,21 @@ export function wrappedKeysPort(deps: WrappedKeysDeps): WrappedKeysPort {
         }
         const name = `${partition}/${item.name}`;
         const existing = await deps.vault.get(item.namespace, name);
-        if (existing === value) {
-          keep('same key');
+        if (existing === value && (endpoint === undefined || endpoint === item.localEndpoint)) {
+          keep('same key', true);
           continue;
         }
         if (existing !== null && after(item.localUpdatedAt, item.updatedAt)) {
           keep('this Mac has a newer one');
           continue;
         }
+        mustBeInUse();
+        if (closed()) throw new Error('Nobody waits for the answer');
         deps.kept?.(value);
         await deps.vault.set(item.namespace, name, value);
+        // The account signed out while the vault was at it: the keys it deleted were without this one.
+        if (!deps.inUse(partition)) await deps.vault.delete(item.namespace, name);
+        mustBeInUse();
         outcome.accepted.push({ ...id, ...(endpoint !== undefined && { endpoint }) });
         deps.log('pulled key stored', { ...id, namespace: item.namespace, replaced: existing !== null, setOn: item.setOn });
         if (existing !== null && item.setHere === true) {

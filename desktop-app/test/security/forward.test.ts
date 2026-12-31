@@ -1,7 +1,9 @@
+import fs from 'fs';
+import path from 'path';
 import { createFacade, FacadeOptions } from '../../src/facade/facade';
 import { HandlerRegistry } from '../../src/facade/registry';
 import { buildRoutes } from '../../src/facade/routes';
-import { HOST_TOKEN_MARKER, HostIdentity } from '../../src/facade/types';
+import { hostToken, HOST_TOKEN_MARKER, HostIdentity } from '../../src/facade/types';
 import { APP_SCHEME_ORIGIN } from '../../src/main/config';
 import { plant, scan } from '../helpers/secretScan';
 
@@ -33,6 +35,7 @@ function setup(options: { identity?: HostIdentity; reply?: (call: Call) => Respo
     identity: () => options.identity ?? SIGNED_IN,
     token: async () => token,
     apiOrigin: API,
+    online: () => true,
     fetch,
     userAgent: 'GenflowlyDesktop/0.0.0 runner/r',
     log,
@@ -40,9 +43,9 @@ function setup(options: { identity?: HostIdentity; reply?: (call: Call) => Respo
   return { facade: createFacade(facadeOptions), calls, fetch, log, decoys, token };
 }
 
-const pageRequest = (path: string, init: RequestInit & { marker?: boolean } = {}) => {
+const pageRequest = (path: string, init: RequestInit & { marker?: boolean; account?: string } = {}) => {
   const headers = new Headers(init.headers ?? {});
-  if (init.marker !== false) headers.set('authorization', `Bearer ${HOST_TOKEN_MARKER}`);
+  if (init.marker !== false) headers.set('authorization', `Bearer ${hostToken(init.account ?? SIGNED_IN.user.id)}`);
   headers.set('host', 'app');
   headers.set('origin', APP_SCHEME_ORIGIN);
   headers.set('referer', `${APP_SCHEME_ORIGIN}/settings`);
@@ -103,10 +106,28 @@ describe('a forwarded request (probe 2)', () => {
 
   it('forwards nothing as This Mac or with a cached account: no call leaves, with or without a token held', async () => {
     const local = setup({ identity: { mode: 'local', user: { id: 'local', name: 'This Mac' } }, token: null });
-    expect((await local.facade(pageRequest('/v1/developer/api-keys'))).status).toBe(401);
+    expect((await local.facade(pageRequest('/v1/developer/api-keys', { account: 'local' }))).status).toBe(401);
     const cached = setup({ identity: { mode: 'cached', user: { id: 'cus_1', name: 'Ada' } } });
     expect((await cached.facade(pageRequest('/v1/developer/api-keys'))).status).toBe(503);
     expect([...local.calls, ...cached.calls]).toEqual([]);
+  });
+
+  it("the app gives the facade and its own calls the named account's token alone, never the one of whoever is signed in (UA-846)", () => {
+    const main = fs.readFileSync(path.join(__dirname, '../../src/main/main.ts'), 'utf8');
+    const facade = main.slice(main.indexOf('createFacade({'));
+    expect(facade.slice(0, facade.indexOf('apiOrigin'))).toMatch(/token: \(account\) => who\.accountToken\(account\)/);
+    const own = [...main.matchAll(/server(?:Get|Call)\(\{[^\n]*/g)].map(([line]) => line);
+    expect(own.length).toBeGreaterThanOrEqual(2);
+    for (const line of own) expect(line).toMatch(/token: \(account\) => identityService\.accountToken\(account\)/);
+  });
+
+  it('a call the app makes itself through the facade names the account in use, This Mac only without one (UA-846)', () => {
+    const main = fs.readFileSync(path.join(__dirname, '../../src/main/main.ts'), 'utf8');
+    expect(main).toMatch(/const callHeaders = \(\) => \(\{ authorization: `Bearer \$\{hostToken\(\(identity && partitionOf\(identity\.state\)\) \?\? LOCAL_PARTITION\)\}`/);
+    const own = main.split(/(?:pageApi|\bapi)\(new Request\(/).slice(1);
+    expect(own.length).toBeGreaterThanOrEqual(2);
+    for (const call of own) expect(call.slice(0, call.indexOf('}));'))).toMatch(/\n\s+headers: callHeaders\(\),\n/);
+    expect(main.match(/hostToken\(/g)).toHaveLength(1);
   });
 
   it("the facade's log names method, path, class and status, never the token, the marker or a body", async () => {

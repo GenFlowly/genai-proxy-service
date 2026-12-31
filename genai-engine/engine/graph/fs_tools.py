@@ -23,9 +23,12 @@ Cross-conversation persistence is a separate product decision.
 Lives in graph/ (not graph_tools/) with the other server-local tools; the
 storage backend itself stays the generic ArtifactStore.
 """
+import asyncio
 import logging
 import posixpath
 import re
+import weakref
+from typing import Any, Callable
 
 from graph_tools.base import GraphTool, ToolContext, ToolResult
 
@@ -66,6 +69,20 @@ def safe_path(raw) -> str | None:
         if segment.startswith(".") or not _PATH_SEGMENT_RE.match(segment):
             return None
     return normalized
+
+
+_in_order: "weakref.WeakValueDictionary[tuple[asyncio.AbstractEventLoop, str], asyncio.Lock]" = weakref.WeakValueDictionary()
+
+
+async def _stored(prefix: str, call: Callable, *args, **kwargs) -> Any:
+    """`call(*args, **kwargs)` on the store, in a thread. The calls of one round start together: those of a namespace
+    run one after the other, in the order they came, so a later write wins and a read sees the write before it."""
+    key = (asyncio.get_running_loop(), prefix)
+    turn = _in_order.get(key)
+    if turn is None:
+        turn = _in_order[key] = asyncio.Lock()
+    async with turn:
+        return await asyncio.to_thread(call, *args, **kwargs)
 
 
 def _prefix(context: ToolContext) -> str | None:
@@ -116,7 +133,8 @@ class FsWriteTool(GraphTool):
                 )
             )
         try:
-            context.store.put(f"{prefix}{path}", data, "text/plain; charset=utf-8", tags=SCRATCH_TAGS)
+            await _stored(
+                prefix, context.store.put, f"{prefix}{path}", data, "text/plain; charset=utf-8", tags=SCRATCH_TAGS)
         except Exception as e:
             logger.error("fs_write: FAILED for %s — %s", path, e, exc_info=True)
             return ToolResult(
@@ -173,7 +191,7 @@ class FsReadTool(GraphTool):
         length = max(1, min(length, _MAX_READ_CHARS))
 
         try:
-            text = context.store.get(f"{prefix}{path}").decode("utf-8", errors="replace")
+            text = (await _stored(prefix, context.store.get, f"{prefix}{path}")).decode("utf-8", errors="replace")
         except KeyError:
             return ToolResult(
                 content=f"Error: '{path}' does not exist. Use fs_list to see what does."
@@ -202,7 +220,7 @@ class FsListTool(GraphTool):
         if prefix is None:
             return ToolResult(content=_NO_NAMESPACE_MSG)
         try:
-            objects = context.store.list(prefix)
+            objects = await _stored(prefix, context.store.list, prefix)
         except Exception as e:
             logger.error("fs_list: FAILED — %s", e, exc_info=True)
             return ToolResult(content="Error: could not list the scratch space.")

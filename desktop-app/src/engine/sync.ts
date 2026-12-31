@@ -1,9 +1,10 @@
 import type { HostIdentity, HostUser } from '../facade/types';
-import type { LogFields } from '../runner/log';
+import { describeError, LogFields } from '../runner/log';
 import type { Account, Partition } from '../store/buildStore';
 import { LOCAL_PARTITION } from '../store/buildStore';
-import type { AttachableVendorKeys } from '../runner/secrets';
-import { type AttachKey, type AttachOffer, confirmedReplacements, type PartitionInfo, type SyncStatus, vendorKeysToAttach } from '../sync/syncEngine';
+import { type Attachable, LocalAttach } from '../sync/attach';
+import type { AttachOffer, PartitionInfo, SyncStatus } from '../sync/syncEngine';
+import { KeysRefused } from '../sync/syncError';
 import type { EngineCounts, EnginePartitions } from './partitions';
 import type { EngineReply, EngineRequest } from './unixHttp';
 
@@ -13,16 +14,18 @@ export const SYNC_NOW_PATH = '/engine/sync/now';
 export const SYNC_CHANGED_PATH = '/engine/sync/changed';
 export const SYNC_STATUS_PATH = '/engine/sync/status';
 
-/** What `POST /engine/sync/account` carries on every identity change: who the app is, this Mac, and how the sidecar reaches our API as it. */
+/** What `POST /engine/sync/account` carries on every identity change: who the app is, and this Mac. The sidecar reaches our API through the host socket alone (cloud.ts). */
 export interface SyncAccountBody {
   mode: HostIdentity['mode'];
   partition: string | null;
   user: { id: string; name: string; email?: string | null } | null;
-  appVersion: string;
   runnerId: string;
   /** This Mac's name, for the server's `macKeys` (which Mac holds a Mac-run server's secrets). */
   deviceName: string;
-  apiOrigin: string;
+  /** The accounts the app has a line for. */
+  accounts?: string[];
+  /** The account's data was removed and the app isn't signed out of it yet: the sidecar does nothing for it. */
+  leaving?: true;
 }
 
 /** What a sync run leaves for the vault (`POST /host/sync-keys`): the account, the keys and server secrets removed there, and whether a settings snapshot came. */
@@ -35,10 +38,10 @@ export interface SyncKeysPosted {
 export interface EngineSyncDeps {
   request(request: EngineRequest): Promise<EngineReply>;
   identity(): HostIdentity;
-  appVersion: string;
+  /** The account in use is gone from the server: nothing is attached to it. */
+  detached?(): boolean;
   runnerId: string;
   deviceName: string;
-  apiOrigin: string;
   log(event: string, fields?: LogFields): void;
   /** The sidecar's side of attach, removal and counts; with the store below, the bridge's attach, remove and partitions. */
   partitions?: EnginePartitions;
@@ -46,21 +49,31 @@ export interface EngineSyncDeps {
   store?: Pick<import('../store/buildStore').BuildStore, 'upsertAccount' | 'account' | 'accounts' | 'attachPartition' | 'removePartition'>;
   /** Signs the account in use out before its data goes. */
   signOut?(): Promise<unknown>;
-  /** The keys this Mac holds for the local partition's connectors, for the attach offer. */
-  attachKeys?(): Promise<AttachKey[]>;
-  /** The vault's vendor keys, named in the offer after the connectors' and moved with the sidecar's rows (UA-666). */
-  vendorKeys?: AttachableVendorKeys;
+  /** The data of the account in use was removed: until the app is signed out of it, `leaving` is true, also after a restart, since a sync would bring everything back. */
+  leave?(account: Partition): void;
+  leaving?(): boolean;
+  /** The keys an attach takes along, and what its connectors are allowed here. */
+  attachable?: Attachable;
+  /** An attach to the account ended, one way or the other: the keys that waited for that can go up. */
+  attachEnded?(account: Partition): void;
+  /** How many vendor keys This Mac has: a Sync that stopped may have left them without data. */
+  vendorKeysHere?(): number;
+  /** Registers this Mac with the account in use where that got no answer before. Whether it is registered now. */
+  registerAgain?(): Promise<boolean>;
 }
+
+/** Every status of a run says that this Mac isn't registered: one that couldn't be is tried again after this. */
+export const REGISTER_AGAIN_MS = 60_000;
 
 const SIGNED_OUT: SyncStatus = {
   account: null, phase: 'signedOut', online: false, lastSyncAt: null, pendingCount: 0, lastError: null, nextRetryAt: null,
   local: { conversations: 0, agents: 0, jobs: 0, instructions: 0, parts: 0, connectors: 0 }, offer: null, detached: false,
 };
 
-export function accountBody(identity: HostIdentity, deps: Pick<EngineSyncDeps, 'appVersion' | 'runnerId' | 'deviceName' | 'apiOrigin'>): SyncAccountBody {
+export function accountBody(identity: HostIdentity, deps: Pick<EngineSyncDeps, 'runnerId' | 'deviceName'>): SyncAccountBody {
   const partition = identity.mode === 'none' ? null : identity.mode === 'local' ? 'local' : identity.user.id;
   const user = identity.mode === 'signedIn' || identity.mode === 'cached' ? { id: identity.user.id, name: identity.user.name, email: identity.user.email ?? null } : null;
-  return { mode: identity.mode, partition, user, appVersion: deps.appVersion, runnerId: deps.runnerId, deviceName: deps.deviceName, apiOrigin: deps.apiOrigin };
+  return { mode: identity.mode, partition, user, runnerId: deps.runnerId, deviceName: deps.deviceName };
 }
 
 function parseJson(text: string): unknown {
@@ -88,19 +101,30 @@ const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filt
  */
 export class EngineSync {
   private current: SyncStatus = SIGNED_OUT;
+  /** The `seq` of `current`. */
+  private latest = 0;
   private offer: AttachOffer | null = null;
   private previousMode: HostIdentity['mode'];
+  /** Who signed in from This Mac and wasn't asked yet, since it couldn't be told what to ask. */
+  private unasked: HostUser | null = null;
+  private registering = false;
+  /** When this Mac may be registered again: never once that worked, since a refusal after it is about something else. */
+  private registerFrom = 0;
   private readonly listeners: ((status: SyncStatus) => void)[] = [];
   private readonly offerListeners: ((offer: AttachOffer) => void)[] = [];
   private readonly keysListeners: ((posted: SyncKeysPosted) => void)[] = [];
+  /** "Sync this Mac"; null without the sidecar's partitions and the store. */
+  readonly attach: LocalAttach | null;
 
   constructor(private readonly deps: EngineSyncDeps) {
     this.previousMode = deps.identity().mode;
+    const { partitions, store, attachable, identity, detached, log } = deps;
+    this.attach = partitions && store ? new LocalAttach({ engine: () => partitions, store, identity, ...(detached && { detached }), ...(attachable && { attachable }), log }) : null;
   }
 
   /** The last status the sidecar gave or posted, with the offer Electron holds. */
   status(): SyncStatus {
-    return { ...this.current, offer: this.offer };
+    return { ...this.current, local: { ...this.current.local, vendorKeys: this.deps.vendorKeysHere?.() }, offer: this.offer };
   }
 
   onStatus(listener: (status: SyncStatus) => void): () => void {
@@ -111,7 +135,7 @@ export class EngineSync {
     };
   }
 
-  /** Hears the attach offer the moment a sign-in raises it. */
+  /** Hears the attach offer the moment a sign-in raises it, or the person asks for it again. */
   onAttachOffer(listener: (offer: AttachOffer) => void): () => void {
     this.offerListeners.push(listener);
     return () => {
@@ -134,21 +158,52 @@ export class EngineSync {
     const identity = this.deps.identity();
     const previous = this.previousMode;
     this.previousMode = identity.mode;
+    this.registering = false;
+    this.registerFrom = 0;
     if (identity.mode !== 'signedIn' && identity.mode !== 'cached') this.offer = null;
     if (identity.mode === 'signedIn') this.deps.store?.upsertAccount({ id: identity.user.id, kind: 'customer', displayName: identity.user.name });
-    const body = accountBody(identity, this.deps);
+    const body: SyncAccountBody = { ...accountBody(identity, this.deps), ...(this.deps.store && { accounts: this.accounts().map((account) => account.id) }), ...(this.accountPartition() && this.deps.leaving?.() && { leaving: true }) };
     const reply = await this.call('POST', SYNC_ACCOUNT_PATH, body);
     if (reply === null) return;
     if (reply.status !== 200) {
       this.deps.log('engine sync account refused', { status: reply.status, mode: body.mode });
       return;
     }
-    if (previous === 'local' && identity.mode === 'signedIn') await this.raiseOffer(identity.user);
+    if (previous !== 'local' || identity.mode !== 'signedIn') return;
+    this.unasked = identity.user;
+    await this.askUnasked();
   }
 
-  engineReady(): Promise<void> {
-    // The sidecar restarted: no transition to read an offer from.
+  /** The first ask for the account's keys has ended. Where the cloud doesn't know this Mac, that is mended first and the sidecar asks anew. */
+  private async keysAsked({ account, unregistered }: SyncStatus): Promise<void> {
+    if (unregistered && this.registering) return;
+    if (unregistered && Date.now() >= this.registerFrom) {
+      this.registering = true;
+      const registered = await this.deps.registerAgain?.().catch(() => false) ?? false;
+      if (this.accountPartition() !== account) return;
+      if (registered) await this.call('POST', SYNC_CHANGED_PATH);
+      this.registering = false;
+      this.registerFrom = registered ? Infinity : Date.now() + REGISTER_AGAIN_MS;
+      if (registered) return;
+    }
+    if (account === this.unasked?.id) await this.askUnasked();
+  }
+
+  /** The question of a sign-in; one that can't be asked yet waits until the cloud was asked for the account's keys. */
+  private async askUnasked(): Promise<void> {
+    const user = this.unasked;
+    if (!user) return;
+    this.unasked = null;
+    await this.raiseOffer(user).catch((error: Error) => {
+      this.deps.log('attach not offered yet', { error: describeError(error) });
+      if (!this.offer && this.accountPartition() === user.id) this.unasked = user;
+    });
+  }
+
+  async engineReady(): Promise<void> {
+    // The sidecar restarted: no transition to read an offer from, and its statuses count anew.
     this.previousMode = this.deps.identity().mode;
+    this.latest = 0;
     return this.identityChanged();
   }
 
@@ -158,7 +213,7 @@ export class EngineSync {
     return this.status();
   }
 
-  /** Something this Mac holds that the sidecar doesn't see changed (a Mac-run server's secret): a run follows as after a write. */
+  /** Something this Mac holds that the sidecar doesn't see changed (a Mac-run server's secret, its registration): a run follows as after a write. */
   localChanged(): void {
     void this.call('POST', SYNC_CHANGED_PATH);
   }
@@ -175,7 +230,7 @@ export class EngineSync {
       this.deps.log('engine sync status unreadable');
       return;
     }
-    this.take(status);
+    if (this.take(status) && status.keysAsked) void this.keysAsked(status);
   }
 
   /** `POST /host/sync-keys`: a run moved the settings; the vault's work follows in Electron. */
@@ -192,23 +247,32 @@ export class EngineSync {
     for (const listener of this.keysListeners) listener(message);
   }
 
-  /**
-   * Attaches This Mac's data to the account (design rule 2): the sidecar's rows first (a refusal,
-   * PARTITION_BUSY, leaves everything as it was; the sidecar syncs them itself), then the Build
-   * store's own. The offer is answered.
-   */
+  /** Attaches This Mac's data to the account as the offer said (sync/attach.ts); the sidecar syncs its rows itself. Whatever stops it leaves the offer, and answering it again goes on from there. */
   async attachLocalData(): Promise<{ rows: number }> {
-    const partition = this.accountPartition();
-    if (!partition || !this.deps.partitions || !this.deps.store) throw new Error('Not signed in.');
-    const moved = await this.deps.partitions.attach(LOCAL_PARTITION, partition);
-    // The sidecar moved the keys' name rows; the values follow at once (UA-666), else the account's turns find none and no key goes up.
-    const keys = await this.deps.vendorKeys?.move(LOCAL_PARTITION, partition, confirmedReplacements(this.offer));
-    this.deps.store.upsertAccount({ id: LOCAL_PARTITION, kind: 'local', displayName: 'This Mac' });
-    const store = this.deps.store.attachPartition(LOCAL_PARTITION, partition);
-    this.offer = null;
-    this.deps.log('local data attached', { account: partition, rows: moved.rows + store.rows, ...(keys && { keys: keys.moved }) });
-    this.emit();
-    return { rows: moved.rows + store.rows };
+    const { offer, attach } = this;
+    const account = this.accountPartition();
+    if (!attach || !account || offer?.account.id !== account) throw new Error('Nothing is offered to this account.');
+    try {
+      const moved = await attach.run(account, offer.keys);
+      if (this.offer === offer) this.offer = null;
+      this.emit();
+      return moved;
+    } catch (error) {
+      if (error instanceof KeysRefused) await this.offerAttach().catch(() => undefined);
+      throw error;
+    } finally {
+      this.deps.attachEnded?.(account);
+      // The rows, and the vendor keys that waited for it.
+      void this.syncNow();
+    }
+  }
+
+  /** Asks again, with what is here now: the Account page's Sync, or an offer that is no longer true. @throws ENGINE_STARTING while the sidecar can't tell what is here. */
+  async offerAttach(): Promise<void> {
+    const identity = this.deps.identity();
+    if (identity.mode !== 'signedIn' && identity.mode !== 'cached') return;
+    await this.raiseOffer(identity.user, true);
+    this.unasked = null;
   }
 
   /** Keep apart: the question goes away until the next sign-in. */
@@ -219,45 +283,53 @@ export class EngineSync {
     this.emit();
   }
 
-  /** Every account with data on this Mac, with how much the sidecar holds for it. */
-  async partitions(): Promise<PartitionInfo[]> {
+  /**
+   * Every account with data on this Mac, with what the sidecar holds for it and how much of that the
+   * cloud doesn't have; both null when it doesn't answer (`withinMs`: for a question someone waits for).
+   */
+  async partitions(withinMs?: number): Promise<PartitionInfo[]> {
     const current = this.accountPartition();
-    const accounts = (this.deps.store?.accounts() ?? []).filter((account: Account) => account.kind === 'customer');
-    const unsynced = accounts.some((account) => account.id === current) ? await this.unsynced(current!) : null;
-    return Promise.all(accounts.map(async (account) => {
-      const counts = await this.counts(account.id);
+    return Promise.all(this.accounts().map(async (account) => {
+      const counts = await this.counts(account.id, withinMs);
       return {
         id: account.id,
         displayName: account.displayName,
         attachedAt: account.attachedAt,
         current: account.id === current,
-        counts: { conversations: counts.conversations, messages: 0, agents: counts.agents, localAgents: counts.agents, jobs: counts.jobs, instructions: counts.instructions, parts: counts.parts, connectors: counts.connectors },
-        unsynced: account.id === current ? unsynced : null,
+        counts: counts && { conversations: counts.conversations, projects: counts.projects, messages: 0, agents: counts.agents, localAgents: counts.agents, jobs: counts.jobs, instructions: counts.instructions, parts: counts.parts, connectors: counts.connectors },
+        unsynced: counts && counts.onlyHere,
       };
     }));
   }
 
-  /**
-   * How many changes of the account in use the cloud doesn't have. The sidecar tells it of no other
-   * account, and that nothing waits proves something only after a sync that ended well.
-   */
-  private async unsynced(accountId: string): Promise<number | null> {
-    const reply = await this.call('GET', SYNC_STATUS_PATH);
-    if (!reply?.taken || this.current.account !== accountId) return null;
-    const { pendingCount, phase, lastSyncAt, lastError } = this.current;
-    if (pendingCount > 0) return pendingCount;
-    return phase === 'idle' && lastSyncAt && !lastError ? 0 : null;
-  }
-
-  /** Removes an account's data from this Mac (design rule 3): the sidecar's rows first, then the store's; the account in use is signed out before. */
-  async removeAccountData(accountId: string): Promise<void> {
+  /** Removes an account's data from this Mac (design rule 3): the sidecar's rows first (it ends the account's sync before), then the account in use is signed out, then the store's go.
+   * With a sidecar that can't run, its rows go at its next start (`later`), and the store's at once: no start in between may copy them for the sidecar again.
+   * The account in use stays on the list until it is signed out: where that fails, it can be removed again. */
+  async removeAccountData(accountId: string): Promise<{ later: boolean }> {
     const account = this.deps.store?.account(accountId);
     if (!account || account.kind !== 'customer' || !this.deps.partitions) throw new Error('Not an account on this Mac.');
-    await this.deps.partitions.remove(accountId);
-    if (accountId === this.accountPartition()) await this.deps.signOut?.();
+    const later = this.deps.partitions.removeLater(accountId);
+    if (later) {
+      this.deps.store?.removePartition(accountId);
+      if (accountId === this.accountPartition()) this.deps.store?.upsertAccount({ id: accountId, kind: 'customer', displayName: account.displayName });
+    } else await this.deps.partitions.remove(accountId);
+    if (accountId === this.accountPartition()) {
+      this.deps.leave?.(accountId);
+      await this.deps.signOut?.();
+    }
     this.deps.store?.removePartition(accountId);
-    this.deps.log('account data removed', { account: accountId });
+    this.deps.log('account data removed', { account: accountId, later });
     this.emit();
+    return { later };
+  }
+
+  /** After removeAccountData: what went can't be read in the sidecar's file any more, or goes later. */
+  async erased(): Promise<void> {
+    await this.deps.partitions?.erased();
+  }
+
+  private accounts(): Account[] {
+    return (this.deps.store?.accounts() ?? []).filter((account: Account) => account.kind === 'customer');
   }
 
   private accountPartition(): Partition | null {
@@ -265,33 +337,38 @@ export class EngineSync {
     return identity.mode === 'signedIn' || identity.mode === 'cached' ? identity.user.id : null;
   }
 
-  private async counts(partition: Partition): Promise<EngineCounts> {
+  private async counts(partition: Partition, withinMs?: number): Promise<EngineCounts | null> {
+    if (!this.deps.partitions) return null;
     try {
-      return await this.deps.partitions!.counts(partition);
+      return await this.deps.partitions.counts(partition, withinMs);
     } catch (error) {
-      this.deps.log('engine counts unavailable', { partition, reason: (error as Error).message });
-      return { conversations: 0, agents: 0, jobs: 0, instructions: 0, parts: 0, connectors: 0 };
+      this.deps.log('engine counts unavailable', { partition, error: describeError(error) });
+      return null;
     }
   }
 
-  /** What the first sign-in offers to attach: the sidecar's counts of This Mac's rows, with the keys this Mac holds for them. */
-  private async raiseOffer(user: HostUser): Promise<void> {
-    if (!this.deps.partitions) return;
-    const counts = await this.counts(LOCAL_PARTITION);
-    const identity = this.deps.identity();
-    if (identity.mode !== 'signedIn' || identity.user.id !== user.id) return;
-    const { conversations, agents, jobs, instructions, parts, connectors } = counts;
-    if (conversations + agents + jobs + instructions + parts + connectors === 0) return;
-    const keys = [...await this.deps.attachKeys?.().catch(() => []) ?? [], ...vendorKeysToAttach(this.deps.vendorKeys, LOCAL_PARTITION, user.id)];
+  /** What there is to attach: the sidecar's counts of This Mac's rows, with the keys this Mac holds for them. Vendor keys alone are only asked about when the person `wants` it. */
+  private async raiseOffer(user: HostUser, wants = false): Promise<void> {
+    if (!this.attach) return;
+    const { conversations, agents, jobs, instructions, parts, connectors } = await this.deps.partitions!.counts(LOCAL_PARTITION);
+    const some = conversations + agents + jobs + instructions + parts + connectors > 0;
+    if (!some && !wants) return;
+    const keys = await this.attach.offer(user.id);
+    if (!some && !keys.length) return;
+    if (this.accountPartition() !== user.id || this.deps.detached?.()) return;
     this.offer = { account: user, conversations, agents, jobs, instructions, parts, connectors, keys };
     this.deps.log('attach offered', { conversations, agents, jobs, instructions, parts, connectors, from: 'engine' });
     for (const listener of this.offerListeners) listener(this.offer);
     this.emit();
   }
 
-  private take(status: SyncStatus): void {
+  /** Posts and answers come on connections of their own: one that was overtaken on its way says what no longer is. Whether it was taken. */
+  private take(status: SyncStatus): boolean {
+    if (status.seq !== undefined && status.seq < this.latest) return false;
+    this.latest = status.seq ?? this.latest;
     this.current = status;
     this.emit();
+    return true;
   }
 
   private emit(): void {
@@ -305,7 +382,7 @@ export class EngineSync {
     try {
       reply = await this.deps.request({ method, path, ...(body !== undefined && { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }), timeoutMs: 120_000 });
     } catch (error) {
-      this.deps.log('engine sync call failed', { path, message: String((error as Error).message).slice(0, 200) });
+      this.deps.log('engine sync call failed', { path, error: describeError(error) });
       return null;
     }
     const parsed = reply.status === 200 ? parseJson(reply.body.toString('utf8')) : null;

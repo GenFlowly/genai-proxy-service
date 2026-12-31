@@ -2,7 +2,6 @@ package com.genflowly.service
 
 import com.genflowly.di.AppScope
 import com.genflowly.providers.CodingJobsClient
-import com.genflowly.providers.CustomerDocumentsPurger
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.S3Provider
 import com.genflowly.repository.CodingAuditRepository
@@ -29,7 +28,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 /**
- * Deleting one conversation or note. Pinned here: the request makes it
+ * Deleting one conversation. Pinned here: the request makes it
  * unreachable before it returns; files go before the messages that name
  * them, and both before the vectors; a file another fork still uses is kept
  * and checked again by the final sweep; the final sweep repeats every stage.
@@ -41,16 +40,15 @@ class ContentDeletionServiceTest {
     private val jobs = mockk<PurgeJobRepository>(relaxed = true)
     private val purge = mockk<PurgeRepository>(relaxed = true)
     private val s3 = mockk<S3Provider>()
-    private val documents = mockk<CustomerDocumentsPurger>()
     private val retrieval = mockk<RetrievalServerClient>(relaxed = true)
     private var now: Instant = Instant.parse("2026-11-05T12:00:00Z")
     private val runner = PurgeJobRunner(jobs) { now }
     private val support = mockk<com.genflowly.providers.SnsNotifier>(relaxed = true)
     private val escalation = PurgeEscalation(jobs, support, Duration.ofDays(7)) { now }
-    private val service = ContentDeletionService(jobs, runner, purge, s3, documents, retrieval, AppScope(), escalation = escalation) { now }
+    private val service = ContentDeletionService(jobs, runner, purge, s3, retrieval, AppScope(), escalation = escalation) { now }
     private val audit = mockk<CodingAuditRepository>(relaxed = true)
     private val coding = mockk<CodingJobsClient>()
-    private val withCoding = ContentDeletionService(jobs, runner, purge, s3, documents, retrieval, AppScope(), audit, coding) { now }
+    private val withCoding = ContentDeletionService(jobs, runner, purge, s3, retrieval, AppScope(), audit, coding) { now }
 
     private val upload = "customers/CU1/attachments/up-1"
     private val generated = "customers/CU1/attachments/pdf-1"
@@ -62,9 +60,6 @@ class ContentDeletionServiceTest {
         coEvery { s3.deleteObjects(any()) } returns emptyList()
         coEvery { s3.deleteAllVersions(any(), any()) } returns 0
         coEvery { s3.listKeys(any()) } returns emptyList()
-        every { documents.isConfigured } returns true
-        coEvery { documents.purgeNote(any(), any()) } returns 1
-        coEvery { retrieval.deleteNoteVectors(any(), any()) } returns true
         coEvery { purge.messageFileKeys("C1") } returns setOf(upload, generated, foreign)
         coEvery { purge.conversationParents("CU1") } returns mapOf("C2" to null)
         coEvery { coding.deleteConversationJobs(any(), any()) } returns 1
@@ -79,21 +74,17 @@ class ContentDeletionServiceTest {
     private fun conversation(stage: Int, requestedAt: Instant = now, attempts: Int = 1, parentId: String? = null) =
         PurgeJob(PurgeJobType.CONVERSATION, "CU1", "C1", requestedAt, stage, attempts, "2026-11-05T11:00:00Z", parentId = parentId)
 
-    private fun note(stage: Int, requestedAt: Instant = now, attempts: Int = 1) =
-        PurgeJob(PurgeJobType.NOTE, "CU1", "N1", requestedAt, stage, attempts, "2026-11-05T11:00:00Z")
-
     private fun MockKMatcherScope.conversationJob(): PurgeJob = match { it.jobKey == "CONVERSATION#CU1#C1" }
-    private fun MockKMatcherScope.noteJob(): PurgeJob = match { it.jobKey == "NOTE#CU1#N1" }
 
     @Test
     fun `a conversation is unreachable before the request returns, and the rest follows`() = runTest {
-        coEvery { jobs.createIfAbsent(any(), any()) } returns true
+        coEvery { jobs.createOrRestart(any(), any()) } returns true
         coEvery { jobs.get(PurgeJobType.CONVERSATION, "CU1", "C1") } returns conversation(stage = 0, parentId = "C0")
 
         service.requestConversationDeletion("CU1", "C1", parentId = "C0")
 
         coVerifyOrder {
-            jobs.createIfAbsent(match { it.itemId == "C1" && it.parentId == "C0" }, now.plus(PurgeJobRunner.LEASE))
+            jobs.createOrRestart(match { it.itemId == "C1" && it.parentId == "C0" }, now.plus(PurgeJobRunner.LEASE))
             purge.deleteConversationShares("C1")
             purge.deleteConversationRow("CU1", "C1")
             jobs.recordStage(conversationJob(), STAGE_HIDDEN, any())
@@ -104,7 +95,7 @@ class ContentDeletionServiceTest {
 
     @Test
     fun `a failure to hide it fails the request and leaves the job due now`() = runTest {
-        coEvery { jobs.createIfAbsent(any(), any()) } returns true
+        coEvery { jobs.createOrRestart(any(), any()) } returns true
         coEvery { jobs.get(PurgeJobType.CONVERSATION, "CU1", "C1") } returns conversation(stage = 0)
         coEvery { purge.deleteConversationRow(any(), any()) } throws IllegalStateException("throttled")
 
@@ -117,8 +108,8 @@ class ContentDeletionServiceTest {
     @Test
     fun `ids that could widen a file prefix are refused`() = runTest {
         assertFailsWith<IllegalArgumentException> { service.requestConversationDeletion("CU/1", "C1", null) }
-        assertFailsWith<IllegalArgumentException> { service.requestNoteDeletion("CU1", "") }
-        coVerify(exactly = 0) { jobs.createIfAbsent(any(), any()) }
+        assertFailsWith<IllegalArgumentException> { service.requestConversationDeletion("CU1", "", null) }
+        coVerify(exactly = 0) { jobs.createOrRestart(any(), any()) }
     }
 
     @Test
@@ -309,29 +300,6 @@ class ContentDeletionServiceTest {
     }
 
     @Test
-    fun `a note's row goes before the request returns, then its document and vectors`() = runTest {
-        coEvery { jobs.createIfAbsent(any(), any()) } returns true
-        coEvery { jobs.get(PurgeJobType.NOTE, "CU1", "N1") } returns note(stage = 0)
-
-        service.requestNoteDeletion("CU1", "N1")
-
-        coVerifyOrder {
-            purge.deleteNoteRow("CU1", "N1")
-            purge.deletePendingVectorRow("CU1", "N1")
-            jobs.recordStage(noteJob(), STAGE_HIDDEN, any())
-        }
-        coVerify(timeout = 5_000) { documents.purgeNote("CU1", "N1") }
-        coVerify(timeout = 5_000) { retrieval.deleteNoteVectors("CU1", "N1") }
-    }
-
-    @Test
-    fun `a failed note vector delete fails the attempt`() = runTest {
-        coEvery { retrieval.deleteNoteVectors("CU1", "N1") } returns false
-
-        assertFailsWith<IllegalStateException> { service.run(note(stage = STAGE_CONTENT)) }
-    }
-
-    @Test
     fun `a conversation's coding jobs go with its messages, whoever ran them`() = runTest {
         withCoding.run(conversation(stage = STAGE_HIDDEN))
 
@@ -367,12 +335,12 @@ class ContentDeletionServiceTest {
 
     @Test
     fun `a test run's coding records are deleted by a job that is retried until done`() = runTest {
-        coEvery { jobs.createIfAbsent(any(), any()) } returns true
+        coEvery { jobs.createOrRestart(any(), any()) } returns true
         coEvery { jobs.get(PurgeJobType.TEST_RUN, "CU1", "test_CU1_abc") } returns testRun(stage = 0)
 
         withCoding.requestTestRunDeletion("CU1", "test_CU1_abc")
 
-        coVerify { jobs.createIfAbsent(match { it.type == PurgeJobType.TEST_RUN && it.itemId == "test_CU1_abc" }, now.plus(PurgeJobRunner.LEASE)) }
+        coVerify { jobs.createOrRestart(match { it.type == PurgeJobType.TEST_RUN && it.itemId == "test_CU1_abc" }, now.plus(PurgeJobRunner.LEASE)) }
         coVerify(timeout = 5_000) { coding.deleteRunJobs("CU1", listOf("test_CU1_abc")) }
         coVerify(timeout = 5_000) { jobs.complete(testRunJob(), now) }
     }

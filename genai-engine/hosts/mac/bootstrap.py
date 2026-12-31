@@ -17,47 +17,54 @@ def prepare(launch, version: str):
     import ports
     from hosts.mac import crash_reports, db, hostclient, storage
     from hosts.mac.blobs import FolderBlobs
+    from hosts.mac.clock import CloudClock
     from hosts.mac.credentials import GatewayCredentials
     from hosts.mac.gateway import MacGateway
     from hosts.mac.mcp import HostMcp
-    from hosts.mac.vectors import SqliteVectors
 
     host = hostclient.HostSocket(launch.host_socket, launch.token)
     hostclient.install(host)
     crash_reports.start(launch, host, version)
     db.migrate(launch.db_path)
     database = storage.open_database(launch.db_path)
-    mcp = HostMcp(host)
     blobs = FolderBlobs(launch.blobs_dir)
-    vectors = SqliteVectors(database)
-    store = storage.SqliteStorage(database, mcp=mcp, vectors=vectors, blobs=blobs)
+    store = storage.SqliteStorage(database, blobs=blobs)
+    ports.install("clock", CloudClock(database))
     ports.install("storage", store)
+    _finish_files(store)
     from hosts.mac import sync
     from hosts.mac.sync import blobs as blob_sync
     from hosts.mac.sync.engine import SyncClient
-    from hosts.mac.sync.session import HostSession, HostStatus
+    from hosts.mac.sync.host import HostLink
     from hosts.mac.sync.state import SyncState
 
-    sync.install(SyncClient(storage=store, state=SyncState(database), session=HostSession(), status_sink=HostStatus()))
-    store.add_listener(sync.client().changed)
+    sync.install(SyncClient(storage=store, state=SyncState(database), app=HostLink()))
+    store.add_marker(sync.client().changed)
     from hosts.mac.sync import keys as cloud_keys
 
     cloud_keys.register(sync.client())
     blob_sync.install(sync.client())
-    from hosts.mac import search
+    from hosts.mac import counters, rag, removals, search
 
-    ports.install("search", search.LocalSearchPort(search.install(database, vectors, store), store))
-    from hosts.mac.sync import vectors as cloud_vectors
+    counters.install()
+    library = rag.open_rag(database, launch.models_dir, launch.downloaded_models_dir)
+    index = search.install(database, library, store)
+    # Before the runs are recovered and anything syncs, and once the index lets go of what is removed.
+    removed = removals.run(store, launch.data_dir)
+    if removed:
+        _finish_files(store)
+        sync.client().removed(removed)
+    ports.install("search", search.LocalSearchPort(index, store))
+    from hosts.mac.sync import embedding as account_embedding
 
-    cloud_vectors.register(sync.client())
+    account_embedding.register(sync.client(), index.models, search.models_changed)
     from hosts.mac import memory
 
     memory.install(store)
     ports.install("blobs", blobs)
-    ports.install("vectors", vectors)
     ports.install("credentials", GatewayCredentials())
     ports.install("gateway", MacGateway(host))
-    ports.install("mcp", mcp)
+    ports.install("mcp", HostMcp(host))
 
     import durable_runtime
     import runs  # noqa: F401  (registers the workflows before launch)
@@ -81,19 +88,12 @@ def prepare(launch, version: str):
         from hosts.mac import turns
 
         await turns.resume_finalizers()
-        from graph import embedder
-
-        state.embedder = await asyncio.to_thread(embedder.from_models_dir, launch.models_dir)
-        await search.start(state.embedder)
+        await search.start()
 
     async def shutdown():
-        from turn_semantics import turn as turns
+        from hosts.mac import awake, turns
 
-        from hosts.mac import awake
-
-        from hosts.mac import turns as mac_turns
-
-        finalizers = list(turns._finalizers.values()) + list(mac_turns._keepers.values())
+        finalizers = turns.savers()
         for task in finalizers:
             task.cancel()
         await asyncio.gather(*finalizers, return_exceptions=True)
@@ -118,6 +118,14 @@ def _import_build_store(database, store, data_dir: str) -> None:
         build_import.run(database, store, build_import.snapshot_path(data_dir))
     except Exception:
         logger.exception("The Build store could not be imported; the next launch tries again")
+
+
+def _finish_files(store) -> None:
+    """Before anything reads or syncs them; what fails is tried again at the next launch."""
+    try:
+        store.finish_files()
+    except Exception as e:
+        logger.warning("Files of an attach or a removal are still to be finished: %s", type(e).__name__)
 
 
 def _seed_reference(store) -> None:

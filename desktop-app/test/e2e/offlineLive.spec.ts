@@ -152,10 +152,10 @@ test.describe('Offline-first Build, live pass (UA-466)', () => {
     expect(job.agent).toBe('codex');
     expect(codingEvents(all).map((event) => event.type)).toEqual(expect.arrayContaining(['final']));
     expect(fs.readFileSync(path.join(repo, 'hello.txt'), 'utf8')).toContain('hello from UA-466');
-    const record = await page().evaluate(async (id) => (await fetch(`/api/v1/coding-jobs/${id}`, { headers: { Authorization: 'Bearer host-identity' } })).json(), job.id);
+    const record = await page().evaluate(async (id) => (await fetch(`/api/v1/coding-jobs/${id}`, { headers: { Authorization: 'Bearer host-identity.local' } })).json(), job.id);
     expect(record).toMatchObject({ job: { status: 'finished', exitStatus: 0 } });
     expect(JSON.stringify((record as { job: { filesChanged?: unknown } }).job.filesChanged ?? [])).toContain('hello.txt');
-    const diff = await page().evaluate(async (id) => (await fetch(`/api/v1/coding-jobs/${id}/diff`, { headers: { Authorization: 'Bearer host-identity' } })).text(), job.id);
+    const diff = await page().evaluate(async (id) => (await fetch(`/api/v1/coding-jobs/${id}/diff`, { headers: { Authorization: 'Bearer host-identity.local' } })).text(), job.id);
     expect(diff).toContain('hello from UA-466');
     await expect(page().getByTestId('activity-panel')).toContainText('changed 1 file');
   });
@@ -173,7 +173,7 @@ routes:
   - { from: code, to: END }
 `;
     const imported = await page().evaluate(async (body) => {
-      const r = await fetch('/api/v1/agents/import', { method: 'POST', headers: { 'content-type': 'application/json', Authorization: 'Bearer host-identity' }, body: JSON.stringify(body) });
+      const r = await fetch('/api/v1/agents/import', { method: 'POST', headers: { 'content-type': 'application/json', Authorization: 'Bearer host-identity.local' }, body: JSON.stringify(body) });
       return { status: r.status, body: await r.json() as { agent?: { graphId: string } } };
     }, { spec });
     expect(imported.status, JSON.stringify(imported.body)).toBe(200);

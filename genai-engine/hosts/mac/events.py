@@ -9,6 +9,8 @@ import json
 import logging
 import sqlite3
 
+from hosts.mac.threads import to_end
+
 logger = logging.getLogger(__name__)
 
 _PUBLISH_ATTEMPTS = 3
@@ -23,28 +25,41 @@ async def setup(conn) -> None:
     _lock = asyncio.Lock()
 
 
+async def _fetchall(sql: str, params: tuple) -> list:
+    """The statement and its rows in one call to the connection's thread: until its last row is read, an INSERT that
+    returns rows keeps the file locked, and between two calls that is for as long as the event loop is held up."""
+    async def call():
+        async with _lock:
+            return list(await _conn.execute_fetchall(sql, params))
+
+    return await to_end(call())
+
+
 async def _fetchone(sql: str, params: tuple):
-    async with _lock:
-        cur = await _conn.execute(sql, params)
-        row = await cur.fetchone()
-        await cur.close()
-        return row
+    rows = await _fetchall(sql, params)
+    return rows[0] if rows else None
 
 
 async def publish(run_id: str, event: dict, terminal: bool = False) -> int:
+    return await append(run_id, [json.dumps(event)], terminal)
+
+
+async def append(run_id: str, events: list[str], terminal: bool = False) -> int:
     attempts = 0
     while True:
         try:
-            row = await _fetchone(
-                "INSERT INTO run_events (run_id, seq, event, terminal, account_id) VALUES "
-                "(?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM run_events WHERE run_id = ?), ?, ?,"
-                " COALESCE((SELECT account_id FROM runs WHERE run_id = ?), 'local')) RETURNING seq",
-                (run_id, run_id, json.dumps(event), int(terminal), run_id),
+            rows = await _fetchall(
+                "INSERT INTO run_events (run_id, seq, event, terminal, account_id)"
+                " SELECT ?, newest.seq + new.key + 1, new.value, ? AND new.key = ?,"
+                " COALESCE((SELECT account_id FROM runs WHERE run_id = ?), 'local')"
+                " FROM (SELECT COALESCE(MAX(seq), 0) AS seq FROM run_events WHERE run_id = ?) AS newest, json_each(?) AS new"
+                " RETURNING seq",
+                (run_id, int(terminal), len(events) - 1, run_id, run_id, json.dumps(events)),
             )
             from hosts.mac import awake
 
-            awake.note_event(run_id, event, terminal)
-            return row[0]
+            awake.note_event(run_id, json.loads(events[-1]), terminal)
+            return max(row[0] for row in rows)
         except sqlite3.IntegrityError:
             attempts += 1
             if attempts >= _PUBLISH_ATTEMPTS:
@@ -52,14 +67,11 @@ async def publish(run_id: str, event: dict, terminal: bool = False) -> int:
 
 
 async def read_since(run_id: str, from_seq: int = 0, limit: int = 500) -> list[dict]:
-    async with _lock:
-        cur = await _conn.execute(
-            "SELECT seq, event, terminal FROM run_events WHERE run_id = ? AND seq > ? ORDER BY seq LIMIT ?",
-            (run_id, from_seq, limit),
-        )
-        rows = await cur.fetchall()
-        await cur.close()
-    return [{"seq": r[0], "event": json.loads(r[1]), "terminal": bool(r[2])} for r in rows]
+    rows = await _fetchall(
+        "SELECT seq, event, terminal, created_at FROM run_events WHERE run_id = ? AND seq > ? ORDER BY seq LIMIT ?",
+        (run_id, from_seq, limit),
+    )
+    return [{"seq": r[0], "event": json.loads(r[1]), "terminal": bool(r[2]), "at": r[3] / 1000} for r in rows]
 
 
 async def elapsed_ms(run_id: str) -> int | None:
@@ -96,5 +108,4 @@ async def latest_seq(run_id: str) -> int:
 
 
 async def delete_run(run_id: str) -> None:
-    async with _lock:
-        await _conn.execute("DELETE FROM run_events WHERE run_id = ?", (run_id,))
+    await _fetchall("DELETE FROM run_events WHERE run_id = ?", (run_id,))

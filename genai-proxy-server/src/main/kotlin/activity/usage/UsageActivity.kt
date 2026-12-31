@@ -19,7 +19,7 @@ import java.time.LocalDate
  * Cost and Usage settings pages: per-customer usage/cost summaries over a
  * date range, backed by the CustomerAIUsage rollup (see
  * UsageRollupRepository). Web-app only (Auth0 JWT) — developer API keys are
- * not currently extended here, matching Notes/Search.
+ * not currently extended here.
  *
  * All four endpoints are live. Web Search is always an ESTIMATE
  * (isEstimate=true) — see UsageSummaryService.getWebSearchUsage. Vector DB

@@ -9,6 +9,15 @@ primary_region = "iad"
 # that table.
 swap_size_mb = 512
 
+# How long a stop may take before Fly ends the process: hosts/cloud/app.py closes
+# the open streams within 5 s and then waits up to 125 s for replies that the
+# database hasn't taken yet. With none it stops at once. Above the first [table],
+# as swap_size_mb.
+kill_timeout = 150
+
+# The build context is the folder flyctl runs in, which must be the repository's
+# root (the image installs encoding-library/ from there):
+#   flyctl deploy --config genai-engine/fly.production.toml
 [build]
   dockerfile = "Dockerfile"
 
@@ -18,6 +27,13 @@ swap_size_mb = 512
   # LOG_LEVEL env overrides), and user-content logging (prompts, responses,
   # memories) is disabled regardless of level — see content_logging.py.
   APP_ENV = "production"
+  # Off in production unless it is said here (engine/graph/tools_runtime.py). A document loads nothing from
+  # outside itself: tests/test_generate_pdf_safety.py.
+  PDF_TOOL_ENABLED = "true"
+  # What the unified index, which answers every search, is made of (development.md).
+  RAG_TEXT_INDEX = "postgres"
+  RAG_VECTORS = "zilliz"
+  RAG_RECORDS = "dynamo"
   # glibc gives each thread its own heap, up to 8 on this 1-vCPU VM; two are
   # enough for one CPU and strand less freed memory across heaps.
   MALLOC_ARENA_MAX = "2"

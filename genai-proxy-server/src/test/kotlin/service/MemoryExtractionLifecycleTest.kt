@@ -16,8 +16,6 @@ import com.genflowly.models.api.MemorySourceType
 import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.MemoryChangeCause
 import com.genflowly.repository.MemoryRepository
-import com.genflowly.repository.PendingVectorType
-import com.genflowly.repository.VectorSyncPendingRepository
 import io.mockk.coEvery
 import io.mockk.every
 import kotlinx.coroutines.flow.asFlow
@@ -55,13 +53,11 @@ class MemoryExtractionLifecycleTest {
     private val memoryService = mockk<MemoryService>()
     private val conversationService = mockk<ConversationService>(relaxed = true)
     private val profiles = mockk<CustomerProfileRepository>(relaxed = true)
-    private val retrievalClient = mockk<com.genflowly.providers.RetrievalServerClient>(relaxed = true)
-    private val vectorPending = mockk<VectorSyncPendingRepository>(relaxed = true)
     private val costs = mockk<CostCalculationService>(relaxed = true)
 
     private val service = MemoryExtractionService(
         resolution, executor, memoryRepo, memoryService, conversationService,
-        MemoryVectorService(memoryRepo, profiles, retrievalClient, vectorPending, entitlementServiceWith()), AppScope(),
+        AppScope(),
         costs, logContent = false
     )
 
@@ -93,7 +89,7 @@ class MemoryExtractionLifecycleTest {
             MemoryRepository.ExtractionMark(processed = processed, claimedFrom = null, claimedAt = null)
         coEvery { memoryService.getMemorySettings("CU1") } returns
             MemorySettings(learnFromChats = true, learnFromNotes = true, useInReplies = true)
-        coEvery { conversationService.getLatestMessageId("CONV1") } returns "M-last"
+        coEvery { conversationService.getLatestMessageId("CONV1", any()) } returns "M-last"
         stubThread("M-last", (1..threadSize).map { message(it) })
         coEvery { memoryRepo.claimConversationExtraction("CU1", "CONV1", processed, threadSize) } returns true
         every { memoryRepo.memories("CU1") } returns emptyFlow()
@@ -130,7 +126,6 @@ class MemoryExtractionLifecycleTest {
                 MemorySourceType.CONVERSATION, "CONV1", match { it.type == MemoryChangeType.LEARNED }
             )
         }
-        coVerify { retrievalClient.encodeMemoryVector("CU1", "MEM#new", "Is named Alex.", any(), any(), any(), any()) }
         coVerify {
             conversationService.setMessageLearnedFacts("CONV1", "MSG9", match { it.contains("Is named Alex.") })
         }
@@ -140,54 +135,19 @@ class MemoryExtractionLifecycleTest {
     }
 
     @Test
-    fun `a failed memory embed is recorded for a retry`() = runTest {
+    fun `a memory deleted while the turn was learned leaves no words in the run`() = runTest {
         baseline()
-        executorReturns("""{"operations":[{"op":"ADD","text":"Is named Alex.","kind":"EPISODIC","category":"profile"}]}""")
-        coEvery { retrievalClient.encodeMemoryVector(any(), any(), any(), any(), any(), any(), any()) } throws
-            com.genflowly.providers.VectorEncodeException(500, "zilliz down")
+        executorReturns("""{"operations":[{"op":"ADD","text":"Is named Alex.","kind":"EPISODIC","reason":"Says so"}]}""")
+        val runs = mutableListOf<MemoryRun>()
+        coEvery { memoryRepo.putRun("CU1", capture(runs)) } returns Unit
 
-        service.processDuePendingExtractions()
+        for (there in listOf(true, false)) {
+            coEvery { memoryRepo.exists("CU1", "MEM#new") } returns there
+            service.processDuePendingExtractions()
+        }
 
-        coVerify { vectorPending.markPending("CU1", PendingVectorType.MEMORY, "MEM#new", null, match { it.isAfter(Instant.now()) }) }
-        coVerify { memoryRepo.finalizeConversationExtraction("CU1", "CONV1", 6) }
-    }
-
-    @Test
-    fun `a memory refused at a FREE cap is retried when the cap resets`() = runTest {
-        baseline()
-        executorReturns("""{"operations":[{"op":"ADD","text":"Is named Alex.","kind":"EPISODIC","category":"profile"}]}""")
-        val resetsAt = Instant.now().plusSeconds(6 * 3600)
-        coEvery { retrievalClient.encodeMemoryVector(any(), any(), any(), any(), any(), any(), any()) } throws
-            com.genflowly.providers.VectorEncodeException(429, "LIMIT_REACHED", retryAt = resetsAt)
-
-        service.processDuePendingExtractions()
-
-        coVerify { vectorPending.markPending("CU1", PendingVectorType.MEMORY, "MEM#new", null, resetsAt) }
-    }
-
-    @Test
-    fun `a memory that can never be embedded is not retried`() = runTest {
-        baseline()
-        executorReturns("""{"operations":[{"op":"ADD","text":"Is named Alex.","kind":"EPISODIC","category":"profile"}]}""")
-        coEvery { retrievalClient.encodeMemoryVector(any(), any(), any(), any(), any(), any(), any()) } throws
-            com.genflowly.providers.VectorEncodeException(409, "No vector DB configured")
-
-        service.processDuePendingExtractions()
-
-        coVerify(exactly = 0) { vectorPending.markPending(any(), any(), any(), any(), any()) }
-    }
-
-    @Test
-    fun `retrying a memory re-embeds its current text, and a forgotten one is gone`() = runTest {
-        coEvery { memoryRepo.getMemory("CU1", "MEM#a") } returns CustomerMemory(
-            memoryId = "MEM#a", text = "Lives in Seattle.", kind = MemoryKind.CORE,
-            sourceType = MemorySourceType.CONVERSATION, createdAt = "t", updatedAt = "t"
-        )
-        coEvery { memoryRepo.getMemory("CU1", "MEM#gone") } returns null
-
-        assertTrue(service.retryMemoryVector("CU1", "MEM#a"))
-        coVerify { retrievalClient.encodeMemoryVector("CU1", "MEM#a", "Lives in Seattle.", any(), any(), any(), any()) }
-        assertFalse(service.retryMemoryVector("CU1", "MEM#gone"))
+        assertEquals(listOf("Is named Alex.", null), runs.map { it.operations.single().text })
+        assertEquals(listOf("Says so", null), runs.map { it.operations.single().reason })
     }
 
     @Test
@@ -369,7 +329,6 @@ class MemoryExtractionLifecycleTest {
                 match { it.type == MemoryChangeType.UPDATED && it.messageId == "M4" && it.reason == "Adds an ordering preference" }
             )
         }
-        coVerify { retrievalClient.encodeMemoryVector("CU1", "MEM#a", "Prefers concise answers, conclusion first.", any(), any(), any(), any()) }
     }
 
     @Test
@@ -383,7 +342,7 @@ class MemoryExtractionLifecycleTest {
         service.processDuePendingExtractions()
 
         coVerify(exactly = 0) { memoryRepo.updateMemoryText(any(), any(), any(), any()) }
-        coVerify(exactly = 0) { memoryService.deleteMemory(any(), any(), any(), any()) }
+        coVerify(exactly = 0) { memoryService.deleteMemory(any(), any(), any(), any(), any()) }
     }
 
     /** [count] unrelated Profile memories about the length of prod's (~220 chars), each changed after the last. */
@@ -442,14 +401,13 @@ class MemoryExtractionLifecycleTest {
     @Test
     fun `forgetting a shared project memory only removes it from this project`() = runTest {
         baseline(projectId = "PRJa")
-        every { memoryRepo.memories("CU1") } returns flowOf(
-            memory(
-                "MEM#shared", "Client renews in March.",
-                MemoryPlacement("PRJa", MemoryKind.CORE), MemoryPlacement("PRJb", MemoryKind.CORE)
-            ),
-            memory("MEM#profile", "Lives in Lisbon.", MemoryPlacement(null, MemoryKind.CORE)),
+        val shared = memory(
+            "MEM#shared", "Client renews in March.",
+            MemoryPlacement("PRJa", MemoryKind.CORE), MemoryPlacement("PRJb", MemoryKind.CORE)
         )
-        coEvery { memoryService.deleteMemory(any(), any(), any(), any()) } returns false
+        val profile = memory("MEM#profile", "Lives in Lisbon.", MemoryPlacement(null, MemoryKind.CORE))
+        every { memoryRepo.memories("CU1") } returns flowOf(shared, profile)
+        coEvery { memoryService.deleteMemory(any(), any(), any(), any(), any()) } returns false
         executorReturns(
             """{"operations":[{"op":"DELETE","memoryId":"MEM#shared","reason":"No longer a client"},{"op":"DELETE","memoryId":"MEM#profile"}]}"""
         )
@@ -459,10 +417,10 @@ class MemoryExtractionLifecycleTest {
         coVerify {
             memoryService.deleteMemory(
                 "CU1", "MEM#shared", "PRJa",
-                match { it.type == MemoryChangeType.REMOVED_FROM_PROJECT && it.reason == "No longer a client" }
+                match { it.type == MemoryChangeType.REMOVED_FROM_PROJECT && it.reason == "No longer a client" }, shared
             )
         }
-        coVerify { memoryService.deleteMemory("CU1", "MEM#profile", null, any()) }
+        coVerify { memoryService.deleteMemory("CU1", "MEM#profile", null, any(), profile) }
     }
 
     @Test
@@ -484,8 +442,8 @@ class MemoryExtractionLifecycleTest {
 
     /** The thread that ends at [head], as the service reads its end back. */
     private fun stubThread(head: String, thread: List<Message>) {
-        coEvery { conversationService.getThreadTail("CONV1", head, any(), any()) } answers {
-            ConversationService.ThreadTail(thread.size, thread.takeLast(thirdArg()).map { it.copy(text = it.text.take(arg(3))) })
+        coEvery { conversationService.getThreadTail("CONV1", head, "CU1", any(), any()) } answers {
+            ConversationService.ThreadTail(thread.size, thread.takeLast(arg(3)).map { it.copy(text = it.text.take(arg(4))) })
         }
     }
 

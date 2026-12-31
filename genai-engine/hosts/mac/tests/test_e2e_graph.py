@@ -5,7 +5,7 @@ import sqlite3
 import time
 import unittest
 
-from hosts.mac.tests.harness import IDENTITY, FakeHost, Script, Sidecar, cleanup, short_dir
+from hosts.mac.tests.harness import add_files_server
 from hosts.mac.tests.test_durability import _Durable
 
 GRAPH = "GRcode"
@@ -41,6 +41,7 @@ class GraphOnTheMacTest(_Durable):
                      (GRAPH, json.dumps(_graph())))
         conn.commit()
         conn.close()
+        self.server = add_files_server(self.sidecar, askBeforeAgentUse=False)
 
     def test_an_llm_step_a_local_mcp_tool_and_a_coding_step(self):
         self.script.tool_calls["PLAN"] = [{"id": "call_1", "type": "function", "function": {
@@ -66,7 +67,7 @@ class GraphOnTheMacTest(_Durable):
 
         self.assertEqual(set(self.script.partitions), {"local"})
         self.assertEqual(self.script.jobs[question["job"]]["_partition"], "local")
-        self.assertEqual(self.script.mcp_calls, [{"server": "files", "tool": "read_file",
+        self.assertEqual(self.script.mcp_calls, [{"server": self.server, "tool": "read_file",
                                                   "arguments": {"purpose": "Read it", "path": "README.md"},
                                                   "agentName": "Code"}])
         job = self.script.jobs[question["job"]]

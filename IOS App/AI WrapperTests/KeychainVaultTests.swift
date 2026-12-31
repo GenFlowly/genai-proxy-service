@@ -10,6 +10,8 @@ struct KeychainVaultTests {
     /// Matches on class, service, account and accessibility, as the Keychain does for these.
     @MainActor private final class MemoryKeychain: KeychainStore {
         var items: [[String: Any]] = []
+        /// Until the device's first unlock after a restart.
+        var isLocked = false
         private static let identity = [kSecClass as String, kSecAttrService as String, kSecAttrAccount as String]
         private static let matchable = identity + [kSecAttrAccessible as String]
 
@@ -37,6 +39,7 @@ struct KeychainVaultTests {
         }
 
         func copyMatching(_ query: [String: Any]) -> (status: OSStatus, result: AnyObject?) {
+            if isLocked { return (errSecInteractionNotAllowed, nil) }
             guard let item = items.first(where: { matches($0, query) }) else { return (errSecItemNotFound, nil) }
             return (errSecSuccess, item[kSecValueData as String] as AnyObject?)
         }
@@ -81,6 +84,17 @@ struct KeychainVaultTests {
         #expect(keychain.items.count == 1)
         #expect(vault.get("refresh_token") == "two")
         vault.delete("refresh_token")
+        #expect(vault.get("refresh_token") == nil)
+    }
+
+    @Test func anItemThatCanNotBeReadYetIsNotAMissingOne() {
+        let keychain = MemoryKeychain()
+        let vault = KeychainVault(store: keychain)
+        #expect(!vault.isLocked("refresh_token"), "there is none")
+        vault.set("one", for: "refresh_token")
+        #expect(!vault.isLocked("refresh_token"))
+        keychain.isLocked = true
+        #expect(vault.isLocked("refresh_token"))
         #expect(vault.get("refresh_token") == nil)
     }
 

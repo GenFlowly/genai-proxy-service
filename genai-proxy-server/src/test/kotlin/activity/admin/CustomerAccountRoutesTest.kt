@@ -258,7 +258,7 @@ class CustomerAccountRoutesTest {
         val now = Instant.parse("2026-12-25T12:00:00Z")
         coEvery { purgeJobs.waiveVectors(any(), any(), any(), any(), any()) } returns false
         coEvery {
-            purgeJobs.waiveVectors("ACCOUNT#$ADA", com.genflowly.service.PurgeEscalation.VECTORS_UNREACHABLE, ADMIN_ID, "cluster deleted by its owner", now)
+            purgeJobs.waiveVectors("ACCOUNT#$ADA", com.genflowly.service.PurgeEscalation.WAIVABLE, ADMIN_ID, "cluster deleted by its owner", now)
         } returns true
         setUp(service = CustomerAccountAdminService(world.profileRepo, world.profiles, purgeJobs = purgeJobs) { now })
 
@@ -272,11 +272,11 @@ class CustomerAccountRoutesTest {
         val entry = written.single()
         assertEquals(listOf("POST", ADA, "ok"), listOf(entry.method, entry.targetId, entry.outcome))
 
-        assertEquals(HttpStatusCode.Conflict to "ADMIN_PURGE_JOB_NOT_WAIVABLE", waive("$ADA/purge-jobs/NOTE", """{"reason":"gone"}""", query = "?itemId=N1").let { it.status to it.code() })
+        assertEquals(HttpStatusCode.Conflict to "ADMIN_PURGE_JOB_NOT_WAIVABLE", waive("$ADA/purge-jobs/CONVERSATION", """{"reason":"gone"}""", query = "?itemId=C1").let { it.status to it.code() })
         assertEquals(HttpStatusCode.Conflict to "ADMIN_PURGE_JOB_NOT_WAIVABLE", waive("$ADA/purge-jobs/TEST_RUN", """{"reason":"gone"}""").let { it.status to it.code() })
         assertEquals(HttpStatusCode.BadRequest to "ADMIN_PURGE_JOB_REASON_INVALID", waive("$ADA/purge-jobs/ACCOUNT", """{"reason":"  "}""").let { it.status to it.code() })
         assertEquals(HttpStatusCode.Forbidden, waive("$ADA/purge-jobs/ACCOUNT", """{"reason":"gone"}""", USER_TOKEN).status)
         coVerify(exactly = 1) { purgeJobs.waiveVectors("ACCOUNT#$ADA", any(), any(), any(), any()) }
-        coVerify(exactly = 1) { purgeJobs.waiveVectors("NOTE#$ADA#N1", any(), any(), any(), any()) }
+        coVerify(exactly = 1) { purgeJobs.waiveVectors("CONVERSATION#$ADA#C1", any(), any(), any(), any()) }
     }
 }

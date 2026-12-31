@@ -3,7 +3,6 @@ import * as iam from 'aws-cdk-lib/aws-iam';
 import { Construct } from 'constructs';
 import { STAGES } from '@genflowly/cdk-commons';
 import { CDK_BOOTSTRAP_QUALIFIER, RESOURCE_NAMES } from './constants';
-import { flyioSecretNames } from './flyio-iam-stack';
 
 const GITHUB_OIDC_ISSUER = 'token.actions.githubusercontent.com';
 const STS_AUDIENCE = 'sts.amazonaws.com';
@@ -27,6 +26,9 @@ export const oidcSubject = (repository: string, branch: string) => `repo:${repos
 
 // The repository variable each stage's workflows read the deploy role's ARN from.
 export const deployRoleVariable = (stage: STAGES) => `AWS_DEPLOY_ROLE_ARN_${stage.toUpperCase().replace(/[^A-Z0-9]/g, '_')}`;
+
+// FlyioIamStack lets this role read the Fly apps' credentials (fly-secrets.ts).
+export const deployRoleName = (stage: STAGES) => `${RESOURCE_NAMES.GEN_AI_PROXY_SERVICE}-${stage}-github-deploy`;
 
 export interface GitHubOidcStackProps extends cdk.StackProps {
     stage: STAGES;
@@ -74,14 +76,13 @@ export class GitHubOidcStack extends cdk.Stack {
         const releasesBucket =
             props.desktopReleasesBucketName ?? `${RESOURCE_NAMES.GEN_AI_PROXY_SERVICE}-${props.stage}-desktop-releases`;
         const encodingRepositories = props.encodingRepositoryPrefix ?? `encoding-service-${props.stage}-`;
-        const secretNames = flyioSecretNames(props.stage);
 
         // What the stage's deploy and release workflows do with AWS: everything CloudFormation
         // changes goes through the CDK bootstrap roles; the rest is reading stack outputs, the
-        // Fly apps' secrets, the Mac release bucket and pushing the encoding images. A session
+        // Mac release bucket and pushing the encoding images. A session
         // lasts up to 2 hours because the Mac release signs and notarizes before it uploads.
         this.deployRole = new iam.Role(this, 'GitHubDeployRole', {
-            roleName: `${RESOURCE_NAMES.GEN_AI_PROXY_SERVICE}-${props.stage}-github-deploy`,
+            roleName: deployRoleName(props.stage),
             description: `GitHub Actions deploys from the ${props.stage} environment of ${props.repository}`,
             assumedBy: githubBranch(DEPLOY_BRANCHES[props.stage]),
             maxSessionDuration: cdk.Duration.hours(2),
@@ -115,14 +116,6 @@ export class GitHubOidcStack extends cdk.Stack {
                     sid: 'CheckTableHardening',
                     actions: ['dynamodb:DescribeTable', 'dynamodb:DescribeContinuousBackups'],
                     resources: [`arn:${partition}:dynamodb:${region}:${account}:table/*`],
-                }),
-                new iam.PolicyStatement({
-                    sid: 'ReadFlySecrets',
-                    actions: ['secretsmanager:GetSecretValue'],
-                    // Secrets Manager appends six random characters to a secret's name in its ARN.
-                    resources: Object.values(secretNames).map(
-                        (name) => `arn:${partition}:secretsmanager:${region}:${account}:secret:${name}-??????`
-                    ),
                 }),
                 new iam.PolicyStatement({
                     sid: 'WriteDesktopReleases',

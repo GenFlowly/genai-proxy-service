@@ -3,26 +3,32 @@ import http from 'http';
 import type { AddressInfo } from 'net';
 import os from 'os';
 import path from 'path';
+import { CloudGateway } from '../../src/engine/cloud';
+import { LOG_MARK } from '../../src/engine/contract';
+import { engineOutput } from '../../src/engine/engineLog';
 import { VendorGateway, vendorBases } from '../../src/engine/gateway';
 import { EngineHost } from '../../src/engine/hostServer';
 import { vaultKeysPort } from '../../src/engine/ports';
+import { sandboxed } from '../../src/engine/sandbox';
 import { EngineSupervisor } from '../../src/engine/supervisor';
 import { RunnerLog } from '../../src/runner/log';
-import { connectorKeys, mcpSecrets, MemoryVault, vendorKeys } from '../../src/runner/secrets';
+import { mcpSecrets, MemoryVault, vendorKeys } from '../../src/runner/secrets';
+import { connectorKeys } from '../helpers/connectorKeys';
 import { Decoys, plant, scan } from '../helpers/secretScan';
 import { FakeSyncServer } from '../sync/fakeSyncServer';
 
 /**
  * The decoy-leak test (UA-645, I-9 rule 44): fake keys of every kind are planted where the real
  * app keeps them, the real sidecar runs a turn that the vendor refuses while quoting the key and
- * the prompt back, then pushes the conversation to a fake of our sync route, and everything that
+ * the prompt back, then pushes the conversation and its photo to a fake of our sync route and of our
+ * bucket (UA-829), and everything that
  * was written or sent is scanned for the decoys: the sidecar's SQLite file (runs, run_events,
  * the DBOS tables and the LangGraph checkpoints, WAL included), the sync push bodies, the Sentry
  * envelopes the sidecar posted to Electron, the sidecar's own output and Electron's engine log.
  * Only the prompt may turn up, and only in the database and the sync body, as content.
  *
- * Electron's side is the real one: the supervisor, the host socket, the vendor gateway over a
- * vault, the keys port and the engine log. The vendor is a fake on this Mac's loopback that the
+ * Electron's side is the real one: the supervisor, the sidecar's sandbox, the host socket, the vendor
+ * gateway over a vault, the way to our API, the keys port and the engine log. The vendor is a fake on this Mac's loopback that the
  * gateway reaches as an unpackaged app may. The sidecar is the genai-engine tree beside this
  * checkout (GENFLOWLY_ENGINE_SOURCE), on its Mac venv or GENFLOWLY_ENGINE_PYTHON.
  *
@@ -39,6 +45,9 @@ const P = '11111111-1111-4111-8111-111111111111';
 const USER = { id: P, name: 'Ana', email: 'ana@example.com' };
 const RUNNER = '99999999-9999-4999-8999-999999999999';
 const IDENTITY = JSON.stringify({ mode: 'signedIn', partition: P, user: USER });
+
+/** A photo the prompt carries: one red pixel. */
+const PHOTO = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC', 'base64');
 
 interface VendorCall {
   path: string;
@@ -77,6 +86,19 @@ function fakeVendor(accepted: string, calls: VendorCall[]): Promise<http.Server>
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
 }
 
+/** The fake bucket on loopback: what was put, by path. */
+function fakeBucket(files: Map<string, Buffer>): Promise<http.Server> {
+  const server = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => chunks.push(chunk));
+    req.on('end', () => {
+      if (req.method === 'PUT') files.set(req.url ?? '', Buffer.concat(chunks));
+      res.writeHead(200).end();
+    });
+  });
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
+}
+
 async function waitFor(check: () => boolean, what: string, timeoutMs = WAIT_MS): Promise<void> {
   const started = Date.now();
   while (!check()) {
@@ -95,12 +117,14 @@ const runnable = ENABLED && fs.existsSync(PYTHON) && fs.existsSync(path.join(ENG
   let dataDir: string;
   let logsDir: string;
   let vendor: http.Server;
+  let bucket: http.Server;
   let sync: FakeSyncServer;
   let supervisor: EngineSupervisor;
   let host: EngineHost;
   let gateway: VendorGateway;
   const vault = new MemoryVault();
   const vendorCalls: VendorCall[] = [];
+  const files = new Map<string, Buffer>();
   const envelopes: string[] = [];
   const sidecarOutput: string[] = [];
   const statuses: Record<string, unknown>[] = [];
@@ -117,6 +141,7 @@ const runnable = ENABLED && fs.existsSync(PYTHON) && fs.existsSync(path.join(ENG
     logsDir = path.join(root, 'logs');
     fs.mkdirSync(path.join(root, 'models'), { recursive: true });
     vendor = await fakeVendor(vaultSet.key, vendorCalls);
+    bucket = await fakeBucket(files);
     sync = await new FakeSyncServer().start();
     const version = fs.readFileSync(path.join(ENGINE_SOURCE, 'hosts', 'mac', 'VERSION'), 'utf8').trim();
 
@@ -126,7 +151,7 @@ const runnable = ENABLED && fs.existsSync(PYTHON) && fs.existsSync(path.join(ENG
     await vault.set('embedding', `${P}/voyage`, vaultSet.token);
     await vault.set('vectordb', `${P}/zilliz`, vaultSet.password);
     await vault.set('search', `${P}/tavily`, connectorSet.password);
-    await connectorKeys(vault).set('notion_key', { api_key: connectorSet.key });
+    await connectorKeys(vault).set(P, 'notion_key', { api_key: connectorSet.key });
     await mcpSecrets(vault).set('files', 'FILES_TOKEN', connectorSet.token);
 
     const keys = vendorKeys(vault);
@@ -135,9 +160,6 @@ const runnable = ENABLED && fs.existsSync(PYTHON) && fs.existsSync(path.join(ENG
     const log = (event: string, fields?: Record<string, string | number | boolean | null | undefined>) => engineLog.write(event, fields);
     gateway = new VendorGateway({
       key: (namespace, partition, name) => keys.get(namespace, partition, name),
-      connector: async (_partition, id) => (id === 'notion'
-        ? { base: new URL(`http://127.0.0.1:${(vendor.address() as AddressInfo).port}/mcp`), origins: [`http://127.0.0.1:${(vendor.address() as AddressInfo).port}`], headers: { 'x-mcp-auth': connectorSet.key }, credentials: { api_key: connectorSet.key }, reach: async () => ['127.0.0.1'] }
-        : null),
       log,
       bases: { ...vendorBases({}, false), openai: new URL(`http://127.0.0.1:${(vendor.address() as AddressInfo).port}`) },
       allowLoopbackHttp: true,
@@ -155,12 +177,28 @@ const runnable = ENABLED && fs.existsSync(PYTHON) && fs.existsSync(path.join(ENG
         stop: () => false,
       },
       mcp: {
-        servers: async () => [{ id: 'files', name: 'files', tools: [{ name: 'read_file', description: 'Reads a file' }], askBeforeAgentUse: false }],
         call: async () => ({ content: [{ type: 'text', text: 'contents' }], isError: false }),
+        connector: async () => null,
       },
       keys: vaultKeysPort(vault, (value) => gateway.scrubAlso(value)),
-      account: async (partition) => (partition === P ? { token: accountSet.token, expiresAt: Date.now() + 3_600_000, userAgent: `GenflowlyDesktop/0.4.0 runner/${RUNNER}` } : null),
-      tokenRejected: () => undefined,
+      cloud: new CloudGateway({
+        apiOrigin: sync.url,
+        runnerId: RUNNER,
+        userAgent: `GenflowlyDesktop/0.4.0 runner/${RUNNER}`,
+        token: async (partition) => (partition === P ? accountSet.token : null),
+        signedIn: (partition) => partition === P,
+        tokenRejected: () => undefined,
+        // Our API's files route, whose addresses carry a signature: the account's password stands in for one.
+        fetch: async (url, init) => {
+          if (new URL(url).pathname !== '/api/v1/sync/blobs') return fetch(url, init);
+          const { put } = JSON.parse(init.body ?? '{}') as { put: string[] };
+          const base = `http://127.0.0.1:${(bucket.address() as AddressInfo).port}`;
+          return Response.json({ put: Object.fromEntries(put.map((key) => [key, `${base}/${key}?signature=${accountSet.password}`])), get: {}, missing: [], expiresAt: new Date().toISOString() });
+        },
+        fileOrigins: [],
+        allowLoopbackHttp: true,
+        log,
+      }),
       syncStatus: (status) => statuses.push(status),
       syncKeys: () => undefined,
       macKeys: async () => [],
@@ -176,11 +214,12 @@ const runnable = ENABLED && fs.existsSync(PYTHON) && fs.existsSync(path.join(ENG
       modelsDir: path.join(root, 'models'),
       prepare: async () => ({ root: ENGINE_SOURCE, packaged: false, python: PYTHON }),
       host,
+      sandbox: (spec, sockets, engine) => sandboxed(spec, { home: os.homedir(), engineRoot: engine.root, dataDir, modelsDirs: [path.join(root, 'models')], socketDir: sockets.dir }),
       powerSave: { start: () => 1, stop: () => undefined },
       log,
       output: (stream, line) => {
         sidecarOutput.push(line);
-        engineLog.write('engine output', { stream, line });
+        engineLog.write('engine output', engineOutput(stream, line));
       },
       crashReports: () => true,
       startTimeoutMs: READY_MS,
@@ -197,6 +236,8 @@ const runnable = ENABLED && fs.existsSync(PYTHON) && fs.existsSync(path.join(ENG
     sync?.stop();
     vendor?.closeAllConnections();
     vendor?.close();
+    bucket?.closeAllConnections();
+    bucket?.close();
     fs.rmSync(root, { recursive: true, force: true });
   });
 
@@ -211,15 +252,20 @@ const runnable = ENABLED && fs.existsSync(PYTHON) && fs.existsSync(path.join(ENG
     expect(refused.apiKeyStatus.updateSuccessful).toBe(false);
     expect(refused.apiKeyStatus.code).toBe('KEY_REJECTED');
     expect(vault.names('llm')).toEqual([]);
-    const kept = JSON.parse((await call('POST', '/api/v1/store-api-key', { aiVendor: 'OPENAI', apiKey: vaultSet.key })).text) as { apiKeyStatus: { updateSuccessful: boolean } };
-    expect(kept.apiKeyStatus.updateSuccessful).toBe(true);
+    const stored = JSON.parse((await call('POST', '/api/v1/store-api-key', { aiVendor: 'OPENAI', apiKey: vaultSet.key })).text) as { apiKeyStatus: { updateSuccessful: boolean } };
+    expect(stored.apiKeyStatus.updateSuccessful).toBe(true);
     expect(vault.names('llm')).toEqual([`${P}/openai`]);
+
+    // The photo the prompt carries, kept by the sidecar.
+    const attached = JSON.parse((await call('POST', '/api/v1/attachments', { fileName: 'photo.png', mediaType: 'image/png', sizeBytes: PHOTO.length })).text) as { attachmentId: string; s3Key: string; uploadUrl: string };
+    const kept = await supervisor.request({ method: 'PUT', path: attached.uploadUrl, partition: P, headers: { 'x-identity': IDENTITY, 'content-type': 'image/png' }, body: PHOTO, timeoutMs: WAIT_MS });
+    expect(kept.status).toBe(200);
 
     // The failing turn: the vendor refuses the key and quotes it and the prompt back.
     const prompt = `BOOM use ${typed.token} and ${typed.key}, password ${typed.password}`;
     const turn = await call('POST', '/api/v1/generate-text-stream', {
       aiConfig: { aiVendor: 'OPENAI', model: 'gpt-test' },
-      prompt: { prompt, instructionId: '', instructionVersion: '' },
+      prompt: { prompt, instructionId: '', instructionVersion: '', attachments: [{ attachmentId: attached.attachmentId, s3Key: attached.s3Key, mediaType: 'image/png', filename: 'photo.png' }] },
       selectedResponseId: '', conversationId: '', client: 'mac', generationId: 'gen-decoy',
     });
     expect(turn.status).toBe(200);
@@ -229,11 +275,13 @@ const runnable = ENABLED && fs.existsSync(PYTHON) && fs.existsSync(path.join(ENG
     expect(chat.length).toBeGreaterThan(0);
     expect(chat.every((c) => c.authorization === `Bearer ${vaultSet.key}`)).toBe(true);
 
-    // The sync push, against the fake of our route, on the account's bearer.
-    const account = await call('POST', '/engine/sync/account', { mode: 'signedIn', partition: P, user: USER, appVersion: '0.4.0', runnerId: RUNNER, deviceName: 'Test Mac', apiOrigin: sync.url });
+    // The sync push and the photo, against the fakes of our route and our bucket, on the account's token.
+    const account = await call('POST', '/engine/sync/account', { mode: 'signedIn', partition: P, user: USER, runnerId: RUNNER, deviceName: 'Test Mac' });
     expect(account.status).toBe(200);
     await call('POST', '/engine/sync/now');
     await waitFor(() => sync.pushes.some((push) => Array.isArray((push as { messages?: unknown[] }).messages) && (push as { messages: unknown[] }).messages.length > 0), 'the sync push of the turn');
+    await waitFor(() => files.size > 0, 'the photo');
+    expect([...files.entries()].map(([url, bytes]) => [url, bytes.equals(PHOTO)])).toEqual([[`/${attached.s3Key}?signature=${accountSet.password}`, true]]);
     await waitFor(() => envelopes.length > 0, 'the crash report of the failed turn');
     await waitFor(() => statuses.some((status) => status.phase === 'idle'), 'the sync to settle');
 
@@ -249,6 +297,10 @@ const runnable = ENABLED && fs.existsSync(PYTHON) && fs.existsSync(path.join(ENG
       'sidecar output': sidecarOutput.join('\n'),
     };
     expect(sync.plainKeys).toEqual([]);
+    // engine.log keeps the lines of the real sidecar's log.
+    const logged = sidecarOutput.filter((line) => line.startsWith(LOG_MARK));
+    expect(logged.length).toBeGreaterThan(3);
+    expect(fs.readFileSync(engineLog, 'utf8')).toContain(JSON.stringify(logged[0].slice(LOG_MARK.length)).slice(1, -1));
 
     // The scan sees content: the prompt is in the database and in the sync body, as it should be.
     expect(scan(typed, { files: [database] }).map((hit) => hit.kind).sort()).toEqual(['key', 'password', 'token']);

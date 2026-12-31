@@ -157,20 +157,15 @@ class GraphRepository(
 
     suspend fun getCustomerGraphNode(nodeId: String): Map<String, AttributeValue>? =
         withContext(Dispatchers.IO) {
-            try {
-                val request = GetItemRequest.builder()
-                    .tableName(CUSTOMER_GRAPH_NODES_TABLE)
-                    .key(mapOf(
-                        NODE_ID_KEY to AttributeValue.builder().s(nodeId).build(),
-                        VERSION_KEY to AttributeValue.builder().n("0").build(),
-                    ))
-                    .build()
-                val item = dynamoDbClient.getItem(request).item()
-                if (item.isNullOrEmpty() || item.containsKey(DELETED_AT_KEY)) null else item
-            } catch (e: Exception) {
-                logger.error("Failed to get graph node $nodeId", e)
-                null
-            }
+            val request = GetItemRequest.builder()
+                .tableName(CUSTOMER_GRAPH_NODES_TABLE)
+                .key(mapOf(
+                    NODE_ID_KEY to AttributeValue.builder().s(nodeId).build(),
+                    VERSION_KEY to AttributeValue.builder().n("0").build(),
+                ))
+                .build()
+            val item = dynamoDbClient.getItem(request).item()
+            if (item.isNullOrEmpty() || item.containsKey(DELETED_AT_KEY)) null else item
         }
 
     suspend fun deleteCustomerGraphNode(nodeId: String) = withContext(Dispatchers.IO) {
@@ -205,26 +200,25 @@ class GraphRepository(
     suspend fun nodeTypes(nodeIds: Collection<String>): List<Map<String, AttributeValue>> =
         liveRows(CUSTOMER_GRAPH_NODES_TABLE, NODE_ID_KEY, nodeIds, listOf(CUSTOMER_ID_KEY, NODE_TYPE_KEY)).filterNot { it.containsKey(DELETED_AT_KEY) }
 
-    /** Every saved version of a node, newest first: a Query on the table key (PK nodeId, SK version); empty when the read fails. */
+    /** The id, type and name of each of [nodeIds] that was ever saved, deleted ones too: what an agent was made of. */
+    suspend fun nodeTypesEverSaved(nodeIds: Collection<String>): List<Map<String, AttributeValue>> =
+        liveRows(CUSTOMER_GRAPH_NODES_TABLE, NODE_ID_KEY, nodeIds, listOf(NODE_TYPE_KEY, NODE_NAME_KEY))
+
+    /** Every saved version of a node, newest first: a Query on the table key (PK nodeId, SK version). */
     suspend fun getCustomerGraphNodeVersions(nodeId: String): List<Map<String, AttributeValue>> =
         withContext(Dispatchers.IO) {
-            try {
-                dynamoDbClient.queryAll(
-                    QueryRequest.builder()
-                        .tableName(CUSTOMER_GRAPH_NODES_TABLE)
-                        .keyConditionExpression("#nid = :nid AND #v > :zero")
-                        .expressionAttributeNames(mapOf("#nid" to NODE_ID_KEY, "#v" to VERSION_KEY))
-                        .expressionAttributeValues(mapOf(
-                            ":nid" to AttributeValue.builder().s(nodeId).build(),
-                            ":zero" to AttributeValue.builder().n("0").build(),
-                        ))
-                        .scanIndexForward(false)
-                        .build()
-                )
-            } catch (e: Exception) {
-                logger.error("Failed to get versions for graph node $nodeId", e)
-                emptyList()
-            }
+            dynamoDbClient.queryAll(
+                QueryRequest.builder()
+                    .tableName(CUSTOMER_GRAPH_NODES_TABLE)
+                    .keyConditionExpression("#nid = :nid AND #v > :zero")
+                    .expressionAttributeNames(mapOf("#nid" to NODE_ID_KEY, "#v" to VERSION_KEY))
+                    .expressionAttributeValues(mapOf(
+                        ":nid" to AttributeValue.builder().s(nodeId).build(),
+                        ":zero" to AttributeValue.builder().n("0").build(),
+                    ))
+                    .scanIndexForward(false)
+                    .build()
+            )
         }
 
     suspend fun rollbackCustomerGraphNode(nodeId: String, toVersion: Int): Map<String, AttributeValue> =
@@ -491,20 +485,15 @@ class GraphRepository(
 
     suspend fun getCustomerGraph(graphId: String): Map<String, AttributeValue>? =
         withContext(Dispatchers.IO) {
-            try {
-                val request = GetItemRequest.builder()
-                    .tableName(CUSTOMER_GRAPHS_TABLE)
-                    .key(mapOf(
-                        GRAPH_ID_KEY to AttributeValue.builder().s(graphId).build(),
-                        VERSION_KEY to AttributeValue.builder().n("0").build(),
-                    ))
-                    .build()
-                val item = dynamoDbClient.getItem(request).item()
-                if (item.isNullOrEmpty() || item.containsKey(DELETED_AT_KEY)) null else item
-            } catch (e: Exception) {
-                logger.error("Failed to get graph $graphId", e)
-                null
-            }
+            val request = GetItemRequest.builder()
+                .tableName(CUSTOMER_GRAPHS_TABLE)
+                .key(mapOf(
+                    GRAPH_ID_KEY to AttributeValue.builder().s(graphId).build(),
+                    VERSION_KEY to AttributeValue.builder().n("0").build(),
+                ))
+                .build()
+            val item = dynamoDbClient.getItem(request).item()
+            if (item.isNullOrEmpty() || item.containsKey(DELETED_AT_KEY)) null else item
         }
 
     suspend fun deleteCustomerGraph(graphId: String) = withContext(Dispatchers.IO) {
@@ -545,7 +534,7 @@ class GraphRepository(
     /** The rows of those of [graphIds] that are [customerId]'s, deleted ones too, without their edges and layout, read consistently. */
     suspend fun graphHeads(customerId: String, graphIds: Collection<String>): List<Map<String, AttributeValue>> = liveRows(
         CUSTOMER_GRAPHS_TABLE, GRAPH_ID_KEY, graphIds,
-        listOf(CUSTOMER_ID_KEY, GRAPH_CATEGORY_KEY, GRAPH_NODE_IDS_KEY, DynamoDBConstants.GRAPH_SYNC_CLIENT_ID_KEY, "createdAt", "updatedAt"),
+        listOf(CUSTOMER_ID_KEY, GRAPH_CATEGORY_KEY, GRAPH_NODE_IDS_KEY, DynamoDBConstants.GRAPH_SYNC_CLIENT_ID_KEY, DynamoDBConstants.SYNC_SEQ_KEY, "createdAt", "updatedAt"),
     ).filter { it[CUSTOMER_ID_KEY]?.s() == customerId }
 
     private fun livePages(
@@ -579,34 +568,28 @@ class GraphRepository(
     /**
      * The customer's default graph that is not deleted, the oldest when several
      * say they are: a Query on [CUSTOMER_GRAPHS_GSI_KEY] (PK customerId, SK
-     * createdAt), which holds live (v=0) rows only. Null when there is none, or
-     * when the read fails.
+     * createdAt), which holds live (v=0) rows only. Null when there is none.
      */
     suspend fun getDefaultCustomerGraph(customerId: String): Map<String, AttributeValue>? =
         withContext(Dispatchers.IO) {
-            try {
-                dynamoDbClient.queryFirst(
-                    QueryRequest.builder()
-                        .tableName(CUSTOMER_GRAPHS_TABLE)
-                        .indexName(CUSTOMER_GRAPHS_GSI_KEY)
-                        .keyConditionExpression("#cid = :cid")
-                        .filterExpression("#isDefault = :true AND attribute_not_exists(#da)")
-                        .expressionAttributeNames(mapOf(
-                            "#cid" to CUSTOMER_ID_KEY,
-                            "#isDefault" to GRAPH_IS_DEFAULT_KEY,
-                            "#da" to DELETED_AT_KEY,
-                        ))
-                        .expressionAttributeValues(mapOf(
-                            ":cid" to AttributeValue.builder().s(customerId).build(),
-                            ":true" to AttributeValue.builder().bool(true).build(),
-                        ))
-                        .build(),
-                    count = 1
-                ).firstOrNull()
-            } catch (e: Exception) {
-                logger.error("Failed to get default graph for customer $customerId", e)
-                null
-            }
+            dynamoDbClient.queryFirst(
+                QueryRequest.builder()
+                    .tableName(CUSTOMER_GRAPHS_TABLE)
+                    .indexName(CUSTOMER_GRAPHS_GSI_KEY)
+                    .keyConditionExpression("#cid = :cid")
+                    .filterExpression("#isDefault = :true AND attribute_not_exists(#da)")
+                    .expressionAttributeNames(mapOf(
+                        "#cid" to CUSTOMER_ID_KEY,
+                        "#isDefault" to GRAPH_IS_DEFAULT_KEY,
+                        "#da" to DELETED_AT_KEY,
+                    ))
+                    .expressionAttributeValues(mapOf(
+                        ":cid" to AttributeValue.builder().s(customerId).build(),
+                        ":true" to AttributeValue.builder().bool(true).build(),
+                    ))
+                    .build(),
+                count = 1
+            ).firstOrNull()
         }
 
     /**
@@ -630,24 +613,6 @@ class GraphRepository(
         logger.info("Set graph $graphId category to $category")
     }
 
-    /** Keeps the Mac app's own id of a live (v=0) graph it created offline, so a later push finds it. */
-    suspend fun setGraphSyncClientId(graphId: String, clientId: String) = withContext(Dispatchers.IO) {
-        dynamoDbClient.updateItem(
-            UpdateItemRequest.builder()
-                .tableName(CUSTOMER_GRAPHS_TABLE)
-                .key(mapOf(
-                    GRAPH_ID_KEY to AttributeValue.builder().s(graphId).build(),
-                    VERSION_KEY to AttributeValue.builder().n("0").build(),
-                ))
-                .updateExpression("SET #sc = :sc")
-                .conditionExpression("attribute_exists(#id)")
-                .expressionAttributeNames(mapOf("#sc" to DynamoDBConstants.GRAPH_SYNC_CLIENT_ID_KEY, "#id" to GRAPH_ID_KEY))
-                .expressionAttributeValues(mapOf(":sc" to AttributeValue.builder().s(clientId).build()))
-                .build()
-        )
-        Unit
-    }
-
     /** The write that numbers a live (v=0) graph row for the Mac app's sync, for BuildSyncSequenceRepository.allocate. */
     fun syncStamp(graphId: String, seq: Long): TransactWriteItem =
         TransactWriteItem.builder().update(
@@ -661,6 +626,25 @@ class GraphRepository(
                 .conditionExpression("attribute_exists(#id)")
                 .expressionAttributeNames(mapOf("#ss" to DynamoDBConstants.SYNC_SEQ_KEY, "#id" to GRAPH_ID_KEY))
                 .expressionAttributeValues(mapOf(":seq" to AttributeValue.builder().n(seq.toString()).build()))
+                .build()
+        ).build()
+
+    /** The write that deletes a graph and numbers it in one, so a Mac hears of every deletion there is; refused when it is deleted already. */
+    fun deleteNumbered(graphId: String, seq: Long): TransactWriteItem =
+        TransactWriteItem.builder().update(
+            Update.builder()
+                .tableName(CUSTOMER_GRAPHS_TABLE)
+                .key(mapOf(
+                    GRAPH_ID_KEY to AttributeValue.builder().s(graphId).build(),
+                    VERSION_KEY to AttributeValue.builder().n("0").build(),
+                ))
+                .updateExpression("SET #da = :now, #ss = :seq")
+                .conditionExpression("attribute_exists(#id) AND attribute_not_exists(#da)")
+                .expressionAttributeNames(mapOf("#da" to DELETED_AT_KEY, "#ss" to DynamoDBConstants.SYNC_SEQ_KEY, "#id" to GRAPH_ID_KEY))
+                .expressionAttributeValues(mapOf(
+                    ":now" to AttributeValue.builder().s(Instant.now().toString()).build(),
+                    ":seq" to AttributeValue.builder().n(seq.toString()).build(),
+                ))
                 .build()
         ).build()
 
@@ -719,26 +703,21 @@ class GraphRepository(
         logger.info("Transferred node $nodeId ownership to $newOwner")
     }
 
-    /** Every saved version of a graph, newest first: a Query on the table key (PK graphId, SK version); empty when the read fails. */
+    /** Every saved version of a graph, newest first: a Query on the table key (PK graphId, SK version). */
     suspend fun getCustomerGraphVersions(graphId: String): List<Map<String, AttributeValue>> =
         withContext(Dispatchers.IO) {
-            try {
-                dynamoDbClient.queryAll(
-                    QueryRequest.builder()
-                        .tableName(CUSTOMER_GRAPHS_TABLE)
-                        .keyConditionExpression("#gid = :gid AND #v > :zero")
-                        .expressionAttributeNames(mapOf("#gid" to GRAPH_ID_KEY, "#v" to VERSION_KEY))
-                        .expressionAttributeValues(mapOf(
-                            ":gid" to AttributeValue.builder().s(graphId).build(),
-                            ":zero" to AttributeValue.builder().n("0").build(),
-                        ))
-                        .scanIndexForward(false)
-                        .build()
-                )
-            } catch (e: Exception) {
-                logger.error("Failed to get versions for graph $graphId", e)
-                emptyList()
-            }
+            dynamoDbClient.queryAll(
+                QueryRequest.builder()
+                    .tableName(CUSTOMER_GRAPHS_TABLE)
+                    .keyConditionExpression("#gid = :gid AND #v > :zero")
+                    .expressionAttributeNames(mapOf("#gid" to GRAPH_ID_KEY, "#v" to VERSION_KEY))
+                    .expressionAttributeValues(mapOf(
+                        ":gid" to AttributeValue.builder().s(graphId).build(),
+                        ":zero" to AttributeValue.builder().n("0").build(),
+                    ))
+                    .scanIndexForward(false)
+                    .build()
+            )
         }
 
     suspend fun rollbackCustomerGraph(graphId: String, toVersion: Int): Map<String, AttributeValue> =

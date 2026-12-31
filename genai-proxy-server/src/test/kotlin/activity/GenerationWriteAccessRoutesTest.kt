@@ -64,7 +64,7 @@ class GenerationWriteAccessRoutesTest {
     )
 
     init {
-        coEvery { conversations.getConversationById(conv) } returns Conversation(conversationId = conv, customerId = owner, client = "REACT_APP")
+        coEvery { conversations.getConversationById(conv, any()) } returns Conversation(conversationId = conv, customerId = owner, client = "REACT_APP")
         coEvery { shares.getConversationShare(any(), any()) } returns null
         coEvery { shares.getConversationShare(conv, VIEWER) } returns ShareRole.VIEW
         coEvery { credentials.hasCustomerApiKey(any(), any()) } returns true
@@ -121,7 +121,7 @@ class GenerationWriteAccessRoutesTest {
 
         assertEquals(List(2) { HttpStatusCode.Forbidden to "CONVERSATION_WRITE_FORBIDDEN" }, statuses)
         assertEquals(emptyList(), logs.filter { it.level.isGreaterOrEqual(Level.ERROR) }.map { "${it.loggerName}: ${it.formattedMessage}" })
-        coVerify(exactly = 0) { conversations.createMessage(any(), any()) }
+        coVerify(exactly = 0) { conversations.createMessage(any(), any(), any()) }
         coVerify(exactly = 0) { conversations.createConversation(any()) }
     }
 

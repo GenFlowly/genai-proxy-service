@@ -4,7 +4,6 @@ import com.genflowly.ResponseHeaders
 import com.genflowly.Routes
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.utils.authenticatedAzp
-import com.genflowly.utils.bearerToken
 import com.genflowly.utils.turnRunnerId
 import com.genflowly.utils.developerApiKeyId
 import com.genflowly.utils.ensureAiDataConsent
@@ -84,7 +83,7 @@ fun Route.registerGenerateTextStreamRoutes(
                     header<String>(ResponseHeaders.AI_VENDOR) { description = "AI vendor that served the request" }
                 }
                 code(HttpStatusCode.BadRequest) {
-                    description = "Malformed request body"
+                    description = "Malformed request body, or a message that takes more than can be stored (GENERATION_MESSAGE_TOO_LONG)"
                     body<ErrorResponse>()
                 }
                 code(HttpStatusCode.Forbidden) {
@@ -116,13 +115,12 @@ fun Route.registerGenerateTextStreamRoutes(
                     logger.info("GenerateTextStream request payload: {}", request)
                 }
 
-                val onEnginePath = engineRelay != null && enginePath.pathFor(customerId) == GenerationPath.ENGINE
-                if (onEnginePath) {
+                val onEnginePath = engineRelay != null && enginePath.pathFor(customerId) == GenerationPath.ENGINE &&
                     generationOrchestrator.validateCallerInput(
                         customerId, listOf(request.aiConfig), request.prompt.attachments, request.tools,
                         request.toolResults, request.responseSchema, request.agentId, request.conversationId,
+                        request.prompt, request.selectedResponseId, request.regenerateMessageId,
                     )
-                }
 
                 call.response.header(HttpHeaders.CacheControl, "no-cache, no-transform")
                 call.response.header(HttpHeaders.Connection, "keep-alive")
@@ -148,15 +146,14 @@ fun Route.registerGenerateTextStreamRoutes(
                     ) {
                         conversationTitles?.launchTitleGenerationAsync(engineTurn.conversationId, customerId, request.prompt.prompt)
                     }
-                    call.relayFrames(engineTurn.frames)
+                    val expected = if (request.testRun) null else exchangeSideEffects.expectReply(customerId, engineTurn.conversationId, engineTurn.responseMessageId)
+                    // A client that left early leaves the reply in the making: the index looks for it by itself.
+                    if (call.relayFrames(engineTurn.frames) && engineTurn.replyStored) expected?.let(exchangeSideEffects::replySaved)
                     // The engine wrote both messages; learning and indexing read them as the Kotlin path's.
                     if (!request.testRun && engineTurn.conversationId.isNotBlank()) exchangeSideEffects.launchAsync(
                         customerId = customerId,
                         conversationId = engineTurn.conversationId,
-                        client = request.client,
-                        userText = request.prompt.prompt,
                         responseMessageId = engineTurn.responseMessageId,
-                        bearerToken = call.bearerToken(),
                         learnFromConversation = request.learnFromConversation,
                         turnMessageId = engineTurn.messageId.takeIf { it.isNotBlank() },
                         expectedResponses = request.turnResponseCount?.takeIf { it > 0 },
@@ -236,10 +233,7 @@ fun Route.registerGenerateTextStreamRoutes(
                 if (!request.testRun) exchangeSideEffects.launchAsync(
                     customerId = customerId,
                     conversationId = streamResult.conversationId,
-                    client = request.client,
-                    userText = request.prompt.prompt,
                     responseMessageId = streamResult.responseMessageId,
-                    bearerToken = call.bearerToken(),
                     learnFromConversation = request.learnFromConversation,
                     turnMessageId = streamResult.messageId.takeIf { it.isNotBlank() },
                     expectedResponses = request.turnResponseCount?.takeIf { it > 0 },
@@ -263,9 +257,11 @@ fun Route.registerGenerateTextStreamRoutes(
 /**
  * Writes [frames] as the stream body: the heartbeat space first, then every
  * frame flushed as it comes. A client that goes away ends only the relay.
+ * Answers whether the frames were relayed to their end.
  */
-internal suspend fun ApplicationCall.relayFrames(frames: Flow<String>) {
+internal suspend fun ApplicationCall.relayFrames(frames: Flow<String>): Boolean {
     var clientDisconnected = false
+    var ended = false
     try {
         respondTextWriter(contentType = ContentType.Text.Plain) {
             try {
@@ -275,6 +271,7 @@ internal suspend fun ApplicationCall.relayFrames(frames: Flow<String>) {
                     write(frame)
                     flush()
                 }
+                ended = true
             } catch (e: java.io.IOException) {
                 clientDisconnected = true
                 logger.warn("Stream closed by client: {}", e.message)
@@ -287,4 +284,5 @@ internal suspend fun ApplicationCall.relayFrames(frames: Flow<String>) {
         clientDisconnected = true
     }
     if (clientDisconnected) respond(CLIENT_CLOSED_REQUEST, "")
+    return ended
 }

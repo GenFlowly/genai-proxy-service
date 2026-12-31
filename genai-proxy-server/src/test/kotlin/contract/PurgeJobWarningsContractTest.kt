@@ -2,6 +2,7 @@ package com.genflowly.contract
 
 import com.genflowly.DynamoDBConstants.PURGE_JOBS_TABLE
 import com.genflowly.repository.PurgeJob
+import com.genflowly.repository.PurgeJobReplacedException
 import com.genflowly.repository.PurgeJobRepository
 import com.genflowly.repository.PurgeJobType
 import kotlinx.coroutines.test.runTest
@@ -11,6 +12,7 @@ import java.time.Instant
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -32,8 +34,8 @@ class PurgeJobWarningsContractTest {
         DynamoDbLocal.recreate(PURGE_JOBS_TABLE)
     }
 
-    private fun warnings(): Set<String> = ddb.getItem {
-        it.tableName(PURGE_JOBS_TABLE).key(mapOf("jobKey" to AttributeValue.builder().s(job.jobKey).build()))
+    private fun warnings(of: PurgeJob = job): Set<String> = ddb.getItem {
+        it.tableName(PURGE_JOBS_TABLE).key(mapOf("jobKey" to AttributeValue.builder().s(of.jobKey).build()))
     }.item()["warnings"]?.ss()?.toSet().orEmpty()
 
     @Test
@@ -58,14 +60,46 @@ class PurgeJobWarningsContractTest {
         jobs.recordStep(job, "login")
         assertEquals(setOf("files", "login"), jobs.get(job.type, job.customerId)!!.steps)
 
-        assertFalse(jobs.waiveVectors(job.jobKey, unreachable, "ADMIN-1", "cluster deleted", Instant.now()))
+        assertFalse(jobs.waiveVectors(job.jobKey, listOf(unreachable), "ADMIN-1", "cluster deleted", Instant.now()))
         jobs.addWarningOnce(job, unreachable)
-        assertTrue(jobs.waiveVectors(job.jobKey, unreachable, "ADMIN-1", "cluster deleted", Instant.now()))
-        assertFalse(jobs.waiveVectors(job.jobKey, unreachable, "ADMIN-1", "again", Instant.now()))
+        assertTrue(jobs.waiveVectors(job.jobKey, listOf(unreachable), "ADMIN-1", "cluster deleted", Instant.now()))
+        assertFalse(jobs.waiveVectors(job.jobKey, listOf(unreachable), "ADMIN-1", "again", Instant.now()))
         assertTrue(jobs.get(job.type, job.customerId)!!.vectorsWaived)
 
         jobs.complete(job, Instant.now())
-        assertFalse(jobs.waiveVectors(job.jobKey, unreachable, "ADMIN-1", "done already", Instant.now()))
+        assertFalse(jobs.waiveVectors(job.jobKey, listOf(unreachable), "ADMIN-1", "done already", Instant.now()))
+    }
+
+    @Test
+    fun `an attempt at an earlier request changes nothing of the job asked for since`() = runTest {
+        val old = PurgeJob(PurgeJobType.MEMORY, "CU1", "MEM#1", Instant.parse("2026-11-05T12:00:00Z"))
+        val new = old.copy(requestedAt = old.requestedAt.plusSeconds(60))
+        for (first in listOf(old, old.copy(requestedAt = Instant.EPOCH))) {
+            setUp()
+            jobs.createIfAbsent(first, first.requestedAt)
+            // A row stored without its time reads as EPOCH.
+            if (first.requestedAt == Instant.EPOCH) ddb.updateItem {
+                it.tableName(PURGE_JOBS_TABLE).key(mapOf("jobKey" to AttributeValue.fromS(first.jobKey))).updateExpression("REMOVE requestedAt")
+            }
+            jobs.recordStep(first, "shown")
+            jobs.recordPlaces(first, setOf("C1"), setOf("R1"))
+            ddb.transactWriteItems { it.transactItems(PurgeJobRepository.put(new, new.requestedAt)) }
+            val asked = jobs.get(old.type, old.customerId, old.itemId)!!
+            assertEquals(new.copy(dueAt = "2026-11-05T12:01:00Z", conversationIds = setOf("C1"), runIds = setOf("R1")), asked)
+
+            val at = Instant.now()
+            val updates = listOf<suspend () -> Unit>(
+                { jobs.complete(first, at) }, { jobs.reschedule(first, at) }, { jobs.recordError(first, "x") }, { jobs.recordStep(first, "history") },
+                { jobs.recordStage(first, 2, at) }, { jobs.addWarning(first, "x") }, { jobs.recordPlaces(first, setOf("C2"), emptySet()) },
+            )
+            updates.forEach { update -> assertFailsWith<PurgeJobReplacedException> { update() } }
+            assertFalse(jobs.addWarningOnce(first, unreachable))
+            assertEquals(asked, jobs.get(old.type, old.customerId, old.itemId))
+            assertEquals(emptySet(), warnings(old))
+
+            jobs.recordStep(asked, "shown")
+            assertTrue(jobs.complete(asked, at))
+        }
     }
 
     @Test

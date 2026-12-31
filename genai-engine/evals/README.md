@@ -8,9 +8,10 @@ implementation.
 
 ## One-time setup
 
-1. A test customer with a seeded knowledge base. The `kb-multi-hop` task
-   expects notes covering a refund policy for digital purchases and one for
-   physical goods (any content with distinct time limits works).
+1. A test customer whose knowledge base holds past conversations. The
+   `kb-multi-hop` task expects some that cover a refund policy for digital
+   purchases and one for physical goods (any content with distinct time limits
+   works), so have those chats first, and let them be indexed.
 2. The agent-loop graph published and its graphId at hand (admin panel →
    Default Agents → Publish Agent Loop, or a customer-owned copy).
 3. For `compaction-survival` / `budget-exhaustion`: publish variant copies of

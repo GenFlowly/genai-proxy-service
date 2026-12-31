@@ -21,6 +21,7 @@ import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.InstructionRepository
 import com.genflowly.repository.PurgeRepository
 import com.genflowly.repository.ShareRepository
+import com.genflowly.utils.nameShownToOthers
 import java.time.Duration
 import java.time.Instant
 import kotlinx.coroutines.CancellationException
@@ -54,6 +55,8 @@ class ContentReportService(
     private val cacheVersionService: CacheVersionService? = null,
     /** Parts, reported and moderated as instructions are. */
     private val parts: PartService? = null,
+    /** Tells the people an item is taken away from, and their Macs. */
+    private val readers: ItemReaders = ItemReaders(shareRepository, null, null),
     /** How long a report is kept after it was filed or last resolved (DynamoDB TTL). */
     private val retention: Duration = DEFAULT_RETENTION,
     /** The admin panel's Reports page, linked from the support email; null leaves the link out. */
@@ -109,7 +112,7 @@ class ContentReportService(
         return SharedItemOwnerResponse(
             ownerCustomerId = if (sharedDirectly) ownerId else BlockedItem(entityType, entityId).standInId,
             ownerUsername = profile?.get(DynamoDBConstants.USERNAME_KEY)?.s()?.takeIf { sharedDirectly },
-            ownerName = profile?.get("name")?.s(),
+            ownerName = nameShownToOthers(profile?.get("name")?.s()),
             canBlock = profile != null,
             canRemove = sharedDirectly,
             alreadyReported = reportRepository.exists(entityId, callerCustomerId)
@@ -162,11 +165,8 @@ class ContentReportService(
                 if (report.status != ReportStatus.OPEN) throw ReportAlreadyResolvedException()
                 when (report.entityType) {
                     ReportedEntityType.CONVERSATION -> purgeRepository.deleteConversationShares(entityId)
-                    ReportedEntityType.INSTRUCTION -> purgeRepository.deleteEntityShares(entityId)
-                    ReportedEntityType.PART -> {
-                        purgeRepository.deleteEntityShares(entityId)
-                        parts?.changed(entityId, report.ownerCustomerId)
-                    }
+                    ReportedEntityType.INSTRUCTION, ReportedEntityType.PART ->
+                        readers.takingAway(entityId, report.ownerCustomerId) { purgeRepository.deleteEntityShares(entityId) }
                 }
                 reportRepository.reporterIdsFor(entityId).forEach { reporter ->
                     reportRepository.resolveIfOpen(entityId, reporter, ReportResolution.MADE_PRIVATE, note, adminCustomerId, now, clock().plus(retention))
@@ -187,7 +187,7 @@ class ContentReportService(
         when (entityType) {
             ReportedEntityType.CONVERSATION -> {
                 role = conversationService.getConversationRole(entityId, customerId)
-                ownerId = conversationRepository.getConversationById(entityId)?.customerId
+                ownerId = conversationRepository.getConversationById(entityId, customerId)?.customerId
             }
             ReportedEntityType.INSTRUCTION -> {
                 val latest = instructionRepository.getLatestInstructionVersion(entityId)
@@ -216,7 +216,8 @@ class ContentReportService(
         when (entityType) {
             ReportedEntityType.CONVERSATION -> {
                 val reported = messageId?.let { conversationRepository.getMessage(entityId, it) }
-                    ?: conversationRepository.getExtent(entityId).latestMessageId?.let { conversationRepository.getMessage(entityId, it) }
+                    ?: conversationRepository.getNewestMessages(entityId, conversationRepository.getConversationHead(ownerId, entityId).recentMessageIds)
+                        .lastOrNull()?.let { conversationRepository.getMessage(entityId, it.messageId) }
                 Snapshot(
                     conversationRepository.getConversationTitle(entityId, ownerId),
                     reported?.let { excerpt("${it.role}: ${it.text}") }.orEmpty()

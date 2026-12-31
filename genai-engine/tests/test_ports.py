@@ -25,8 +25,7 @@ class _Store:
             return {"default_graph": None, "graph_by_id": ({"graphId": "G"}, []),
                     "instruction_text": "persona", "memories": [{"memoryId": "MEM#1"}],
                     "tool_records": [{"toolId": "a", "status": "active"}, {"toolId": "b", "status": "draft"}],
-                    "helper_rows": {"H": {"helperId": "H"}}, "conversation_lineage": ["C", "P"],
-                    "visible_results": [{"text": "kept"}], "record_memory_usage": None}[name]
+                    "helper_rows": {"H": {"helperId": "H"}}, "conversation_lineage": ["C", "P"], "record_memory_usage": None}[name]
         return call
 
 
@@ -87,12 +86,9 @@ class StorageSeamTest(unittest.TestCase):
             memory_mod._write_usage("A", {"turn_started_at": "t"}, [("MEM#1", "core")], "test")
         with patch.object(visibility, "_resource", side_effect=AssertionError("no DynamoDB")):
             self.assertEqual(visibility.conversation_lineage("A", "C"), ["C", "P"])
-            self.assertEqual(visibility.visible_results("A", [{"text": "x", "data_type": "notes"}]),
-                             [{"text": "kept"}])
         names = [name for name, _ in self.store.calls]
         self.assertEqual(names, ["default_graph", "graph_by_id", "instruction_text", "tool_records",
-                                 "helper_rows", "memories", "record_memory_usage", "conversation_lineage",
-                                 "visible_results"])
+                                 "helper_rows", "memories", "record_memory_usage", "conversation_lineage"])
         self.assertEqual(self.store.calls[2], ("instruction_text", ("I", 3)))
         self.assertEqual(self.store.calls[4], ("helper_rows", ("A", ["H"])))
 

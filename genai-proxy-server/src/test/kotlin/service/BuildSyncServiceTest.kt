@@ -1,5 +1,7 @@
 package com.genflowly.service
 
+import software.amazon.awssdk.services.dynamodb.model.DynamoDbException
+import software.amazon.awssdk.awscore.exception.AwsErrorDetails
 import com.genflowly.DynamoDBConstants.ARCHIVED_AT_KEY
 import com.genflowly.DynamoDBConstants.BUILD_CUSTOMER_ID_KEY
 import com.genflowly.DynamoDBConstants.CODING_JOBS_TABLE
@@ -14,6 +16,7 @@ import com.genflowly.DynamoDBConstants.CUSTOMER_USAGE_TABLE
 import com.genflowly.DynamoDBConstants.ENTITY_VERSIONS_TABLE
 import com.genflowly.DynamoDBConstants.MEMORY_ID_KEY
 import com.genflowly.DynamoDBConstants.MESSAGE_TABLE
+import com.genflowly.DynamoDBConstants.PURGE_JOBS_TABLE
 import com.genflowly.DynamoDBConstants.PINNED_AT_KEY
 import com.genflowly.DynamoDBConstants.PROJECT_ID_KEY
 import com.genflowly.DynamoDBConstants.SHARED_CONVERSATIONS_TABLE
@@ -51,6 +54,7 @@ import com.genflowly.repository.MemorySnapshot
 import com.genflowly.repository.ProjectRepository
 import com.genflowly.repository.PurgeRepository
 import com.genflowly.repository.ReadStamp
+import com.genflowly.repository.SequenceClock
 import com.genflowly.repository.UsageRollupRepository
 import com.genflowly.repository.UsageSyncRepository
 import io.ktor.client.request.bearerAuth
@@ -101,10 +105,10 @@ class BuildSyncServiceTest {
     private val ddb = DynamoDbLocal.client
     private val logger = KotlinLogging.logger {}
     private val cid = "CU-ada"
-    private val sequence = BuildSyncSequenceRepository(ddb, logger)
+    private val sequence = BuildSyncSequenceRepository(ddb, logger, now = SequenceClock())
     private val conversations = ConversationRepository(ddb, logger, mockk(relaxed = true), sequence)
     private val projects = ProjectRepository(ddb, logger, sequence)
-    private val audit = CodingAuditRepository(ddb, logger)
+    private val audit = CodingAuditRepository(ddb, logger, { _, _ -> null })
     private val purge = PurgeRepository(ddb, logger)
     private val projectService = ProjectService(projects, conversations, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true))
     private val management = mockk<ConversationManagementService>().also { service ->
@@ -120,16 +124,11 @@ class BuildSyncServiceTest {
             ConversationManagementService.DeleteResult.DELETED
         }
     }
-    private val f = AgentSpecFixture().also { f ->
-        coEvery { f.graphRepo.setGraphSyncClientId(any(), any()) } answers {
-            f.graphs.computeIfPresent(firstArg()) { _, g -> g + ("syncClientId" to AttributeValue.builder().s(secondArg<String>()).build()) }
-            Unit
-        }
-    }
+    private val f = AgentSpecFixture()
     private val cache = FakeCacheVersions()
-    private val memoryOps = MemoryOpLog(ddb, sequence, logger)
+    private val memoryOps = MemoryOpLog(ddb, sequence)
     private val memories = MemoryRepository(ddb, logger, EntityVersionRepository(ddb, logger), ops = memoryOps)
-    private val memoryService = MemoryService(memories, mockk(), mockk(relaxed = true), purge, projects, mockk(relaxed = true), com.genflowly.di.AppScope())
+    private val memoryService = MemoryService(memories, mockk(), mockk(relaxed = true), projects, mockk(relaxed = true), com.genflowly.di.AppScope())
     private val usage = UsageSyncRepository(ddb)
     private var now: Instant = Instant.now()
     private val service = BuildSyncService(
@@ -157,7 +156,7 @@ class BuildSyncServiceTest {
     fun setUp() {
         DynamoDbLocal.recreate(
             CONVERSATION_TABLE, MESSAGE_TABLE, CUSTOMER_PROJECTS_TABLE, CUSTOMER_PREFERENCES_TABLE, CODING_JOBS_TABLE, CODING_JOB_EVENTS_TABLE,
-            SHARED_CONVERSATIONS_TABLE, CONTEXT_SNAPSHOTS_TABLE, CUSTOMER_MEMORY_TABLE, ENTITY_VERSIONS_TABLE, CUSTOMER_USAGE_TABLE,
+            SHARED_CONVERSATIONS_TABLE, CONTEXT_SNAPSHOTS_TABLE, CUSTOMER_MEMORY_TABLE, ENTITY_VERSIONS_TABLE, CUSTOMER_USAGE_TABLE, PURGE_JOBS_TABLE,
         )
     }
 
@@ -190,6 +189,17 @@ class BuildSyncServiceTest {
     ) = """{"id":"$id","title":${title?.let { "\"$it\"" } ?: "null"},"projectId":${projectId?.let { "\"$it\"" } ?: "null"},
             "agentId":${agentId?.let { "\"$it\"" } ?: "null"},"lastReadAt":${lastReadAt?.let { "\"$it\"" } ?: "null"},${spaceField(space)}
             "createdAt":"${at(0)}","updatedAt":"$updatedAt"}"""
+
+    /** What another device's rename of [id] stores. */
+    private suspend fun renamed(id: String, title: String, space: Space, projectId: String? = null) = assertTrue(
+        conversations.upsertSyncedConversation(
+            cid,
+            ConversationRepository.SyncedConversation(
+                id, title, projectId, lastReadAt = null, agentId = null, client = "REACT_APP",
+                createdAt = at(0), updatedAt = Instant.now().toString(), space = space,
+            ),
+        )
+    )
 
     private fun spaceField(space: String?) = space?.let { "\"space\":\"$it\"," } ?: ""
 
@@ -570,8 +580,8 @@ class BuildSyncServiceTest {
         assertEquals("C", row(c1)!!["title"]?.s())
         assertEquals(p1, row(c1)!![PROJECT_ID_KEY]?.s())
 
-        // The server's own edit moves the clock to now: an older Mac edit loses, a newer one wins.
-        conversations.updateConversationTitle(c1, cid, "Server")
+        // Another device's edit moves the clock to now: an older Mac edit loses, a newer one wins.
+        renamed(c1, "Server", Space.BUILD, projectId = p1)
         service.push(cid, body("conversations" to listOf(conversation(c1, "Mac, older", at(30)))))
         assertEquals("Server", row(c1)!!["title"]?.s())
         service.push(cid, body("conversations" to listOf(conversation(c1, "Mac, newer", Instant.now().plusSeconds(60).toString()))))
@@ -764,6 +774,78 @@ class BuildSyncServiceTest {
     }
 
     @Test
+    fun `an agent's edit counts from when it was made, for a Mac whose times are the cloud's (UA-857)`() = runBlocking {
+        val graphId = service.push(cid, body("agents" to listOf(agent(a1, at(1))))).agentIds.getValue(a1)
+        fun web(name: String, madeAt: String) { f.graphs[graphId] = f.graphs.getValue(graphId) - "syncUpdatedAt" + mapOf("name" to name, "updatedAt" to madeAt).mapValues { AttributeValue.builder().s(it.value).build() } }
+        suspend fun edit(name: String, madeAt: String, corrected: Boolean = true) =
+            service.push(cid, JsonObject(body("agents" to listOf(agent(a1, madeAt, codingSpec(name)))) + if (corrected) mapOf("cloudTimes" to kotlinx.serialization.json.JsonPrimitive(true)) else emptyMap()))
+        suspend fun shown() = service.pull(cid, null, 50)["agents"]!!.jsonArray.single().jsonObject["updatedAt"]!!.jsonPrimitive.content
+        fun name() = f.graphs.getValue(graphId)["name"]?.s()
+
+        web("The first", at(0))
+        edit("Made second", at(20))
+        assertEquals(Instant.parse(at(20)).plusMillis(1).toString(), shown())
+        edit("Made first", at(10))
+        assertEquals("Made second", name())
+        edit("Made third", at(30))
+        assertEquals("Made third" to Instant.parse(at(30)).plusMillis(1).toString(), name() to shown())
+
+        val clamped = edit("From the future", Instant.now().plusSeconds(60).toString()).clamped.single()
+        assertEquals("From the future" to clamped.updatedAt, name() to shown())
+        assertTrue(Instant.parse(shown()) <= Instant.now().plusMillis(1))
+
+        web("The first", at(0))
+        val before = Instant.now()
+        edit("An older Mac's", at(20), corrected = false)
+        assertEquals("An older Mac's", name())
+        assertTrue(Instant.parse(shown()) >= before)
+        edit("Made before that came", at(30))
+        assertEquals("An older Mac's", name())
+    }
+
+    @Test
+    fun `an agent another commit overtakes is asked for again, and the rest of the push applies (UA-858)`() = runBlocking {
+        val graphId = service.push(cid, body("agents" to listOf(agent(a1, at(1))))).agentIds.getValue(a1)
+        val edit = agent(a1, Instant.now().plusSeconds(60).toString(), codingSpec("Fixer, newer"))
+        f.versionStore.refuseCommits = { it == "AGENT#$graphId" }
+        val overtaken = service.push(cid, body("agents" to listOf(edit), "conversations" to listOf(conversation(c1, "Goes on", at(1)))))
+        assertEquals(listOf(BuildSyncService.Rejected("agents", a1, SyncMessage.SYNC_UNKNOWN_PARENT, mapOf("id" to a1))), overtaken.rejected)
+        assertNotNull(conversations.getConversationRow(cid, c1))
+
+        f.versionStore.refuseCommits = { false }
+        assertEquals(emptyList(), service.push(cid, body("agents" to listOf(edit))).rejected)
+        assertEquals("Fixer, newer", f.graphs[graphId]!!["name"]?.s())
+    }
+
+    @Test
+    fun `an agent's change whose read fails is never answered as taken, so the Mac sends it again`() = runBlocking<Unit> {
+        val graphId = service.push(cid, body("agents" to listOf(agent(a1, at(1))))).agentIds.getValue(a1)
+        val edit = agent(a1, Instant.now().plusSeconds(60).toString(), codingSpec("Fixer, newer"))
+        coEvery { f.graphRepo.getCustomerGraph(graphId) } throws DynamoDbException.builder().message("internal").statusCode(500).build()
+        assertFailsWith<DynamoDbException> { service.push(cid, body("agents" to listOf(edit))) }
+
+        coEvery { f.graphRepo.getCustomerGraph(graphId) } answers { f.graphs[graphId] }
+        assertEquals(emptyList(), service.push(cid, body("agents" to listOf(edit))).rejected)
+        assertEquals("Fixer, newer", f.graphs[graphId]!!["name"]?.s())
+    }
+
+    @Test
+    fun `an agent whose stored copy can never be read is refused alone, and the rest of the push applies`() = runBlocking<Unit> {
+        val graphId = service.push(cid, body("agents" to listOf(agent(a1, at(1))))).agentIds.getValue(a1)
+        coEvery { f.graphRepo.getCustomerGraph(graphId) } throws DynamoDbException.builder().statusCode(400)
+            .awsErrorDetails(AwsErrorDetails.builder().errorCode("ValidationException").errorMessage("One or more parameter values are not valid").build()).build()
+
+        val result = service.push(cid, body(
+            "agents" to listOf(agent(a1, Instant.now().plusSeconds(60).toString(), codingSpec("Fixer, newer"))),
+            "conversations" to listOf(conversation(c1, "Goes on", at(1))),
+        ))
+
+        val detail = mapOf("detail" to "it is not an agent this server can read")
+        assertEquals(listOf(BuildSyncService.Rejected("agents", a1, SyncMessage.SYNC_AGENT_INVALID, detail)), result.rejected)
+        assertNotNull(conversations.getConversationRow(cid, c1))
+    }
+
+    @Test
     fun `a refused agent's detail is a coded failure's text or a fixed one, never an exception's (UA-715)`() {
         val parser = kotlinx.serialization.SerializationException("Unexpected JSON token at offset 3 in com.genflowly.models.api.EditorGraph: JSON input: {secret}")
         assertEquals("it is not an agent this server can read", rejectionDetail(parser))
@@ -893,6 +975,19 @@ class BuildSyncServiceTest {
         assertEquals(2, audit.events(ended).events.size)
     }
 
+    @Test
+    fun `a job of a deleted conversation is refused and stored nowhere, also in the push that deletes it`() = runBlocking {
+        val refused = listOf(BuildSyncService.Rejected("jobs", job, SyncMessage.SYNC_UNKNOWN_CONVERSATION))
+        val pushed = """{"record":${jobRecord()},"events":[${event(1)}],"diffChunks":["diff"]}"""
+        service.push(cid, body("conversations" to listOf(conversation(c1, "A", at(1)))))
+
+        assertEquals(refused, service.push(cid, body("tombstones" to listOf(tombstone("conversations", c1)), "jobs" to listOf(pushed))).rejected)
+        assertEquals(refused, service.push(cid, body("jobs" to listOf(pushed))).rejected)
+        assertNull(audit.getJob(cid, job))
+        assertEquals(refused, service.push("CU-grace", body("jobs" to listOf(pushed))).rejected, "nor from another account")
+        assertEquals(0, ddb.scan { it.tableName(CODING_JOB_EVENTS_TABLE) }.count())
+    }
+
     // ─── The Chat space ───────────────────────────────────────────────────────
 
     private fun engineMessage(conversationId: String, role: String, previous: String?, text: String = "From the engine", sequence: Int = 0) = Message(
@@ -945,11 +1040,14 @@ class BuildSyncServiceTest {
         assertEquals(emptyList(), history.ids("projects"))
         assertEquals(setOf("build"), (history.rows("conversations") + history.rows("messages") + history.rows("pins")).map { it.field("space") }.toSet())
         assertFalse(history.hasMore())
-        assertEquals("""{"phase":"changes","seq":"${sequence.current(cid)}"}""", history.cursor().decoded())
+        // A conversation the history missed comes whole with the first changes; there is none.
+        assertEquals("""{"phase":"changes","seq":"${sequence.current(cid)}","floor":"-2"}""", history.cursor().decoded())
+        val quiet = service.pull(cid, history.cursor(), 50)
+        assertEquals("""{"phase":"changes","seq":"${sequence.current(cid)}"}""", quiet.cursor().decoded())
 
         engineTurn(c2, engineMessage(c2, "assistant", m2))
         service.push(cid, body("conversations" to listOf(conversation(c1, "Build, renamed", at(30)))))
-        val changes = service.pull(cid, history.cursor(), 50)
+        val changes = service.pull(cid, quiet.cursor(), 50)
         assertEquals(listOf(c1), changes.ids("conversations"))
         assertEquals(emptyList(), changes.ids("messages"))
         assertFalse(changes.cursor().decoded().contains("chatSince"))
@@ -1019,7 +1117,7 @@ class BuildSyncServiceTest {
     @Test
     fun `a chat row's title, pin and project are last-writer-wins against the web's own edits`() = runBlocking {
         service.push(cid, body("conversations" to listOf(conversation(c1, "Mac", at(10), space = "chat")), "pins" to listOf(pin(c1, at(10), at(10), space = "chat"))))
-        conversations.updateConversationTitle(c1, cid, "Web")
+        renamed(c1, "Web", Space.CHAT)
         conversations.unpinConversation(c1, cid)
         service.push(cid, body("conversations" to listOf(conversation(c1, "Mac, older", at(30), space = "chat")), "pins" to listOf(pin(c1, at(30), at(30), space = "chat"))))
         assertEquals("Web", row(c1)!!["title"]?.s())
@@ -1056,8 +1154,8 @@ class BuildSyncServiceTest {
         val prompt = engineMessage(c1, "user", m2)
         val reply = engineMessage(c1, "assistant", prompt.messageId)
         engineTurn(c1, prompt, reply)
-        // The web renames c2 and starts c3; c2 and c3 end up changed in the same instant.
-        conversations.updateConversationTitle(c2, cid, "Two, renamed")
+        // Another device renames c2 and the web starts c3; c2 and c3 end up changed in the same instant.
+        renamed(c2, "Two, renamed", Space.CHAT)
         val c3 = Conversation(customerId = cid, client = "REACT_APP")
         conversations.createConversation(c3)
         engineTurn(c3.conversationId, engineMessage(c3.conversationId, "user", null, "Hello"))

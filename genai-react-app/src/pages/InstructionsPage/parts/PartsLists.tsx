@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { useQuery } from '@tanstack/react-query'
@@ -10,18 +10,16 @@ import { PART_SEARCH_QUERY_KEY } from '../../../hooks/queries/queryKeys'
 import { usePartsList } from '../../../hooks/queries/useParts'
 import { PartResponse } from '../../../models/part.models'
 import { listParts, searchParts } from '../../../services/partService'
-import { ServerMessageError } from '../../../utils/serverMessage'
 import { NEW_INSTRUCTION_PATH, NEW_PART_PATH, instructionPath, partPath } from '../instructionPaths'
 import { readerVisibility } from '../partInfo'
 import { AccountHint, useAccountHint } from '../../../components/common/AccountHint/AccountHint'
+import SearchNotice from '../../../components/common/SearchNotice/SearchNotice'
 import pageStyles from '../InstructionsPage.module.scss'
 import styles from './PartPages.module.scss'
 
 const PREVIEW_CHARS = 140
 const SEARCH_DEBOUNCE_MS = 250
 const LIBRARY_SEARCH_LIMIT = 50
-// An account without a vector store can't search; the loaded list is filtered instead.
-const SEARCH_NOT_SET_UP = ['SEARCH_NOT_CONFIGURED', 'EMBEDDING_KEY_MISSING']
 
 /** Where a part goes once someone picks an instruction for it. */
 function usePlacePart() {
@@ -88,17 +86,18 @@ function UseInInstruction({ part, pinned }: { part: PartResponse; pinned: boolea
     )
 }
 
-function ListBody({ parts, loading, failed, empty, pinned, addTo }: {
+function ListBody({ parts, loading, failed, failedText, empty, pinned, addTo }: {
     parts: PartResponse[]
     loading: boolean
     failed: boolean
+    failedText?: string
     empty: string
     pinned: boolean
     addTo?: string | null
 }) {
     const { t } = useTranslation()
     const place = usePlacePart()
-    if (failed && parts.length === 0) return <p className={pageStyles.state}>{t('instructionsPage.lists.loadFailed')}</p>
+    if (failed && parts.length === 0) return <p className={pageStyles.state}>{failedText ?? t('instructionsPage.lists.loadFailed')}</p>
     if (loading && parts.length === 0) return <p className={pageStyles.state}>{t('instructionsPage.loading')}</p>
     if (parts.length === 0) return <p className={pageStyles.state} data-testid="parts-empty">{empty}</p>
     return (
@@ -188,8 +187,7 @@ export function PartsListView({ scope }: { scope: 'mine' | 'shared' }): React.Re
 }
 
 /**
- * The Library: every public part, searched by meaning on the server (or by
- * name on the page when the account's search isn't set up). A part used
+ * The Library: every public part, searched on the server. A part used
  * from here is pinned to the version picked, so nobody else's later edit
  * reaches an instruction unasked. Arriving from a sheet (`addTo`), each row
  * offers Add to this instruction.
@@ -210,27 +208,12 @@ export function LibraryView({ addTo }: { addTo: string | null }): React.ReactEle
     const all = usePartsList('library', !hint)
     const search = useQuery({
         queryKey: [PART_SEARCH_QUERY_KEY, customerId, 'library-page', debounced, cacheVersions?.parts ?? null],
-        queryFn: async () => {
-            try {
-                return (await searchParts(await getAccessTokenSilently(), debounced, 'library', LIBRARY_SEARCH_LIMIT)).parts
-            } catch (error) {
-                if (error instanceof ServerMessageError && error.status === 409 && SEARCH_NOT_SET_UP.includes(error.code ?? '')) return null
-                throw error
-            }
-        },
+        queryFn: async () => searchParts(await getAccessTokenSilently(), debounced, 'library', LIBRARY_SEARCH_LIMIT),
         enabled: isAuthenticated && debounced !== '' && !hint,
         staleTime: Infinity,
         retry: false,
     })
-    const parts = useMemo(() => {
-        if (!debounced) return all.data?.parts ?? []
-        if (search.data) return search.data
-        if (search.data === null) {
-            const needle = debounced.toLowerCase()
-            return (all.data?.parts ?? []).filter(part => part.name.toLowerCase().includes(needle) || part.text.toLowerCase().includes(needle))
-        }
-        return []
-    }, [debounced, search.data, all.data])
+    const parts = (debounced ? search : all).data?.parts ?? []
 
     return (
         <section className={pageStyles.panelContent} aria-label={t('instructionsPage.lists.libraryTitle')} data-testid="parts-library">
@@ -251,10 +234,12 @@ export function LibraryView({ addTo }: { addTo: string | null }): React.ReactEle
                             data-testid="library-search"
                         />
                     </div>
+                    {debounced && !search.isFetching && <SearchNotice notice={search.data?.notice} />}
                     <ListBody
                         parts={parts}
                         loading={debounced ? search.isFetching && search.data === undefined : all.isPending}
                         failed={debounced ? search.isError : all.isError}
+                        failedText={debounced ? t('layout.mobileMenu.searchFailed') : undefined}
                         empty={t(debounced ? 'instructionsPage.lists.empty.noMatches' : 'instructionsPage.lists.empty.library')}
                         pinned
                         addTo={addTo}

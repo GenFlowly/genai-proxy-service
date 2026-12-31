@@ -3,7 +3,7 @@ import { Unreachable } from './api';
 import { isJob, Job, JobOrigin } from './job';
 import { POLL_BACKOFF_MS } from './jobLoop';
 import type { JobApi, LocalJobApi } from './localJobApi';
-import type { LogFields } from './log';
+import { describeError, LogFields } from './log';
 
 export interface JobSourceOptions {
   /** The server's calls, made with the window's token. */
@@ -118,7 +118,7 @@ export class JobSource implements JobApi {
         }
       },
       (error: unknown) => {
-        if (!(error instanceof Unreachable)) this.log('server job poll error', { message: String((error as Error).message) });
+        if (!(error instanceof Unreachable)) this.log('server job poll error', { error: describeError(error) });
         this.backOff();
       },
     ).finally(() => {

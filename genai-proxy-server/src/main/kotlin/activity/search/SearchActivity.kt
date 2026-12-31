@@ -34,13 +34,13 @@ fun Route.registerSearchRoutes(
         get(Routes.SEARCH, {
             tags("Search")
             summary = "Semantic search across the customer's data"
-            description = "Searches conversations, notes, memories and emails by meaning. " +
+            description = "Searches conversations, memories, instructions and parts by meaning. " +
                     "Query parameter 'q' is required; 'limit' caps results (max $MAX_LIMIT); " +
                     "'types' optionally restricts the searched data types as a comma-separated " +
-                    "list (e.g. types=conversation,notes); 'space' (chat by default, or build) " +
+                    "list (e.g. types=conversation,memory); 'space' (chat by default, or build) " +
                     "keeps only that space's conversations. Returns matched items ranked by " +
                     "similarity, each with its best-matching snippet. With a developer API key only " +
-                    "conversations are searched: notes, memories and emails need a signed-in session."
+                    "conversations are searched: the other types need a signed-in session."
             response {
                 code(HttpStatusCode.OK) {
                     description = "Matching items across all searched data types, best match first"
@@ -50,13 +50,8 @@ fun Route.registerSearchRoutes(
                     description = "Missing or blank 'q' query parameter, or unknown '$SPACE_PARAM' (SPACE_INVALID)"
                     body<ErrorResponse>()
                 }
-                code(HttpStatusCode.Conflict) {
-                    description = "Search isn't set up for this customer (code SEARCH_NOT_CONFIGURED); " +
-                            "'reason' names the missing setting: VECTOR_DB_NOT_CONFIGURED or EMBEDDING_KEY_MISSING"
-                    body<SearchErrorResponse>()
-                }
                 code(HttpStatusCode.BadGateway) {
-                    description = "The search backend failed (code SEARCH_UNAVAILABLE)"
+                    description = "The search couldn't run (code SEARCH_UNAVAILABLE)"
                     body<SearchErrorResponse>()
                 }
                 code(HttpStatusCode.InternalServerError) {
@@ -94,10 +89,10 @@ fun Route.registerSearchRoutes(
                     call.respond(HttpStatusCode.OK, SearchResponse(results = emptyList()))
                     return@get
                 }
-                val results = unifiedSearchService.search(customerId, query, limit, searched, space)
-                    .filter { !keyCaller || it.type in DEVELOPER_SEARCH_TYPES }
+                val found = unifiedSearchService.search(customerId, query, limit, searched, space)
+                val results = found.results.filter { !keyCaller || it.type in DEVELOPER_SEARCH_TYPES }
 
-                call.respond(HttpStatusCode.OK, SearchResponse(results = results))
+                call.respond(HttpStatusCode.OK, found.copy(results = results))
             } catch (e: Exception) {
                 if (call.respondSearchFailure(e)) return@get
                 call.respondInternalError(e)

@@ -40,6 +40,8 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.slf4j.LoggerFactory
@@ -47,6 +49,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import software.amazon.awssdk.services.dynamodb.model.DynamoDbException
 
 /**
  * POST /api/v1/onboard with Auth0's /userinfo stubbed: the body's email never reaches the
@@ -58,7 +61,7 @@ class OnboardRoutesTest {
     private val adminEmail = "boss@genflowly.com"
     private val sub = "auth0|attacker"
     private val appConfig = AppConfig(
-        awsRegion = "us-east-1", retrievalServerUrl = "http://localhost:9999", encodingServerUrl = null,
+        awsRegion = "us-east-1", retrievalServerUrl = "http://localhost:9999",
         kmsKeyId = "test-key", attachmentsBucket = "test-bucket",
         adminEmails = setOf(adminEmail), adminCustomerIds = emptySet(),
         auth0Domain = "tenant.example.com", auth0Audience = "https://api.example.com",
@@ -171,6 +174,16 @@ class OnboardRoutesTest {
         assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
         coVerify { profileRepo.onboardCustomer(sub, "REACT_APP", any(), "attacker@example.com", "Mallory", null, any(), any()) }
         coVerify(exactly = 0) { profileRepo.onboardCustomer(any(), "ADMIN_PANEL", any(), any(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `a state of the vector database that can't be read is said to be unknown, not that there is none`() = testApplication {
+        setUp()
+        suspend fun state() = Json.parseToJsonElement(onboard().also { assertEquals(HttpStatusCode.OK, it.status) }.bodyAsText()).jsonObject["vectorDBConfigStatusList"]
+        assertEquals(JsonArray(emptyList()), state())
+
+        coEvery { credentials.getCustomerVectorDBConfigStatusList(any()) } throws DynamoDbException.builder().message("no answer").build()
+        assertEquals(JsonNull, state())
     }
 
     @Test

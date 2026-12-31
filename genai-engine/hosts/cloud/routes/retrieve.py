@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import time
 from uuid import uuid4
@@ -17,7 +18,7 @@ from graph.other_keys import OtherKeyUsage
 from models import ExecuteAgentGraphRequest, RetrieveRequest
 from routes import attachment_keys
 from routes.body_keys import refuse_body_key
-from streaming import stream_response
+from streaming import key_failure, log_stream_failure, model_is_gone, stream_response
 from turn_setup import (  # noqa: F401  (the durable workflows and tests import them from here)
     _FALLBACK_CONFIG,
     _FALLBACK_MEMORY_NODE_ID,
@@ -73,7 +74,8 @@ async def retrieve(req: RetrieveRequest, request: Request):
         )
 
     if req.agentic:
-        graph, node_type_map, node_name_map, node_configs, streaming_nodes, max_iterations = _resolve_graph(req.customer_id, req.graph_id)
+        graph, node_type_map, node_name_map, node_configs, streaming_nodes, max_iterations = await asyncio.to_thread(
+            _resolve_graph, req.customer_id, req.graph_id)
     else:
         graph, node_type_map, node_name_map, node_configs, streaming_nodes, max_iterations = _direct_graph()
     builtin_tools = _enabled_builtin_tools(node_type_map, node_configs)
@@ -126,8 +128,9 @@ async def retrieve(req: RetrieveRequest, request: Request):
             detail={"error_type": "attachment_error", "message": str(e), **_coded(e)},
         )
     except Exception as e:
-        logger.error("Graph invocation failed: %s", e, exc_info=True)
-        raise HTTPException(status_code=500, detail=messages.safe_detail(e, "ENGINE_GRAPH_FAILED"))
+        said = key_failure(e)
+        log_stream_failure(e, said or "graph", "Graph invocation")
+        raise HTTPException(status_code=500, detail={**messages.safe_detail(e, "ENGINE_GRAPH_FAILED"), "key_failure": said})
 
 
 def _coded(e: ImageNormalizationError) -> dict:
@@ -150,7 +153,7 @@ async def execute_agent_graph(req: ExecuteAgentGraphRequest, request: Request):
     """
     req.customer_id = service_auth.require_customer(request, req.customer_id)
     refuse_body_key(req.llm_credentials, source="agent_graph", vendor=req.llm_provider)
-    graph_data = get_graph_and_nodes_by_id(req.graph_id)
+    graph_data = await asyncio.to_thread(get_graph_and_nodes_by_id, req.graph_id)
     if graph_data is None:
         raise HTTPException(status_code=404, detail=f"graph {req.graph_id} not found")
 
@@ -169,13 +172,13 @@ async def execute_agent_graph(req: ExecuteAgentGraphRequest, request: Request):
             result = await runs_module.run_request_agent(run_id, run_input)
             return JSONResponse(result)
         except Exception as e:
-            logger.error("Durable agent graph %s failed: %s", req.graph_id, e, exc_info=True)
+            log_stream_failure(e, "graph", f"Durable agent graph {req.graph_id}")
             raise HTTPException(status_code=500, detail=messages.safe_detail(e, "ENGINE_GRAPH_FAILED"))
 
     graph_record, nodes = graph_data
     graph, max_iterations = get_or_build_graph(f"graph#{req.graph_id}", graph_record, nodes)
-    node_configs, response_prompt = _prepare_agent_node_configs(
-        nodes, req.variables, req.customer_id, graph_record.get("customerId"))
+    node_configs, response_prompt = await asyncio.to_thread(
+        _prepare_agent_node_configs, nodes, req.variables, req.customer_id, graph_record.get("customerId"))
     state = _build_agent_graph_state(req, node_configs, response_prompt)
 
     logger.info(
@@ -191,5 +194,10 @@ async def execute_agent_graph(req: ExecuteAgentGraphRequest, request: Request):
             "usage": on_other_keys.add_to(result.get("usage", {})),
         })
     except Exception as e:
-        logger.error("Agent graph %s execution failed: %s", req.graph_id, e, exc_info=True)
-        raise HTTPException(status_code=500, detail=messages.safe_detail(e, "ENGINE_GRAPH_FAILED"))
+        said = key_failure(e)
+        log_stream_failure(e, said or "graph", f"Agent graph {req.graph_id}")
+        raise HTTPException(status_code=500, detail={
+            **messages.safe_detail(e, "ENGINE_GRAPH_FAILED"),
+            "model_gone": model_is_gone(e, req.llm_model),
+            "key_failure": said,
+        })

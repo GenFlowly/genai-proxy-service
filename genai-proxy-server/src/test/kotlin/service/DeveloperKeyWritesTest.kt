@@ -130,7 +130,7 @@ class DeveloperKeyWritesTest {
         }
         val service = InstructionService(
             repo, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
-            mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), ContentFilter(emptyList()),
+            mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), ContentFilter(emptyList()),
             keyWrites = writes,
         )
         nodes["CU1"] = listOf("CODING_AGENT")

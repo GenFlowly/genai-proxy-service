@@ -44,7 +44,7 @@ class ConversationShareRoutesTest {
     private val editor = "CU-EDITOR"
 
     private val conversationRepo = mockk<ConversationRepository>(relaxed = true).also {
-        coEvery { it.getConversationById(conv) } returns Conversation(conversationId = conv, customerId = owner, client = "web")
+        coEvery { it.getConversationById(conv, any()) } returns Conversation(conversationId = conv, customerId = owner, client = "web")
         coEvery { it.isConversationArchived(conv, owner) } returns false
         it.opens(conv, emptyList())
     }
@@ -55,7 +55,7 @@ class ConversationShareRoutesTest {
     private val profiles = mockk<CustomerProfileService>(relaxed = true)
     private val management = ConversationManagementService(
         ConversationService(conversationRepo, shareRepo, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), ContentFilter(emptyList())),
-        conversationRepo, shareRepo, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
+        conversationRepo, shareRepo, mockk(relaxed = true), mockk(relaxed = true),
         mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), com.genflowly.di.AppScope(), mockk(relaxed = true), ContentFilter(emptyList())
     )
 

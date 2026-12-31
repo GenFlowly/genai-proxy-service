@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as cdk from 'aws-cdk-lib';
-import { ADMIN_AUDIT_LOG_TABLE, FLY_ACCESS_KEY_GENERATIONS, flyioSecretNames } from '../lib/flyio-iam-stack';
+import { ADMIN_AUDIT_LOG_TABLE, FLY_ACCESS_KEY_GENERATIONS } from '../lib/flyio-iam-stack';
 import { buildStacks, flat, list, logicalIdOf, resourcesOfType, statements, STAGES_UNDER_TEST, toJson, walk } from './stacks';
 
 for (const stage of STAGES_UNDER_TEST) {
@@ -55,6 +55,26 @@ for (const stage of STAGES_UNDER_TEST) {
     });
   });
 
+  test(`${stage}: the proxy sends to the index-events queue and reads only a customer's deletion of the index's table (UA-766)`, () => {
+    const grants = (prefix: string) =>
+      statementsOf(prefix)
+        .map((s) => flat(s.statement))
+        .filter((s) => s.Effect === 'Allow' && /index-events|embedding-queue/.test(JSON.stringify(s.Resource)))
+        .map(({ Action, Resource, Condition }) => ({ Action, Resource, Condition }));
+    const arn = (service: string, name: string) => `arn:<Partition>:${service}:<Region>:<AccountId>:${name}`;
+    assert.deepEqual(grants('FlyioServiceUser'), [
+      { Action: 'sqs:SendMessage', Resource: arn('sqs', `encoding-service-${stage}-index-events`), Condition: undefined },
+      {
+        Action: 'dynamodb:GetItem',
+        Resource: arn('dynamodb', `table/encoding-service-${stage}-embedding-queue`),
+        Condition: { 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['deletion#*'] } },
+      },
+    ]);
+    assert.deepEqual(grants('RetrievalServerUser'), []);
+    const sends = statementsOf('FlyioServiceUser').filter((s) => list<string>(s.statement.Action).some((a) => a.startsWith('sqs:') || a === '*'));
+    assert.equal(sends.length, 1);
+  });
+
   test(`${stage}: the retrieval server only decrypts, with the vendor-key key and the sealing key (UA-510, UA-580)`, () => {
     assert.deepEqual(kmsActions('RetrievalServerUser'), {
       'vendor-key': ['kms:Decrypt'],
@@ -85,7 +105,7 @@ for (const stage of STAGES_UNDER_TEST) {
   test(`${stage}: no output of the IAM or bootstrap stack carries a secret (UA-678)`, () => {
     assert.deepEqual(secretBearingOutputs(template), []);
     assert.deepEqual(secretBearingOutputs(bootstrapTemplate), []);
-    assert.ok(Object.keys(template.Outputs).every((name) => !/SecretAccessKey/.test(name)));
+    assert.ok(Object.keys(template.Outputs ?? {}).every((name) => !/SecretAccessKey/.test(name)));
     assert.ok(Object.keys(bootstrapTemplate.Outputs ?? {}).every((name) => !/SECRET/.test(name)));
   });
 
@@ -94,46 +114,6 @@ for (const stage of STAGES_UNDER_TEST) {
     assert.deepEqual(resourcesOfType(bootstrapTemplate, 'AWS::IAM::AccessKey'), []);
     assert.deepEqual(resourcesOfType(bootstrapTemplate, 'AWS::SecretsManager::Secret'), []);
     assert.equal(resourcesOfType(bootstrapTemplate, 'AWS::IAM::RolePolicy').length, 1);
-  });
-
-  const secretOf = (name: string) => {
-    const found = resourcesOfType(template, 'AWS::SecretsManager::Secret').filter(([, r]) => r.Properties.Name === name);
-    assert.equal(found.length, 1, `one secret named ${name}`);
-    return found[0];
-  };
-  // The access key whose SecretAccessKey the secret's value holds, and that key's user.
-  const keyInSecret = (secret: any) => {
-    const atts = [...walk(secret.Properties.SecretString)].filter((v) => v?.['Fn::GetAtt']?.[1] === 'SecretAccessKey');
-    assert.equal(atts.length, 1);
-    const keyId = atts[0]['Fn::GetAtt'][0];
-    assert.equal(template.Resources[keyId].Type, 'AWS::IAM::AccessKey');
-    return template.Resources[keyId].Properties.UserName.Ref;
-  };
-
-  test(`${stage}: each Fly app's key is kept in its own stage-named Secrets Manager secret (UA-678)`, () => {
-    const names = flyioSecretNames(stage);
-    assert.equal(keyInSecret(secretOf(names.proxyAwsAccessKey)[1]), userId('FlyioServiceUser'));
-    assert.equal(keyInSecret(secretOf(names.retrievalAwsAccessKey)[1]), userId('RetrievalServerUser'));
-    assert.ok(names.proxyAwsAccessKey.includes(`-${stage}-`));
-  });
-
-  test(`${stage}: no IAM user may read the Fly secrets; only the OIDC deploy role in GitHubOidcStack does (UA-678, UA-694)`, () => {
-    const grants = statements(template).filter((s) =>
-      list<string>(s.statement.Action).some((a) => a.startsWith('secretsmanager:'))
-    );
-    assert.deepEqual(grants, []);
-    assert.equal(resourcesOfType(template, 'AWS::IAM::ManagedPolicy').filter(([id]) => id.startsWith('GitHubActions')).length, 0);
-  });
-
-  test(`${stage}: the engine service key is a generated 64-character secret with no punctuation, never in the template (UA-679)`, () => {
-    const [, secret] = secretOf(flyioSecretNames(stage).engineServiceKey);
-    assert.equal(secret.Properties.SecretString, undefined);
-    assert.deepEqual(secret.Properties.GenerateSecretString, {
-      ExcludePunctuation: true,
-      IncludeSpace: false,
-      PasswordLength: 64,
-    });
-    assert.ok(template.Outputs.EngineServiceKeySecretArn.Value.Ref);
   });
 
   test(`${stage}: neither Fly user may invoke a Lambda, and no Allow names every resource (UA-708)`, () => {
@@ -208,32 +188,24 @@ for (const stage of STAGES_UNDER_TEST) {
     assert.equal(checked, dynamo.dynamoDbTableList.length - 1);
   });
 
-  const keysOf = (t: any) =>
-    resourcesOfType(t, 'AWS::IAM::AccessKey').map(([id, k]) => ({ id, user: JSON.stringify(k.Properties.UserName), serial: k.Properties.Serial }));
-  const secretKeyRef = (t: any, secretName: string) => {
-    const [, secret] = resourcesOfType(t, 'AWS::SecretsManager::Secret').find(([, s]) => s.Properties.Name === secretName)!;
-    return JSON.stringify(secret.Properties.SecretString).match(/"Ref":"([A-Za-z0-9]+)"/)?.[1];
-  };
-  const names = flyioSecretNames(stage);
-
-  test(`${stage}: the keys printed in CI logs before UA-678 are gone, and the secrets carry generation 1 (UA-678)`, () => {
-    assert.deepEqual(FLY_ACCESS_KEY_GENERATIONS[stage], [1]);
-    const keys = keysOf(template);
-    assert.equal(keys.length, 2);
-    assert.ok(keys.every((k) => /G1/.test(k.id) && k.serial === undefined), JSON.stringify(keys));
-    assert.match(secretKeyRef(template, names.proxyAwsAccessKey) ?? '', /^FlyioUserAccessKeyG1/);
-    assert.match(secretKeyRef(template, names.retrievalAwsAccessKey) ?? '', /^RetrievalServerAccessKeyG1/);
+  test(`${stage}: each Fly user holds one key, and CloudFormation makes none of them, so none is in a stack's state (UA-678)`, () => {
+    assert.deepEqual(FLY_ACCESS_KEY_GENERATIONS[stage], [2]);
+    assert.deepEqual(resourcesOfType(template, 'AWS::IAM::AccessKey'), []);
+    const keys = resourcesOfType(template, 'Custom::FlyAccessKey').map(([, k]) => [k.Properties.UserName.Ref, Number(k.Properties.Generation)]);
+    assert.deepEqual(keys.sort(), [[userId('FlyioServiceUser'), 2], [userId('RetrievalServerUser'), 2]].sort());
   });
 
-  test(`${stage}: dropping generation 0 leaves the secrets on the keys the apps already use (UA-678)`, () => {
-    const before = toJson(buildStacks(stage, { accessKeyGenerations: [0, 1] }).iam);
-    assert.equal(keysOf(before).length, 4);
-    assert.equal(secretKeyRef(template, names.proxyAwsAccessKey), secretKeyRef(before, names.proxyAwsAccessKey));
-    assert.equal(secretKeyRef(template, names.retrievalAwsAccessKey), secretKeyRef(before, names.retrievalAwsAccessKey));
+  test(`${stage}: the newest generation is stored last (UA-678)`, () => {
+    const rotated = toJson(buildStacks(stage, { accessKeyGenerations: [3, 2] }).iam);
+    const keys = resourcesOfType(rotated, 'Custom::FlyAccessKey');
+    for (const [, key] of keys.filter(([, k]) => k.Properties.Generation === 3)) {
+      const [older] = keys.find(([, k]) => k.Properties.Generation === 2 && k.Properties.ParameterName === key.Properties.ParameterName)!;
+      assert.ok(key.DependsOn.includes(older));
+    }
   });
 
   test(`${stage}: a third key generation is refused, since IAM allows two keys per user (UA-678)`, () => {
-    assert.throws(() => buildStacks(stage, { accessKeyGenerations: [0, 1, 2] }), /one or two access key generations/);
+    assert.throws(() => buildStacks(stage, { accessKeyGenerations: [1, 2, 3] }), /one or two access key generations/);
     assert.throws(() => buildStacks(stage, { accessKeyGenerations: [] }), /one or two access key generations/);
   });
 }

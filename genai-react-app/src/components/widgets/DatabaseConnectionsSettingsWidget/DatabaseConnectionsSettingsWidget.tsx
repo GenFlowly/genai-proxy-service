@@ -2,6 +2,7 @@ import React, { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useAuth } from '../../../context/AuthContext'
 import { storeCustomerVectorDBConfig } from '../../../services/storeCustomerVectorDBConfigService'
+import { keyChangeErrorText } from '../../../services/keyChanges'
 import { CredentialCard, PillButton } from '@genflowly/component-library'
 import { ICONS } from '../../../constants/icons'
 import { InputTextWithHint } from '@genflowly/component-library'
@@ -21,7 +22,7 @@ interface DatabaseConnectionsSettingsWidgetProps {
 /** The customer's own Zilliz (Milvus Cloud) connection: its status and the form that saves or replaces it. */
 export default function DatabaseConnectionsSettingsWidget({ narrow = false, title, hideStatus = false }: DatabaseConnectionsSettingsWidgetProps = {}): React.ReactElement {
     const { t } = useTranslation()
-    const { customerId, getAccessTokenSilently, isAuthenticated, updateVectorDBConfigStatus } = useAuth()
+    const { customerId, getAccessTokenSilently, isAuthenticated, updateVectorDBConfigStatus, reloadKeys } = useAuth()
     const { showToast } = useToast()
 
     const [zillizEndpoint, setZillizEndpoint] = useState<string>('')
@@ -69,9 +70,12 @@ export default function DatabaseConnectionsSettingsWidget({ narrow = false, titl
             setZillizEndpoint('')
             setZillizToken('')
             showToast(t('dbSettings.databaseConnectionsSettingsWidget.zillizSavedSuccessfully'))
-        } catch (error: any) {
+        } catch (error) {
             console.error(error)
-            showToast(error.message || t('dbSettings.databaseConnectionsSettingsWidget.errorSavingZilliz'))
+            void reloadKeys()
+            showToast(keyChangeErrorText(
+                error, t('dbSettings.databaseConnectionsSettingsWidget.milvusCloud'), t('dbSettings.databaseConnectionsSettingsWidget.errorSavingZilliz'),
+            ))
         } finally {
             setSavingZilliz(false)
         }

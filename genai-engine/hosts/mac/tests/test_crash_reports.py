@@ -9,8 +9,12 @@ import subprocess
 import sys
 import time
 import unittest
+from pathlib import Path
 
-from hosts.mac.tests.harness import ROOT, FakeHost, Script, Sidecar, cleanup, short_dir, stream_turn
+from hosts.mac import exit_codes
+from hosts.mac.tests.harness import FakeHost, Script, Sidecar, cleanup, short_dir, stream_turn
+
+ENGINE = Path(__file__).resolve().parents[3]
 
 # Built at run time, so no key-shaped literal sits in the source (gitleaks reads the tests too).
 DECOY_KEY = "-".join(["sk", "proj", secrets.token_hex(24)])
@@ -76,6 +80,38 @@ class ScrubTest(unittest.TestCase):
         self.assertIsNone(crash_reports.scrub({"type": "transaction"}, {}, "0.1.0"))
 
 
+class GuardedLogTest(unittest.TestCase):
+    """The log's guard (content_logging) and the SDK both take what nobody caught; Electron gets it once, the log without its text."""
+
+    SCRIPT = """
+import os, sys, threading, types
+os.environ["APP_ENV"] = "mac"
+from hosts.mac.__main__ import _log_to_stderr
+_log_to_stderr()
+from hosts.mac import crash_reports
+crash_reports._post = lambda host, body: print(body.hex(), flush=True)
+crash_reports.start(types.SimpleNamespace(crash_reports=True), None, "1.0")
+
+def fail(error):
+    raise error
+
+for error in (ValueError("about the garden-party"), SystemExit(0)):
+    thread = threading.Thread(target=fail, args=(error,))
+    thread.start()
+    thread.join()
+fail(RuntimeError("about the garden-party"))
+"""
+
+    def test_what_nobody_caught_is_reported_once_and_logged_without_its_text(self):
+        ran = subprocess.run([sys.executable, "-B", "-c", self.SCRIPT], cwd=ENGINE, capture_output=True, text=True, timeout=120)
+        self.assertEqual(ran.returncode, 1, ran.stderr[-2000:])
+        events = _events([bytes.fromhex(line) for line in ran.stdout.splitlines()])
+        self.assertEqual([[value["type"] for value in event["exception"]["values"]] for event in events], [["ValueError"], ["RuntimeError"]])
+        self.assertTrue(all(event["exception"]["values"][0]["stacktrace"]["frames"] for event in events))
+        self.assertEqual((ran.stderr.count("a thread failed"), ran.stderr.count("uncaught")), (1, 1), ran.stderr)
+        self.assertNotIn("garden-party", ran.stderr + json.dumps(events))
+
+
 class SidecarCrashReportTest(unittest.TestCase):
     def setUp(self):
         self.base = short_dir("eng")
@@ -100,14 +136,13 @@ class SidecarCrashReportTest(unittest.TestCase):
             self.assertNotIn(decoy, raw)
 
     def test_a_crash_at_startup_reaches_electron_scrubbed(self):
-        data_dir = os.path.join(str(self.base), DECOY_KEY[:20], "data")
+        data_dir = os.path.join(self.sidecar.data_dir, DECOY_KEY[:20], "data")
         os.makedirs(data_dir)
         with open(os.path.join(data_dir, "engine.sqlite"), "wb") as f:
             f.write(f"not a database {DECOY_KEY} {DECOY_PROMPT}".encode() * 200)
         line = self.sidecar.launch_line(dataDir=data_dir, crashReports=True)
-        out = subprocess.run([sys.executable, "-m", "hosts.mac"], cwd=str(ROOT), env=self.sidecar.env,
-                             input=line.encode(), capture_output=True, timeout=60)
-        self.assertEqual(out.returncode, 70, out.stderr[-2000:])
+        out = self.sidecar.run(line)
+        self.assertEqual(out.returncode, exit_codes.STARTUP, out.stderr[-2000:])
         events = self.wait_reports()
         self.assertTrue(events, "the startup failure was reported")
         self.assertTrue(any(v.get("type") for e in events for v in (e.get("exception") or {}).get("values") or []))

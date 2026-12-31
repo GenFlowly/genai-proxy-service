@@ -5,13 +5,16 @@ import SwiftUI
 /// when the conversation is ≥900pt wide, one on phones).
 struct ResponseGroupView: View {
     @EnvironmentObject var auth: AuthStore
-    @EnvironmentObject var conversation: ConversationStore
+    @ObservedObject private var catalog = ProviderCatalog.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.conversationScroll) private var conversationScroll
     @Environment(\.trailingEditorHeight) private var trailingEditorHeight
     @Environment(\.conversationTopInset) private var topInset
     let block: ConversationBlock
+    let state: TurnState
+    /// For what the person does; what shows comes from `state`.
+    let conversation: ConversationStore
     let onSelectionChange: (AskSelection?) -> Void
 
     @State private var swipe = ResponseSwipeModel()
@@ -30,15 +33,19 @@ struct ResponseGroupView: View {
     /// Each vendor is auto-selected at most once, or toggles would be undone mid-stream.
     @State private var autoSelected: Set<String> = []
     /// What this turn added to memory: one state for every vendor's card.
-    @State private var learnedMemory = TurnLearnedMemory()
+    @State private var learnedMemory: TurnLearnedMemory
+
+    init(block: ConversationBlock, state: TurnState, conversation: ConversationStore, onSelectionChange: @escaping (AskSelection?) -> Void) {
+        self.block = block
+        self.state = state
+        self.conversation = conversation
+        self.onSelectionChange = onSelectionChange
+        _learnedMemory = State(initialValue: TurnLearnedMemory(messages: block.responseMessages))
+    }
 
     private var maxVendors: Int { width >= 900 ? 2 : 1 }
 
-    /// A refusal has no text and no error but must still render: its stop reason is the
-    /// only thing explaining the empty answer.
-    private var visibleMessages: [Message] {
-        block.responseMessages.filter { !$0.text.isEmpty || $0.isLoading || $0.error != nil || $0.stopReason != nil }
-    }
+    private var visibleMessages: [Message] { block.visibleMessages }
 
     /// Failover priority (1 = primary) orders responses; unprioritized vendors keep
     /// arrival order after them.
@@ -47,18 +54,14 @@ struct ResponseGroupView: View {
     }
 
     private var availableVendors: [String] {
-        var seen = Set<String>()
-        let vendors = visibleMessages.compactMap { message -> String? in
-            seen.insert(message.aiVendor.rawValue).inserted ? message.aiVendor.rawValue : nil
-        }
-        return vendors.enumerated().sorted { a, b in
+        block.vendors.enumerated().sorted { a, b in
             let pa = priority(a.element), pb = priority(b.element)
             return pa == pb ? a.offset < b.offset : pa < pb
         }.map(\.element)
     }
 
     private var effectiveSelected: [String] {
-        let raw = conversation.getVendorSelection(for: block.conversationBlockId)
+        let raw = state.vendorSelection
         let selection = raw.isEmpty ? availableVendors : raw
         let sorted = selection.enumerated().sorted { a, b in
             let pa = priority(a.element), pb = priority(b.element)
@@ -77,11 +80,8 @@ struct ResponseGroupView: View {
         return byVendor.values.sorted { priority($0.aiVendor.rawValue) < priority($1.aiVendor.rawValue) }
     }
 
-    private var isLastResponseBlock: Bool {
-        conversation.lastResponseBlockId == block.conversationBlockId
-    }
-
     var body: some View {
+        let _ = TurnEvaluations.count(block.conversationBlockId)
         VStack(spacing: 0) {
             if visibleMessages.isEmpty {
                 Text(L("conversation.response.noResponsesGenerated"))
@@ -100,7 +100,8 @@ struct ResponseGroupView: View {
                         ResponseCardView(
                             block: block,
                             message: message,
-                            isLastResponseBlock: isLastResponseBlock,
+                            state: state,
+                            conversation: conversation,
                             learnedMemory: showsMemory(for: message) ? learnedMemory : nil,
                             onSelectionChange: onSelectionChange,
                             swipe: swipe,
@@ -172,7 +173,7 @@ struct ResponseGroupView: View {
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .task(id: TurnLearnedMemory.key(for: block.responseMessages)) {
-            await learnedMemory.update(conversationId: conversation.conversationId, messages: block.responseMessages, auth: auth)
+            await learnedMemory.update(conversationId: state.conversationId, messages: block.responseMessages, auth: auth)
         }
         .onAppear(perform: autoSelectNewVendors)
         .onChange(of: availableVendors) { _, _ in autoSelectNewVendors() }
@@ -261,7 +262,7 @@ struct ResponseGroupView: View {
     }
 
     private var vendorToggle: some View {
-        let options = availableVendors.map { CheckboxButtonGroup.Option(id: $0, label: AIVendor(rawValue: $0).displayName) }
+        let options = availableVendors.map { CheckboxButtonGroup.Option(id: $0, label: catalog.displayName(for: $0)) }
         return Group {
             if dynamicTypeSize.isAccessibilitySize {
                 // At the accessibility sizes the vendors go one under the other, each its own pill:
@@ -331,13 +332,13 @@ struct ResponseGroupView: View {
 
     /// The request in the composer's place: a new one (or the next in line) changes this.
     private var frontRequestKey: String? {
-        conversation.waitingRequests.first.map { "\($0.messageId):\($0.request.requestId ?? "")" }
+        state.frontRequest.map { "\($0.messageId):\($0.request.requestId ?? "")" }
     }
 
     /// The reply a request in the composer's place asks about is shown, so what's being
     /// approved is on screen even when another model's reply was showing.
     private func showFrontRequestsReply() {
-        guard let pending = conversation.waitingRequests.first,
+        guard let pending = state.frontRequest,
               let message = visibleMessages.first(where: { $0.messageId == pending.messageId }) else { return }
         if let vendors = Self.vendors(showing: message.aiVendor.rawValue, shown: effectiveSelected, maxVendors: maxVendors) {
             selectVendors(vendors)
@@ -403,13 +404,14 @@ struct UsageTotals: Equatable {
 
 struct ResponseCardView: View {
     @EnvironmentObject var auth: AuthStore
-    @EnvironmentObject var conversation: ConversationStore
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.conversationScroll) private var conversationScroll
     @Environment(\.trailingEditorHeight) private var trailingEditorHeight
     let block: ConversationBlock
     let message: Message
-    let isLastResponseBlock: Bool
+    let state: TurnState
+    /// For what the person does; what shows comes from `state`.
+    let conversation: ConversationStore
     /// The turn's "added to memory" state, shown above the actions; nil hides it.
     let learnedMemory: TurnLearnedMemory?
     let onSelectionChange: (AskSelection?) -> Void
@@ -426,14 +428,14 @@ struct ResponseCardView: View {
 
     /// Nothing follows, so the bar takes up the group's 8pt below it and its buttons end where
     /// the scrolled page does.
-    private var endsConversation: Bool { conversation.blocks.last?.conversationBlockId == block.conversationBlockId }
+    private var endsConversation: Bool { state.isLast }
 
     private var hasAnyValidApiKey: Bool { auth.aiVendorAPIKeyStatusList.contains { $0.isAPIKeyValid == true } }
     /// Regenerate, Follow up and Ask post into this conversation, so a view-only viewer gets none
     /// of them; Fork stays, since it makes the viewer's own copy.
-    private var canGenerate: Bool { isLastResponseBlock && conversation.conversationRole != .view }
+    private var canGenerate: Bool { state.isLastWithResponses && state.role != .view }
     /// What the run waiting on the person asks, for this reply.
-    private var waitingRequest: AwaitingInput? { conversation.awaitingInputs[message.messageId] }
+    private var waitingRequest: AwaitingInput? { state.requests[message.messageId] }
     /// An Approval waiting on the person shows what it asks them to approve, exactly as the
     /// step wrote it, until the reply has text.
     private var approvalText: String? {
@@ -446,16 +448,16 @@ struct ResponseCardView: View {
     private var isAwaitingText: Bool {
         message.isLoading && message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && approvalText == nil
     }
-    private var isSelected: Bool { conversation.getSelectedResponse(for: block.conversationBlockId) == message.messageId }
+    private var isSelected: Bool { state.selectedResponse == message.messageId }
 
     /// Fork needs a real persisted response; unlike regenerate, it shows on EVERY block.
     private var canFork: Bool {
-        !conversation.conversationId.isEmpty && message.error == nil && message.hasRealId
+        !state.conversationId.isEmpty && message.error == nil && message.hasRealId
     }
 
     /// The steps' whole texts live with a saved reply; the server answers its author only.
     private var canLoadStepTexts: Bool {
-        !conversation.conversationId.isEmpty && message.hasRealId && !message.isLoading
+        !state.conversationId.isEmpty && message.hasRealId && !message.isLoading
     }
 
     private var canAsk: Bool {
@@ -463,6 +465,7 @@ struct ResponseCardView: View {
     }
 
     var body: some View {
+        let _ = TurnEvaluations.count(block.conversationBlockId)
         VStack(alignment: .leading, spacing: 0) {
             header
                 .padding(.bottom, 6)
@@ -475,7 +478,7 @@ struct ResponseCardView: View {
                 citedSources: message.webSources,
                 stopReason: message.stopReason,
                 clock: message.runClock,
-                loadStepTexts: canLoadStepTexts ? { [auth, conversationId = conversation.conversationId, messageId = message.messageId] in
+                loadStepTexts: canLoadStepTexts ? { [auth, conversationId = state.conversationId, messageId = message.messageId] in
                     guard let token = try? await auth.getAccessTokenSilently() else { return nil }
                     return await ActivityDetailService.get(token: token, conversationId: conversationId, messageId: messageId)
                 } : nil,
@@ -511,7 +514,7 @@ struct ResponseCardView: View {
                 ReplyMarkdown(streaming: .idle, text: approvalText, sources: nil, onSelectionChange: nil)
             } else if !isAwaitingText {
                 ReplyMarkdown(
-                    streaming: conversation.streamingText(for: message.messageId),
+                    streaming: state.streamingText(for: message.messageId),
                     text: message.text,
                     sources: message.webSources,
                     onSelectionChange: selectionHandler
@@ -582,7 +585,7 @@ struct ResponseCardView: View {
                 }
             }
             Spacer(minLength: 0)
-            CopyReplyButton(streaming: conversation.streamingText(for: message.messageId), text: message.text)
+            CopyReplyButton(streaming: state.streamingText(for: message.messageId), text: message.text)
         }
         .frame(minHeight: 32)
     }
@@ -991,10 +994,10 @@ struct AttachmentCard: View {
         Task {
             defer { isLoading = false }
             do {
-                let token = try await auth.getAccessTokenSilently()
-                let url = try await AttachmentService.viewURL(token: token, attachmentId: attachment.attachmentId)
                 let name = AttachmentFiles.fileName(attachment.filename, mediaType: attachment.mediaType, fallback: fallbackName)
-                preview = try await AttachmentFiles.download(url, named: name)
+                preview = try await AttachmentFiles.download(for: auth, named: name) {
+                    try await AttachmentService.viewURL(token: $0, attachmentId: attachment.attachmentId)
+                }
             } catch {
                 failed = true
             }
@@ -1010,6 +1013,14 @@ struct ResolvedAttachmentThumbnails: View {
     @State private var urls: [String: URL] = [:]
     /// The downloaded image while the preview shows it.
     @State private var preview: URL?
+    /// The images are within `lead` screens of the page. Every loaded turn is laid out, and a long
+    /// chat can hold hundreds of them.
+    @State private var isNear = false
+
+    /// How many screens before they come into view the images are asked for.
+    static let lead: CGFloat = 1
+    /// Turns that come in above the page are on it until it has moved, and a flick passes many.
+    static let settleTime: Duration = .milliseconds(150)
 
     private var images: [AttachmentRef] { attachments.filter { !$0.isPDF } }
     private var pdfs: [AttachmentRef] { attachments.filter(\.isPDF) }
@@ -1043,7 +1054,11 @@ struct ResolvedAttachmentThumbnails: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, 12)
-        .task(id: images.map(\.attachmentId).joined(separator: ",")) { await loadURLs() }
+        .onGeometryChange(for: Bool.self) { proxy in
+            guard let page = proxy.bounds(of: .scrollView(axis: .vertical))?.height else { return true }
+            return Self.isNear(proxy.frame(in: .scrollView(axis: .vertical)), pageHeight: page)
+        } action: { isNear = $0 }
+        .task(id: isNear ? images.map(\.attachmentId).joined(separator: ",") : "") { await loadURLs() }
         .quickLookPreview($preview)
         .onChange(of: preview) { closed, _ in
             if let closed { AttachmentFiles.remove(closed) }
@@ -1052,12 +1067,19 @@ struct ResolvedAttachmentThumbnails: View {
 
     private func open(_ attachment: AttachmentRef, from url: URL) async {
         let name = AttachmentFiles.fileName(attachment.filename, mediaType: attachment.mediaType, fallback: "image")
-        preview = try? await AttachmentFiles.download(url, named: name)
+        preview = try? await AttachmentFiles.download(for: auth, named: name) { _ in url }
+    }
+
+    /// `frame` is where the images are, from the top of the page.
+    static func isNear(_ frame: CGRect, pageHeight: CGFloat) -> Bool {
+        frame.maxY > -pageHeight * lead && frame.minY < pageHeight * (1 + lead)
     }
 
     private func loadURLs() async {
-        guard auth.isAuthenticated, !images.isEmpty, let token = try? await auth.getAccessTokenSilently() else { return }
-        for attachment in images {
+        guard isNear, auth.isAuthenticated, images.contains(where: { urls[$0.attachmentId] == nil }) else { return }
+        try? await Task.sleep(for: Self.settleTime)
+        guard !Task.isCancelled, let token = try? await auth.getAccessTokenSilently() else { return }
+        for attachment in images where urls[attachment.attachmentId] == nil {
             if let url = try? await AttachmentService.viewURL(token: token, attachmentId: attachment.attachmentId) {
                 urls[attachment.attachmentId] = url
             }

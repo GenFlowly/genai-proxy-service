@@ -70,7 +70,7 @@ class InstructionBlocksRoutesTest {
     @Test
     fun `a text-only save of an instruction with parts answers 409 INSTRUCTION_HAS_PARTS`() = testApplication {
         setUp()
-        coEvery { versioning.commitSnapshot("CU-1", VersionedType.INSTRUCTION, "INS-1", any(), any(), any(), any(), any()) } throws
+        coEvery { versioning.commitSnapshot("CU-1", VersionedType.INSTRUCTION, "INS-1", any(), any(), any(), any()) } throws
             ConflictException(InstructionMessage.INSTRUCTION_HAS_PARTS)
 
         val response = save("""{"instruction":"flattened","existingInstructionId":"INS-1"}""")
@@ -83,7 +83,7 @@ class InstructionBlocksRoutesTest {
     fun `a save with blocks commits them and answers the version with its part boxes`() = testApplication {
         setUp()
         val snapshot = slot<JsonElement>()
-        coEvery { versioning.commitSnapshot("CU-1", VersionedType.INSTRUCTION, "INS-1", capture(snapshot), any(), any(), any(), any()) } returns 4
+        coEvery { versioning.commitSnapshot("CU-1", VersionedType.INSTRUCTION, "INS-1", capture(snapshot), any(), any(), any()) } returns 4
         coEvery { instructions.getInstructionVersion("CU-1", "INS-1", 4, true) } returns
             InstructionResponse(id = "INS-1", version = 4, name = "Analyst", instruction = "Hi.\n\nCite.")
 
@@ -99,7 +99,7 @@ class InstructionBlocksRoutesTest {
     @Test
     fun `a block naming a part the author can't see answers 400 PART_NOT_FOUND with the part's name and id`() = testApplication {
         setUp()
-        coEvery { versioning.commitSnapshot("CU-1", VersionedType.INSTRUCTION, "INS-1", any(), any(), any(), any(), any()) } throws
+        coEvery { versioning.commitSnapshot("CU-1", VersionedType.INSTRUCTION, "INS-1", any(), any(), any(), any()) } throws
             InvalidInputException(PartMessage.PART_NOT_FOUND, mapOf("name" to "Tone", "partId" to "PRT-1"))
 
         val response = save(

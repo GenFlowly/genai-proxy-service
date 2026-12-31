@@ -5,6 +5,7 @@ import { EditorGraph, EditorGraphNode, RuleCheck, ValidationIssue, categoryOf, c
 import { SpecPlan, checkSpecText, isSpecFormat, remapGraph, renderSpec, slug, specOf } from '../agentSpec';
 import { VERSIONED_AGENTS } from '../routes';
 import { AgentCatalog, AgentSpec, BUNDLED_PREFIX, normalizeAgent } from './agents';
+import { newRev } from './items';
 import { MessageKey, bodyOf, isString, json, noContent, refuse } from './replies';
 
 /** Starts a Try it run of a local agent: the orchestrator's job (handlers/generate.ts), injected here. */
@@ -33,6 +34,7 @@ export interface VersionRecord {
 /** What a draft keeps in the store (the proxy's draft row). */
 export interface DraftRecord {
   baseVersion: number;
+  /** Names this save, for the next change to send back (items.ts newRev). */
   rev: number;
   snapshot: EditorGraph;
   restoredFrom: number | null;
@@ -425,7 +427,7 @@ export function agentsEditHandlers(store: BuildStore, deps: AgentsEditDeps): Rec
       if (!snapshot) return refuse(400, 'VERSION_DRAFT_INVALID', { problem: 'it is not an agent' });
       const current = draftOf(store.draft(request.partition, found.agent.graphId));
       if ((current?.rev ?? null) !== ((body.rev as number | null | undefined) ?? null)) return refuse(409, 'VERSION_DRAFT_CHANGED');
-      const saved = saveDraft(request.partition, found.agent.graphId, { baseVersion: body.baseVersion, rev: (current?.rev ?? 0) + 1, snapshot, restoredFrom: current?.restoredFrom ?? null });
+      const saved = saveDraft(request.partition, found.agent.graphId, { baseVersion: body.baseVersion, rev: newRev(), snapshot, restoredFrom: current?.restoredFrom ?? null });
       return json(draftResponse(found.agent, saved));
     },
 
@@ -434,9 +436,10 @@ export function agentsEditHandlers(store: BuildStore, deps: AgentsEditDeps): Rec
       const found = versioned(request, params);
       if (found instanceof Response) return found;
       if (!found.editable) return refuse(403, 'VERSION_NOT_EDITABLE');
-      const rev = request.query.get('rev');
+      const rev = request.query.get('rev')?.trim() || null;
+      if (rev && !/^[+-]?\d+$/.test(rev)) return refuse(400, 'INVALID_REQUEST_FORMAT');
       const current = draftOf(store.draft(request.partition, found.agent.graphId));
-      if (current && rev !== null && current.rev !== Number(rev)) return refuse(409, 'VERSION_DRAFT_CHANGED');
+      if (current && (rev === null || current.rev !== Number(rev))) return refuse(409, 'VERSION_DRAFT_CHANGED');
       store.deleteDraft(request.partition, found.agent.graphId);
       return json(draftResponse(found.agent, null));
     },
@@ -481,7 +484,7 @@ export function agentsEditHandlers(store: BuildStore, deps: AgentsEditDeps): Rec
       if (!version) return refuse(404, 'VERSION_NOT_FOUND', { version: String(body.version) });
       const current = draftOf(store.draft(request.partition, found.agent.graphId));
       if ((current?.rev ?? null) !== ((body.rev as number | null | undefined) ?? null)) return refuse(409, 'VERSION_DRAFT_CHANGED');
-      const saved = saveDraft(request.partition, found.agent.graphId, { baseVersion: found.agent.version, rev: (current?.rev ?? 0) + 1, snapshot: version.snapshot, restoredFrom: version.version });
+      const saved = saveDraft(request.partition, found.agent.graphId, { baseVersion: found.agent.version, rev: newRev(), snapshot: version.snapshot, restoredFrom: version.version });
       return json(draftResponse(found.agent, saved));
     },
 

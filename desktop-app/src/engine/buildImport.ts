@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import type { LogFields } from '../runner/log';
+import { describeError, LogFields } from '../runner/log';
 
 /** Where the engine reads the Build store copy at boot (genai-engine/hosts/mac/build_import.py). */
 export const BUILD_IMPORT_DIR = 'import';
@@ -27,7 +27,19 @@ export function snapshotBuildStoreOnce(store: SnapshotSource, dataDir: string, l
     return true;
   } catch (error) {
     fs.rmSync(dir, { recursive: true, force: true });
-    log('build store copy failed', { error: error instanceof Error ? error.message : String(error) });
+    log('build store copy failed', { error: describeError(error) });
     return false;
   }
+}
+
+/** A copy the engine hasn't read yet goes, and the next launch makes one of the store as it is by then: an account whose rows leave the store must not come back with it. */
+export function dropUnreadCopy(dataDir: string): void {
+  const dir = path.join(dataDir, BUILD_IMPORT_DIR);
+  if (fs.existsSync(path.join(dir, BUILD_IMPORT_FILE))) fs.rmSync(dir, { recursive: true, force: true });
+}
+
+/** Whether the engine has the store's rows: the folder was made, and the copy in it is gone. */
+export function buildStoreImported(dataDir: string): boolean {
+  const dir = path.join(dataDir, BUILD_IMPORT_DIR);
+  return fs.existsSync(dir) && !fs.existsSync(path.join(dir, BUILD_IMPORT_FILE));
 }

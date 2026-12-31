@@ -1,6 +1,7 @@
 package com.genflowly.messages
 
 import com.genflowly.models.api.ErrorResponse
+import com.genflowly.repository.isTooLargeForDynamoDb
 import com.genflowly.utils.redactedForLog
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
@@ -14,6 +15,7 @@ import io.ktor.server.response.respond
 import kotlinx.serialization.SerializationException
 import org.slf4j.LoggerFactory
 import org.slf4j.MDC
+import software.amazon.awssdk.core.exception.ApiCallTimeoutException
 
 private val internalErrorLogger = LoggerFactory.getLogger("com.genflowly.messages.InternalError")
 private val fallbackLogger = LoggerFactory.getLogger("com.genflowly.messages.ErrorFallback")
@@ -136,7 +138,7 @@ class RequestBodyRefusedException private constructor(
 
 /**
  * A conversation too large to read or to add to, too much of one copied, or no room to read one now
- * ([com.genflowly.config.ConversationLimits]).
+ * ([com.genflowly.config.ConversationLimits]); or one that was deleted, which takes nothing more.
  */
 class ConversationRefusedException private constructor(
     status: HttpStatusCode,
@@ -144,11 +146,18 @@ class ConversationRefusedException private constructor(
     params: Map<String, String> = emptyMap(),
     retryAfterSeconds: Long? = null,
 ) : RefusedException(status, serverMessage, params, retryAfterSeconds) {
+    /** Whether the conversation was deleted ([deleted]). */
+    val isDeleted: Boolean get() = serverMessage == ConversationMessage.CONVERSATION_DELETED
+
     companion object {
         fun tooLarge() = ConversationRefusedException(HttpStatusCode.PayloadTooLarge, ConversationMessage.CONVERSATION_TOO_LARGE)
         fun full() = ConversationRefusedException(HttpStatusCode.PayloadTooLarge, ConversationMessage.CONVERSATION_FULL)
+        fun turnFull() = ConversationRefusedException(HttpStatusCode.PayloadTooLarge, ConversationMessage.CONVERSATION_TURN_FULL)
+        /** 403, the status whose text every app shows on the turn it refuses. */
+        fun deleted() = ConversationRefusedException(HttpStatusCode.Forbidden, ConversationMessage.CONVERSATION_DELETED)
         fun busy(retryAfterSeconds: Long) =
             ConversationRefusedException(HttpStatusCode.ServiceUnavailable, GeneralMessage.SERVER_BUSY, retryAfterSeconds = retryAfterSeconds)
+        fun forkTooLarge() = ConversationRefusedException(HttpStatusCode.PayloadTooLarge, ConversationMessage.CONVERSATION_FORK_TOO_LARGE)
         fun forkLimit(retryAfterSeconds: Long) = ConversationRefusedException(
             HttpStatusCode.TooManyRequests, ConversationMessage.CONVERSATION_FORK_LIMIT,
             params("minutes" to (retryAfterSeconds + 59) / 60), retryAfterSeconds,
@@ -159,9 +168,28 @@ class ConversationRefusedException private constructor(
 /** A list of the customer's own things that is too large to answer at once ([com.genflowly.config.ConversationReads.gather]). */
 class ListRefusedException(message: ServerMessage) : RefusedException(HttpStatusCode.PayloadTooLarge, message)
 
-/** The refusal this failure is, itself or as the cause of a failed read; null for any other failure. */
+/**
+ * A call the database didn't answer within the request's limit ([com.genflowly.config.DatabaseTimeLimits]), or only
+ * in part however often it was asked: the request can be sent again.
+ */
+class DatabaseBusyException : RefusedException(HttpStatusCode.ServiceUnavailable, GeneralMessage.SERVER_BUSY, retryAfterSeconds = 5)
+
+/**
+ * What was sent takes more than one row of the database holds, counted in bytes: a text under its limit in characters can be over,
+ * since a letter takes up to four. The same request is refused every time.
+ */
+class ItemTooLargeException : RefusedException(HttpStatusCode.PayloadTooLarge, GeneralMessage.ITEM_TOO_LARGE)
+
+/** The refusal this failure is, itself or as the cause of a failed read or write; null for any other failure. */
 fun Throwable.refusal(): RefusedException? =
-    generateSequence(this) { it.cause }.take(8).filterIsInstance<RefusedException>().firstOrNull()
+    generateSequence(this) { it.cause }.take(8).firstNotNullOfOrNull {
+        when {
+            it is RefusedException -> it
+            it is ApiCallTimeoutException -> DatabaseBusyException()
+            it.isTooLargeForDynamoDb() -> ItemTooLargeException()
+            else -> null
+        }
+    }
 
 /** Answers [refusal] with its status, its code and, when waiting helps, Retry-After. */
 suspend fun ApplicationCall.respondRefusal(refusal: RefusedException) {

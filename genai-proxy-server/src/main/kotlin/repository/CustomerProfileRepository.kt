@@ -18,6 +18,7 @@ import com.genflowly.models.CustomerAccount
 import com.genflowly.models.CustomerEntitlements
 import com.genflowly.models.EmbeddingModelLockedException
 import com.genflowly.models.api.AIConfigPreferences
+import com.genflowly.utils.nameShownToOthers
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -25,6 +26,7 @@ import com.genflowly.models.AIConfig
 import mu.KLogger
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
 import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException
 import software.amazon.awssdk.services.dynamodb.model.DeleteItemRequest
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
@@ -51,7 +53,8 @@ class CustomerProfileRepository(
 
     private suspend fun generateAndReserveUsername(sub: String, client: String, customerId: String, name: String?): String {
         var attempt = 0
-        val baseUsername = name?.lowercase()?.replace(Regex("[^a-z0-9]"), "")?.takeIf { it.isNotBlank() } ?: "user"
+        // Other people see usernames, so one is never made from a name that is an email address.
+        val baseUsername = nameShownToOthers(name)?.lowercase()?.replace(Regex("[^a-z0-9]"), "")?.takeIf { it.isNotBlank() } ?: "user"
 
         while(attempt < 3) {
             val hash = java.util.UUID.randomUUID().toString().substring(0, 6)
@@ -662,7 +665,7 @@ class CustomerProfileRepository(
                 results.add(
                     com.genflowly.models.api.SearchCustomerResponse(
                         customerId = profileItem["customerId"]?.s() ?: "",
-                        name = profileItem["name"]?.s(),
+                        name = nameShownToOthers(profileItem["name"]?.s()),
                         username = username,
                         picture = shownPicture(profileItem)
                     )
@@ -911,6 +914,36 @@ class CustomerProfileRepository(
             }
         }
 
+    /** The customer's models as they are stored, read consistently; null when none are. Throws when they can't be read. */
+    suspend fun storedModels(customerId: String): AttributeValue? = withContext(Dispatchers.IO) {
+        dynamoDbClient.getItem {
+            it.tableName(CUSTOMER_PREFERENCES_TABLE).key(preferencesKey(customerId)).projectionExpression(PREFERRED_MODELS).consistentRead(true)
+        }.item()?.get(PREFERRED_MODELS)
+    }
+
+    /**
+     * Stores [model] as its vendor's among [stored], which [storedModels] answered: the other vendors' stay as they are,
+     * and so does the vendor's token limit when [model] has none. False, with nothing stored, when the models changed since.
+     */
+    suspend fun saveVendorModel(customerId: String, stored: AttributeValue?, model: AIConfig): Boolean = withContext(Dispatchers.IO) {
+        fun ofVendor(entry: AttributeValue) = entry.m()["aiVendor"]?.s() == model.aiVendor.name
+        val entries = stored?.l().orEmpty()
+        val maxTokens = model.maxTokens ?: entries.firstOrNull(::ofVendor)?.m()?.get("maxTokens")?.n()?.toIntOrNull()
+        val models = entries.filterNot(::ofVendor) + aiConfigToAttributeValue(listOf(model.copy(maxTokens = maxTokens))).l()
+        val values = mapOf(":models" to AttributeValue.fromL(models), ":now" to AttributeValue.fromS(Instant.now().toString()))
+        try {
+            dynamoDbClient.updateItem {
+                it.tableName(CUSTOMER_PREFERENCES_TABLE).key(preferencesKey(customerId))
+                    .updateExpression("SET $PREFERRED_MODELS = :models, updatedAt = :now, createdAt = if_not_exists(createdAt, :now)")
+                    .conditionExpression(if (stored == null) "attribute_not_exists($PREFERRED_MODELS)" else "$PREFERRED_MODELS = :stored")
+                    .expressionAttributeValues(if (stored == null) values else values + (":stored" to stored))
+            }
+            true
+        } catch (e: ConditionalCheckFailedException) {
+            false
+        }
+    }
+
     /**
      * Whether the customer turned chat indexing on: GetItem on the table key (PK customerId),
      * projected to that attribute and read consistently, since it decides what leaves for their
@@ -928,7 +961,41 @@ class CustomerProfileRepository(
         ).item()?.get(INDEX_CHATS)?.bool() == true
     }
 
-    suspend fun getAIConfigPreferences(customerId: String): AIConfigPreferences? =
+    /** The family of the model that all of the customer's items have been embedded with; null until their model first changes. */
+    suspend fun embeddedFamily(customerId: String): String? = withContext(Dispatchers.IO) {
+        dynamoDbClient.getItem {
+            it.tableName(CUSTOMER_PREFERENCES_TABLE).key(preferencesKey(customerId)).projectionExpression(EMBEDDED_FAMILY).consistentRead(true)
+        }.item()?.get(EMBEDDED_FAMILY)?.s()
+    }
+
+    /** Notes [family], unless one is noted. */
+    suspend fun noteEmbeddedFamily(customerId: String, family: String): Unit = withContext(Dispatchers.IO) {
+        dynamoDbClient.updateItem {
+            it.tableName(CUSTOMER_PREFERENCES_TABLE).key(preferencesKey(customerId))
+                .updateExpression("SET $EMBEDDED_FAMILY = if_not_exists($EMBEDDED_FAMILY, :family)")
+                .expressionAttributeValues(mapOf(":family" to AttributeValue.fromS(family)))
+        }
+    }
+
+    /** The write that notes [to] where [from] is noted, for a caller's transaction: of two at once, one is refused. */
+    fun embeddedFamilyMoves(customerId: String, from: String, to: String): TransactWriteItem = TransactWriteItem.builder().update {
+        it.tableName(CUSTOMER_PREFERENCES_TABLE).key(preferencesKey(customerId))
+            .updateExpression("SET $EMBEDDED_FAMILY = :to").conditionExpression("$EMBEDDED_FAMILY = :from")
+            .expressionAttributeValues(mapOf(":from" to AttributeValue.fromS(from), ":to" to AttributeValue.fromS(to)))
+    }.build()
+
+    /** The write that notes a reindex at [at], for a caller's transaction: refused when one was noted after [unlessSince]. */
+    fun reindexNoted(customerId: String, at: Instant, unlessSince: Instant): TransactWriteItem = TransactWriteItem.builder().update {
+        it.tableName(CUSTOMER_PREFERENCES_TABLE).key(preferencesKey(customerId))
+            .updateExpression("SET $REINDEXED_AT = :at").conditionExpression("attribute_not_exists($REINDEXED_AT) OR $REINDEXED_AT <= :since")
+            .expressionAttributeValues(mapOf(":at" to epoch(at), ":since" to epoch(unlessSince)))
+    }.build()
+
+    private fun epoch(at: Instant): AttributeValue = AttributeValue.fromN(at.epochSecond.toString())
+
+    private fun preferencesKey(customerId: String) = mapOf(CUSTOMER_ID_KEY to AttributeValue.fromS(customerId))
+
+    suspend fun getAIConfigPreferences(customerId: String, consistent: Boolean = false): AIConfigPreferences? =
         withContext(Dispatchers.IO) {
             val key = mapOf(
                 CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build()
@@ -937,6 +1004,7 @@ class CustomerProfileRepository(
             val request = GetItemRequest.builder()
                 .tableName(CUSTOMER_PREFERENCES_TABLE)
                 .key(key)
+                .consistentRead(consistent)
                 .build()
 
             val response = dynamoDbClient.getItem(request)
@@ -1400,6 +1468,9 @@ class CustomerProfileRepository(
     companion object {
         /** The one chosen model (UA-637); the per-category fields older clients wrote are read for the lock and removed on a save. */
         private const val EMBEDDING_MODEL_ATTRIBUTE = "embeddingModel"
+        private const val EMBEDDED_FAMILY = "embeddedFamily"
+        private const val PREFERRED_MODELS = "preferredModels"
+        private const val REINDEXED_AT = "indexReindexedAt"
         private val LEGACY_EMBEDDING_MODEL_ATTRIBUTES = listOf("embeddingModelConversations", "embeddingModelNotes")
         private val EMBEDDING_MODEL_ATTRIBUTES = listOf(EMBEDDING_MODEL_ATTRIBUTE) + LEGACY_EMBEDDING_MODEL_ATTRIBUTES
 

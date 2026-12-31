@@ -5,7 +5,6 @@ import { ConversationVendor, isConversationVendor, isVendor, Vendor, VENDOR_NAME
 import type { Device } from '../connectors/device';
 import type { EngineState } from '../engine/supervisor';
 import type { HostIdentity } from '../facade/types';
-import type { SignOutEffects } from './identity';
 import type { AgentDataService } from '../agent-data/service';
 import type { LogFields } from '../runner/log';
 import type { LocalServer } from '../runner/mcpServers';
@@ -14,13 +13,14 @@ import type { ListedApproval } from '../runner/mcp-bridge/localApproval';
 import type { TestOutcome } from '../runner/mcp-bridge/localServer';
 import type { SecretNames } from '../runner/secrets';
 import type { Workspaces } from '../runner/workspaces';
-import type { PauseReason, SearchStatus } from '../engine/search';
+import type { EmbeddingSetting, PauseReason, SearchStatus } from '../engine/search';
 import type { ModelDownloadState, ModelPackage } from '../models/modelDownloader';
 import type { InstalledModel } from '../models/types';
 import type { AttachOffer, PartitionInfo, SyncStatus } from '../sync/syncEngine';
 import type { ConfirmRequest } from './jobDialogs';
 import { named } from './page';
 import { isAllowedUrl, WEB_PREFERENCES } from './security';
+import { allNamed, type AskedSignOut, type KeyLeaving, NOT_CONFIRMED, theKeys, toTypeAgain } from './signOut';
 import { isUpdateAction, Updater, UpdateState } from './updater';
 import type { ConnectivityState } from './connectivity';
 
@@ -40,6 +40,8 @@ export const BRIDGE_CHANNELS = {
   agentDenials: 'unbiase:agent-denials',
   askAgain: 'unbiase:ask-again',
   forgetConnectorAddressApproval: 'unbiase:forget-connector-address-approval',
+  oldConnectorKeys: 'unbiase:old-connector-keys',
+  removeOldConnectorKeys: 'unbiase:remove-old-connector-keys',
   folders: 'unbiase:folders',
   changeFolder: 'unbiase:change-folder',
   forgetFolder: 'unbiase:forget-folder',
@@ -81,6 +83,7 @@ export const BRIDGE_CHANNELS = {
   signOut: 'unbiase:sign-out',
   syncStatus: 'unbiase:sync-status',
   syncNow: 'unbiase:sync-now',
+  offerAttach: 'unbiase:offer-attach',
   attachLocalData: 'unbiase:attach-local-data',
   dismissAttachOffer: 'unbiase:dismiss-attach-offer',
   removeAccountData: 'unbiase:remove-account-data',
@@ -90,6 +93,8 @@ export const BRIDGE_CHANNELS = {
   pauseIndexing: 'unbiase:pause-indexing',
   resumeIndexing: 'unbiase:resume-indexing',
   setActiveModel: 'unbiase:set-active-model',
+  getEmbeddingSetting: 'unbiase:get-embedding-setting',
+  setEmbeddingSetting: 'unbiase:set-embedding-setting',
   codingModels: 'unbiase:coding-models',
   device: 'unbiase:device',
   engineState: 'unbiase:engine-state',
@@ -134,6 +139,9 @@ export const ATTACH_OFFER_EVENT = 'unbiase:attach-offer';
 /** The channel a notice for the person goes out on, main to page (onNotice): a message code the page translates (UA-633). */
 export const NOTICE_EVENT = 'unbiase:notice';
 
+/** The channel the page's bridge says on, page to main, whether anything on the page hears the notices: one that still loads doesn't. */
+export const NOTICE_LISTENING_CHANNEL = 'unbiase:notice-listening';
+
 /** Something the app has to tell the person, by a server message code (`serverMessages.<code>` in the page) and its params. */
 export interface HostNotice {
   code: string;
@@ -166,15 +174,19 @@ export function mainWindowPreferences(preload: string, appOrigins: readonly stri
 export interface SyncBridge {
   status(): SyncStatus;
   syncNow(): Promise<SyncStatus>;
+  offerAttach(): Promise<void>;
   attachLocalData(): Promise<{ rows: number }>;
   dismissAttachOffer(): void;
-  removeAccountData(accountId: string): Promise<void>;
-  partitions(): PartitionInfo[] | Promise<PartitionInfo[]>;
+  /** `later`: what the engine keeps of it goes only at the engine's next start. */
+  removeAccountData(accountId: string): Promise<{ later: boolean } | void>;
+  /** Waits until what was removed can't be read in the engine's file any more, for a while at most. */
+  erased?(): Promise<void>;
+  partitions(withinMs?: number): PartitionInfo[] | Promise<PartitionInfo[]>;
 }
 
-/** A local server or an MCP connector no agent may use until then, since the person chose Deny for one. */
+/** A local server or a connector no agent may use until then, since the person chose Deny for one. */
 export interface AgentDenial {
-  kind: 'local' | 'mcp';
+  kind: 'local' | 'mcp' | 'openapi';
   id: string;
   until: Date;
 }
@@ -194,8 +206,10 @@ export interface SettingsBridgeDeps {
   test(server: LocalServer): Promise<TestOutcome>;
   /** The local servers' definitions the person allowed always on this Mac (UA-681), which Settings lists and can take back. */
   approvals?: { list(): ListedApproval[]; forget(serverId: string): boolean; prune(existing: ReadonlySet<string>): void };
-  /** The private addresses the person always allows connectors to reach from this Mac (UA-801), of whoever the app is now; `forgetPartition` when an account's data goes. */
-  addresses?: { list(): ListedAddress[]; forget(connectorId: string): boolean; forgetPartition(partition: string): void };
+  /** The private addresses the person always allows connectors to reach from this Mac (UA-801), of whoever the app is now; `forgetPartition` when an account's data goes, its connector keys with it. */
+  addresses?: { list(): ListedAddress[]; forget(connectorId: string): boolean; forgetPartition(partition: string): Promise<void> };
+  /** The connector keys on this Mac that no connector uses (UA-663), by name; a value is never read. */
+  oldKeys?: { list(): Promise<string[]>; unclear(name: string): boolean; remove(name: string): Promise<boolean> };
   /** The local servers and connectors the person chose Deny for when an agent wanted one: refused unasked `until` then, or until they are asked again. */
   denials?: { list(): AgentDenial[]; askAgain(kind: AgentDenial['kind'], id: string): boolean };
   workspaces: Workspaces;
@@ -210,10 +224,13 @@ export interface SettingsBridgeDeps {
   updates: Pick<Updater, 'state' | 'action'>;
   /**
    * Who the app is, and the sign-in and sign-out the page asks for (UA-446); a sign-out says what
-   * keys left this Mac (UA-636). `keysOnSignOut` is how many of the account's keys a sign-out would
-   * delete from this Mac, so the person confirms that first (UA-719).
+   * keys left this Mac (UA-636). It is the menus' too, which asks first where keys go (signOut.ts).
    */
-  identity: { current(): HostIdentity; signIn(): Promise<void>; signOut(): Promise<SignOutEffects | void>; keysOnSignOut?(): number };
+  identity: { current(): HostIdentity; signIn(): Promise<void>; signOut: Pick<AskedSignOut, 'run'> };
+  /** The keys an account's data takes with it when it is removed from this Mac. */
+  keysLeaving?(account: string): Promise<KeyLeaving[]>;
+  /** Runs the step while no "Sync this Mac" does (LocalAttach.apart). */
+  apart?<T>(step: () => Promise<T>): Promise<T>;
   /** The Build store's sync with the account, and the local data's attach (UA-458, UA-459, UA-461): the TypeScript engine's, or the sidecar's while the engine runs (UA-630). */
   sync: SyncBridge;
   /** The local search index and its background indexer (UA-472): the Settings › Mac app › Search page. Its calls refuse until the app wires one. */
@@ -223,6 +240,9 @@ export interface SettingsBridgeDeps {
     pause(reason: PauseReason): void;
     resume(reason: PauseReason): void;
     setActiveModel(id: string): Promise<SearchStatus>;
+    /** The signed-in account's; null for This Mac, which has no such switch. */
+    embeddingSetting(): Promise<EmbeddingSetting | null>;
+    setEmbeddingSetting(useAccountKey: boolean): Promise<EmbeddingSetting>;
   };
   /** The embedding models: the ones installed, the ones the feed offers, and their downloads (UA-475). Absent, the page gets none. */
   models?: ModelsBridgeDeps;
@@ -264,24 +284,33 @@ export interface ModelsBridgeDeps {
   remove(id: string): Promise<void>;
 }
 
-/** What the person reads before an account's data leaves this Mac: what goes, and what of it the cloud doesn't have, which takes its own yes (UA-830). */
-function removalRequest({ displayName, counts, current, unsynced }: PartitionInfo): ConfirmRequest {
+/** How long the removal question waits to hear what the account has here; after that it says it can't tell. */
+const REMOVAL_ANSWER_MS = 3_000;
+
+/** What the person reads before an account's data leaves this Mac: what goes, its keys with it, and what of it the cloud doesn't have, which takes its own yes (UA-830). */
+function removalRequest({ displayName, counts, current, unsynced }: PartitionInfo, leaving: readonly KeyLeaving[], engineFailed: boolean): ConfirmRequest {
   const name = displayName ? named(displayName) : 'this account';
+  const { message: typeAgain, details } = toTypeAgain(leaving);
+  const goes = counts
+    ? `Its ${counts.conversations} conversations, ${counts.projects} projects, ${counts.agents} agents, ${counts.jobs} coding jobs, ${counts.instructions} instructions and ${counts.connectors} connectors on this Mac are deleted`
+    : 'All of its data on this Mac is deleted';
+  const keys = leaving.length ? `, and ${theKeys(leaving.length)} this Mac keeps for the account too` : '';
   const request = {
     title: `Remove ${name}'s data from this Mac?`,
-    message: `Its ${counts.conversations} conversations, ${counts.agents} agents, ${counts.jobs} coding jobs, ${counts.instructions} instructions and ${counts.connectors} connectors on this Mac are deleted. ${unsynced === 0 ? "What is in Unbiase AI's cloud stays." : "Only what is in Unbiase AI's cloud stays."}${current ? ' You are signed out.' : ''}`,
+    message: `${goes}${keys}.${typeAgain} ${unsynced === 0 ? "What is in Unbiase AI's cloud stays." : "Only what is in Unbiase AI's cloud stays."}${engineFailed ? " The engine can't start right now, so what it keeps is deleted as soon as it starts again." : ''}${current ? ' You are signed out.' : ''}`,
+    ...(details && { details }),
     action: 'Remove',
   };
   if (unsynced === 0) return request;
-  const one = unsynced === 1;
   return {
     ...request,
-    loss: unsynced === null
-      ? { warning: "This Mac can't tell whether all of it is in Unbiase AI's cloud.", choice: "Also delete what exists only on this Mac. It can't be brought back." }
-      : {
-        warning: `${unsynced} ${one ? 'change exists' : 'changes exist'} only on this Mac: ${one ? 'it' : 'they'} never reached Unbiase AI's cloud.`,
-        choice: `Also delete the ${one ? 'change that exists' : `${unsynced} changes that exist`} only on this Mac. ${one ? 'It' : 'They'} can't be brought back.`,
-      },
+    loss: {
+      // "At least": more can be written while the window is open.
+      warning: unsynced === null
+        ? "This Mac can't tell whether all of it is in Unbiase AI's cloud."
+        : `At least ${unsynced === 1 ? '1 change exists only on this Mac: it' : `${unsynced} changes exist only on this Mac: they`} never reached Unbiase AI's cloud.`,
+      choice: "Also delete what exists only on this Mac. It can't be brought back.",
+    },
   };
 }
 
@@ -318,7 +347,7 @@ function modelArg(value: unknown): string {
 }
 
 /** What a destructive call throws when the person said no on this Mac (UA-719). */
-export const NOT_CONFIRMED = 'Not done: it was cancelled on this Mac.';
+export { NOT_CONFIRMED };
 
 function bytesText(bytes: number): string {
   if (bytes >= 1_000_000_000) return `${(bytes / 1_000_000_000).toFixed(1)} GB`;
@@ -428,7 +457,7 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
     connectorAddressApprovals: async () => deps.addresses?.list() ?? [],
     agentDenials: async () => (deps.denials?.list() ?? []).map(({ kind, id, until }) => ({ kind, id, until: until.toISOString() })),
     askAgain: async (kind, given) => {
-      if (kind !== 'local' && kind !== 'mcp') throw new Error('Not a kind of connector.');
+      if (kind !== 'local' && kind !== 'mcp' && kind !== 'openapi') throw new Error('Not a kind of connector.');
       const id = idArg(given, 'a connector');
       const dropped = deps.denials?.askAgain(kind, id) ?? false;
       deps.log('denial taken back', { kind, connector: id, dropped });
@@ -439,6 +468,26 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
       const forgotten = deps.addresses?.forget(id) ?? false;
       deps.log('connector address approval removed', { connector: id, forgotten });
       return forgotten;
+    },
+    oldConnectorKeys: async () => deps.oldKeys?.list() ?? [],
+    // The ones the page showed and no other: one that came up since is not what the person said yes to.
+    removeOldConnectorKeys: async (given) => {
+      if (!Array.isArray(given) || !given.length || !given.every((name): name is string => typeof name === 'string')) throw new Error('Not a list of keys.');
+      const kept = new Set(await deps.oldKeys?.list() ?? []);
+      const names = [...new Set(given)].filter((name) => kept.has(name));
+      if (!names.length) return 0;
+      const [one, clear] = [names.length === 1, !names.some((name) => deps.oldKeys!.unclear(name))];
+      const [them, They] = one ? ['it', 'It is'] : ['them', 'They are'];
+      await confirmed({
+        title: `Remove the old connector ${one ? 'key' : 'keys'} from this Mac?`,
+        message: `${clear ? 'No connector on this Mac uses' : "This Mac can't tell whether a connector uses"} ${them}. ${They} deleted from this Mac's Keychain and can't be brought back.`,
+        details: names,
+        action: 'Remove',
+      }, 'old connector keys removal', { keys: names.length });
+      let removed = 0;
+      for (const name of names) if (await deps.oldKeys!.remove(name)) removed += 1;
+      deps.log('old connector keys removed', { keys: removed });
+      return removed;
     },
     folders: async () => deps.workspaces.list().map((w) => ({ ...w, exists: deps.folderExists(w.folder) })),
     changeFolder: async (workspaceName) => {
@@ -622,23 +671,15 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
       deps.log('sign-in asked', {});
       await deps.identity.signIn();
     },
-    signOut: async () => {
-      deps.log('sign-out asked', {});
-      const identity = deps.identity.current();
-      const keys = identity.mode === 'signedIn' || identity.mode === 'cached' ? deps.identity.keysOnSignOut?.() ?? 0 : 0;
-      if (keys > 0) {
-        await confirmed({
-          title: `Sign out of ${identity.mode === 'signedIn' || identity.mode === 'cached' ? named(identity.user.name) : 'the account'}?`,
-          message: `${keys === 1 ? 'The key' : `The ${keys} keys`} this Mac keeps for the account ${keys === 1 ? 'is' : 'are'} deleted from it. A key that isn't saved in the account too has to be typed in again. The account's data on this Mac stays.`,
-          action: 'Sign Out',
-        }, 'sign-out', { keys });
-      }
-      return deps.identity.signOut();
-    },
+    signOut: () => deps.identity.signOut.run(),
     syncStatus: async () => deps.sync.status(),
     syncNow: async () => {
       deps.log('sync now asked', {});
       return deps.sync.syncNow();
+    },
+    offerAttach: async () => {
+      deps.log('attach offer asked', {});
+      await deps.sync.offerAttach();
     },
     attachLocalData: async () => {
       deps.log('attach asked', {});
@@ -648,18 +689,24 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
     removeAccountData: async (accountId) => {
       const id = idArg(accountId, 'an account');
       deps.log('remove account data asked', { account: id });
-      const held = async () => (await deps.sync.partitions()).find((p) => p.id === id);
-      const ask = (partition: PartitionInfo) => confirmed(removalRequest(partition), 'account data removal', { account: id, unsynced: partition.unsynced ?? 'unknown' });
-      const partition = await held();
-      if (partition) {
-        await ask(partition);
-        // Written while the window was open: a yes to removing what the cloud has too is none to deleting the only copy.
-        const now = partition.unsynced === 0 ? await held() : undefined;
-        if (now && now.unsynced !== 0) await ask(now);
-      }
-      await deps.sync.removeAccountData(id);
-      deps.addresses?.forgetPartition(id);
+      const held = async () => (await deps.sync.partitions(REMOVAL_ANSWER_MS)).find((p) => p.id === id);
+      let removed: { later: boolean } | void = undefined;
+      await (deps.apart ?? ((step) => step()))(async () => {
+        // Asked again while what goes changed under the question: a yes to removing what the cloud has too is none to deleting the only copy, of data or of a key.
+        let asked: { partition: PartitionInfo; keys: KeyLeaving[] } | null = null;
+        for (;;) {
+          const lossAgreed: PartitionInfo | null = asked && asked.partition.unsynced !== 0 ? asked.partition : null;
+          const [partition, keys]: [PartitionInfo | undefined, KeyLeaving[]] = await Promise.all([lossAgreed ?? held(), deps.keysLeaving?.(id) ?? []]);
+          if (!partition || (asked && allNamed(asked.keys, keys) && (lossAgreed || partition.unsynced === 0))) break;
+          await confirmed(removalRequest(partition, keys, deps.engine?.state().kind === 'failed'), 'account data removal', { account: id, unsynced: partition.unsynced ?? 'unknown', keys: keys.length });
+          asked = { partition, keys };
+        }
+        removed = await deps.sync.removeAccountData(id);
+        await deps.addresses?.forgetPartition(id);
+      });
       await pruneServerApprovals().catch(() => undefined);
+      await deps.sync.erased?.();
+      return removed;
     },
     partitions: async () => deps.sync.partitions(),
     searchStatus: async () => search().status(),
@@ -685,6 +732,13 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
       if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/.test(id)) throw new Error('Not a model.');
       deps.log('search model asked', { model: id });
       return service.setActiveModel(id);
+    },
+    getEmbeddingSetting: async () => search().embeddingSetting(),
+    setEmbeddingSetting: async (on) => {
+      if (typeof on !== 'boolean') throw new Error('Say on or off.');
+      const service = search();
+      deps.log('embedding setting asked', { on });
+      return service.setEmbeddingSetting(on);
     },
     codingModels: async () => (deps.codingModels ? deps.codingModels() : {}),
     device: async () => ({ id: deps.device.id, name: deps.device.name }),
@@ -738,6 +792,29 @@ export function sendNotice(target: UpdateTarget | null, notice: HostNotice, appO
   if (!target || target.isDestroyed() || !isAllowedUrl(target.getURL(), appOrigins)) return false;
   target.send(NOTICE_EVENT, notice);
   return true;
+}
+
+/** Whether the page in the main window hears a notice now. A notice that has to reach the person waits until one does: what goes to a page that doesn't is lost. */
+export class NoticeListening {
+  private heard = false;
+
+  /** `began` is told each time a page begins to listen. */
+  constructor(private readonly began: () => void) {}
+
+  get now(): boolean {
+    return this.heard;
+  }
+
+  /** What the page's own bridge says. */
+  said(listens: unknown): void {
+    this.heard = listens === true;
+    if (this.heard) this.began();
+  }
+
+  /** The window has another page, which hasn't said anything yet. */
+  pageLeft(): void {
+    this.heard = false;
+  }
 }
 
 /** Tells the main window's page whether this Mac reaches the internet and our cloud, while it shows our site. Whether it was sent. */
@@ -817,6 +894,8 @@ export const CALL_ROUTES: Partial<Record<BridgeCall, readonly string[]>> = {
   localServerApprovals: [SETTINGS_ROUTE],
   forgetConnectorAddressApproval: [SETTINGS_ROUTE],
   connectorAddressApprovals: [SETTINGS_ROUTE],
+  oldConnectorKeys: [SETTINGS_ROUTE],
+  removeOldConnectorKeys: [SETTINGS_ROUTE],
   agentDenials: [SETTINGS_ROUTE],
   askAgain: [SETTINGS_ROUTE],
   changeFolder: [SETTINGS_ROUTE],
@@ -840,6 +919,7 @@ export const CALL_ROUTES: Partial<Record<BridgeCall, readonly string[]>> = {
   addTerminalSwitchToShell: [SETTINGS_ROUTE],
   removeTerminalSwitchFromShell: [SETTINGS_ROUTE],
   continueInBuild: [SETTINGS_ROUTE],
+  offerAttach: [SETTINGS_ROUTE],
   attachLocalData: [SETTINGS_ROUTE],
   removeAccountData: [SETTINGS_ROUTE],
 };
@@ -864,6 +944,13 @@ export function bridgeCallAllowed(event: BridgeEvent, call: BridgeCall, mainCont
 
 export interface BridgeIpc {
   handle(channel: string, listener: (event: BridgeEvent, ...args: unknown[]) => unknown): void;
+}
+
+/** Hears from our own page, and no other, whether it listens for notices. */
+export function registerNoticeListening(ipc: { on(channel: string, listener: (event: BridgeEvent, listens: unknown) => void): unknown }, listening: NoticeListening, ours: (event: BridgeEvent) => boolean): void {
+  ipc.on(NOTICE_LISTENING_CHANNEL, (event, listens) => {
+    if (ours(event)) listening.said(listens);
+  });
 }
 
 /** Answers the bridge's calls, refusing any that didn't come from our own page on a route that makes the call. */

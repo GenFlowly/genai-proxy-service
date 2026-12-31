@@ -31,7 +31,7 @@ document.addEventListener('securitypolicyviolation', (e) => { violations.push(e.
 window.__violations = violations;
 (async () => {
   try {
-    const local = await fetch('/api/v1/profile', { headers: { Authorization: 'Bearer host-identity' } });
+    const local = await fetch('/api/v1/profile', { headers: { Authorization: 'Bearer host-identity.local' } });
     document.getElementById('local').textContent = String(local.status);
   } catch (e) { document.getElementById('local').textContent = 'failed ' + e.message; }
   try {
@@ -174,7 +174,7 @@ test.describe('security probes (UA-465), CI mode', () => {
     const { app, window } = launched;
     await expect.poll(() => window.evaluate(() => document.querySelector('#root')?.childElementCount ?? 0), { timeout: 30_000 }).toBeGreaterThan(0);
     const reply = await window.evaluate(async () => {
-      const r = await fetch('/api/v1/profile', { headers: { Authorization: 'Bearer host-identity' } });
+      const r = await fetch('/api/v1/profile', { headers: { Authorization: 'Bearer host-identity.local' } });
       return { status: r.status, body: await r.text(), worker: navigator.serviceWorker?.controller?.state ?? 'none' };
     });
     expect(reply.status).toBe(200);

@@ -14,24 +14,41 @@ final class DebugBackend: URLProtocol {
     static func startIfEnabled() {
         guard isEnabled else { return }
         URLProtocol.registerClass(DebugBackend.self)
-        if signsIn { CacheStore.shared.writeString(account.customerId, key: StorageSuffix.customerIdGlobal) }
+        // `--mock-unknown-account`: signed in while the cache can't say which account, as when iOS
+        // starts the app with the cache's files still shut.
+        let knowsAccount = signsIn && !opensKeychainLate && !CommandLine.arguments.contains("--mock-unknown-account")
+        CacheStore.shared.writeString(knowsAccount ? account.customerId : nil, key: StorageSuffix.customerIdGlobal)
     }
 
     /// Signed in as the fixture account, unless the launch starts signed out (`--logout`).
     static var signsIn: Bool { isEnabled && !CommandLine.arguments.contains("--logout") }
 
+    /// `--mock-locked-keychain`: started before the device's first unlock, which follows.
+    private static let opensKeychainLate = CommandLine.arguments.contains("--mock-locked-keychain")
+
     /// The fixture account's session, kept in memory so the Keychain never holds it.
     static func signedInAuth0() -> Auth0Service {
-        let service = Auth0Service(vault: MemoryVault(), send: { _ in throw URLError(.notConnectedToInternet) })
+        let vault = MemoryVault()
+        let service = Auth0Service(vault: vault, send: { _ in throw URLError(.notConnectedToInternet) })
         let token = unsignedJWT(["sub": "auth0|mock-ada", "email": "ada@example.com", "name": "Ada Lovelace"])
         service.installDebugSession(accessToken: token, idToken: token, refreshToken: "mock-refresh",
                                     expiresAt: Date().addingTimeInterval(365 * 86_400))
+        if opensKeychainLate {
+            vault.isLocked = true
+            Task {
+                try? await Task.sleep(for: .seconds(2))
+                vault.isLocked = false
+                NotificationCenter.default.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+            }
+        }
         return service
     }
 
     private final class MemoryVault: TokenVault {
+        var isLocked = false
         private var values: [String: String] = [:]
-        func get(_ key: String) -> String? { values[key] }
+        func isLocked(_ key: String) -> Bool { isLocked }
+        func get(_ key: String) -> String? { isLocked ? nil : values[key] }
         func set(_ value: String, for key: String) { values[key] = value }
         func delete(_ key: String) { values[key] = nil }
     }

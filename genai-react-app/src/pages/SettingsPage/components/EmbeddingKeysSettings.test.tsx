@@ -13,6 +13,8 @@ import {
 import { storeCustomerVendorApiKey } from '../../../services/storeCustomerVendorApiKeysService';
 import { AIVendor } from '../../../constants/vendors';
 import { APIKeyStatus } from '../../../models/storeCustomerVendorAPIKeys.models';
+import { ServerMessageError } from '../../../utils/serverMessage';
+import { answerCalls } from '../../../test/utils/answerCalls';
 
 jest.mock('../../../context/AuthContext');
 jest.mock('../../../services/embeddingKeysService', () => ({
@@ -32,12 +34,14 @@ const mockStoreCustomerVendorApiKey = storeCustomerVendorApiKey as jest.Mock;
 describe('EmbeddingKeysSettings', () => {
     const mockUpdateVendorApiKeyStatus = jest.fn();
     const mockGetAccessTokenSilently = jest.fn();
+    const mockReloadKeys = jest.fn();
 
     const authValue = (overrides: object = {}) => ({
         customerId: 'cust-123',
         isAuthenticated: true,
         getAccessTokenSilently: mockGetAccessTokenSilently,
         updateVendorApiKeyStatus: mockUpdateVendorApiKeyStatus,
+        reloadKeys: mockReloadKeys,
         ...overrides,
     });
 
@@ -49,6 +53,7 @@ describe('EmbeddingKeysSettings', () => {
     };
 
     beforeEach(() => {
+        answerCalls({ 'GET /api/v1/providers': { providers: [] } });
         jest.clearAllMocks();
         mockGetAccessTokenSilently.mockResolvedValue('test-token');
         mockGetEmbeddingKeys.mockResolvedValue({
@@ -250,5 +255,26 @@ describe('EmbeddingKeysSettings', () => {
                 .toHaveTextContent(APIKeyStatus.INVALID);
         });
         expect(screen.getByTestId('embedding-keys-VOYAGE-status-pill')).toHaveTextContent('Not set');
+    });
+
+    test.each([
+        ['VOYAGE', 'Voyage AI', 'embedding-keys-VOYAGE', 0],
+        ['OPENAI', 'OpenAI', 'embedding-keys-OPENAI', 1],
+        ['HUGGINGFACE', 'Hugging Face token', 'hf-token-HUGGINGFACE', 0],
+    ])('%s: a key that was changed elsewhere stays, and the lists that show it are loaded again', async (vendor, name, row, accountLists) => {
+        const refused = new ServerMessageError('Another key for RAW_ID', 409, 'KEY_CHANGED_MEANWHILE', { name: 'RAW_ID' });
+        mockStoreEmbeddingKey.mockRejectedValue(refused);
+        mockStoreCustomerVendorApiKey.mockRejectedValue(refused);
+        render(withQueryClient(<EmbeddingKeysSettings />));
+        await waitFor(() => expect(mockGetEmbeddingKeys).toHaveBeenCalled());
+        mockGetEmbeddingKeys.mockResolvedValue({ statuses: [{ vendor, isAPIKeyValid: true, status: APIKeyStatus.VALID }] });
+
+        await userEvent.type(screen.getByTestId(`${row}-key-input`), 'typed-here');
+        await userEvent.click(screen.getByTestId(`${row}-save-key`));
+
+        await waitFor(() => expect(screen.getByTestId(`${row}-status-pill`)).toHaveTextContent('Key set'));
+        expect(screen.getByTestId(`${row}-message`)).toHaveTextContent(`The key for ${name} was changed on another device`);
+        expect(screen.getByTestId(`${row}-key-input`)).toHaveValue('typed-here');
+        expect(mockReloadKeys).toHaveBeenCalledTimes(accountLists);
     });
 });

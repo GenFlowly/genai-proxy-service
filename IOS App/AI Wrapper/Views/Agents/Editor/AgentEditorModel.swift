@@ -281,15 +281,19 @@ final class AgentEditorModel: ObservableObject {
         if editable && !isNew {
             draft.onStale = { [weak self] in Task { await self?.reload() } }
             await draft.load(published: AgentSnapshot(baseline, category: publishedCategory.rawValue), version: publishedVersion, restoreFrom: nil, getToken: getToken)
-            if let snapshot = draft.snapshot, draft.autosave.hasDraft {
-                graph = GraphCanonical.canonical(RouteModel.withRouteSteps(snapshot.graph(of: agent)))
-                pickedCategory = Self.picked(snapshot.category, agent)
-            }
+            showDraft()
         }
         opened = true
         scheduleCheck()
         if editable && !isNew { draft.update(AgentSnapshot(graph, category: category.rawValue)) }
         _ = await (instructionsLoad, helpersLoad, ownToolsLoad)
+    }
+
+    /// The steps of your draft, or of the committed agent when there is none.
+    private func showDraft() {
+        let snapshot = draft.autosave.hasDraft ? draft.snapshot : nil
+        graph = snapshot.map { GraphCanonical.canonical(RouteModel.withRouteSteps($0.graph(of: agent))) } ?? baseline
+        pickedCategory = Self.picked(snapshot?.category, agent)
     }
 
     /// The agent as committed now, after a commit or a refused one.
@@ -462,14 +466,13 @@ final class AgentEditorModel: ObservableObject {
         return result
     }
 
-    /// Drops your draft: the editor goes back to the committed agent.
-    func discardDraft() async -> Bool {
-        guard await draft.discard() else { return false }
-        graph = baseline
-        pickedCategory = Self.picked(nil, agent)
+    /// Drops your draft: the editor goes back to the committed agent, or to the draft that was saved somewhere else since.
+    func discardDraft() async -> VersionedDraft<AgentSnapshot>.Discarded? {
+        guard let discarded = await draft.discard() else { return nil }
+        showDraft()
         renames = []
         scheduleCheck()
-        return true
+        return discarded
     }
 
     func leave() { if !isNew { draft.leave() } }

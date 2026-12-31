@@ -239,6 +239,15 @@ class SkippingTests(unittest.TestCase):
         self.assertEqual(operations, [])
         self.assertIn("id", skipped[0]["reason"])
 
+    def test_a_path_that_would_make_the_server_another_one_is_skipped(self):
+        for path in (".evil.example/a", "@evil.example/b", ":8443/c", ""):
+            spec = _spec(paths={path: {"get": {
+                "operationId": "getX", "summary": "Get the list of x.",
+            }}})
+            _, operations, skipped = operations_from_spec(spec)
+            self.assertEqual(operations, [], path)
+            self.assertIn("does not start with '/'", skipped[0]["reason"])
+
     def test_a_required_body_field_of_unsupported_type_skips_the_operation(self):
         spec = _spec(paths={"/x": {"post": {
             "operationId": "makeX", "summary": "Make an x with nested data.",

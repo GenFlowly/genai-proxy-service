@@ -11,6 +11,7 @@ import com.genflowly.messages.TurnMessage
 import com.genflowly.models.AIVendor
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.InstructionResponse
+import com.genflowly.models.Prompt
 import com.genflowly.models.ToolDefinition
 import com.genflowly.models.ToolResult
 import com.genflowly.models.retrieval.STOP_REASON_INTERRUPTED
@@ -25,6 +26,7 @@ import com.genflowly.models.retrieval.toPayloadTools
 import com.genflowly.models.retrieval.toResultsJson
 import com.genflowly.config.AppConfig
 import com.genflowly.providers.ContextWindowPayload
+import com.genflowly.providers.EngineAnswerLostException
 import com.genflowly.providers.MemoryContext
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.RunsClient
@@ -110,6 +112,8 @@ class GenerationOrchestrator(
     private val contextBudgetTokenCap: Int? = null,
     /** What the threads of running generations may take of this instance. */
     private val reads: ConversationReads = ConversationReads(),
+    /** The pauses before each new try to take a finished run out of its conversation's pending set. */
+    private val pendingRunRetryMillis: List<Long> = listOf(10_000L, 60_000L, 300_000L),
 ) {
     private val logger = LoggerFactory.getLogger("GenerationOrchestrator")
 
@@ -210,9 +214,9 @@ class GenerationOrchestrator(
     /**
      * The thread [message] sends to [vendor]'s [model]: whole while it fits
      * the context settings' share of the model's budget, else the latest
-     * turns behind a pinned snapshot. Launches the fold of the branch's
-     * newest turns when one is due. One that takes more than a customer's share of the threads' budget is
-     * refused (CONVERSATION_FULL): waiting would never make it fit.
+     * turns behind a pinned snapshot; without one, the latest turns that fit
+     * the model's budget and a customer's share of the threads' budget.
+     * Launches the fold of the branch's newest turns when one is due.
      */
     private suspend fun turnThread(
         message: Message,
@@ -223,15 +227,15 @@ class GenerationOrchestrator(
         settings: ContextSettings?,
     ): TurnThread {
         val service = contextSnapshots?.takeIf { settings != null && message.conversationId.isNotBlank() }
-        val budget = if (service != null) threadBudget(vendor, model, maxOutputTokens, systemPrompt, settings) else null
+        val threadRoom = threadRoom(vendor, model, maxOutputTokens, systemPrompt, settings)
         val (sent, hold) = reads.readThread(message.customerId, { (_, _, weight) -> weight }) {
-            val window = reads.gather(message.customerId, most = reads.largestThread, tooLarge = { ConversationRefusedException.full() }) { gathering ->
-                val keep: (Message) -> Unit = { gathering.take(HeapWeight.ofThread(listOf(it))) }
-                keep(message)
+            val window = reads.gather(message.customerId, most = reads.largestThread, tooLarge = ConversationRefusedException::tooLarge) { gathering ->
+                gathering.take(HeapWeight.ofThread(listOf(message)))
+                val hasRoom: (Message) -> Boolean = { gathering.takeIfRoom(HeapWeight.ofThread(listOf(it))) }
                 when {
-                    service != null -> service.buildWindow(message.conversationId, message.previousMessageId, message, settings!!, budget, keep)
+                    service != null -> service.buildWindow(message.conversationId, message.previousMessageId, message, settings!!, threadRoom, hasRoom)
                     message.previousMessageId.isNullOrBlank() -> ContextWindow(listOf(message))
-                    else -> ContextWindow(conversationService.getMessageThread(message.conversationId, message.previousMessageId, keep) + message)
+                    else -> conversationService.getThread(message.conversationId, message.previousMessageId, message, threadRoom, hasRoom)
                 }
             }
             service?.onTurnStarted(message.customerId, message.conversationId, message.previousMessageId, window, settings!!)
@@ -246,14 +250,14 @@ class GenerationOrchestrator(
         return TurnThread(sent.first, sent.second, hold)
     }
 
-    /** B for [model]: its catalog window less the reply, the prompt and the snapshot (null when unknown). */
-    private suspend fun threadBudget(
+    /** How long a thread for [model] may be, by its window in the catalog (null when unknown). */
+    private suspend fun threadRoom(
         vendor: AIVendor,
         model: String,
         maxOutputTokens: Int,
         systemPrompt: String,
         settings: ContextSettings?,
-    ): Int? {
+    ): ThreadRoom {
         val window = try {
             modelCatalogService.getCatalogEntry(vendor, model)?.maxInputTokens
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -262,7 +266,9 @@ class GenerationOrchestrator(
             null
         }
         val snapshotCap = settings?.takeIf { it.enabled }?.let { SnapshotCaps.of(it.snapshotSize).hardCapTokens } ?: 0
-        return ContextEstimate.budget(window, maxOutputTokens, systemPrompt, snapshotCap, contextBudgetTokenCap)
+        return ThreadRoom(
+            ContextEstimate.budget(window, maxOutputTokens, systemPrompt, snapshotCap, contextBudgetTokenCap), ContextEstimate.largest(window, systemPrompt),
+        )
     }
 
     /**
@@ -279,7 +285,7 @@ class GenerationOrchestrator(
         systemPrompt: String,
         settings: ContextSettings?,
     ) {
-        val budget = threadBudget(vendor, model, maxOutputTokens, systemPrompt, settings) ?: return
+        val budget = threadRoom(vendor, model, maxOutputTokens, systemPrompt, settings).budget ?: return
         val size = ContextEstimate.measurable(
             text, toolResults.toResultsJson(), attachments.count { com.genflowly.models.isImageAttachmentMediaType(it.mediaType) }
         )
@@ -305,8 +311,9 @@ class GenerationOrchestrator(
      * which skips [processTextGenerateRequest] and [processTextGenerateStreamRequest]: the
      * attachments and tool-result images are the caller's own (under `customers/<customerId>/`),
      * within the counts and sizes, and of an accepted kind; the tools fit the vendors; the agent
-     * is the caller's or a System one; a PAYGO FREE caller is within the caps; and the conversation
-     * takes another turn. Throws what those flows throw, so the routes answer it the same way.
+     * is the caller's or a System one; no field is longer than a message keeps; a PAYGO FREE caller is within the caps; and the conversation
+     * takes another turn. Throws what those flows throw, so the routes answer it the same way. False for a turn that has to go through
+     * those flows all the same ([ConversationService.mayEngineRunTurn]).
      */
     suspend fun validateCallerInput(
         customerId: String,
@@ -317,14 +324,24 @@ class GenerationOrchestrator(
         responseSchema: kotlinx.serialization.json.JsonObject?,
         agentId: String?,
         conversationId: String?,
-    ) {
+        prompt: Prompt? = null,
+        selectedResponseId: String? = null,
+        regenerateMessageId: String? = null,
+    ): Boolean {
+        requireShortFields(aiConfig, prompt?.instructionId, prompt?.instructionVersion, selectedResponseId)
         requestValidator.validateAttachments(attachments, customerId)
         requestValidator.validateTools(tools, toolResults, aiConfig.map { it.aiVendor }, customerId)
         requireInput(responseSchema == null || tools.isEmpty(), GenerationMessage.GENERATION_SCHEMA_WITH_TOOLS)
         validateAgentAccess(agentId, customerId)
         paygoCaps?.requireWithinCaps(customerId)
-        conversationId?.takeIf { it.isNotBlank() }?.let { conversationService.requireRoomForTurn(it, customerId) }
+        if (conversationId.isNullOrBlank()) return true
+        return conversationService.mayEngineRunTurn(conversationId, customerId, toStoredPrompt = !regenerateMessageId.isNullOrBlank())
     }
+
+    private fun requireShortFields(aiConfig: List<AIConfig>, instructionId: String?, instructionVersion: String?, selectedResponseId: String?) =
+        requestValidator.validateLengths(
+            aiConfig, "instructionId" to instructionId, "instructionVersion" to instructionVersion, "selectedResponseId" to selectedResponseId,
+        )
 
     /**
      * Validates an explicitly requested agent (graph): it must exist, not be
@@ -381,6 +398,31 @@ class GenerationOrchestrator(
         }
     }
 
+    /** Saves [reply]; false when its conversation was deleted while it was written: the caller still gets it, and nothing of it is kept. */
+    private suspend fun saveReply(reply: Message): Boolean = try {
+        conversationService.addMessageInConversation(reply)
+        true
+    } catch (e: ConversationRefusedException) {
+        if (!e.isDeleted) throw e
+        false
+    }
+
+    /** How the saves of this instance's durable runs ended, for the streams that reattach to them. */
+    val replySaves = ReplySaves()
+
+    /**
+     * Takes [run] out of its conversation's pending set. One left there shows on every reload as a
+     * reply still being written, so a removal the store refuses (it may be the outage that also cost
+     * the reply) is tried again later.
+     */
+    private suspend fun removePendingRun(customerId: String, conversationId: String, run: com.genflowly.repository.PendingRun) {
+        suspend fun removed() = runCatching { conversationService.removePendingRun(customerId, conversationId, run) }.getOrDefault(false)
+        if (removed()) return
+        appScope.launch {
+            pendingRunRetryMillis.any { kotlinx.coroutines.delay(it); removed() }
+        }
+    }
+
     /**
      * Keeps the saved reply's llm step texts for its author, when any step sent
      * them. Best effort: the reply is already saved, and without the record
@@ -419,6 +461,7 @@ class GenerationOrchestrator(
         adminPanel: Boolean = false,
     ): List<Message> {
 
+        requireShortFields(aiConfig, instructionId, instructionVersion, selectedResponseId)
         requestValidator.validateAttachments(attachments, customerId)
         requestValidator.validateTools(tools, toolResults, aiConfig.map { it.aiVendor }, customerId)
         requireInput(responseSchema == null || tools.isEmpty(), GenerationMessage.GENERATION_SCHEMA_WITH_TOOLS)
@@ -439,6 +482,23 @@ class GenerationOrchestrator(
         val effectiveInstructionId = instructionResp?.id ?: ""
         val effectiveInstructionVersion = instructionResp?.version?.toString() ?: ""
         val contextSettings = contextSnapshots?.settingsOf(customerId)
+        // The prompt as it will be stored, but for its place in the conversation.
+        val draft = Message(
+            conversationId = conversationId.orEmpty(),
+            customerId = customerId,
+            client = client,
+            role = "user",
+            text = userRequestRawPrompt,
+            attachments = attachments,
+            toolResultsJson = toolResults.toResultsJson(),
+            previousMessageId = selectedResponseId,
+            aiConfig = aiConfig,
+            systemPrompt = systemPrompt,
+            instructionId = effectiveInstructionId.takeIf { it.isNotBlank() },
+            instructionVersion = effectiveInstructionVersion.takeIf { it.isNotBlank() },
+            developerKeyId = developerKeyId
+        )
+        conversationService.requireStorable(draft)
         aiConfig.forEachIndexed { index, config ->
             val model = keys[index].model
             requireMessageFits(
@@ -460,25 +520,11 @@ class GenerationOrchestrator(
 
         var actualPreviousMessageId = selectedResponseId
         if (actualPreviousMessageId.isNullOrBlank() && !conversationId.isNullOrBlank()) {
-            actualPreviousMessageId = conversationService.getLatestMessageId(activeConversationId)
+            actualPreviousMessageId = conversationService.getLatestMessageId(activeConversationId, customerId)
         }
 
         // Step 2 - Create message object (retrieval-server handles RAG during generation)
-        val message = Message(
-            conversationId = activeConversationId,
-            customerId = customerId,
-            client = client,
-            role = "user",
-            text = userRequestRawPrompt,
-            attachments = attachments,
-            toolResultsJson = toolResults.toResultsJson(),
-            previousMessageId = actualPreviousMessageId,
-            aiConfig = aiConfig,
-            systemPrompt = systemPrompt,
-            instructionId = effectiveInstructionId.takeIf { it.isNotBlank() },
-            instructionVersion = effectiveInstructionVersion.takeIf { it.isNotBlank() },
-            developerKeyId = developerKeyId
-        )
+        val message = draft.copy(conversationId = activeConversationId, previousMessageId = actualPreviousMessageId)
 
         // Step 4 - Add message request to conversation
         conversationService.addMessageInConversation(message)
@@ -621,7 +667,7 @@ class GenerationOrchestrator(
             var answer = generateOn(key)
             while (answer.text == null && answer.toolCallsJson == null) {
                 // A platform key the vendor refused or limited gives way to the vendor's next one.
-                val failure = chatKeys.failureOf(key, answer.failure)
+                val failure = chatKeys.failureOf(key, answer)
                 if (failure == KeyFailure.OTHER) break
                 val next = chatKeys.next(key, failure)
                 if (next == null) {
@@ -681,7 +727,7 @@ class GenerationOrchestrator(
                 ?.let { costCalculationService.otherKeysUsage(it) },
         )
 
-        conversationService.addMessageInConversation(responseMessage)
+        saveReply(responseMessage)
         return responseMessage
     }
     
@@ -735,6 +781,7 @@ class GenerationOrchestrator(
                 GenerationMessage.GENERATION_TEST_RUN_IN_CONVERSATION,
             )
         }
+        requireShortFields(aiConfig, instructionId, instructionVersion, selectedResponseId)
         requestValidator.validateAttachments(attachments, customerId)
         requestValidator.validateTools(tools, toolResults, aiConfig.map { it.aiVendor }, customerId)
         requireInput(responseSchema == null || tools.isEmpty(), GenerationMessage.GENERATION_SCHEMA_WITH_TOOLS)
@@ -757,6 +804,25 @@ class GenerationOrchestrator(
         val effectiveInstructionId = instructionResp?.id ?: ""
         val effectiveInstructionVersion = instructionResp?.version?.toString() ?: ""
         val contextSettings = if (testRun) null else contextSnapshots?.settingsOf(customerId)
+        // The prompt as it will be stored, but for its place in the conversation.
+        val draft = Message(
+            conversationId = conversationId.orEmpty(),
+            customerId = customerId,
+            client = client,
+            role = "user",
+            text = userRequestRawPrompt,
+            attachments = attachments,
+            toolResultsJson = toolResults.toResultsJson(),
+            previousMessageId = selectedResponseId,
+            aiConfig = aiConfig,
+            systemPrompt = systemPrompt,
+            instructionId = effectiveInstructionId.takeIf { it.isNotBlank() },
+            instructionVersion = effectiveInstructionVersion.takeIf { it.isNotBlank() },
+            developerKeyId = developerKeyId
+        )
+        // A test run stores no prompt, nor does a regenerated reply, whose prompt is in its conversation.
+        val regenerates = !regenerateMessageId.isNullOrBlank() && !conversationId.isNullOrBlank()
+        if (!testRun && !regenerates) conversationService.requireStorable(draft)
         aiConfig.firstOrNull()?.let { config ->
             val model = chatKey?.model ?: config.model
             requireMessageFits(
@@ -792,26 +858,28 @@ class GenerationOrchestrator(
 
         var actualPreviousMessageId = selectedResponseId
         var existingUserMessage: Message? = null
-        if (!regenerateMessageId.isNullOrBlank() && !conversationId.isNullOrBlank()) {
+        if (regenerates) {
             // Regenerate click: the client told us exactly which turn's user
             // message to reuse — trust that id rather than guessing, and
             // chain the new AI reply off the SAME previousMessageId so it
             // lands in that turn's response group instead of starting a new one.
-            existingUserMessage = conversationService.getMessage(activeConversationId, regenerateMessageId)
+            existingUserMessage = conversationService.getMessage(activeConversationId, regenerateMessageId.orEmpty())
                 ?.takeIf { it.role == "user" }
+                ?.also { conversationService.requireRoomForReply(activeConversationId, customerId) }
+            if (existingUserMessage == null) conversationService.requireStorable(draft)
             actualPreviousMessageId = existingUserMessage?.previousMessageId ?: actualPreviousMessageId
         } else if (actualPreviousMessageId.isNullOrBlank() && !conversationId.isNullOrBlank()) {
             // A parallel per-vendor stream call for the same turn may have already
             // persisted this turn's user message — reuse it instead of chaining a
             // duplicate off it (which fragments history into per-vendor pairs).
             existingUserMessage = conversationService.findActiveTurnUserMessage(
-                activeConversationId, userRequestRawPrompt, attachments.map { it.attachmentId },
+                activeConversationId, customerId, userRequestRawPrompt, attachments.map { it.attachmentId },
                 toolResults.toResultsJson()
             )
             actualPreviousMessageId = if (existingUserMessage != null) {
                 existingUserMessage.previousMessageId
             } else {
-                conversationService.getLatestMessageId(activeConversationId)
+                conversationService.getLatestMessageId(activeConversationId, customerId)
             }
         }
 
@@ -826,21 +894,9 @@ class GenerationOrchestrator(
                 attachments.map { it.attachmentId }, toolResults.map { it.toolCallId },
             )
 
-        val message = Message(
-            messageId = deterministicId,
-            conversationId = activeConversationId,
-            customerId = customerId,
-            client = client,
-            role = "user",
-            text = userRequestRawPrompt,
-            attachments = attachments,
-            toolResultsJson = toolResults.toResultsJson(),
-            previousMessageId = actualPreviousMessageId,
-            aiConfig = aiConfig,
-            systemPrompt = systemPrompt,
-            instructionId = effectiveInstructionId.takeIf { it.isNotBlank() },
-            instructionVersion = effectiveInstructionVersion.takeIf { it.isNotBlank() },
-            developerKeyId = developerKeyId
+        val message = draft.copy(
+            messageId = deterministicId, conversationId = activeConversationId, previousMessageId = actualPreviousMessageId,
+            sequence = existingUserMessage?.sequence ?: draft.sequence, createdAt = existingUserMessage?.createdAt,
         )
 
         // Step 3 - Add message request to conversation (skip when a parallel
@@ -932,7 +988,7 @@ class GenerationOrchestrator(
             var durableRunId: String? = null
             val startedAt = java.time.Instant.now()
             // The agent version a test run runs, known before it starts: the person's draft, else the published one.
-            val testRunVersion = if (testRun) testRunVersionOf(customerId, agentId) else null
+            var testRunVersion: Pair<Int, Boolean>? = null
             // The key this attempt runs on: a platform key the vendor refuses or
             // limits gives way to the vendor's next one, and the turn starts over.
             var key = firstKey
@@ -1004,6 +1060,7 @@ class GenerationOrchestrator(
             }
 
             try {
+                if (testRun) testRunVersion = testRunVersionOf(customerId, agentId)
                 while (true) {
                     val resolvedMaxTokens = modelCatalogService.resolveMaxTokens(
                         vendor = config.aiVendor,
@@ -1042,9 +1099,9 @@ class GenerationOrchestrator(
                     // run and reattaches to its event stream. Credentials are NOT sent —
                     // the retrieval-server resolves them from DynamoDB by customer_id, so
                     // no secret is checkpointed (DURABLE_AGENTS_DBOS_PLAN §5.5); a run on
-                    // a platform key carries only its id. A start failure (including a
-                    // retrieval-server without DATABASE_URL, which answers 503) degrades
-                    // to the stateless stream so a chat is never lost.
+                    // a platform key carries only its id. A run that the engine doesn't have
+                    // (including a retrieval-server without DATABASE_URL, which answers 503)
+                    // degrades to the stateless stream so a chat is never lost.
                     val generationFlow: Flow<StreamChunk> =
                         if (agentic) {
                             val startedRunId = runsClient.startRun(
@@ -1093,6 +1150,7 @@ class GenerationOrchestrator(
                                         onMac = runnerId != null,
                                     )
                                     pendingRunEntry = entry
+                                    replySaves.started(startedRunId)
                                     runCatching { conversationService.addPendingRun(customerId, activeConversationId, entry) }
                                         .onFailure { logger.warn("Failed to persist pending run {} on conversation {}: {}", startedRunId, activeConversationId, it.message) }
                                 }
@@ -1117,7 +1175,8 @@ class GenerationOrchestrator(
                     // The attempt's run is over; the next attempt registers its own.
                     activeRunIds.remove(responseMessageId)
                     pendingRunEntry?.let { entry ->
-                        runCatching { conversationService.removePendingRun(customerId, activeConversationId, entry) }
+                        replySaves.ended(entry.runId, activeConversationId, isLost = false)
+                        removePendingRun(customerId, activeConversationId, entry)
                     }
                     pendingRunEntry = null
                     val next = chatKeys.next(key, keyFailure)
@@ -1143,7 +1202,7 @@ class GenerationOrchestrator(
             } catch (e: Exception) {
                 // The failure's text stays in the log: the client and the saved reply get the code.
                 logger.error("Error during streaming", e.redactedForLog())
-                val failure = StreamChunk.Error.of(TurnMessage.TURN_FAILED, "exception")
+                val failure = StreamChunk.Error.of(if (e is EngineAnswerLostException) TurnMessage.TURN_CONNECTION_LOST else TurnMessage.TURN_FAILED, "exception")
                 capturedErrorMessage = capturedErrorMessage ?: failure.message
                 capturedErrorType = capturedErrorType ?: "exception"
                 capturedError = capturedError ?: failure
@@ -1155,11 +1214,18 @@ class GenerationOrchestrator(
                     message.conversationId, responseText.length,
                     capturedUsage?.inputTokens, capturedUsage?.outputTokens, capturedUsage?.totalTokens
                 )
+                val interrupted = capturedStopReason == STOP_REASON_INTERRUPTED
+                // A stopped, interrupted or failed reply is kept even with no
+                // text (stopped while thinking, after a tool-call preamble was
+                // reset, or a step that failed), so the vendor's card, its note
+                // or error and its activity log survive a reload.
+                val answered = responseText.isNotEmpty() || capturedToolCallsJson != null || interrupted
+                // True while a reply that belongs in the conversation is not stored.
+                var unsaved = !testRun && (cancelled || (success && (answered || capturedError != null)))
                 try {
                 // NonCancellable: after a user cancel this coroutine is dead —
                 // persistence of the partial text must still run.
                 kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                val interrupted = capturedStopReason == STOP_REASON_INTERRUPTED
                 val turnCost = capturedUsage?.let {
                     costCalculationService.turnCost(
                         turnConfig.aiVendor, turnConfig.model,
@@ -1208,14 +1274,11 @@ class GenerationOrchestrator(
                     usageOnOtherKeys = capturedUsage?.onOtherKeys?.takeIf { key.platformKeyId != null && it.isNotEmpty() }
                         ?.let { costCalculationService.otherKeysUsage(it) },
                 )
-                // A stopped, interrupted or failed reply is kept even with no
-                // text (stopped while thinking, after a tool-call preamble was
-                // reset, or a step that failed), so the vendor's card, its note
-                // or error and its activity log survive a reload.
-                val answered = responseText.isNotEmpty() || capturedToolCallsJson != null || interrupted
-                if (!testRun && (cancelled || (success && (answered || capturedError != null)))) {
-                    conversationService.addMessageInConversation(responseMessage)
-                    saveActivityDetails(responseMessage, capturedDetails)
+                if (unsaved) {
+                    val stored = saveReply(responseMessage)
+                    // Dropped with its deleted conversation is an end too: nothing of it was to be kept.
+                    unsaved = false
+                    if (stored) saveActivityDetails(responseMessage, capturedDetails)
                     if (success && !cancelled && answered) recordProviderStats(customerId, agentId, durableRunId ?: responseMessageId, capturedActivity.toList())
                 }
                 // A test run's reply isn't saved, but its calls cost what a
@@ -1223,8 +1286,9 @@ class GenerationOrchestrator(
                 if (testRun) {
                     runCatching { usageRollupRepository?.incrementLlmUsage(responseMessage) }
                         .onFailure { logger.warn("Failed to record usage for test run {}", responseMessageId, it) }
-                    // Kept with the agent until deleted, so runs can be reopened and compared.
-                    runCatching {
+                    // Kept with the agent until deleted, so runs can be reopened and compared. One whose
+                    // version couldn't be read never ran, and would say it ran another.
+                    testRunVersion?.let { (version, draft) -> runCatching {
                         val activity = capturedActivity.mapNotNull { runCatching { Json.parseToJsonElement(it) }.getOrNull() }
                         testRunStore?.save(
                             customerId,
@@ -1233,8 +1297,8 @@ class GenerationOrchestrator(
                                     id = "$startedAt#${durableRunId ?: responseMessageId}",
                                     graphId = agentId!!,
                                     question = userRequestRawPrompt.take(MAX_SAVED_QUESTION_CHARS),
-                                    version = testRunVersion?.first ?: 1,
-                                    draft = testRunVersion?.second ?: false,
+                                    version = version,
+                                    draft = draft,
                                     vendor = config.aiVendor.name,
                                     model = turnConfig.model,
                                     startedAt = startedAt.toString(),
@@ -1255,23 +1319,29 @@ class GenerationOrchestrator(
                                 details = capturedDetails.steps(),
                             ),
                         )
-                    }.onFailure { logger.warn("Failed to save test run {} of agent {}", responseMessageId, agentId, it) }
-                }
-                // Durable run finished — remove just this run from the pending set
-                // (the other vendors' in-flight runs stay reattachable). No-op when
-                // no durable run was started (stateless path / start failure).
-                pendingRunEntry?.let { entry ->
-                    runCatching { conversationService.removePendingRun(customerId, activeConversationId, entry) }
+                    }.onFailure { logger.warn("Failed to save test run {} of agent {}", responseMessageId, agentId, it) } }
                 }
                 }
                 } catch (e: Exception) {
                     logger.error("Failed to persist streamed response $responseMessageId", e)
                 } finally {
+                    // Durable run finished — remove just this run from the pending set
+                    // (the other vendors' in-flight runs stay reattachable), saved or not.
+                    // No-op when no durable run was started (stateless path / start failure).
+                    pendingRunEntry?.let { entry ->
+                        replySaves.ended(entry.runId, activeConversationId, isLost = unsaved)
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                            removePendingRun(customerId, activeConversationId, entry)
+                        }
+                    }
+                    // A reply that ended in an error of its own says that one.
+                    val notSaved = unsaved && (cancelled || capturedErrorMessage == null)
                     // Terminal frame BEFORE close: without an explicit status the
                     // client can't tell "generation finished" from "the connection
                     // died mid-response" — both look like a clean stream end — and
                     // would silently treat a truncated answer as complete.
                     val doneStatus = when {
+                        notSaved -> "error"
                         cancelled -> "cancelled"
                         capturedErrorMessage != null -> "error"
                         success -> "ok"
@@ -1285,6 +1355,7 @@ class GenerationOrchestrator(
                     Metrics.count(
                         "generation_total", 1.0,
                         "status" to when {
+                            notSaved -> NOT_SAVED
                             doneStatus == "error" -> capturedErrorType ?: "error"
                             capturedStopReason == STOP_REASON_INTERRUPTED -> STOP_REASON_INTERRUPTED
                             else -> doneStatus
@@ -1293,7 +1364,8 @@ class GenerationOrchestrator(
                         "model" to turnConfig.model,
                         "path" to GenerationPath.KOTLIN.label,
                     )
-                    runCatching { emit(framer.done(doneStatus, capturedError)) }
+                    val doneError = if (notSaved) StreamChunk.Error.of(TurnMessage.TURN_REPLY_NOT_SAVED, NOT_SAVED) else capturedError
+                    runCatching { emit(framer.done(doneStatus, doneError)) }
                     // Close AFTER persistence so a connected client's stream end
                     // implies the message is queryable (usage fetch follows it).
                     chunkChannel.close()
@@ -1330,20 +1402,19 @@ class GenerationOrchestrator(
         )
     }
 
+    /** The agent version [customerId]'s test run of [agentId] runs, and whether it's their draft of it. */
+    private suspend fun testRunVersionOf(customerId: String, agentId: String?): Pair<Int, Boolean>? {
+        if (agentId.isNullOrBlank()) return null
+        entityVersions?.getDraft(com.genflowly.models.VersionedType.AGENT, agentId, customerId)?.let { return it.baseVersion to true }
+        val published = graphRepository.getCustomerGraph(agentId)
+        return (published?.get(LATEST_VERSION_KEY)?.n()?.toIntOrNull() ?: 1) to false
+    }
+
     /**
      * The caller's draft of [agentId] as the retrieval server builds an agent
      * ({"graph": ..., "nodes": [...]}), so Try it runs what they are editing;
      * null when they have none and the published agent runs.
      */
-    /** The agent version [customerId]'s test run of [agentId] runs, and whether it's their draft of it. */
-    private suspend fun testRunVersionOf(customerId: String, agentId: String?): Pair<Int, Boolean>? {
-        if (agentId.isNullOrBlank()) return null
-        runCatching { entityVersions?.getDraft(com.genflowly.models.VersionedType.AGENT, agentId, customerId) }
-            .getOrNull()?.let { return it.baseVersion to true }
-        val published = runCatching { graphRepository.getCustomerGraph(agentId) }.getOrNull()
-        return (published?.get(LATEST_VERSION_KEY)?.n()?.toIntOrNull() ?: 1) to false
-    }
-
     private suspend fun draftToRun(customerId: String, agentId: String?): JsonObject? {
         if (agentId.isNullOrBlank()) return null
         val draft = entityVersions?.getDraft(com.genflowly.models.VersionedType.AGENT, agentId, customerId) ?: return null
@@ -1394,6 +1465,9 @@ private const val STOP_REASON_CANCELLED = "cancelled"
 
 /** How much of a test run's question its saved run keeps. */
 private const val MAX_SAVED_QUESTION_CHARS = 4000
+
+/** The kind of a reply that was written and could not be stored: `generation_total`'s status, and the error's type. */
+private const val NOT_SAVED = "not_saved"
 
 /** The run's own time, as its activity log ends it; what the live run and its log show. */
 internal fun turnDurationMs(activity: List<JsonElement>): Long? = activity

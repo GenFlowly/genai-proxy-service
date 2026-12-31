@@ -9,12 +9,13 @@ import SwiftUI
 struct AI_WrapperApp: App {
     @StateObject private var auth: AuthStore
     @StateObject private var ai = AIStore()
-    @StateObject private var conversation = ConversationStore()
-    @StateObject private var toasts = ToastCenter()
-    @StateObject private var router: AppRouter
-    @StateObject private var history = HistoryStore()
-    @StateObject private var memories = MemoriesStore()
-    @StateObject private var appLock: AppLock
+    // Held here, not observed: a new evaluation of this body gives the window a new environment,
+    // and every text on the page is drawn again.
+    @State private var conversation = ConversationStore()
+    @State private var toasts = ToastCenter()
+    @State private var router: AppRouter
+    @State private var history = HistoryStore()
+    @State private var memories = MemoriesStore()
     @AppStorage("theme") private var themeMode: ThemeMode = .system
     @Environment(\.scenePhase) private var scenePhase
 
@@ -30,13 +31,12 @@ struct AI_WrapperApp: App {
         DebugBackend.startIfEnabled()
         #endif
         // After the debug backend, whose sign-in the store reads. The session restores from the
-        // Keychain here, so the first frame is already the screen the app launches on.
+        // Keychain here, so the first frame is already the screen the app launches on. The session
+        // alone decides it: the account's id is in the cache, which can be shut at launch.
         let auth = AuthStore()
         _auth = StateObject(wrappedValue: auth)
-        _router = StateObject(wrappedValue: AppRouter(signedIn: auth.isAuthenticated))
-        let appLock = AppLock(timeout: AppConfig.appLockTimeout, enabled: AppConfig.appLockEnabled, isSignedIn: { [auth] in auth.isAuth0Authenticated })
-        _appLock = StateObject(wrappedValue: appLock)
-        PrivacyShield.shared.install(lock: appLock, signOut: { [auth] in auth.logout() })
+        _router = State(initialValue: AppRouter(signedIn: auth.isAuth0Authenticated))
+        PrivacyShield.shared.install()
     }
 
     var body: some Scene {
@@ -52,17 +52,16 @@ struct AI_WrapperApp: App {
                 .environment(\.openURL, OpenURLAction { url in ContentLinks.sanitized(url).map { .systemAction($0) } ?? .discarded })
                 .preferredColorScheme(themeMode.colorScheme)
                 .tint(AppTheme.primary)
+                .onReceive(NotificationCenter.default.publisher(for: .changeUnconfirmed)) { _ in Task { await reloadLists() } }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in readProtectedData() }
                 .onAppear {
                     AppObservability.start()
+                    restoreSession()
                     conversation.configure(auth: auth, ai: ai, toasts: toasts, history: history)
+                    ai.configure(auth: auth)
                     history.configure(auth: auth, toasts: toasts)
                     memories.configure(auth: auth, history: history)
-                    auth.onLogout = { [ai, conversation, history, memories] in
-                        conversation.resetConversation()
-                        history.clear()
-                        memories.clear()
-                        ai.attach(customerId: nil)
-                    }
+                    auth.forgetOnLogout(ai: ai, conversation: conversation, history: history, memories: memories, toasts: toasts) { router = $0 }
                     ai.attach(customerId: auth.customerId)
                     #if DEBUG
                     applyDebugAgentPick()
@@ -156,10 +155,8 @@ struct AI_WrapperApp: App {
                     if CommandLine.arguments.contains("--edit-first-agent") {
                         Task { @MainActor in
                             for _ in 0..<60 { if auth.isAuthenticated && !auth.isOnboarding { break }; try? await Task.sleep(nanoseconds: 200_000_000) }
-                            if let token = try? await auth.getAccessTokenSilently() {
-                                await ai.fetchAgents(token: token, version: auth.cacheVersions?["agents"])
-                                if let first = ai.conversationAgents.first { router.navigate(.editAgent(first)) }
-                            }
+                            await ai.fetchAgents(version: auth.cacheVersions?["agents"])
+                            if let first = ai.conversationAgents.first { router.navigate(.editAgent(first)) }
                         }
                     }
                     // Headless capture: open the agent editor on `-editAgentId <graphId>`.
@@ -268,6 +265,11 @@ struct AI_WrapperApp: App {
                         conversation.blocks = DebugFixtures.approvalConversation
                         conversation.awaitingInputs["approval-1"] = DebugFixtures.approvalRequest
                     }
+                    if CommandLine.arguments.contains("--mock-late-turn") {
+                        router.navigate(.chat)
+                        conversation.conversationId = "mock"
+                        DebugFixtures.playLateTurn(into: conversation)
+                    }
                     if CommandLine.arguments.contains("--mock-generating") {
                         conversation.blocks = conversation.blocks.map { block in
                             var block = block
@@ -324,15 +326,11 @@ struct AI_WrapperApp: App {
                 .onChange(of: ai.systemPrompt) { _, _ in ai.persistSelections() }
                 .onChange(of: ai.selectedInstructionId) { _, _ in ai.persistSelections() }
                 .onChange(of: ai.selectedAgentId) { _, _ in ai.persistSelections() }
-                .onChange(of: auth.isAuth0Authenticated) { _, signedIn in
-                    if !signedIn { appLock.signedOut() }
-                }
                 .onOpenURL { url in handleDeepLink(url) }
                 .onChange(of: scenePhase) { previous, phase in
                     if phase == .active {
                         // A notification missed while suspended: in front, the device is unlocked.
-                        CacheStore.shared.protectedDataAvailability(UIApplication.shared.isProtectedDataAvailable)
-                        CacheStore.shared.reopenIfNeeded()
+                        readProtectedData()
                     }
                     if phase == .active, previous == .background {
                         Task { await auth.checkSessionOnReturn() }
@@ -341,6 +339,30 @@ struct AI_WrapperApp: App {
                     }
                 }
         }
+    }
+
+    /// What was still shut when iOS started the app, before the device's first unlock: the cache's files and the session.
+    private func readProtectedData() {
+        CacheStore.shared.protectedDataAvailability(UIApplication.shared.isProtectedDataAvailable)
+        CacheStore.shared.reopenIfNeeded()
+        restoreSession()
+        auth.restoreCachedAccount()
+    }
+
+    /// The app then opens as if it had been launched signed in, unless a link has opened a page of it already.
+    private func restoreSession() {
+        if auth.restoreSession(), !router.hasEnteredPage { router = AppRouter(signedIn: true) }
+    }
+
+    /// The lists as the server has them now.
+    private func reloadLists() async {
+        guard auth.isAuthenticated else { return }
+        async let chats: Void = history.reload()
+        async let memory: Void = memories.load()
+        async let instructions: Void = auth.refreshInstructions(force: true)
+        async let parts: Void = auth.refreshParts(force: true)
+        _ = await (chats, memory, instructions, parts)
+        await ai.fetchAgents(version: auth.cacheVersions?["agents"], force: true)
     }
 
     #if DEBUG

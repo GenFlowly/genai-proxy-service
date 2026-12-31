@@ -7,8 +7,10 @@ desktop-app/test/connectors/credentialHeaders.test.ts holds them).
 Run with `python -m unittest tests.test_items_connectors`.
 """
 import json
+import pathlib
 import unittest
 
+from graph_tools.providers.host_mcp_tool import host_mcp_tools_from_record
 from items import coding_preferences, connectors, conversations, mcp_servers, projects
 from items.common import Refused
 from items.secret_shapes import holds_plain_secret
@@ -20,6 +22,7 @@ KEY = "-".join(["sk", "".join(f"{c}{c.lower()}{i % 10}" for i, c in enumerate("A
 TOKEN = "_".join(["ghp", "abcdefghijklmnopqrstuvwxyz" + "0123456789"])
 PASSWORD = "".join(f"{c}{i % 10}{c.lower()}" for i, c in enumerate("ZQWXVCBNMLKJ"))
 DEVICE = {"id": "mac-1", "name": "Ana's MacBook"}
+KEY_NAMES = json.loads((pathlib.Path(__file__).parent / "fixtures" / "key_names.json").read_text())["names"]
 
 
 class _Store(unittest.TestCase):
@@ -101,6 +104,24 @@ class McpServersTest(_Store):
         self.assertEqual((moved["tools"], moved["toolsReportedAt"]), ([], None))
         self.assertEqual(self.refused(mcp_servers.report_tools, self.store, ME, made["id"], {"tools": [{"name": " "}]}).code,
                          "LOCAL_MCP_SERVER_TOOLS_INVALID")
+
+    def test_the_arguments_of_a_reported_tool_are_for_its_agents_and_not_in_the_page_s_list(self):
+        made = self.server()
+        schema = {"type": "object", "properties": {"path": {"type": "string"}}}
+        huge = {"type": "object", "properties": {"x" * mcp_servers.MAX_TOOL_SCHEMA: {}}}
+        reported = mcp_servers.report_tools(self.store, ME, made["id"], {"tools": [
+            {"name": "read_file", "inputSchema": schema}, {"name": "huge", "inputSchema": huge}, {"name": "odd", "inputSchema": "x"}]})
+        self.assertEqual(reported["tools"], [{"name": n, "description": None} for n in ("read_file", "huge", "odd")])
+        record = mcp_servers.tool_record(mcp_servers.get(self.store, ME, made["id"]))
+        self.assertEqual([t.get("inputSchema") for t in record["discoveredTools"]], [schema, None, None])
+
+    def test_an_agent_asks_before_it_uses_a_server_unless_the_person_said_no(self):
+        for row, asks in (({}, True), ({"secretNames": []}, True), ({"askBeforeAgentUse": None}, True), ({"askBeforeAgentUse": 0}, True),
+                          ({"askBeforeAgentUse": "false"}, True), ({"askBeforeAgentUse": True}, True), ({"askBeforeAgentUse": False}, False)):
+            row = {"serverId": "lms_1", "name": "files", "tools": [{"name": "read_file"}], **row}
+            self.assertIs(mcp_servers.server_of(row)["askBeforeAgentUse"], asks, row)
+            [tool] = host_mcp_tools_from_record(mcp_servers.tool_record(row)).values()
+            self.assertIs(tool.asks_before_use, asks, row)
 
     def test_an_argument_that_looks_like_a_key_is_refused_on_add_and_change_and_never_echoed(self):
         for arg in (f"--api-key={TOKEN}", TOKEN, "Authorization: Bearer abcdefghij",
@@ -254,6 +275,25 @@ class ConnectorsTest(_Store):
         self.assertEqual(coding_preferences.one(self.store, ME, "chat", "c1")["mcpServers"], [])
         self.assertEqual(self.refused(connectors.delete, self.store, ME, "linear").body(),
                          {"code": "CONNECTOR_NOT_FOUND", "params": {"id": "linear"}})
+
+    def test_a_connector_and_its_key_have_the_same_name_or_are_refused(self):
+        spec = "https://petstore.example.com/openapi.json"
+        ways = {
+            "connect": lambda ref: self.mcp(credentialRef=ref)["connector"]["credentialRef"],
+            "import": lambda ref: connectors.import_openapi(self.store, ME, {
+                "specUrl": spec, "credentialRef": ref, "operations": [self._operation("list_pets")]})["connector"]["credentialRef"],
+            "key": lambda ref: connectors.store_credential(self.store, ME, {"toolType": ref})["toolCredentialStatus"]["toolType"],
+        }
+        for case in KEY_NAMES:
+            for way, name in ways.items():
+                with self.subTest(way=way, ref=case["credentialRef"]):
+                    self.store = MemoryStorage()
+                    if case["name"] is not None:
+                        self.assertEqual(name(case["credentialRef"]), case["name"])
+                        continue
+                    refused = self.refused(name, case["credentialRef"])
+                    self.assertEqual((refused.status, refused.body()), (400, {"code": "KEY_NAME_INVALID"}))
+                    self.assertEqual(self.store.query(ME, "CustomerTools") + self.store.query(ME, connectors.CREDENTIALS), [])
 
     def test_a_key_name_is_kept_and_a_value_is_refused_unread(self):
         status = connectors.store_credential(self.store, ME, {"toolType": "pets", "authType": "api_key"})["toolCredentialStatus"]

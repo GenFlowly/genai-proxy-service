@@ -41,9 +41,11 @@ import kotlin.test.assertFalse
 class CustomerKeyRoutesTest {
 
     private val retrieval = mockk<RetrievalServerClient>()
-    private val credentials = mockk<CustomerCredentialsRepository>(relaxed = true)
+    private val credentials = mockk<CustomerCredentialsRepository>(relaxed = true) {
+        coEvery { deleteStagedApiKey(any(), any(), any()) } returns true
+    }
     private val service = CustomerCredentialsService(
-        mockk<KMSProvider>(relaxed = true), credentials, mockk(relaxed = true), mockk(relaxed = true), retrieval,
+        mockk<KMSProvider>(relaxed = true), credentials, mockk(relaxed = true), retrieval,
         mockk(relaxed = true), AppScope(), mockk(relaxed = true), mockk(relaxed = true)
     )
 
@@ -95,8 +97,8 @@ class CustomerKeyRoutesTest {
         assertEquals("false", apiKeyStatus["updateSuccessful"]?.jsonPrimitive?.content)
         assertNoVendorText(body)
         // Staged for the check, never promoted to the vendor's row.
-        coVerify(exactly = 0) { credentials.promoteStagedApiKey(any(), any()) }
-        coVerify { credentials.deleteStagedApiKey(any(), "OPENAI") }
+        coVerify(exactly = 0) { credentials.promoteStagedApiKey(any(), any(), any()) }
+        coVerify { credentials.deleteStagedApiKey(any(), "OPENAI", any()) }
     }
 
     @Test
@@ -121,8 +123,8 @@ class CustomerKeyRoutesTest {
         assertEquals("KEY_REJECTED", keyStatus["code"]?.jsonPrimitive?.content)
         assertEquals("false", keyStatus["updateSuccessful"]?.jsonPrimitive?.content)
         assertNoVendorText(body)
-        coVerify(exactly = 0) { credentials.promoteStagedApiKey(any(), any()) }
-        coVerify { credentials.deleteStagedApiKey(any(), "VOYAGE") }
+        coVerify(exactly = 0) { credentials.promoteStagedApiKey(any(), any(), any()) }
+        coVerify { credentials.deleteStagedApiKey(any(), "VOYAGE", any()) }
     }
 
     private companion object {

@@ -334,9 +334,7 @@ struct MemoryEditView: View {
             guard draft.snapshot == nil else { return }
             let (auth, memories, loader, memoryId) = (auth, memories, loader, memoryId)
             draft.onStale = { Task { await loader.load(memoryId, auth: auth, memories: memories) } }
-            await draft.load(published: MemorySnapshot(memory), version: memory.version, restoreFrom: version) {
-                try await auth.getAccessTokenSilently()
-            }
+            await draft.load(published: MemorySnapshot(memory), version: memory.version, restoreFrom: version, getToken: auth.tokenSource())
         }
         .onChange(of: loader.detail?.memory) { _, memory in
             if let memory { draft.setPublished(MemorySnapshot(memory), version: memory.version) }
@@ -353,7 +351,7 @@ struct MemoryEditView: View {
     }
 
     private func back() {
-        draft.leave()
+        draft.save()
         router.navigate(.memoryDetail(memoryId))
     }
 }
@@ -610,11 +608,11 @@ struct NewMemoryView: View {
         defer { saving = false }
         let projectId = whereKey == Self.profileKey ? nil : whereKey
         do {
-            let memory = try await memories.create(text: trimmed, kind: kind, projectId: projectId)
+            guard let memory = try await memories.create(text: trimmed, kind: kind, projectId: projectId) else { return }
             router.memoryScope = projectId.map { .project($0) } ?? .profile(kind)
             router.navigate(.memoryDetail(memory.memoryId))
         } catch {
-            toasts.showToast(L("memoryPage.newMemory.failed"))
+            toasts.showToast(error.changeFailure(L("memoryPage.newMemory.failed")))
         }
     }
 }

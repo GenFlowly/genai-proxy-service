@@ -67,9 +67,9 @@ struct RightSidebarModal: View {
     }
 
     private func loadData() async {
-        guard auth.isAuthenticated, let token = try? await auth.getAccessTokenSilently() else { return }
-        await ai.fetchModels(token: token, vendors: vendors)
-        await ai.fetchAgents(token: token, version: auth.cacheVersions?["agents"])
+        guard auth.isAuthenticated else { return }
+        await ai.fetchModels(vendors: vendors)
+        await ai.fetchAgents(version: auth.cacheVersions?["agents"])
     }
 
     // MARK: - Models card (AIVendorWidget)
@@ -186,19 +186,17 @@ struct RightSidebarModal: View {
     }
 
     private func handleRefresh() async {
-        guard let token = try? await auth.getAccessTokenSilently() else { return }
         isRefreshing = true
         defer { isRefreshing = false }
-        await ai.refreshModels(token: token, vendors: vendors)
+        await ai.refreshModels(vendors: vendors)
     }
 
     private func handleSave() async {
-        guard let token = try? await auth.getAccessTokenSilently() else { return }
         isSaving = true
         defer { isSaving = false }
         do {
             let models = ai.selectedConfigs
-            try await SaveAIConfigService.savePreferences(token: token, preferredModels: models)
+            guard try await auth.ask({ try await SaveAIConfigService.savePreferences(token: $0, preferredModels: models) })?.get() != nil else { return }
             auth.mergePreferences(preferredModels: models)
             toasts.showToast(L("sidebar.aiVendorWidget.preferencesSavedSuccessfully"))
         } catch {
@@ -231,17 +229,15 @@ struct RightSidebarModal: View {
     }
 
     private func pickAgent(_ id: String) {
-        Task {
-            guard let token = try? await auth.getAccessTokenSilently() else { return }
-            ai.selectAgent(id: id, token: token) { toasts.showToast(L("sidebar.agentPickerWidget.failedToSave")) }
-            auth.mergePreferences(preferredAgentId: id)
-        }
+        guard auth.isAuthenticated else { return }
+        ai.selectAgent(id: id) { toasts.showToast($0.changeFailure(L("sidebar.agentPickerWidget.failedToSave"))) }
+        auth.mergePreferences(preferredAgentId: id)
     }
 
     // MARK: - Tokens card (TokenCounter)
 
     private var tokensContent: some View {
-        let usage = VendorUsage.byVendor(conversation.blocks)
+        let usage = VendorUsage.byVendor(conversation.blocks, older: conversation.older?.usage ?? [])
         return VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(L("sidebar.tokenCounter.promptEstimated")).foregroundStyle(AppTheme.textMuted)

@@ -30,7 +30,12 @@ object DynamoDBConstants {
     // Where a key row was last set (UA-634): "website", or the name of the Mac whose push set it.
     // On CustomerVendorApiKeys, CustomerVectorDBConfig and CustomerToolCredentials rows.
     const val KEY_SET_ON = "setOn"
+    /** On a vendor key of an account being deleted: it is there for the deletion alone, and for everything else there is none. */
+    const val HELD_FOR_DELETION_KEY = "heldForDeletion"
     const val KEY_SET_ON_WEBSITE = "website"
+    // When the row's key was saved, on the same three tables: written by StoredKeys alone, and read
+    // through KeyPlace.savedAt.
+    const val KEY_SAVED_AT = "updatedAt"
 
     // System-wide (not per-customer) AI vendor API keys, managed from the
     // admin panel. PK=aiVendor so retrieval is a single O(1) GetItem.
@@ -64,6 +69,10 @@ object DynamoDBConstants {
 
     const val MESSAGE_TABLE = "Message"
     const val MESSAGE_ID_SORT_KEY = "messageId"
+    const val CONTEXT_SNAPSHOT_FLAG = "contextSnapshot"
+    // Lists a conversation's messages by number, without their content. Built
+    // after the deploy that adds it, so only MessageSequenceIndex queries it.
+    const val MESSAGE_SEQUENCE_GSI_KEY = "conversationSequenceIndex"
 
     const val CUSTOMER_PREFERENCES_TABLE = "CustomerPreferences"
     
@@ -206,6 +215,12 @@ object DynamoDBConstants {
     const val SYNC_SEQ_KEY = "syncSeq"
     const val CONVERSATION_SYNC_GSI_KEY = "syncIndex"
     const val BUILD_SYNC_SEQ_KEY = "buildSyncSeq"
+    // Beside the counter and advanced with it: the numbers of the conversations and agents
+    // numbered last, which the indexes they are listed from may not show yet.
+    const val BUILD_SYNC_RECENT_KEY = "buildSyncRecent"
+    // Beside it too: the highest number taken in each second of the last half minute, and the
+    // highest one before them, by epoch second.
+    const val BUILD_SYNC_TIMES_KEY = "buildSyncTimes"
     // "usageSeq#<deviceId>" on the customer's CustomerPreferences item: the last usage row of
     // that Mac added to CustomerAIUsage, advanced in the transaction that adds the row.
     const val USAGE_SYNC_SEQ_PREFIX = "usageSeq#"
@@ -237,6 +252,10 @@ object DynamoDBConstants {
     // (the single PENDING_RUN_ID_KEY above only kept the last writer). Each element
     // encodes responseMessageId, runId, vendor, model. Cleared per-run as each ends.
     const val PENDING_RUNS_KEY = "pendingRuns"
+    // The conversation's newest messages (String Set of RecentMessage.encode()),
+    // added by whoever saves one: the message index lists a message a moment
+    // after it is saved, and the next opening must have it already.
+    const val RECENT_MESSAGES_KEY = "recentMessages"
 
     // Tool credentials — per-customer, per-toolType
     const val CUSTOMER_TOOL_CREDENTIALS_TABLE = "CustomerToolCredentials"
@@ -248,6 +267,14 @@ object DynamoDBConstants {
     // Read by the retrieval-server's ToolCredentialResolver in the same
     // GetItem as the credentials.
     const val TOOL_SETTINGS_KEY = "settings"
+    // Where the row's credentials may be sent: JSON {"key", "addresses"}, `key` the SHA-256 (hex) of
+    // the stored credentials it was written for. The engine reads it (graph/tool_credentials.py);
+    // no list, or one for other credentials, means the key hasn't one yet (ConnectorKeyAddresses).
+    const val TOOL_KEY_ADDRESSES_KEY = "keyAddresses"
+    // The item KeyAddressMigration writes once every connector key has its list. In the keys' own
+    // table, so that the engine can read it wherever it can read a key.
+    const val KEY_ADDRESS_MIGRATION_ITEM_ID = "SYSTEM#MIGRATION#KEY_ADDRESSES"
+    const val KEY_ADDRESS_MIGRATION_SORT_KEY = "DONE"
     // The web search key and its settings: onboarding and Settings > Tools save
     // them under this toolType, and the retrieval-server's web_search tool reads it.
     const val WEB_SEARCH_TOOL_TYPE = "WEB_SEARCH"
@@ -343,18 +370,13 @@ object DynamoDBConstants {
     const val MEMORY_PENDING_INDEX = "pending-extraction-index"
 
     // Records saved but not (yet) in the customer's vector DB. PK=customerId,
-    // SK="<type>#<key>". Rows scheduled for an embed retry carry the constant
-    // retryShard, so the sparse retry-due-index holds exactly the due work.
+    // SK="<type>#<key>". Nothing writes it any more: a conversation's and an
+    // account's deletion take their rows out.
     const val VECTOR_SYNC_PENDING_TABLE = "VectorSyncPending"
     const val VECTOR_SYNC_ITEM_KEY = "itemKey"
-    const val VECTOR_SYNC_RETRY_SHARD_KEY = "retryShard"
-    const val VECTOR_SYNC_RETRY_SHARD_VALUE = "RETRY"
-    const val VECTOR_SYNC_DUE_AT_KEY = "dueAt"
-    const val VECTOR_SYNC_RETRY_INDEX = "retry-due-index"
 
-    // Deletions in progress, one row per account, conversation or note (PK
-    // jobKey: "ACCOUNT#<customerId>", "CONVERSATION#<customerId>#<id>",
-    // "NOTE#<customerId>#<noteKey>"). Pending jobs carry the constant
+    // Deletions in progress, one row per account, conversation or other item
+    // (PK jobKey: "ACCOUNT#<customerId>", "CONVERSATION#<customerId>#<id>"). Pending jobs carry the constant
     // pendingShard, so the sparse pending-purge-index holds exactly the jobs
     // still to run.
     const val PURGE_JOBS_TABLE = "PurgeJobs"
@@ -495,7 +517,7 @@ object ResponseHeaders {
 const val SYSTEM_SCOPE = "SYSTEM"
 
 // Platform-standard embedding model, sent explicitly on every encoding-server
-// call. Collection creation and note encoding must agree on this: the model
+// call. Collection creation and encoding must agree on this: the model
 // fixes the vector dimension baked into the Milvus collection schema, and
 // retrieval resolves the query encoder from the collection's stored metadata.
 object EmbeddingConstants {
@@ -528,6 +550,12 @@ object EmbeddingConstants {
         modelName.startsWith("text-embedding") -> "openai"
         else -> MODEL_TYPE
     }
+
+    /** The models whose vectors can be compared with each other: FAMILIES of encoding_library/adapters/dynamo_registry.py. */
+    private val VOYAGE_4 = setOf("voyage-4-large", "voyage-4", "voyage-4-lite", "voyage-4-nano")
+
+    /** The name of a model's vector space: its family's, else its own. */
+    fun familyOf(modelType: String, modelName: String): String = if (modelName in VOYAGE_4) "voyage-4" else "$modelType/$modelName"
 }
 
 // Node type of a locally-executed single-LLM-call graph node whose config

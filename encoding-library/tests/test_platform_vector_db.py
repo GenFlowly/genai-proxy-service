@@ -4,6 +4,7 @@ conditional write, and which cluster a read, a write and a delete reach."""
 import unittest
 from unittest import mock
 
+import engine_rows
 import pymilvus
 from botocore.exceptions import ClientError
 
@@ -129,13 +130,12 @@ class TenantGuardTests(unittest.TestCase):
             ]), inner)
         self.assert_refused(lambda: client.insert(collection_name="notes_m", data=[]), inner)
         client.insert(collection_name="notes_m", data=[{"id": "a", "customer_id": "CU1"}])
-        client.upsert(collection_name="notes_m", data={"id": "a", "customer_id": "CU1"})
-        self.assertEqual([c[0] for c in inner.calls], ["insert", "upsert"])
+        with self.assertRaises(TenantIsolationError):
+            client.upsert(collection_name="notes_m", data={"id": "a", "customer_id": "CU1"})
+        self.assertEqual([c[0] for c in inner.calls], ["insert"])
 
     def test_only_shared_collections_with_the_partition_key_are_created(self):
-        from encoding_library.processors.note_processor import NoteProcessor
-
-        schema, index_params = NoteProcessor().get_collection_schema(dim=4)
+        schema, index_params = engine_rows.lambda_collection(pymilvus.MilvusClient, "memory", 4)
         bare = pymilvus.MilvusClient.create_schema(auto_id=False)
         bare.add_field(field_name="id", datatype=pymilvus.DataType.VARCHAR, max_length=8, is_primary=True)
         client, inner = guarded()
@@ -158,20 +158,57 @@ class TenantGuardTests(unittest.TestCase):
         client.search(collection_name="instructions_m", data=[[0.1]], filter=keyed)
         self.assertEqual(len(inner.calls), 1)
 
-    def test_part_key_allow_list_only_on_part_searches(self):
+    def test_part_key_allow_list_only_on_searches_of_collections_that_hold_parts(self):
         client, inner = guarded()
         keyed = 'part_key in ["PRT-1", "PRT-\\"2"]'
-        self.assert_refused(lambda: client.search(collection_name="instructions_m", data=[[0.1]], filter=keyed), inner)
-        self.assert_refused(lambda: client.query(collection_name="parts_m", filter=keyed), inner)
-        self.assert_refused(lambda: client.delete(collection_name="parts_m", filter=keyed), inner)
+        self.assert_refused(lambda: client.search(collection_name="memory_m", data=[[0.1]], filter=keyed), inner)
         self.assert_refused(
             lambda: client.search(collection_name="parts_m", data=[[0.1]],
                                   filter='instruction_key in ["INS-1"]'), inner)
-        self.assert_refused(
-            lambda: client.search(collection_name="parts_m", data=[[0.1]],
-                                  filter='part_key in ["PRT-1"] or true'), inner)
-        client.search(collection_name="parts_m", data=[[0.1]], filter=keyed)
-        self.assertEqual(len(inner.calls), 1)
+        for name in ("instructions_m", "parts_m"):
+            with self.subTest(collection=name):
+                self.assert_refused(lambda: client.query(collection_name=name, filter=keyed), inner)
+                self.assert_refused(lambda: client.delete(collection_name=name, filter=keyed), inner)
+                self.assert_refused(
+                    lambda: client.search(collection_name=name, data=[[0.1]],
+                                          filter='part_key in ["PRT-1"] or true'), inner)
+                client.search(collection_name=name, data=[[0.1]], filter=keyed)
+                self.assertEqual(len(inner.calls), 1)
+                inner.calls.clear()
+
+    def test_an_allow_list_of_any_other_field_or_shape_is_refused(self):
+        client, inner = guarded()
+        for name, keyed in (
+            ("instructions_m", 'customer_id in ["CU2"]'),
+            ("instructions_m", 'category in ["work"]'),
+            ("instructions_m", 'part_key == "PRT-1"'),
+            ("instructions_m", 'part_key not in ["PRT-1"]'),
+            ("instructions_m", 'part_key in ["PRT-1"] or instruction_key == ""'),
+            ("instructions_m", 'instruction_key == ""'),
+            ("parts_m", 'instruction_key in ["INS-1"]'),
+        ):
+            with self.subTest(collection=name, filter=keyed):
+                self.assert_refused(lambda: client.search(collection_name=name, data=[[0.1]], filter=keyed), inner)
+
+    def test_an_allow_list_with_an_empty_key_is_refused(self):
+        # An empty instruction_key is what every customer's parts have.
+        client, inner = guarded()
+        for name, keyed in (
+            ("instructions_m", 'instruction_key in [""]'),
+            ("instructions_m", 'instruction_key in ["INS-1", ""]'),
+            ("instructions_m", 'instruction_key in ["", "INS-1"]'),
+            ("instructions_m", 'part_key in [""]'),
+            ("parts_m", 'part_key in ["PRT-1", ""]'),
+        ):
+            with self.subTest(collection=name, filter=keyed):
+                self.assert_refused(lambda: client.search(collection_name=name, data=[[0.1]], filter=keyed), inner)
+
+    def test_another_customers_parts_are_out_of_reach_by_their_mark(self):
+        client, inner = guarded("CU1")
+        for scope in ('instruction_key == ""', 'instruction_key == "" and (part_key == "PRT-1")'):
+            for call in (client.query, client.delete):
+                self.assert_refused(lambda: call(collection_name="instructions_m", filter=scope), inner)
+            self.assert_refused(lambda: client.search(collection_name="instructions_m", data=[[0.1]], filter=scope), inner)
 
     def test_the_guard_needs_a_generated_customer_id(self):
         for bad in ("", "CU1\" or \"", "a" * 65):
@@ -416,7 +453,7 @@ class ResolutionTests(ResolutionTestBase):
 
     def test_deletes_reach_both_the_own_and_the_platform_cluster(self):
         self.config["CU1"] = {"customerId": "CU1", "endpoint": "e", "token": "t", "platformClusterId": "SAKfree00000001"}
-        own, platform = get_milvus_clients_for_delete("CU1")
+        platform, own = get_milvus_clients_for_delete("CU1")
         self.assertFalse(is_platform_client(own))
         self.assertTrue(is_platform_client(platform))
         self.assertEqual(self.dynamo.transactions, [])

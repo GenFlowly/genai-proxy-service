@@ -1,13 +1,13 @@
 import type http from 'http';
 import type net from 'net';
-import { LOCAL_PARTITION } from '../facade/types';
 import type { LogFields } from '../runner/log';
 import type { WrappedKeyItem, WrappedKeysPort } from './deviceKeys';
 import { isWrappedBlob } from './deviceKeys';
 import type { AskedBy } from '../runner/mcp-bridge/questions';
 import type { VendorKeyNamespace } from '../runner/secrets';
 import { isVendorKeyUploadItem, type VendorKeyUploadItem, type VendorKeyUploadOutcome } from '../sync/vendorKeyUpload';
-import { GATEWAY_CODES, HOST_CODES } from './contract';
+import type { CloudGateway } from './cloud';
+import { GATEWAY_CODES } from './contract';
 import type { VendorGateway } from './gateway';
 import type { HostSocket } from './supervisor';
 import { authedServer, closeServer, listenOn, requestPartition } from './unixHttp';
@@ -47,14 +47,6 @@ export interface CodingPort {
   stop(partition: string, jobId: string): boolean;
 }
 
-export interface McpServerManifest {
-  id: string;
-  name: string;
-  tools: { name: string; description?: string; inputSchema?: unknown }[];
-  /** The engine asks the person before an agent's call to one of its tools runs (UA-626). */
-  askBeforeAgentUse: boolean;
-}
-
 /** An MCP tool call's result as the server gave it: its content blocks, whether it is an error, its structured content. */
 export interface McpCallResult {
   content: unknown[];
@@ -62,11 +54,12 @@ export interface McpCallResult {
   structuredContent?: unknown;
 }
 
-/** The MCP port: the Mac-run servers the person configured, called through Electron's MCP host. */
+/** The MCP port: the Mac-run servers the person configured, called through Electron's MCP host. The sidecar has their list and tools itself (UA-831). */
 export interface McpPort {
-  servers(partition: string): Promise<McpServerManifest[]>;
   /** `caller` is aborted once the sidecar no longer waits for the answer; `by` is the agent that calls, when the sidecar names it. */
   call(partition: string, serverId: string, tool: string, args: Record<string, unknown>, from?: { caller?: AbortSignal; by?: AskedBy }): Promise<McpCallResult | null>;
+  /** The same for a remote connector of the partition (engine/connectorCalls.ts), called by the app with its key. */
+  connector(partition: string, connectorId: string, tool: string, args: Record<string, unknown>, from?: { caller?: AbortSignal; by?: AskedBy }): Promise<McpCallResult | null>;
 }
 
 /** A vendor key the vault holds for a partition: its namespace and vendor, never its value. */
@@ -99,17 +92,6 @@ export interface AgentsPort {
   get(partition: string, graphId: string): { graph: Record<string, unknown>; nodes: unknown[] } | null;
 }
 
-/**
- * An account's session for the sidecar's own calls to our API (UA-630): a fresh access token, when
- * it expires (ms since the epoch) and the desktop User-Agent the cloud's update gate reads. Never
- * the refresh token.
- */
-export interface AccountSession {
-  token: string;
-  expiresAt: number;
-  userAgent: string;
-}
-
 export interface EngineHostOptions {
   gateway: VendorGateway;
   coding: CodingPort;
@@ -120,11 +102,11 @@ export interface EngineHostOptions {
   wrappedKeys?: WrappedKeysPort;
   /** `POST /host/keys/upload`: the named keys of the partition, read from the vault, sealed and saved in the cloud (UA-634, keys up); without it the route answers 404. */
   uploadKeys?(partition: string, items: VendorKeyUploadItem[]): Promise<VendorKeyUploadOutcome>;
+  /** `POST /host/keys/not-taken`: the cloud has later keys of these vendors than the partition's own, by their labels, and can't hand them over: the person is to be told; without it the route answers 404. */
+  keysNotTaken?(partition: string, names: string[]): void;
   agents?: AgentsPort;
-  /** `GET /host/account`: the partition's session while the app is signed in to that account; null otherwise. Without it the route answers 404. */
-  account?(partition: string): Promise<AccountSession | null>;
-  /** `POST /host/account/token-rejected`: our API refused the partition's bearer (the sync client's 401); the identity drops it and signs in again. */
-  tokenRejected?(partition: string): Promise<void> | void;
+  /** `/cloud/*`: the sidecar's sync calls to our API and its files to and from our bucket (UA-829); without it those routes answer 404. */
+  cloud?: Pick<CloudGateway, 'handle'>;
   /** `POST /host/sync-status`: the sync client's status, whenever it changed (UA-630). */
   syncStatus?(status: Record<string, unknown>): void;
   /** `POST /host/sync-keys`: a sync run moved the settings; what it leaves for the vault (`{account, removedKeys, removedServers, snapshot}`), and the connector keys to upload. */
@@ -148,6 +130,8 @@ const KEY_VENDOR = /^[a-z0-9_]{1,40}$/;
 const MAX_WRAPPED_KEYS = 200;
 const MAX_UPLOADED_KEYS = 50;
 const CLOUD_VENDOR = /^[A-Za-z0-9_.-]{1,64}$/;
+/** How a key's vendor is named to the person (hosts/mac/sync/keys.py label). */
+const KEY_LABEL = /^[A-Za-z0-9 _.()-]{1,64}$/;
 
 function send(res: http.ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
@@ -201,7 +185,7 @@ function readJson(req: http.IncomingMessage): Promise<unknown> {
   });
 }
 
-/** `/vendor/<vendor>/<rest>`: the vendor (which may be `connector:<id>`) and the rest, still as sent. */
+/** `/vendor/<vendor>/<rest>`: the vendor and the rest, still as sent. */
 /** One key as the sidecar hands it over: a known namespace and vault name, a cloud vendor, a blob of the right shape. */
 function isWrappedKeyItem(value: unknown): value is WrappedKeyItem {
   const item = value as WrappedKeyItem | null;
@@ -210,6 +194,7 @@ function isWrappedKeyItem(value: unknown): value is WrappedKeyItem {
     && typeof item.updatedAt === 'string' && typeof item.setOn === 'string'
     && (item.label === undefined || typeof item.label === 'string')
     && (item.localUpdatedAt === undefined || item.localUpdatedAt === null || typeof item.localUpdatedAt === 'string')
+    && (item.localEndpoint === undefined || item.localEndpoint === null || typeof item.localEndpoint === 'string')
     && (item.setHere === undefined || typeof item.setHere === 'boolean');
 }
 
@@ -228,9 +213,9 @@ export function vendorRoute(pathname: string): { vendor: string; rest: string } 
 /**
  * Electron's side of the host socket (UA-606, UA-607): one authenticated server per launch, with the
  * launch's token. It answers the vendor gateway (`/vendor/*`, WebSocket upgrades included), the coding
- * port (`/coding/jobs…`), the MCP port (`/mcp/servers…`), the keys port (`/host/keys…`, values in only:
- * a key never leaves this process), the agents Electron holds (`/agents/<id>`), the account's session
- * (`/host/account`, the one way a bearer reaches the sidecar), `/host/run-active` and `/host/crash-report`.
+ * port (`/coding/jobs…`), the MCP port (`/mcp/servers/<id>/call`, `/mcp/connectors/<id>/call`), the keys port (`/host/keys…`, values in only:
+ * a key never leaves this process), our API for the sync (`/cloud/…`, the account's token added here),
+ * the agents Electron holds (`/agents/<id>`), `/host/run-active` and `/host/crash-report`.
  */
 export class EngineHost implements HostSocket {
   private server: http.Server | null = null;
@@ -261,8 +246,8 @@ export class EngineHost implements HostSocket {
     // The partition the sidecar acts for, required on every vendor, coding and MCP call: a run's own
     // account, whoever the app is by the time the call is made (contract v2).
     const partition = requestPartition(req);
-    const scoped = url.pathname.startsWith('/vendor/') || url.pathname.startsWith('/coding/') || url.pathname.startsWith('/mcp/') || url.pathname.startsWith('/host/keys') || url.pathname.startsWith('/agents/') || url.pathname === '/host/account'
-      || url.pathname === '/host/account/token-rejected' || url.pathname === '/host/sync-keys' || url.pathname === '/host/mac-keys';
+    const scoped = url.pathname.startsWith('/vendor/') || url.pathname.startsWith('/coding/') || url.pathname.startsWith('/mcp/') || url.pathname.startsWith('/host/keys') || url.pathname.startsWith('/agents/')
+      || url.pathname.startsWith('/cloud/') || url.pathname === '/host/sync-keys' || url.pathname === '/host/mac-keys';
     if (scoped && !partition) {
       req.resume();
       return refuse(res, 400, GATEWAY_CODES.PARTITION_REQUIRED);
@@ -286,12 +271,8 @@ export class EngineHost implements HostSocket {
       this.options.crashReport?.(envelope);
       return send(res, 202, {});
     }
-    if (partition && url.pathname === '/host/account' && method === 'GET') return this.account(req, res, partition);
-    if (partition && url.pathname === '/host/account/token-rejected' && method === 'POST') {
-      req.resume();
-      this.options.log('engine account token rejected', { partition });
-      await this.options.tokenRejected?.(partition);
-      return send(res, 200, { rejected: true });
+    if (partition && url.pathname.startsWith('/cloud/') && this.options.cloud) {
+      return this.options.cloud.handle(req, res, partition, url.pathname.slice('/cloud'.length), url.search);
     }
     if (url.pathname === '/host/sync-status' && method === 'POST') {
       const body = await readJson(req).catch(() => undefined);
@@ -316,7 +297,7 @@ export class EngineHost implements HostSocket {
     }
     if (partition && (url.pathname === '/host/keys' || url.pathname.startsWith('/host/keys/'))) return this.keys(req, res, url, method, partition);
     if (partition && url.pathname.startsWith('/coding/jobs')) return this.coding(req, res, url, method, partition);
-    if (partition && url.pathname.startsWith('/mcp/servers')) return this.mcp(req, res, url, method, partition);
+    if (partition && url.pathname.startsWith('/mcp/')) return this.mcp(req, res, url, method, partition);
     const agent = /^\/agents\/([^/]+)$/.exec(url.pathname);
     if (partition && agent && method === 'GET' && this.options.agents) {
       req.resume();
@@ -346,27 +327,14 @@ export class EngineHost implements HostSocket {
   }
 
   /**
-   * `GET /host/account`: `{token, expiresAt, userAgent}` for the account the app is signed in to, the
-   * token fresh; `401 ACCOUNT_NOT_SIGNED_IN` for `local` and for an account not signed in now. The
-   * log says which partition asked and how it was answered, never what it was handed.
-   */
-  private async account(req: http.IncomingMessage, res: http.ServerResponse, partition: string): Promise<void> {
-    req.resume();
-    if (!this.options.account) return refuse(res, 404, 'NOT_FOUND');
-    const session = partition === LOCAL_PARTITION ? null : await this.options.account(partition);
-    this.options.log('engine account session', { partition, handed: !!session });
-    if (!session) return refuse(res, 401, HOST_CODES.ACCOUNT_NOT_SIGNED_IN);
-    return send(res, 200, { token: session.token, expiresAt: session.expiresAt, userAgent: session.userAgent });
-  }
-
-  /**
    * The keys port: `GET /host/keys` lists the partition's key names; `PUT /host/keys/{namespace}/{vendor}`
    * with `{"value", "staged"?}` keeps a value; `POST …/promote` makes the staged one the key;
    * `DELETE …` (with `?staged=1` for the staged one) removes it; `POST /host/keys/wrapped` with
    * `{"keys": [...]}` opens keys the cloud encrypted for this Mac's device key and answers which were
    * taken (`{accepted, kept}`); `POST /host/keys/upload` with `{"keys": [{kind, vendor, namespace,
    * name, ...}]}` seals the named keys for the cloud and saves them there, answering
-   * `{uploaded, failed}`. No answer ever carries a value, and the log has the namespace and the
+   * `{uploaded, failed}`; `POST /host/keys/not-taken` with `{"names": [...]}` has the person told that
+   * the cloud keeps another key of those vendors. No answer ever carries a value, and the log has the namespace and the
    * vendor only.
    */
   private async keys(req: http.IncomingMessage, res: http.ServerResponse, url: URL, method: string, partition: string): Promise<void> {
@@ -374,6 +342,7 @@ export class EngineHost implements HostSocket {
     const parts = url.pathname.split('/').filter(Boolean);
     if (parts.length === 3 && parts[2] === 'wrapped' && method === 'POST') return this.wrappedKeys(req, res, partition);
     if (parts.length === 3 && parts[2] === 'upload' && method === 'POST') return this.uploadKeys(req, res, partition);
+    if (parts.length === 3 && parts[2] === 'not-taken' && method === 'POST') return this.keysNotTaken(req, res, partition);
     if (!keys) {
       req.resume();
       return refuse(res, 404, 'NOT_FOUND');
@@ -428,13 +397,22 @@ export class EngineHost implements HostSocket {
     const items = body?.keys;
     if (!Array.isArray(items) || items.length > MAX_WRAPPED_KEYS || !items.every(isWrappedKeyItem)) return refuse(res, 400, 'INVALID_INPUT');
     try {
-      const outcome = await port.apply(partition, items);
+      const outcome = await port.apply(partition, items, () => res.destroyed);
       this.options.log('engine wrapped keys', { accepted: outcome.accepted.length, kept: outcome.kept.length });
       return send(res, 200, outcome);
     } catch {
       this.options.log('engine wrapped keys not opened', { count: items.length });
       return refuse(res, 503, 'KEY_STORE_UNAVAILABLE');
     }
+  }
+
+  private async keysNotTaken(req: http.IncomingMessage, res: http.ServerResponse, partition: string): Promise<void> {
+    const body = await readJson(req).catch(() => undefined) as { names?: unknown } | null | undefined;
+    if (!this.options.keysNotTaken) return refuse(res, 404, 'NOT_FOUND');
+    const names = body?.names;
+    if (!Array.isArray(names) || names.length > MAX_UPLOADED_KEYS || !names.every((name) => typeof name === 'string' && KEY_LABEL.test(name))) return refuse(res, 400, 'INVALID_INPUT');
+    this.options.keysNotTaken(partition, names);
+    return send(res, 200, {});
   }
 
   private async uploadKeys(req: http.IncomingMessage, res: http.ServerResponse, partition: string): Promise<void> {
@@ -535,10 +513,8 @@ export class EngineHost implements HostSocket {
 
   private async mcp(req: http.IncomingMessage, res: http.ServerResponse, url: URL, method: string, partition: string): Promise<void> {
     const parts = url.pathname.split('/').filter(Boolean);
-    if (parts.length === 2 && method === 'GET') {
-      return send(res, 200, { servers: await this.options.mcp.servers(partition) });
-    }
-    if (parts.length === 4 && parts[3] === 'call' && method === 'POST') {
+    const kind = parts[1] === 'servers' ? 'call' : parts[1] === 'connectors' ? 'connector' : null;
+    if (kind && parts.length === 4 && parts[3] === 'call' && method === 'POST') {
       const serverId = decodeURIComponent(parts[2]);
       const body = await readJson(req).catch(() => undefined) as { tool?: unknown; arguments?: unknown; agentName?: unknown } | null | undefined;
       if (!body || typeof body.tool !== 'string' || (body.arguments !== undefined && (typeof body.arguments !== 'object' || body.arguments === null || Array.isArray(body.arguments)))) {
@@ -548,13 +524,13 @@ export class EngineHost implements HostSocket {
       const left = new AbortController();
       res.once('close', () => left.abort());
       try {
-        const result = await this.options.mcp.call(partition, serverId, body.tool, (body.arguments ?? {}) as Record<string, unknown>, {
+        const result = await this.options.mcp[kind](partition, serverId, body.tool, (body.arguments ?? {}) as Record<string, unknown>, {
           caller: left.signal, ...(typeof body.agentName === 'string' && body.agentName && { by: { agentName: body.agentName, stepName: null } }),
         });
-        this.options.log('engine mcp call', { ok: !!result && !result.isError, ms: Date.now() - started });
+        this.options.log('engine mcp call', { kind: parts[1], ok: !!result && !result.isError, ms: Date.now() - started });
         return result ? send(res, 200, result) : refuse(res, 404, 'MCP_SERVER_NOT_FOUND');
       } catch {
-        this.options.log('engine mcp call', { ok: false, ms: Date.now() - started });
+        this.options.log('engine mcp call', { kind: parts[1], ok: false, ms: Date.now() - started });
         return refuse(res, 502, 'MCP_SERVER_FAILED');
       }
     }

@@ -15,6 +15,7 @@ import software.amazon.awssdk.services.dynamodb.model.DeleteItemRequest
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
+import software.amazon.awssdk.services.dynamodb.model.ReturnValue
 
 data class ReceivedShare(val entityId: String, val sharedBy: String?)
 
@@ -56,7 +57,8 @@ class ShareRepository(
         }
     }
 
-    suspend fun unshareEntityWithCustomer(entityId: String, sharedWithCustomerId: String) = withContext(Dispatchers.IO) {
+    /** Ends [sharedWithCustomerId]'s share of [entityId]; false when they had none. */
+    suspend fun unshareEntityWithCustomer(entityId: String, sharedWithCustomerId: String): Boolean = withContext(Dispatchers.IO) {
         try {
             val deleteReq = DeleteItemRequest.builder()
                 .tableName(DynamoDBConstants.SHARED_INSTRUCTIONS_TABLE)
@@ -66,10 +68,12 @@ class ShareRepository(
                         INSTRUCTION_ID_KEY to AttributeValue.builder().s(entityId).build()
                     )
                 )
+                .returnValues(ReturnValue.ALL_OLD)
                 .build()
 
-            dynamoDbClient.deleteItem(deleteReq)
-            logger.info("Unshared entity $entityId with $sharedWithCustomerId")
+            val ended = dynamoDbClient.deleteItem(deleteReq).attributes().isNotEmpty()
+            if (ended) logger.info("Unshared entity $entityId with $sharedWithCustomerId")
+            ended
         } catch (e: Exception) {
             logger.error("Failed to unshare entity", e)
             throw e
@@ -142,6 +146,22 @@ class ShareRepository(
                 .build()
         ).item()
         if (item.isNullOrEmpty()) null else ShareRole.fromDb(item[DynamoDBConstants.ENTITY_ROLE_KEY]?.s())
+    }
+
+    /** [getEntityShare] of each of [entityIds] for each of [customerIds], in one batched read: the roles by entity, then by customer. */
+    suspend fun entityShares(entityIds: Collection<String>, customerIds: Collection<String>): Map<String, Map<String, ShareRole>> = withContext(Dispatchers.IO) {
+        val keys = entityIds.distinct().flatMap { entityId ->
+            customerIds.distinct().map { customerId ->
+                mapOf(
+                    DynamoDBConstants.SHARED_WITH_CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
+                    INSTRUCTION_ID_KEY to AttributeValue.builder().s(entityId).build(),
+                )
+            }
+        }
+        dynamoDbClient.batchGetWithRetry(DynamoDBConstants.SHARED_INSTRUCTIONS_TABLE, keys, consistentRead = true)
+            .groupBy({ it.getValue(INSTRUCTION_ID_KEY).s() }) { item ->
+                item.getValue(DynamoDBConstants.SHARED_WITH_CUSTOMER_ID_KEY).s() to ShareRole.fromDb(item[DynamoDBConstants.ENTITY_ROLE_KEY]?.s())
+            }.mapValues { (_, roles) -> roles.toMap() }
     }
 
     /** Raw (sharedWithCustomerId, role) pairs for an entity, role defaulting to VIEW. */

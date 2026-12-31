@@ -190,6 +190,19 @@ describe('ConversationListWidget', () => {
             expect(mockWidgetValue.runRequests.waiting[0]).toMatchObject({ canAnswer: false, answererName: 'Steven' })
             expect(mockWidgetValue.runRequests.stop).toBeUndefined()
         })
+
+        test('it names who asked in that turn, not who asked in the first loaded one', () => {
+            mockConversation.mockReturnValue({
+                conversationBlockList: [
+                    { conversationBlockId: 'b1', sender: { name: 'Steven' }, responseMessages: [] },
+                    { conversationBlockId: 'b2', sender: { name: 'Ada' }, responseMessages: [{ messageId: 'm1' }] },
+                ],
+                conversationRole: 'VIEW',
+            })
+            mockRunHitl.awaitingInputs = { m1: request }
+            renderWidget()
+            expect(mockWidgetValue.runRequests.waiting[0].answererName).toBe('Ada')
+        })
     })
 
     test('How it was inferred opens the run\'s page for the memory', () => {

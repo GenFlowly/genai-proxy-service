@@ -2,6 +2,7 @@ package com.genflowly.activity.customer
 
 import com.genflowly.Routes
 import com.genflowly.messages.AccountMessage
+import com.genflowly.messages.respondInternalError
 import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.CustomerProfileResponse
 import com.genflowly.models.api.ErrorResponse
@@ -14,9 +15,6 @@ import io.ktor.server.auth.jwt.JWTPrincipal
 import io.ktor.server.auth.principal
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
-import mu.KotlinLogging
-
-private val logger = KotlinLogging.logger {}
 
 fun Route.registerGetProfileRoutes(
     customerProfileService: CustomerProfileService
@@ -63,8 +61,7 @@ fun Route.registerGetProfileRoutes(
                 )
                 call.respond(HttpStatusCode.OK, response)
             } catch (e: Exception) {
-                logger.error("Failed to get profile", e)
-                call.respond(HttpStatusCode.InternalServerError)
+                call.respondInternalError(e)
             }
         }
     }

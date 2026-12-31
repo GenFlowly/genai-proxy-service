@@ -69,18 +69,19 @@ class ConversationTitleRoutesTest {
     )
     private val management = ConversationManagementService(
         conversationService, conversations, shares,
-        mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
+        mockk(relaxed = true), mockk(relaxed = true),
         mockk<AgentResolutionService> { coEvery { resolve(any(), any()) } returns mockk(relaxed = true) },
         executor,
         mockk(relaxed = true), AppScope(), mockk(relaxed = true), ContentFilter(emptyList()),
     )
 
     init {
-        coEvery { conversations.getConversationById(conv) } returns Conversation(conversationId = conv, customerId = owner, client = "REACT_APP")
-        coEvery { conversations.getConversationById("conv-none") } returns null
-        coEvery { conversations.getConversationById(untitled) } returns Conversation(conversationId = untitled, customerId = owner, client = "REACT_APP")
+        coEvery { conversations.getConversationById(conv, any()) } returns Conversation(conversationId = conv, customerId = owner, client = "REACT_APP")
+        coEvery { conversations.getConversationById("conv-none", any()) } returns null
+        coEvery { conversations.getConversationById(untitled, any()) } returns Conversation(conversationId = untitled, customerId = owner, client = "REACT_APP")
         coEvery { conversations.getConversationTitle(conv, owner) } returns "Trip to Lisbon"
         coEvery { conversations.getConversationTitle(untitled, owner) } returns null
+        coEvery { conversations.updateConversationTitle(any(), any(), any()) } answers { thirdArg() }
         coEvery { shares.getConversationShare(any(), any()) } returns null
         coEvery { shares.getConversationShare(conv, viewer) } returns ShareRole.VIEW
         coEvery { executor.executeWithCustomerKey(any(), any(), any(), any()) } returns

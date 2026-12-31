@@ -40,5 +40,10 @@ enum class AdminMessage(override val english: String) : ServerMessage {
     ADMIN_VECTOR_DB_CLUSTER_NOT_EMPTY("This cluster still holds {rows} row(s), so it can't be retired"),
     ADMIN_PURGE_JOB_NOT_WAIVABLE("No open deletion job here is waiting on an unreachable vector DB, so there are no vectors to waive"),
     ADMIN_PURGE_JOB_REASON_INVALID("Give a reason of 1 to {max} characters"),
+    ADMIN_INDEX_STATUS_UNAVAILABLE("The index can't be asked right now. Try again shortly."),
+    ADMIN_INDEX_NOT_IN_USE("The index isn't in use here, so nothing can be reindexed"),
+    ADMIN_INDEX_KIND_UNKNOWN("Unknown kind of item. Valid: {validKinds}"),
+    ADMIN_REINDEX_OLDER_ITEMS_UNDECIDED("This customer's embedding model moved to another family, and they haven't chosen to embed their older items again. Only they can."),
+    ADMIN_REINDEX_TOO_SOON("This customer was reindexed less than {minutes} minutes ago, and that may still run"),
     ADMIN_VECTOR_DB_CLUSTER_UNCHECKED("This cluster can't be checked for rows right now, so it can't be retired yet. Try again shortly."),
 }

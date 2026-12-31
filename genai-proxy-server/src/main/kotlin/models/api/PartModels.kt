@@ -40,6 +40,10 @@ data class CreatePartShareRequest(
 @Serializable
 data class PartSearchResponse(
     val parts: List<PartResponse>,
+    /** How the search ran: hybrid, semantic_only or keyword_only. Null for a list, and where the engine does not say. */
+    val mode: String? = null,
+    /** The code of a message about how it ran (SEARCH_KEYWORD_ONLY); null when there is nothing to say. */
+    val notice: String? = null,
 )
 
 /** POST /part/draft: a new part, its author's draft alone until its first commit. */

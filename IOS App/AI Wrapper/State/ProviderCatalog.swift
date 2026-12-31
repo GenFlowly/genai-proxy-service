@@ -30,8 +30,6 @@ final class ProviderCatalog: ObservableObject {
     static let shared = ProviderCatalog()
 
     @Published private(set) var providers: [ProviderInfo] = []
-    /// Moves on at logout, so a catalog still in flight can't land afterwards.
-    private var generation = 0
     private var didFetch = false
 
     /// The legacy three vendors are stored by their uppercase enum names; every other
@@ -63,16 +61,15 @@ final class ProviderCatalog: ObservableObject {
         providers = cached.providers
     }
 
-    func load(token: String) async {
+    func load(auth: AuthStore) async {
         paintFromCache()
         guard !didFetch else { return }
         didFetch = true
-        let session = generation
-        guard let response = try? await APIClient.requestJSON(Endpoints.getProviders, token: token, as: ProviderCatalogResponse.self) else {
+        guard let answer = await auth.ask({ try await APIClient.requestJSON(Endpoints.getProviders, token: $0, as: ProviderCatalogResponse.self) }) else { return }
+        guard case .success(let response) = answer else {
             didFetch = false
             return
         }
-        guard session == generation else { return }
         providers = response.providers
         if !response.providers.isEmpty {
             CacheStore.shared.write(response, key: StorageSuffix.providerCatalogGlobal)
@@ -80,7 +77,6 @@ final class ProviderCatalog: ObservableObject {
     }
 
     func reset() {
-        generation += 1
         providers = []
         didFetch = false
     }

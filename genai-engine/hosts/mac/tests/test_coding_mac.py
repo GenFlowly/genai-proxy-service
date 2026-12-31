@@ -6,13 +6,17 @@ resumes the run, and a stop goes to `POST /coding/jobs/{id}/stop`. The cloud's
 side of the same runner is the proxy's runner API (CompatibilityWindowTest);
 the Electron runner serves both, each reporting on the channel it came from
 (desktop-app/test/runner/jobSource.test.ts)."""
+import asyncio
+import datetime
 import json
 import unittest
 from contextlib import asynccontextmanager
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 import httpx
 
+import ports
 from hosts.mac import coding
 from hosts.mac.tests.test_sync import P
 from hosts.mac.tests.test_sync_jobs import JobsHarness
@@ -24,6 +28,7 @@ class FakeElectron:
 
     def __init__(self):
         self.posts: list[tuple[str, dict | None]] = []
+        self.waits: dict[str, float | None] = {}  # how long an answer to each post is waited for
         self.streams: dict[str, list[tuple[str, int | None, dict]]] = {}
         self.client = httpx.AsyncClient(transport=httpx.MockTransport(self._handle), base_url="http://engine-host")
 
@@ -32,6 +37,7 @@ class FakeElectron:
         if request.method == "POST":
             body = json.loads(request.content) if request.content else None
             self.posts.append((path, body))
+            self.waits[path] = request.extensions["timeout"]["read"]
             return httpx.Response(200, json={"ok": True})
         job_id = path.split("/")[3]
         if job_id not in self.streams:
@@ -65,6 +71,7 @@ class CodingOnTheMacTest(unittest.IsolatedAsyncioTestCase):
         async def notify(run_id, message):
             self.runs.append((run_id, message))
 
+        self.tell = coding._notify_run
         patcher = patch.object(coding, "_notify_run", notify)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -106,6 +113,49 @@ class CodingOnTheMacTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(coding.diff_chunks_of(self.h.database, "job_local_1"), [{"chunk": 0, "text": "--- a\n+++ b\n"}])
         self.assertIsNone(await coding.get_job("someone-else", "job_local_1"), "another account's job is not found")
 
+    async def test_a_job_began_and_ended_by_the_clouds_clock(self):
+        ports.install("clock", SimpleNamespace(ahead_s=lambda: 3600.0))
+        self.electron.streams["job_local_4"] = [("finish", None, {"result": {"finalAnswer": "Done.", "exitStatus": 0}})]
+        here = datetime.datetime.now(datetime.timezone.utc)
+        await coding.create_job(P, "run-1", "code", "runner-1", {"agent": "codex"}, "Fix it", job_id="job_local_4")
+        await coding._watchers["job_local_4"]
+        view = await coding.get_job(P, "job_local_4")
+        for field in ("createdAt", "endedAt"):
+            ahead = datetime.datetime.fromisoformat(view[field].replace("Z", "+00:00")) - here
+            self.assertAlmostEqual(ahead.total_seconds(), 3600, delta=60, msg=field)
+
+    async def test_a_run_hears_at_the_next_start_of_a_job_that_ended_as_the_engine_stopped(self):
+        from ports import partition
+
+        result = {"finalAnswer": "Done.", "exitStatus": 0, "diff": "--- a\n+++ b\n"}
+        failure = {"code": "CODING_AGENT_CLI_MISSING", "params": {"agent": "codex"}}
+        ends = {"run-1": [("finish", None, {"result": result})], "run-2": [("fail", None, failure)], "run-3": [("finish", None, {"result": result})]}
+
+        async def stopped(_run_id, _message):
+            raise asyncio.CancelledError
+
+        with patch.object(coding, "_notify_run", stopped), partition.use(P):
+            for run_id, stream in ends.items():
+                job_id = f"job_{run_id}"
+                self.electron.streams[job_id] = stream
+                await coding.create_job(P, run_id, "code", "runner-1", {"agent": "codex"}, "Fix it", job_id=job_id)
+                await asyncio.wait([coding._watchers[job_id]])
+        conn = self.h.database.conn()
+        conn.execute("CREATE TABLE IF NOT EXISTS workflow_status (workflow_uuid TEXT PRIMARY KEY, status TEXT)")
+        conn.executemany("INSERT INTO workflow_status (workflow_uuid, status) VALUES (?, ?)",
+                         [("run-1", "PENDING"), ("run-2", "PENDING"), ("run-3", "SUCCESS")])
+        await coding.resume_watchers()
+        self.assertEqual(sorted(self.runs), [("run-1", {"coding_job": "job_run-1", "status": "finished", "result": result}),
+                                             ("run-2", {"coding_job": "job_run-2", "status": "failed", **failure})])
+
+    async def test_every_word_of_one_jobs_end_has_one_key(self):
+        from dbos import DBOS
+
+        with patch.object(DBOS, "send_async", AsyncMock()) as send:
+            for job_id in ("job_1", "job_1", "job_2"):
+                await self.tell("run-1", {"coding_job": job_id, "status": "finished"})
+        self.assertEqual([call.kwargs["idempotency_key"] for call in send.await_args_list], ["end:job_1", "end:job_1", "end:job_2"])
+
     async def test_a_stop_reaches_electron_and_a_failed_stream_fails_the_run_with_the_runners_code(self):
         self.electron.streams["job_local_2"] = [("fail", None, {"code": "CODING_AGENT_CLI_MISSING", "params": {"agent": "codex"}})]
         from ports import partition
@@ -123,3 +173,17 @@ class CodingOnTheMacTest(unittest.IsolatedAsyncioTestCase):
         stopped = await coding.stop_job(P, "job_local_3")
         self.assertEqual(stopped["status"], "stopped")
         self.assertIn(("/coding/jobs/job_local_3/stop", None), self.electron.posts)
+        self.assertEqual(self.electron.waits["/coding/jobs/job_local_3/stop"], coding.APP_TAKES_S)
+
+    async def test_an_answer_reaches_electron_and_isnt_waited_for_without_end(self):
+        from ports import partition
+
+        self.electron.streams["job_local_4"] = []
+        with partition.use(P):
+            await coding.create_job(P, "run-4", "code", "runner-1", {"agent": "codex"}, "Fix it", job_id="job_local_4")
+        coding._db().write(lambda conn: conn.execute(
+            "UPDATE coding_jobs SET question = ? WHERE job_id = ?", (json.dumps({"request_id": "ask-1"}), "job_local_4")))
+        self.assertTrue(await coding.answer_question("run-4", "ask-1", "Blue"))
+        path = "/coding/jobs/job_local_4/answer"
+        self.assertIn((path, {"requestId": "ask-1", "reply": "Blue", "selections": None}), self.electron.posts)
+        self.assertEqual(self.electron.waits[path], coding.APP_TAKES_S)

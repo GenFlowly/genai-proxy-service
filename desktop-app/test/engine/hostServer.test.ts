@@ -4,7 +4,7 @@ import os from 'os';
 import path from 'path';
 import { newToken } from '../../src/engine/auth';
 import { VendorGateway } from '../../src/engine/gateway';
-import { AccountSession, EngineHost } from '../../src/engine/hostServer';
+import { EngineHost } from '../../src/engine/hostServer';
 import { jobFrom, localCodingPort, localMcpPort, vaultKeysPort } from '../../src/engine/ports';
 import type { LocalServerGate } from '../../src/runner/mcp-bridge/localApproval';
 import { answeringGate } from '../helpers/localServerGate';
@@ -44,9 +44,9 @@ describe('the coding and MCP ports on the host socket', () => {
     temp.store.setLocalServerTools(LOCAL_PARTITION, server.id, [{ name: 'read', description: 'Reads a file' }]);
     await secrets.set('files', 'FILES_TOKEN', 'files-secret-123456');
     host = new EngineHost({
-      gateway: new VendorGateway({ key: async () => null, connector: async () => null, log: () => undefined }),
+      gateway: new VendorGateway({ key: async () => null, log: () => undefined }),
       coding: localCodingPort({ jobs, store: temp.store, stopJob: (jobId) => stopped.push(jobId), newId: () => 'job_from_port_1' }),
-      mcp: localMcpPort({
+      mcp: { connector: async () => null, ...localMcpPort({
         store: temp.store,
         secrets,
         env: async () => ({ PATH: '/usr/bin:/bin' }),
@@ -55,7 +55,7 @@ describe('the coding and MCP ports on the host socket', () => {
           calls.push({ env, tool, args });
           return { content: [{ type: 'text', text: 'contents' }], isError: false };
         },
-      }),
+      }) },
       agents: { get: (p, graphId) => (graphId === 'bundled:codex' ? { graph: { graphId, customerId: 'System', name: 'Codex' }, nodes: [{ nodeId: 'code', nodeType: 'CODING_AGENT' }] } : p === 'cus_other' && graphId === 'g-mine' ? { graph: { graphId, customerId: p }, nodes: [] } : null) },
       runActive: (value) => active.push(value),
       crashReport: (envelope) => reports.push(envelope),
@@ -266,8 +266,7 @@ describe('the coding and MCP ports on the host socket', () => {
     expect(stopped).toEqual(['job_from_port_1']);
   });
 
-  it("lists this partition's Mac-run servers with their tools, and calls one with its secrets", async () => {
-    expect((await call('GET', '/mcp/servers')).body).toEqual({ servers: [{ id: 'files', name: 'Files', tools: [{ name: 'read', description: 'Reads a file' }], askBeforeAgentUse: true }] });
+  it("calls one of this partition's Mac-run servers with its secrets", async () => {
     const reply = await call('POST', '/mcp/servers/files/call', { tool: 'read', arguments: { path: 'a.txt' } });
     expect(reply.body).toEqual({ content: [{ type: 'text', text: 'contents' }], isError: false });
     expect(calls[0]).toEqual({ env: { PATH: '/usr/bin:/bin', FILES_TOKEN: 'files-secret-123456' }, tool: 'read', args: { path: 'a.txt' } });
@@ -298,15 +297,15 @@ describe('the coding and MCP ports on the host socket', () => {
 
   it('refuses the ports on a call that names no partition, and answers another partition from its own rows', async () => {
     partition = null;
-    expect((await call('GET', '/mcp/servers')).body.code).toBe('PARTITION_REQUIRED');
+    expect((await call('POST', '/mcp/servers/files/call', { tool: 'read' })).body.code).toBe('PARTITION_REQUIRED');
     expect((await call('POST', '/coding/jobs', JOB)).body.code).toBe('PARTITION_REQUIRED');
     partition = 'cus_other';
-    expect((await call('GET', '/mcp/servers')).body).toEqual({ servers: [] });
+    expect((await call('POST', '/mcp/servers/files/call', { tool: 'read' })).body.code).toBe('MCP_SERVER_NOT_FOUND');
   });
 
   it('never answers an unsigned call', async () => {
     const status = await new Promise<number>((resolve) => {
-      const req = http.request({ socketPath: socket, path: '/mcp/servers' }, (res) => {
+      const req = http.request({ socketPath: socket, path: '/mcp/servers/files/call' }, (res) => {
         res.resume();
         resolve(res.statusCode ?? 0);
       });
@@ -327,6 +326,7 @@ describe('the keys port on the host socket (UA-615)', () => {
   const scrubbed: string[] = [];
   const lines: string[] = [];
   const uploads: { partition: string; items: unknown[] }[] = [];
+  const notTaken: unknown[] = [];
   let partition: string | null = LOCAL_PARTITION;
 
   beforeEach(async () => {
@@ -336,16 +336,18 @@ describe('the keys port on the host socket (UA-615)', () => {
     scrubbed.length = 0;
     lines.length = 0;
     uploads.length = 0;
+    notTaken.length = 0;
     partition = LOCAL_PARTITION;
     const noCoding = { start: () => ({ status: 400, code: 'INVALID_INPUT' }), get: () => null, events: () => null, ended: () => null, questions: () => [], watch: () => () => undefined, answer: () => false, stop: () => false };
     host = new EngineHost({
-      gateway: new VendorGateway({ key: async () => null, connector: async () => null, log: () => undefined }),
+      gateway: new VendorGateway({ key: async () => null, log: () => undefined }),
       coding: noCoding,
-      mcp: { servers: async () => [], call: async () => null },
+      mcp: { call: async () => null, connector: async () => null },
       keys: vaultKeysPort(vault, (value) => scrubbed.push(value)),
+      keysNotTaken: (p, names) => void notTaken.push([p, names]),
       uploadKeys: async (p, items) => {
         uploads.push({ partition: p, items });
-        return { uploaded: items.map((i) => ({ kind: i.kind, vendor: i.vendor, uploadedAt: '2026-12-24T12:30:00Z' })), failed: [] };
+        return { uploaded: items.map((i) => ({ kind: i.kind, vendor: i.vendor })), failed: [] };
       },
       runActive: () => undefined,
       knownPartition: (p) => p === LOCAL_PARTITION || p === 'cus_other',
@@ -394,16 +396,41 @@ describe('the keys port on the host socket (UA-615)', () => {
     expect((await call('GET', '/host/keys')).body.keys).toEqual([]);
   });
 
+  it('removes a key with its staged copy, and says so only when both are gone', async () => {
+    await call('PUT', '/host/keys/llm/openai', { value: KEY });
+    await call('PUT', '/host/keys/llm/openai', { value: NEW_KEY, staged: true });
+    const removal = jest.spyOn(vault, 'delete').mockRejectedValueOnce(new Error('locked'));
+    expect((await call('DELETE', '/host/keys/llm/openai')).status).toBeGreaterThanOrEqual(500);
+    expect(await vault.get('llm', 'local/openai')).toBe(KEY);
+    removal.mockRestore();
+    expect((await call('DELETE', '/host/keys/llm/openai')).status).toBe(200);
+    expect(await vault.get('llm', 'local/openai')).toBeNull();
+    expect(await vault.get('llm', 'local/openai#staged')).toBeNull();
+    expect((await call('POST', '/host/keys/llm/openai/promote')).body).toEqual({ promoted: false });
+  });
+
+  it('says that a key was put in its place once it is, whatever becomes of the staged copy, and not when it could not be', async () => {
+    await call('PUT', '/host/keys/llm/openai', { value: KEY });
+    await call('PUT', '/host/keys/llm/openai', { value: NEW_KEY, staged: true });
+    const set = jest.spyOn(vault, 'set').mockRejectedValueOnce(new Error('locked'));
+    expect((await call('POST', '/host/keys/llm/openai/promote')).status).toBeGreaterThanOrEqual(500);
+    expect(await vault.get('llm', 'local/openai')).toBe(KEY);
+    set.mockRestore();
+    jest.spyOn(vault, 'delete').mockRejectedValueOnce(new Error('locked'));
+    expect(await call('POST', '/host/keys/llm/openai/promote')).toEqual({ status: 200, body: { promoted: true } });
+    expect(await vault.get('llm', 'local/openai')).toBe(NEW_KEY);
+  });
+
   it('hands the named keys of the partition to the uploader and answers what it said, never a value; refuses a bad item, 404 without an uploader', async () => {
     partition = 'cus_other';
     const items = [
-      { kind: 'llm', vendor: 'OPENAI', aiVendor: 'OPENAI', namespace: 'llm', name: 'openai' },
-      { kind: 'vectordb', vendor: 'Zilliz', endpoint: 'https://z.example', namespace: 'vectordb', name: 'zilliz' },
-      { kind: 'search', vendor: 'WEB_SEARCH', namespace: 'search', name: 'tavily', settings: { maxResults: '5' } },
+      { kind: 'llm', vendor: 'OPENAI', aiVendor: 'OPENAI', namespace: 'llm', name: 'openai', knownSavedAt: 'none' },
+      { kind: 'vectordb', vendor: 'Zilliz', namespace: 'vectordb', name: 'zilliz' },
+      { kind: 'search', vendor: 'WEB_SEARCH', namespace: 'search', name: 'tavily', settings: { maxResults: '5' }, settingsOnly: true },
     ];
     expect(await call('POST', '/host/keys/upload', { keys: items })).toEqual({ status: 200, body: {
-      uploaded: [{ kind: 'llm', vendor: 'OPENAI', uploadedAt: '2026-12-24T12:30:00Z' }, { kind: 'vectordb', vendor: 'Zilliz', uploadedAt: '2026-12-24T12:30:00Z' },
-        { kind: 'search', vendor: 'WEB_SEARCH', uploadedAt: '2026-12-24T12:30:00Z' }],
+      uploaded: [{ kind: 'llm', vendor: 'OPENAI' }, { kind: 'vectordb', vendor: 'Zilliz' },
+        { kind: 'search', vendor: 'WEB_SEARCH' }],
       failed: [],
     } });
     expect(uploads).toEqual([{ partition: 'cus_other', items }]);
@@ -411,15 +438,17 @@ describe('the keys port on the host socket (UA-615)', () => {
     for (const bad of [
       { kind: 'ssh', vendor: 'X', namespace: 'llm', name: 'openai' }, { kind: 'llm', vendor: 'OPENAI', namespace: 'connector', name: 'openai' },
       { kind: 'llm', vendor: 'OPENAI', namespace: 'llm', name: 'Open..AI' }, { kind: 'llm', vendor: 'OPENAI', namespace: 'llm', name: 'openai', settings: { a: 1 } },
+      { kind: 'llm', vendor: 'OPENAI', namespace: 'llm', name: 'openai', settings: { a: '1' }, settingsOnly: true }, { kind: 'search', vendor: 'WEB_SEARCH', namespace: 'search', name: 'tavily', settingsOnly: true },
+      { kind: 'llm', vendor: 'OPENAI', namespace: 'llm', name: 'openai', knownSavedAt: 1 }, { kind: 'llm', vendor: 'OPENAI', namespace: 'llm', name: 'openai', knownSavedAt: 'x'.repeat(65) },
     ]) expect((await call('POST', '/host/keys/upload', { keys: [bad] })).status).toBe(400);
     expect((await call('POST', '/host/keys/upload', { keys: 'x' })).status).toBe(400);
     expect(uploads).toHaveLength(1);
 
     const bareSocket = path.join(dir, 'bare.sock');
     const bare = new EngineHost({
-      gateway: new VendorGateway({ key: async () => null, connector: async () => null, log: () => undefined }),
+      gateway: new VendorGateway({ key: async () => null, log: () => undefined }),
       coding: { start: () => ({ status: 400, code: 'INVALID_INPUT' }), get: () => null, events: () => null, ended: () => null, questions: () => [], watch: () => () => undefined, answer: () => false, stop: () => false },
-      mcp: { servers: async () => [], call: async () => null },
+      mcp: { call: async () => null, connector: async () => null },
       runActive: () => undefined,
       knownPartition: () => true,
       log: () => undefined,
@@ -433,6 +462,13 @@ describe('the keys port on the host socket (UA-615)', () => {
     }
   });
 
+  it("has the person told of the vendors the cloud keeps another key of, by the labels the sidecar gives and nothing longer", async () => {
+    partition = 'cus_other';
+    expect((await call('POST', '/host/keys/not-taken', { names: ['OpenAI', 'Together AI'] })).status).toBe(200);
+    for (const names of ['OpenAI', ['<b>OpenAI</b>'], ['x'.repeat(65)], [1], undefined]) expect((await call('POST', '/host/keys/not-taken', { names })).status).toBe(400);
+    expect(notTaken).toEqual([['cus_other', ['OpenAI', 'Together AI']]]);
+  });
+
   it('refuses a bad namespace, vendor or value, an unknown partition, and a call with no partition', async () => {
     expect((await call('PUT', '/host/keys/connector/openai', { value: KEY })).status).toBe(400);
     expect((await call('PUT', '/host/keys/llm/Open..AI', { value: KEY })).status).toBe(400);
@@ -443,79 +479,5 @@ describe('the keys port on the host socket (UA-615)', () => {
     partition = null;
     expect((await call('GET', '/host/keys')).body.code).toBe('PARTITION_REQUIRED');
     expect(vault.values.size).toBe(0);
-  });
-});
-
-describe('the account session on the host socket (UA-630)', () => {
-  const TOKEN = ['at', 'secret', 'x'.repeat(32)].join('-');
-  const UA = 'GenflowlyDesktop/0.4.3 runner/00000000-0000-4000-8000-000000000000';
-  let dir: string;
-  let socket: string;
-  let host: EngineHost;
-  const token = newToken();
-  const lines: string[] = [];
-  const asked: string[] = [];
-  let partition: string | null = 'cus_other';
-  let session: AccountSession | null = { token: TOKEN, expiresAt: 1_900_000_000_000, userAgent: UA };
-
-  beforeEach(async () => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eng-account-'));
-    socket = path.join(dir, 'host.sock');
-    lines.length = 0;
-    asked.length = 0;
-    partition = 'cus_other';
-    const noCoding = { start: () => ({ status: 400, code: 'INVALID_INPUT' }), get: () => null, events: () => null, ended: () => null, questions: () => [], watch: () => () => undefined, answer: () => false, stop: () => false };
-    host = new EngineHost({
-      gateway: new VendorGateway({ key: async () => null, connector: async () => null, log: () => undefined }),
-      coding: noCoding,
-      mcp: { servers: async () => [], call: async () => null },
-      account: async (p) => {
-        asked.push(p);
-        return session;
-      },
-      runActive: () => undefined,
-      knownPartition: (p) => p === LOCAL_PARTITION || p === 'cus_other',
-      log: (event, fields) => lines.push(`${event} ${JSON.stringify(fields ?? {})}`),
-    });
-    await host.start(socket, token);
-  });
-
-  afterEach(async () => {
-    await host.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
-  });
-
-  const call = async (method = 'GET') => {
-    const reply = await engineRequest(socket, token, { method, path: '/host/account', partition });
-    return { status: reply.status, body: JSON.parse(reply.body.toString() || 'null') };
-  };
-
-  it("hands the sidecar the signed-in account's token, its expiry and the desktop user agent, and logs none of it", async () => {
-    expect(await call()).toEqual({ status: 200, body: { token: TOKEN, expiresAt: 1_900_000_000_000, userAgent: UA } });
-    expect(asked).toEqual(['cus_other']);
-    expect(lines).toEqual(['engine account session {"partition":"cus_other","handed":true}']);
-    expect(lines.join('\n')).not.toContain(TOKEN);
-  });
-
-  it('refuses This Mac without asking, and an account the app is not signed in to (cached, signed out), with the code', async () => {
-    partition = LOCAL_PARTITION;
-    expect(await call()).toEqual({ status: 401, body: { error: 'ACCOUNT_NOT_SIGNED_IN', code: 'ACCOUNT_NOT_SIGNED_IN' } });
-    expect(asked).toEqual([]);
-    partition = 'cus_other';
-    session = null;
-    expect((await call()).body.code).toBe('ACCOUNT_NOT_SIGNED_IN');
-    expect(asked).toEqual(['cus_other']);
-    expect(lines.join('\n')).not.toContain(TOKEN);
-    session = { token: TOKEN, expiresAt: 1_900_000_000_000, userAgent: UA };
-  });
-
-  it('wants a known partition, as every scoped route does, and answers only GET', async () => {
-    partition = 'cus_stranger';
-    expect((await call()).body.code).toBe('PARTITION_UNKNOWN');
-    partition = null;
-    expect((await call()).body.code).toBe('PARTITION_REQUIRED');
-    partition = 'cus_other';
-    expect((await call('POST')).status).toBe(404);
-    expect(asked).toEqual([]);
   });
 });

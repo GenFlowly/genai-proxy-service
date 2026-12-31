@@ -20,8 +20,11 @@ private val logger = KotlinLogging.logger {}
 /** Thrown when the customer has no valid AI vendor API key at all, nor a platform key to run on. */
 open class NoCustomerAIKeyException(message: String) : RuntimeException(message)
 
-/** An agent-graph run that produced nothing; [failure] is the error text it came back with. */
-class GraphRunFailedException(message: String, val failure: String?) : IllegalStateException(message)
+/**
+ * An agent-graph run that produced nothing; [keyFailure] is what that
+ * says about the key it ran on, [modelGone] that the vendor has no such model for the account.
+ */
+class GraphRunFailedException(message: String, val keyFailure: KeyFailure, val modelGone: Boolean = false) : IllegalStateException(message)
 
 /**
  * Thrown when every candidate customer provider failed for an operation.
@@ -49,7 +52,10 @@ class CustomerAIFailoverException(
  * never reaches a vendor the customer didn't rank first, and there is no
  * failover to their other keys. The model is the vendor's small default from
  * the request-agent manifest, unless the customer pointed this action at
- * their own agent on that vendor, which keeps its model.
+ * their own agent on that vendor, which keeps its model. A stored model
+ * outlives the vendor's: when the vendor says it has no such model, the run
+ * goes on with that vendor's default and then the customer's chat model, and
+ * the missing one isn't asked for again while [holds] remembers it.
  *
  * Platform keys are picked per vendor, the agent's preferred vendor first,
  * then the manifest's vendors, then any other vendor the pool holds; a key
@@ -72,6 +78,9 @@ class GenerationAgentExecutor(
     /** Skips the generation of a PAYGO FREE customer at a FREE cap. */
     private val paygoCaps: PaygoCapService? = null,
     private val keyUsage: PlatformKeyUsageRecorder? = null,
+    private val holds: BackgroundRunHolds = BackgroundRunHolds(),
+    /** The price a missing model had. */
+    private val catalog: ModelCatalogService? = null,
 ) {
 
     /**
@@ -186,11 +195,23 @@ class GenerationAgentExecutor(
     ): T {
         paygoCaps?.requireWithinCaps(customerId)
         val failures = mutableListOf<String>()
-        val own = model?.let { chosenModelCandidate(it, customerId) }?.let(::listOf)
+        val own = model?.let { chosenModelCandidates(it, customerId, defaults) }
             ?: buildOwnKeyCandidates(agent, customerId, defaults)
-        for (candidate in own) {
-            val outcome = attempt(agent, variables, customerId, operationName, candidate, responseSchema, failures, transform, maxTokens)
-            if (outcome is Outcome.Success) return outcome.value
+        val left = ArrayDeque(own)
+        while (left.isNotEmpty()) {
+            val candidate = left.removeFirst()
+            if (holds.isModelGone(customerId, candidate.aiVendor, candidate.model)) {
+                failures.add("${candidate.aiVendor}/${candidate.model}: the vendor has no such model")
+            } else {
+                when (val outcome = attempt(agent, variables, customerId, operationName, candidate, responseSchema, failures, transform, maxTokens)) {
+                    is Outcome.Success -> return outcome.value
+                    is Outcome.Failed -> {
+                        if (!outcome.modelGone) break
+                        holds.modelGone(customerId, candidate.aiVendor, candidate.model)
+                    }
+                }
+            }
+            lowCostInsteadOf(candidate, defaults)?.let { left.addFirst(it) }
         }
         if (own.isEmpty()) {
             val tier = platformTier(customerId)
@@ -210,9 +231,9 @@ class GenerationAgentExecutor(
                     )
                     when (val outcome = attempt(agent, variables, customerId, operationName, candidate, responseSchema, failures, transform, maxTokens)) {
                         is Outcome.Success -> return outcome.value
-                        is Outcome.Failed -> when (KeyFailure.classify(outcome.failure)) {
-                            KeyFailure.REJECTED -> platformKeys.reportRejected(selection.keyId, "Rejected by the vendor during a generation")
-                            KeyFailure.RATE_LIMITED -> platformKeys.coolDown(selection.keyId)
+                        is Outcome.Failed -> when (outcome.keyFailure) {
+                            // A step may have run on another key than this one, so a rejected one only sits out a cool-down too.
+                            KeyFailure.REJECTED, KeyFailure.RATE_LIMITED -> platformKeys.coolDown(selection.keyId)
                             KeyFailure.OTHER -> continue@vendors
                         }
                     }
@@ -233,8 +254,7 @@ class GenerationAgentExecutor(
     private sealed interface Outcome<out T> {
         class Success<T>(val value: T) : Outcome<T>
 
-        /** [failure]: the error text the run came back with, when it had one. */
-        class Failed(val failure: String?) : Outcome<Nothing>
+        class Failed(val keyFailure: KeyFailure, val modelGone: Boolean) : Outcome<Nothing>
     }
 
     /** One generation on [candidate]; [Outcome.Failed] (with the reason added to [failures]) when it failed. */
@@ -263,7 +283,8 @@ class GenerationAgentExecutor(
                 "[$operationName] Provider ${candidate.aiVendor}/${candidate.model} failed — trying next"
             }
             failures.add("${candidate.aiVendor}/${candidate.model}: ${e.message}")
-            Outcome.Failed((e as? GraphRunFailedException)?.failure)
+            val run = e as? GraphRunFailedException
+            Outcome.Failed(run?.keyFailure ?: KeyFailure.OTHER, run?.modelGone == true)
         }
     }
 
@@ -315,7 +336,7 @@ class GenerationAgentExecutor(
         }
         val text = result.text
         if (text.isNullOrBlank()) {
-            throw GraphRunFailedException("agent graph ${agent.graphId} produced no response", result.failure)
+            throw GraphRunFailedException("agent graph ${agent.graphId} produced no response", result.keyFailure, result.modelGone)
         }
         return AIGenerateResult(
             text = text,
@@ -326,13 +347,34 @@ class GenerationAgentExecutor(
         )
     }
 
-    /** [model] on the customer's own key for its vendor; null when they hold none. */
-    private suspend fun chosenModelCandidate(model: com.genflowly.models.AIConfig, customerId: String): CustomerAIProviderConfig? {
+    /** [model] on the customer's own key for its vendor, then that vendor's default; null when they hold none. */
+    private suspend fun chosenModelCandidates(
+        model: com.genflowly.models.AIConfig, customerId: String, defaults: Map<AIVendor, String>,
+    ): List<CustomerAIProviderConfig>? {
         if (!customerCredentialsService.hasCustomerApiKey(model.aiVendor, customerId)) {
             logger.warn { "No ${model.aiVendor} key for customer $customerId — the chosen model gives way to the primary provider" }
             return null
         }
-        return CustomerAIProviderConfig(model.aiVendor, model.model, priority = 1)
+        return candidatesOn(model.aiVendor, model.model, defaults[model.aiVendor])
+    }
+
+    /** [models] of one [vendor] in the order they're tried: each only when the vendor doesn't have the one before. */
+    private fun candidatesOn(vendor: AIVendor, vararg models: String?): List<CustomerAIProviderConfig> =
+        models.filterNotNull().distinct().mapIndexed { i, model -> CustomerAIProviderConfig(vendor, model, priority = i + 1) }
+
+    /**
+     * The vendor's low-cost model when [gone], by the catalog, cost nearer to it than to the vendor's default
+     * (by ratio, input price): a cheap model isn't replaced by one many times its price, nor a strong one by
+     * the cheapest. Null otherwise, and when a price is unknown.
+     */
+    private suspend fun lowCostInsteadOf(gone: CustomerAIProviderConfig, defaults: Map<AIVendor, String>): CustomerAIProviderConfig? {
+        val vendor = gone.aiVendor
+        val default = defaults[vendor] ?: return null
+        val lowCost = requestAgentSeeds.vendorLowCostModels[vendor]?.takeIf { it != default && it != gone.model } ?: return null
+        suspend fun price(model: String) = catalog?.getCatalogEntry(vendor, model)?.inputCostPerMTok
+        val was = price(gone.model) ?: return null
+        val near = was * was < (price(lowCost) ?: return null) * (price(default) ?: return null)
+        return if (near) CustomerAIProviderConfig(vendor, lowCost, priority = gone.priority) else null
     }
 
     private suspend fun buildOwnKeyCandidates(
@@ -346,14 +388,11 @@ class GenerationAgentExecutor(
         val ownAgentModel = agent.modelPreference
             ?.takeIf { agent.customerOverride && it.aiVendor == primary.aiVendor }
             ?.model
-        val model = ownAgentModel
-            ?: defaults[primary.aiVendor]
-            ?: primary.chatModel
-        if (model == null) {
+        val candidates = candidatesOn(primary.aiVendor, ownAgentModel, defaults[primary.aiVendor], primary.chatModel)
+        if (candidates.isEmpty()) {
             logger.warn { "${agent.requestType}: primary vendor ${primary.aiVendor} has no model for customer $customerId" }
-            return emptyList()
         }
-        return listOf(CustomerAIProviderConfig(primary.aiVendor, model, priority = 1))
+        return candidates
     }
 
     /**

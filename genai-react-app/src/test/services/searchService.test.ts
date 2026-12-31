@@ -7,11 +7,11 @@ const mockFetch = fetchWithRetry as jest.Mock
 
 describe('searchContent', () => {
     test('encodes the query and limits the types', async () => {
-        mockFetch.mockResolvedValue({ ok: true, json: async () => ({ results: [{ key: 'a' }] }) })
+        mockFetch.mockResolvedValue({ ok: true, json: async () => ({ results: [{ key: 'a' }], notice: 'SEARCH_KEYWORD_ONLY' }) })
 
-        const results = await searchContent('token', 'a&b', ['memory'])
+        const found = await searchContent('token', 'a&b', ['memory'])
 
-        expect(results).toEqual([{ key: 'a' }])
+        expect(found).toEqual({ results: [{ key: 'a' }], notice: 'SEARCH_KEYWORD_ONLY' })
         const [url, options] = mockFetch.mock.calls[0]
         expect(url).toContain('/search?q=a%26b&types=memory')
         expect(options.headers.Authorization).toBe('Bearer token')
@@ -42,17 +42,8 @@ describe('searchContent', () => {
         await expect(searchContent('token', 'a', ['memory'])).rejects.toThrow('Search failed: 500')
     })
 
-    test('a search that is not set up says which setting is missing', async () => {
-        mockFetch.mockResolvedValue({
-            ok: false,
-            status: 409,
-            statusText: 'Conflict',
-            json: async () => ({ code: 'SEARCH_NOT_CONFIGURED', reason: 'EMBEDDING_KEY_MISSING' }),
-        })
-        await expect(searchContent('token', 'a', ['memory'])).rejects.toMatchObject({
-            status: 409,
-            code: 'SEARCH_NOT_CONFIGURED',
-            reason: 'EMBEDDING_KEY_MISSING',
-        })
+    test('an unavailable search fails with its code', async () => {
+        mockFetch.mockResolvedValue({ ok: false, status: 502, statusText: 'Bad Gateway', json: async () => ({ code: 'SEARCH_UNAVAILABLE' }) })
+        await expect(searchContent('token', 'a', ['memory'])).rejects.toMatchObject({ status: 502, code: 'SEARCH_UNAVAILABLE' })
     })
 })

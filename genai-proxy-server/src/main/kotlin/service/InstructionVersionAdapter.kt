@@ -109,17 +109,16 @@ class InstructionVersionAdapter(private val instructions: InstructionService) : 
         published: Published?,
         snapshot: JsonElement,
         version: Int,
-        bearerToken: String?,
-    ): Publication = publication(authorId, id, published, snapshot, version, bearerToken, rerender = false)
+    ): Publication = publication(authorId, id, published, snapshot, version, rerender = false)
 
-    override suspend fun republish(authorId: String, id: String, published: Published, snapshot: JsonElement, version: Int): Publication =
-        publication(authorId, id, published, snapshot, version, bearerToken = null, rerender = true)
+    override suspend fun republish(authorId: String, id: String, published: Published, snapshot: JsonElement, version: Int, syncUpdatedAt: String?): Publication =
+        publication(authorId, id, published, snapshot, version, rerender = true, syncUpdatedAt)
 
     /**
      * The writes that publish [snapshot] as [version]: the next Instructions
      * row, the parts its new part boxes make and the followers index. A
-     * [rerender] (the system's) renders whatever parts it places and is not
-     * indexed for search, nor does it refresh the persona.
+     * [rerender] (the system's) renders whatever parts it places and doesn't
+     * refresh the persona.
      */
     private suspend fun publication(
         authorId: String,
@@ -127,8 +126,8 @@ class InstructionVersionAdapter(private val instructions: InstructionService) : 
         published: Published?,
         snapshot: JsonElement,
         version: Int,
-        bearerToken: String?,
         rerender: Boolean,
+        syncUpdatedAt: String? = null,
     ): Publication {
         val draft = InstructionSnapshot.from(snapshot)
         val current = when (published?.version) {
@@ -140,7 +139,7 @@ class InstructionVersionAdapter(private val instructions: InstructionService) : 
         if (draft.blocks == null && base?.hasParts() == true) conflict(InstructionMessage.INSTRUCTION_HAS_PARTS)
         val composed = instructions.compose(authorId, id, draft.content, base, system = rerender, owner = published?.ownerId)
         requireInput(composed.text.isNotBlank(), InstructionMessage.INSTRUCTION_TEXT_BLANK)
-        val next = current?.let { instructions.nextVersion(authorId, it, draft.name, composed, version) }
+        val next = current?.let { instructions.nextVersion(authorId, it, draft.name, composed, version).copy(syncUpdatedAt = syncUpdatedAt) }
             ?: instructions.firstVersion(authorId, id, draft.name, composed)
         val snapshotText = InstructionSnapshot.of(next).toJson()
         requireInput(snapshotText.toString().length <= VersioningService.MAX_SNAPSHOT_CHARS, VersionMessage.VERSION_DRAFT_INVALID, "problem" to "it is too large")
@@ -149,8 +148,6 @@ class InstructionVersionAdapter(private val instructions: InstructionService) : 
             snapshot = snapshotText,
             afterCommit = {
                 if (!rerender) {
-                    instructions.indexVersion(authorId, next, bearerToken)
-                    instructions.indexNewParts(authorId, composed, bearerToken)
                     instructions.refreshPersonaAsync(authorId, id, version, next.instructions)
                 }
                 instructions.changed(id)

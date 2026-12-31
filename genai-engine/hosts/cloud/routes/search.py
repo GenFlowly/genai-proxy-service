@@ -1,294 +1,133 @@
+"""POST /search from the unified index (ports.cloud.rag)."""
 import logging
+from typing import Any, Mapping
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
+import service_auth
 from content_logging import redact
 from encoding_library.observability import count, track
-from encoding_library.utils.embedding_utils import EmbeddingKeyMissing, create_embeddings
-from encoding_library.utils.model_registry import parse_collection_description, resolve_model
-from encoding_library.utils.paygo import PaygoRefusal
-from encoding_library.utils.vector_db import (
-    TenantIsolationError,
-    VectorDBNotConfigured,
-    collection_data_type,
-    customer_filter,
-    escape_filter_value,
-    get_milvus_client,
-)
-from graph import messages
-from graph.fusion import fuse_items, like_filter, query_words
-from graph.nodes.retrieval import customer_embedding_model
-import service_auth
-from routes.paygo_refusals import refusal_response
+from graph import off_loop
+from ports.cloud import rag
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-# Chunk-level fan-out per collection; several chunks usually collapse into one
-# source item, so this is deliberately larger than the result limit.
-_CHUNK_SEARCH_LIMIT = 50
+# The proxy waits longer, so it is told of a search out of time.
+_SEARCH_SECONDS = 20.0
 
-# Collections are shared across tenants, named '{type}_{model_name}' with a
-# customer_id partition key (encoding_library.utils.vector_db); the first
-# name segment is the data type. Per-type grouping key: chunk hits sharing
-# this entity field collapse into one result. Types absent from this map
-# (including future ones) group by the row id — one result per vector —
-# which is always safe; add an entry here when a new chunked type ships.
-_GROUP_FIELD_BY_TYPE = {
-    "conversation": "conversation_key",
-    "notes": "note_key",
-    "memory": "memory_key",
-    "instructions": "instruction_key",
-    "parts": "part_key",
-    # "email": rows are one-per-email already (id = message_id)
-}
-
-# Requested across all collections; schemas have enable_dynamic_field=True so
-# fields a given schema lacks are tolerated (same convention as the RAG
-# retrieval node's fixed output_fields list).
-_OUTPUT_FIELDS = [
-    "note_value", "title", "subject", "client", "created_at", "date",
-    "conversation_key", "message_key", "note_key", "memory_key",
-    "instruction_key", "part_key", "version", "category",
-    "from_email", "folder",
-]
+# The request's data types and the index's kinds.
+KINDS = {"conversation": rag.CONVERSATION, "memory": rag.MEMORY, "instructions": rag.INSTRUCTION, "parts": rag.PART}
+_TYPES = {kind: data_type for data_type, kind in KINDS.items()}
+_WHOLE_CHUNK = frozenset({rag.INSTRUCTION, rag.PART})
 
 
 class SearchRequest(BaseModel):
     customer_id: str
     query: str
     top_n: int = 10
-    # Data types to search (e.g. ["conversation", "notes"]); None = everything
+    # Data types to search (e.g. ["conversation", "memory"]); None = everything
     types: list[str] | None = None
-    similarity_threshold: float = 0.0
-    # Per-type allow-list of group-key values, e.g.
-    # {"instructions": ["INS-1", "INS-2"], "parts": ["PRT-1"]}. A listed type
-    # is matched by group key INSTEAD of by the caller's customer_id — the
-    # caller owns access control there, and the rows may live under other
-    # customers' partitions (shared items are indexed once, under their
-    # creator). An empty list means the caller can access nothing of that
-    # type. Unlisted types keep the customer_id scope.
-    allowed_keys: dict[str, list[str]] | None = None
+    # The exact items the customer may see of these types, by the customer who
+    # holds each: {"instructions": {"CU1": ["INS-1"], "CU2": ["INS-2"]}}. The
+    # caller owns access control there. An empty map means they can see nothing
+    # of that type. Types that are not listed are searched among the customer's own.
+    allowed_from: dict[str, dict[str, list[str]]] | None = None
 
 
-def _row_filter(req: SearchRequest, data_type: str) -> str | None:
-    """
-    Milvus row filter for one collection: the caller's own partition by
-    default; types listed in allowed_keys are matched by group key instead
-    (losing partition pruning — the allow-list IS the access control).
-    None means nothing can match — skip the collection. Types without a
-    group field can't be key-filtered, so an allow-list on them skips too
-    rather than silently widening to customer scope.
-    """
-    allowed = (req.allowed_keys or {}).get(data_type)
-    if allowed is None:
-        return customer_filter(req.customer_id)
-    group_field = _GROUP_FIELD_BY_TYPE.get(data_type)
-    if not group_field or not allowed:
-        return None
-    quoted = ", ".join(f'"{escape_filter_value(key)}"' for key in allowed)
-    return f"{group_field} in [{quoted}]"
+def _refused(message: str) -> HTTPException:
+    return HTTPException(status_code=400, detail={"code": "INVALID_BODY", "message": message})
 
 
-def _snippet(entity: dict) -> str:
-    return entity.get("note_value") or entity.get("subject") or ""
+def _is_text(value: str) -> bool:
+    """Whether the value can be sent anywhere: JSON can hold half of a surrogate pair, UTF-8 can't."""
+    try:
+        value.encode()
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
-def _title(entity: dict) -> str:
-    return entity.get("title") or entity.get("subject") or ""
+def _asked_of(req: SearchRequest) -> dict[str, Any]:
+    """What the request asks of the index, as ports.cloud.rag.search takes it."""
+    types = list(dict.fromkeys(t.strip().lower() for t in req.types)) if req.types else list(KINDS)
+    if any(t not in KINDS for t in types):
+        raise _refused("types names an unknown type")
+    asked: dict[str, Any] = {"kinds": [KINDS[t] for t in types], "top_n": max(1, req.top_n), "per_conversation": True}
+    listed = [t for t in types if t in (req.allowed_from or {})]
+    if not listed:
+        return asked
+    if len(listed) < len(types):
+        # One search reads either the customer's own items or the named ones: the rest would be dropped unsaid.
+        raise _refused("allowed_from names some of the types only")
+    only: dict[str, set[tuple[str, str]]] = {}
+    for data_type in listed:
+        for holder, keys in req.allowed_from[data_type].items():
+            if holder and (named := {(KINDS[data_type], key) for key in keys if key}):
+                only.setdefault(holder, set()).update(named)
+    return {**asked, "only": only}
 
 
-def _not_configured_detail(e: Exception) -> dict:
-    # error_type tells the caller which setting is missing, so the app can
-    # point the user at it.
-    error_type = (
-        "embedding_key_missing" if isinstance(e, EmbeddingKeyMissing) else "vector_db_not_configured"
-    )
-    code = "SEARCH_EMBEDDING_KEY_MISSING" if isinstance(e, EmbeddingKeyMissing) else "SEARCH_VECTOR_DB_NOT_CONFIGURED"
-    detail = messages.safe_detail(e, code)
-    return {"error_type": error_type, "message": detail["error"], **detail}
-
-
-def _item_of(data_type: str, collection_name: str, hit_id, entity: dict, score: float) -> dict | None:
-    group_field = _GROUP_FIELD_BY_TYPE.get(data_type)
-    group_value = (entity.get(group_field) if group_field else None) or hit_id
-    if not group_value:
-        return None
+def _result(found: rag.Found) -> dict:
     return {
-        "type": data_type,
-        "key": str(group_value),
-        "score": score,
-        "snippet": _snippet(entity),
-        "title": _title(entity),
-        "created_at": entity.get("created_at") or entity.get("date") or "",
-        "client": entity.get("client", ""),
+        "type": _TYPES[found.kind],
+        "key": found.parent if found.kind == rag.CONVERSATION and found.parent else found.key,
+        "score": found.cosine,
+        # The proxy looks for an instruction's or a part's chunk in its current text: a window of it is found nowhere.
+        "snippet": found.text if found.kind in _WHOLE_CHUNK else found.snippet or found.text,
+        "title": found.title,
+        "created_at": found.created_at,
+        "client": str(found.meta.get("client") or ""),
         "matched_chunks": 1,
-        "source_collection": collection_name,
+        "source_collection": "",
+        # An item found both ways has its cosine, and is a semantic one to the apps.
+        "match": "keyword" if found.cosine is None else "semantic",
     }
 
 
-def _group(by_item: dict, item: dict) -> None:
-    """One entry per (type, key): the best chunk's fields, every chunk counted."""
-    key = (item["type"], item["key"])
-    existing = by_item.get(key)
-    if existing is None:
-        by_item[key] = item
-        return
-    existing["matched_chunks"] += 1
-    if item["score"] > existing["score"]:
-        existing.update(score=item["score"], snippet=item["snippet"], title=item["title"], created_at=item["created_at"])
-
-
-def _keyword_hits(client, collection_name: str, data_type: str, row_filter: str, words: list[str], by_item: dict) -> None:
-    """The chunks holding every query word, through Milvus's `like` over the
-    chunk text (the same chunks the vectors are over): the keyword leg. A
-    platform cluster refuses a filter that isn't the customer's own
-    (allow-listed instructions and parts), which leaves that type to vectors."""
-    if not words:
-        return
-    try:
-        # customer_filter(customer, extra)'s shape, which a platform cluster's tenant guard accepts.
-        rows = client.query(
-            collection_name=collection_name,
-            filter=f"{row_filter} and ({like_filter('note_value', words)})",
-            output_fields=_OUTPUT_FIELDS,
-            limit=_CHUNK_SEARCH_LIMIT,
-        )
-    except TenantIsolationError:
-        return
-    except Exception as e:
-        logger.warning("Keyword search over '%s' failed: %s", collection_name, e)
-        return
-    for row in rows:
-        item = _item_of(data_type, collection_name, row.get("id"), row, 0.0)
-        if item is not None:
-            _group(by_item, item)
+def _failed(customer_id: str, code: str, status: int, detail: Any) -> HTTPException:
+    count("unified_search_failure_total", source=rag.SEARCH, code=code)
+    logger.error("Unified search failed for customer=%s: %s", customer_id, code)
+    return HTTPException(status_code=status, detail=detail)
 
 
 @router.post("/search")
 @track("vector_retrieval", source="search")
 async def search(req: SearchRequest, request: Request):
     """
-    Hybrid search over all of a customer's vector collections — conversations,
-    notes, memories, emails and any future data type (I-9 rule 31). Two legs
-    over the same chunks: the nearest by vector, and those holding every query
-    word (Milvus `like` over the chunk text), fused by reciprocal rank; an item
-    found both ways answers once, with its vector score and `match: semantic`,
-    a keyword-only one with `match: keyword` and no score. Chunk hits are
-    grouped per source item (conversation, note, ...); each item returns once
-    with its best-matching snippet. Without an embedding key the vector leg is
-    skipped and the answer is keyword-only over whatever chunks the account's
-    vector DB holds (a web-only account without a key holds none). Callers own
-    enrichment and visibility filtering (archived conversations, soft-deleted
-    notes) — the index knows only chunk text and keys.
+    The customer's items that match, by their words and by their meaning, one
+    result for each item. `mode` says what they were found by: `keyword_only`
+    is an account without an embedding key or a vector database, or one whose
+    vendor or cluster did not answer. `part_failed` says that a part of the
+    search failed: a caller that shows none of the results must not call that
+    no match. An empty answer always means no match; a search out of time is a
+    504, one that failed a 500, and 503 with SEARCH_UNAVAILABLE, at once, says
+    that the index is not set up or its database is away. Callers own
+    enrichment and visibility.
     """
     req.customer_id = service_auth.require_customer(request, req.customer_id)
     if not req.customer_id or not req.query.strip():
         raise HTTPException(status_code=400, detail="customer_id and query are required")
+    keys = (text for held in (req.allowed_from or {}).values() for holder, names in held.items() for text in (holder, *names))
+    if not all(map(_is_text, (req.query, *keys))):
+        raise HTTPException(status_code=400, detail="query and allowed_from have to be valid Unicode")
+    asked: Mapping[str, Any] = _asked_of(req)
+    if asked.get("only") == {}:
+        return {"results": []}
 
-    wanted_types = {t.strip().lower() for t in req.types} if req.types else None
-    logger.info(
-        "Unified search — customer=%s types=%s allowed_keys=%s query='%s'",
-        req.customer_id,
-        sorted(wanted_types) if wanted_types else "all",
-        {t: len(keys) for t, keys in req.allowed_keys.items()} if req.allowed_keys else None,
-        redact(req.query, 100),
-    )
-
+    logger.info("Unified search: customer=%s kinds=%s query='%s'", req.customer_id, ",".join(asked["kinds"]),
+                redact(req.query, 100))
     try:
-        client = get_milvus_client(req.customer_id)
-
-        # Group the shared collections by embedding model (from the
-        # collection-description metadata) so the query is embedded once per
-        # distinct model — same convention as the RAG retrieval node.
-        grouped: dict[tuple[str, str], list[tuple[str, str, str]]] = {}
-        for name in client.list_collections():
-            data_type = collection_data_type(name)
-            if data_type is None:
-                continue
-            if wanted_types is not None and data_type not in wanted_types:
-                continue
-            row_filter = _row_filter(req, data_type)
-            if row_filter is None:
-                continue
-            model = resolve_model(None, None)
-            try:
-                meta = parse_collection_description(client.describe_collection(name).get("description"))
-                if meta:
-                    model = resolve_model(meta.get("model_type"), meta.get("model_name"))
-            except Exception as e:
-                logger.warning("Could not read metadata for collection '%s': %s", name, e)
-            grouped.setdefault(model, []).append((name, data_type, row_filter))
-
-        if not grouped:
-            logger.info("No matching collections for customer %s", req.customer_id)
-            return {"results": []}
-
-        # Best chunk hit per (type, group key) across all collections, one map per leg
-        by_vector: dict[tuple[str, str], dict] = {}
-        by_keyword: dict[tuple[str, str], dict] = {}
-        words = query_words(req.query)
-        keyless = False
-        for (model_type, model_name), collections in grouped.items():
-            for collection_name, data_type, row_filter in collections:
-                _keyword_hits(client, collection_name, data_type, row_filter, words, by_keyword)
-            try:
-                encoder = customer_embedding_model(req.customer_id, model_type, model_name)
-                query_embeddings = create_embeddings([req.query], encoder, customer_id=req.customer_id)
-            except EmbeddingKeyMissing as e:
-                if isinstance(e, PaygoRefusal):
-                    raise
-                # No key for this model's vendor: this leg answers by words alone.
-                keyless = True
-                continue
-            if not query_embeddings:
-                count("embedding_failure_total", source="search", model=model_name)
-                logger.error("Query embedding failed for model %s/%s", model_type, model_name)
-                continue
-            query_vector = query_embeddings[0].get("vector")
-
-            for collection_name, data_type, row_filter in collections:
-                search_res = client.search(
-                    collection_name=collection_name,
-                    data=[query_vector],
-                    # Customer partition by default; allow-listed types match
-                    # by group key across partitions (see _row_filter).
-                    filter=row_filter,
-                    limit=_CHUNK_SEARCH_LIMIT,
-                    output_fields=_OUTPUT_FIELDS,
-                )
-                for hits in search_res:
-                    for hit in hits:
-                        distance = hit.get("distance", 0.0)
-                        if distance < req.similarity_threshold:
-                            continue
-                        item = _item_of(data_type, collection_name, hit.get("id"), hit.get("entity", {}), distance)
-                        if item is not None:
-                            _group(by_vector, item)
-
-        vector_items = sorted(by_vector.values(), key=lambda r: r["score"], reverse=True)
-        keyword_items = sorted(by_keyword.values(), key=lambda r: r["created_at"], reverse=True)
-        results = fuse_items(vector_items, keyword_items, key=lambda r: (r["type"], r["key"]), top_n=req.top_n)
-        for result in results:
-            if result["match"] == "keyword":
-                result["score"] = None
-        logger.info(
-            "Unified search — %d vector and %d keyword item(s), returning %d%s",
-            len(by_vector), len(by_keyword), len(results), " (no embedding key: by words)" if keyless else "",
-        )
-        return {"results": results}
-    except PaygoRefusal as e:
-        # A PAYGO FREE customer at a cap (429) or no platform key (503): coded
-        # as the proxy codes them, so it relays them to the app as they are.
-        return refusal_response(e, req.customer_id, "Search")
-    except (VectorDBNotConfigured, EmbeddingKeyMissing) as e:
-        # Customer state, not an infrastructure failure: no vector DB
-        # configured, or no embedding key. 409 so the caller can tell the
-        # user why instead of showing mysteriously empty results.
-        logger.warning("Unified search unavailable for customer=%s: %s", req.customer_id, e)
-        raise HTTPException(status_code=409, detail=_not_configured_detail(e))
+        found = await off_loop.search(req.customer_id, _SEARCH_SECONDS, rag.search, req.customer_id, req.query,
+                                      use=rag.SEARCH, **asked)
+    except off_loop.SearchOutOfTime:
+        raise _failed(req.customer_id, "out_of_time", 504, "Search timed out") from None
     except Exception as e:
-        logger.error("Unified search failed for customer=%s: %s", req.customer_id, e, exc_info=True)
-        raise HTTPException(status_code=500, detail="Search failed")
+        code = rag.code_of(e)
+        if code == rag.NOT_READY:
+            raise _failed(req.customer_id, code, 503, {"code": "SEARCH_UNAVAILABLE"}) from None
+        raise _failed(req.customer_id, code, 500, "Search failed") from None
+    logger.info("Unified search: %d result(s), %s", len(found.found), found.mode)
+    return {"results": [_result(one) for one in found.found], "mode": found.mode, "part_failed": found.part_failed}

@@ -8,16 +8,17 @@ the proxy's message ids and rows, the thread within the model's budget, the
 frames and the X-* headers.
 """
 import asyncio
-import datetime
 import json
 import logging
+import time
 import uuid
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from hosts.mac.identity import identity_of
+from hosts.mac import at_work
+from hosts.mac.identity import NOT_SIGNED_IN, identity_of
 
 logger = logging.getLogger(__name__)
 
@@ -74,7 +75,7 @@ def _awake_after(run_id: str) -> None:
         task.add_done_callback(lambda _task: awake.ended(run_id))
 
 
-async def start_turn(ident, body: dict, ai_config: dict):
+async def start_turn(ident, body: dict, ai_config: dict, beside=None):
     """The engine's turn (turn_semantics.turn) on This Mac's partition, recorded
     in the runs table so cancel, reattach and a restart find it."""
     import asyncio
@@ -83,7 +84,12 @@ async def start_turn(ident, body: dict, ai_config: dict):
 
     from hosts.mac import chat
 
-    await _check_attachments(body, ident.partition)
+    call = at_work.current()
+    try:
+        with call.waiting():
+            await _check_attachments(body, ident.partition)
+    except at_work.TurnedAway:
+        raise turns.TurnRefused(409, NOT_SIGNED_IN)
     ai_config = ai_config if isinstance(ai_config, dict) else {}
     try:
         await asyncio.to_thread(chat.preflight, ident.partition, body, ai_config)
@@ -92,10 +98,15 @@ async def start_turn(ident, body: dict, ai_config: dict):
     if ident.mode == "signedIn" and isinstance(body.get("conversationId"), str) and body["conversationId"]:
         from hosts.mac import sync
 
-        await sync.pull_before_turn(ident.partition, body["conversationId"])
+        try:
+            with call.waiting():
+                await sync.pull_before_turn(ident.partition, body["conversationId"])
+        except at_work.TurnedAway:
+            raise turns.TurnRefused(409, NOT_SIGNED_IN)
     run_id = f"run_{uuid.uuid4().hex}"
     started = await turns.start(_store(), turns.Identity(ident.partition, runner_id=RUNNER_ID), body,
-                                ai_config, run_id=run_id)
+                                ai_config, run_id=run_id, beside=beside)
+
     def record(conn):
         conn.execute(
             "INSERT INTO runs (run_id, account_id, conversation_id, message_id, response_message_id, generation_id)"
@@ -164,6 +175,13 @@ MAX_SAVED_QUESTION_CHARS = 4000
 _keepers: dict[str, asyncio.Task] = {}
 
 
+def savers() -> list[asyncio.Task]:
+    """What still writes of a run that has ended: its reply, and a Try it run's record."""
+    from turn_semantics import turn as turns
+
+    return [*turns._finalizers.values(), *_keepers.values()]
+
+
 def keep_test_run(turn, graph_id: str, question: str) -> asyncio.Task:
     """A Try it run is kept with its agent once it ends (GenerationOrchestrator's
     testRunStore.save): the record the editor's run list shows, with the version it
@@ -172,7 +190,7 @@ def keep_test_run(turn, graph_id: str, question: str) -> asyncio.Task:
     from turn_semantics import turn as turns
 
     storage = _storage()
-    started_at = turns.now_iso()
+    started_at, begun = turns.now_iso(), time.monotonic()
     version, draft = agents.test_run_version(storage, turn.account_id, graph_id)
 
     async def keep():
@@ -180,9 +198,8 @@ def keep_test_run(turn, graph_id: str, question: str) -> asyncio.Task:
         item = turns.reply_item(turn, collected, status, turns.cost.bundled_rates)
         activity = [json.loads(a) for a in collected.activity]
         end = next((a for a in reversed(activity) if a.get("type") == "turn.end"), None)
-        started = datetime.datetime.fromisoformat(started_at.replace("Z", "+00:00"))
         duration = end.get("duration_ms") if end and isinstance(end.get("duration_ms"), int) else int(
-            (datetime.datetime.now(datetime.timezone.utc) - started).total_seconds() * 1000)
+            (time.monotonic() - begun) * 1000)
         run = {
             "id": f"{started_at}#{turn.run_id}", "graphId": graph_id,
             "question": question[:MAX_SAVED_QUESTION_CHARS], "version": version, "draft": draft,
@@ -229,6 +246,7 @@ async def generate_text_stream(request: Request):
 
 @router.post("/generate-text")
 async def generate_text(request: Request):
+    from turn_semantics import results
     from turn_semantics import turn as turns
 
     ident = identity_of(request)
@@ -236,19 +254,24 @@ async def generate_text(request: Request):
     configs = body.get("aiConfig") if isinstance(body.get("aiConfig"), list) else []
     if not configs:
         return message(400, "GENERATION_NO_AI_VENDOR")
-    out = []
-    for config in configs:
+    try:
+        first = await start_turn(ident, body, configs[0])
+    except turns.TurnRefused as e:
+        return JSONResponse(e.body(), status_code=e.status)
+    call = at_work.current()
+
+    async def start_next(*model):
         try:
-            turn = await start_turn(ident, body, config)
-        except turns.TurnRefused as e:
-            return JSONResponse(e.body(), status_code=e.status)
-        result = await turns.finalized(_store(), turn)
-        body = {**body, "conversationId": turn.conversation_id}
-        out.append({"text": result["text"], "aiVendor": turn.ai_vendor, "messageId": turn.response_message_id,
-                    "conversationId": turn.conversation_id,
-                    "inputTokens": result["usage"].get("input_tokens"),
-                    "outputTokens": result["usage"].get("output_tokens")})
-    return {"results": out}
+            call.writes()
+        except at_work.TurnedAway:
+            raise turns.TurnRefused(409, NOT_SIGNED_IN)
+        try:
+            return await start_turn(ident, *model)
+        finally:
+            call.waits()
+
+    call.waits()
+    return {"results": await results.answers(_store(), first, body, configs[1:], start_next)}
 
 
 def _run_row(account_id: str, run_id: str):

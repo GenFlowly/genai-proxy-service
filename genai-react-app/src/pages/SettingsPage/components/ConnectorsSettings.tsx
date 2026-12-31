@@ -8,10 +8,12 @@ import { ICONS } from '../../../constants/icons'
 import {
     ToolRequestTemplate,
     getToolCredentialStatuses,
+    hasKeyFor,
     listCustomerTools,
     parseJsonField,
     storeToolCredentials,
 } from '../../../services/customerToolsService'
+import { isKeyChangedMeanwhile, keyChangeErrorText } from '../../../services/keyChanges'
 import {
     Connector,
     ConnectorKind,
@@ -28,15 +30,16 @@ import {
     credentialKeysForOperations,
     disconnectConnector,
     discoverMcpConnector,
+    freeCredentialRef,
     importSpecConnector,
     listConnectors,
     previewSpecConnector,
-    suggestedCredentialRef,
 } from '../../../services/connectorsService'
 import styles from './ConnectorsSettings.module.scss'
-import { serverMessageText } from '../../../utils/serverMessage'
+import { bridgeErrorText, serverMessageText } from '../../../utils/serverMessage'
 import { MacAgentDenial, MacConnectorAddressApproval, MacDevice, MacLocalServerApproval, MacSecretStatus, MacTestOutcome, lacksAccount, macBridge } from '../../../utils/macBridge'
 import { commandLine } from '../../../utils/commandLine'
+import { shownAddress } from '../../../utils/keyAddress'
 import { useSettingsShell } from '../SettingsShellContext'
 
 /** Credentials stored from this page are plain secret values, not OAuth. */
@@ -125,6 +128,8 @@ export function ConnectorsSettings(): React.ReactElement {
 
     // Change key and Add key: one field, typed here and sent at once
     const [keyFor, setKeyFor] = useState<{ connector: Connector; adding: boolean } | null>(null)
+    // The other connectors, by id, that the key being typed is for too
+    const [keyAlsoFor, setKeyAlsoFor] = useState<string[]>([])
     const [keyInput, setKeyInput] = useState('')
     const [savingKey, setSavingKey] = useState(false)
 
@@ -181,6 +186,9 @@ export function ConnectorsSettings(): React.ReactElement {
     const [addressApprovals, setAddressApprovals] = useState<Record<string, MacConnectorAddressApproval>>({})
     // What agents may not use for now, since the person chose Deny on this Mac
     const [denials, setDenials] = useState<MacAgentDenial[]>([])
+    // Keys an earlier Mac app kept that no connector on this Mac uses, by name
+    const [oldKeys, setOldKeys] = useState<string[]>([])
+    const [removingOldKeys, setRemovingOldKeys] = useState(false)
 
     const loadConnectors = useCallback(async () => {
         if (!isAuthenticated || !customerId) return
@@ -189,10 +197,13 @@ export function ConnectorsSettings(): React.ReactElement {
             const token = await getAccessTokenSilently()
             const response = await listConnectors(token)
             setConnectors(response.connectors)
-            if (response.connectors.some(connector => connector.kind !== 'local' && connector.cloud === undefined)) {
-                const { toolCredentialStatuses } = await getToolCredentialStatuses(token)
-                setCloudRefs(toolCredentialStatuses.filter(status => status.connected).map(status => status.toolType))
-            }
+            const needsRefs = response.connectors.some(connector => connector.kind !== 'local' && connector.cloud === undefined)
+            // Also for the versions of the keys, which a change made here names (keyChanges)
+            const keys = await getToolCredentialStatuses(token).catch(error => {
+                if (needsRefs) throw error
+                console.error(error)
+            })
+            if (keys) setCloudRefs(keys.toolCredentialStatuses.filter(status => status.connected).map(status => status.toolType))
         } catch (error: any) {
             console.error(error)
             showToast(error.message || t('settingsPage.connectorsSettings.loadErrorToast'))
@@ -268,6 +279,19 @@ export function ConnectorsSettings(): React.ReactElement {
         if (connectors.some(connector => connector.kind === 'mcp')) void loadAddressApprovals()
     }, [connectors, loadAddressApprovals])
 
+    const loadOldKeys = useCallback(async () => {
+        if (!bridge?.oldConnectorKeys || !bridge.removeOldConnectorKeys) return
+        try {
+            setOldKeys(await bridge.oldConnectorKeys())
+        } catch (error) {
+            console.error(error)
+        }
+    }, [bridge])
+
+    useEffect(() => {
+        void loadOldKeys()
+    }, [connectors, loadOldKeys])
+
     // An edited server can need other secrets, so they are read again with the list
     useEffect(() => {
         if (connectors.some(connector => connector.kind === 'local')) void loadMacSecrets()
@@ -340,9 +364,14 @@ export function ConnectorsSettings(): React.ReactElement {
         return true
     }
 
-    /** What the key is filed under: what was typed, else one from the address. */
-    const effectiveCredentialRef = (): string => (
-        credentialRef.trim() || suggestedCredentialRef(url.trim())
+    /** What the key for `address` is filed under: what was typed, else one from the URL. */
+    const effectiveCredentialRef = (address = url.trim()): string => (
+        credentialRef.trim() || freeCredentialRef(url.trim(), address, connectors)
+    )
+
+    /** What the page calls the key saved as [ref]: the connector it is for, the name typed for it, or where it goes. */
+    const keyNameOf = (ref: string, address: string): string => (
+        connectors.find(connector => connector.credentialRef === ref)?.label || credentialRef.trim() || hostOf(address)
     )
 
     const handlePreview = async () => {
@@ -385,7 +414,7 @@ export function ConnectorsSettings(): React.ReactElement {
         if (!requireAuth() || !preview) return
         const operations = preview.operations.filter(operation => selected.includes(operation.name))
         if (operations.length === 0 || operations.length > MAX_IMPORTED_OPERATIONS) return
-        const ref = effectiveCredentialRef()
+        const ref = effectiveCredentialRef(preview.server_url)
         try {
             setImporting(true)
             const token = await getAccessTokenSilently()
@@ -398,6 +427,8 @@ export function ConnectorsSettings(): React.ReactElement {
                     toolType: ref,
                     authType: AUTH_TYPE,
                     credentials: Object.fromEntries(names.map(key => [key, secret.trim()])),
+                    // The one the page shows: a call that leads anywhere else is asked about
+                    addresses: [preview.server_url],
                 }, customerId)
                 setSecret('')
             }
@@ -411,17 +442,18 @@ export function ConnectorsSettings(): React.ReactElement {
             await loadConnectors()
         } catch (error: any) {
             console.error(error)
-            showToast(error.message || t('settingsPage.connectorsSettings.importErrorToast'))
+            showToast(keyChangeErrorText(error, keyNameOf(ref, preview.server_url), t('settingsPage.connectorsSettings.importErrorToast')))
+            if (isKeyChangedMeanwhile(error)) await loadConnectors()
         } finally {
             setImporting(false)
         }
     }
 
-    /** Whether a key is already stored under this name, from an earlier connection. */
+    /** Whether a key that goes to this address is already stored under this name, from an earlier connection. */
     const hasStoredKey = async (token: string, ref: string): Promise<boolean> => {
         if (!ref) return false
         const { toolCredentialStatuses } = await getToolCredentialStatuses(token)
-        return toolCredentialStatuses.some(status => status.toolType === ref && status.connected)
+        return hasKeyFor(toolCredentialStatuses, ref, url)
     }
 
     const handleDiscover = async () => {
@@ -440,6 +472,7 @@ export function ConnectorsSettings(): React.ReactElement {
                     toolType: ref,
                     authType: AUTH_TYPE,
                     credentials: { [MCP_CREDENTIAL_KEY]: secret.trim() },
+                    addresses: [url.trim()],
                 }, customerId)
                 setSecret('')
                 withKey = true
@@ -461,7 +494,8 @@ export function ConnectorsSettings(): React.ReactElement {
             setLabel(previous => previous.trim() || result.server_name || hostOf(url))
         } catch (error: any) {
             console.error(error)
-            setDiscoverError(error.message || t('settingsPage.connectorsSettings.discoverErrorToast'))
+            setDiscoverError(keyChangeErrorText(error, keyNameOf(ref, url), t('settingsPage.connectorsSettings.discoverErrorToast')))
+            if (isKeyChangedMeanwhile(error)) await loadConnectors()
         } finally {
             setDiscovering(false)
         }
@@ -583,8 +617,14 @@ export function ConnectorsSettings(): React.ReactElement {
 
     const openKey = (connector: Connector, adding: boolean) => {
         setKeyInput('')
+        setKeyAlsoFor([])
         setKeyFor({ connector, adding })
     }
+
+    /** The connectors at other addresses that use the same key: a new one is sent there only if the person says so. */
+    const keySharers = (connector: Connector): Connector[] => connectors.filter(other => (
+        other.credentialRef === connector.credentialRef && (other.addresses ?? []).some(address => !connector.addresses?.includes(address))
+    ))
 
     const closeKey = () => {
         if (savingKey) return
@@ -605,6 +645,13 @@ export function ConnectorsSettings(): React.ReactElement {
                 toolType: connector.credentialRef,
                 authType: AUTH_TYPE,
                 credentials: Object.fromEntries(names.map(name => [name, key])),
+                connectorId: connector.id,
+                ...(connector.addresses?.length && {
+                    addresses: [
+                        ...connector.addresses,
+                        ...keySharers(connector).filter(({ id }) => keyAlsoFor.includes(id)).flatMap(other => other.addresses ?? []),
+                    ],
+                }),
             }, customerId)
             setKeyInput('')
             setKeyFor(null)
@@ -612,7 +659,8 @@ export function ConnectorsSettings(): React.ReactElement {
             await loadConnectors()
         } catch (error: any) {
             console.error(error)
-            showToast(error.message || t('settingsPage.toolsSettings.credentialErrorToast'))
+            showToast(keyChangeErrorText(error, connector.label, t('settingsPage.toolsSettings.credentialErrorToast')))
+            if (isKeyChangedMeanwhile(error)) await loadConnectors()
         } finally {
             setSavingKey(false)
         }
@@ -664,6 +712,21 @@ export function ConnectorsSettings(): React.ReactElement {
             setMacBusy(null)
         }
         await reload()
+    }
+
+    /** The Mac app names each key in a dialog of its own and waits for yes there. */
+    const handleRemoveOldKeys = async () => {
+        if (!bridge?.removeOldConnectorKeys) return
+        setRemovingOldKeys(true)
+        try {
+            await bridge.removeOldConnectorKeys(oldKeys)
+        } catch (error) {
+            console.error(error)
+            showToast(bridgeErrorText(error, t('settingsPage.connectorsSettings.macErrorToast')))
+        } finally {
+            setRemovingOldKeys(false)
+        }
+        await loadOldKeys()
     }
 
     const testText = (outcome: MacTestOutcome): string => {
@@ -934,7 +997,7 @@ export function ConnectorsSettings(): React.ReactElement {
                 hint={t('settingsPage.connectorsSettings.credentialNameHint')}
                 value={credentialRef}
                 onChange={e => setCredentialRef(e.target.value)}
-                placeholder={suggestedCredentialRef(url.trim())
+                placeholder={effectiveCredentialRef(preview?.server_url)
                     || t('settingsPage.connectorsSettings.credentialNamePlaceholder')}
             />
             <p className={styles.fieldHelp}>{t('settingsPage.connectorsSettings.credentialNameHelp')}</p>
@@ -960,6 +1023,25 @@ export function ConnectorsSettings(): React.ReactElement {
                     <p className={styles.emptyState}>{t('settingsPage.connectorsSettings.noConnectorsYet')}</p>
                 ) : (
                     <div className={styles.connectorList}>{connectors.map(renderConnector)}</div>
+                )}
+
+                {oldKeys.length > 0 && (
+                    <SettingsRow
+                        label={t('settingsPage.connectorsSettings.oldKeys', { count: oldKeys.length, keys: oldKeys.join(', ') })}
+                        action={(
+                            <PillButton
+                                onClick={() => void handleRemoveOldKeys()}
+                                label={removingOldKeys
+                                    ? t('settingsPage.connectorsSettings.removingLabel')
+                                    : t('settingsPage.connectorsSettings.remove')}
+                                variant="secondary"
+                                size={narrow ? 'lg' : 'md'}
+                                disabled={removingOldKeys}
+                                data-testid="remove-old-keys"
+                            />
+                        )}
+                        data-testid="old-connector-keys"
+                    />
                 )}
             </div>
 
@@ -1385,6 +1467,25 @@ export function ConnectorsSettings(): React.ReactElement {
                         disabled={savingKey}
                         data-testid="connector-key-dialog-input"
                     />
+                    {!!keyFor?.connector.addresses?.length && (
+                        <p className={styles.fieldHelp} data-testid="connector-key-addresses">
+                            {t('settingsPage.connectorsSettings.keySentOnlyTo', {
+                                addresses: keyFor.connector.addresses.map(shownAddress).join(', '),
+                            })}
+                        </p>
+                    )}
+                    {!!keyFor?.connector.addresses?.length && keySharers(keyFor.connector).map(other => (
+                        <ToggleRow
+                            key={other.id}
+                            label={t('settingsPage.connectorsSettings.keyAlsoFor', {
+                                name: other.label, addresses: (other.addresses ?? []).map(shownAddress).join(', '),
+                            })}
+                            checked={keyAlsoFor.includes(other.id)}
+                            onChange={checked => setKeyAlsoFor(ids => (checked ? [...ids, other.id] : ids.filter(id => id !== other.id)))}
+                            disabled={savingKey}
+                            data-testid={`key-also-for-${other.id}`}
+                        />
+                    ))}
                     <div className={styles.dialogActions}>
                         <PillButton
                             type="button"

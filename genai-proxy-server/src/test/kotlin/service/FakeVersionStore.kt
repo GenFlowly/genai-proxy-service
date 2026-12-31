@@ -9,6 +9,7 @@ import com.genflowly.DynamoDBConstants.DELETED_AT_KEY
 import com.genflowly.DynamoDBConstants.ENTITY_KEY
 import com.genflowly.DynamoDBConstants.ENTITY_VERSIONS_TABLE
 import com.genflowly.DynamoDBConstants.NODE_ID_KEY
+import com.genflowly.models.VersionReason
 import com.genflowly.models.VersionedType
 import com.genflowly.repository.EntityVersionRepository
 import com.genflowly.repository.GraphRepository
@@ -77,6 +78,11 @@ class FakeVersionStore(
             versions.filter { it.first == key(firstArg(), secondArg()) }.map { it.second }
                 .filter { before == null || it.version < before }.sortedByDescending { it.version }.take(arg(3))
         }
+        coEvery { repo.changedAt(any(), any(), any(), any()) } answers {
+            val made = versionsOf(firstArg(), secondArg()).filter { it.version <= thirdArg<Int>() }.sortedByDescending { it.version }
+            val except = arg<Set<VersionReason>>(3).map { it.name }
+            made.takeIf { it.firstOrNull()?.version == thirdArg<Int>() }?.firstOrNull { it.reason !in except }?.let { it.editedAt ?: it.createdAt }
+        }
         coEvery { repo.getDraft(any(), any(), any(), any()) } answers { drafts[key(firstArg(), secondArg()) + "/" + thirdArg<String>()] }
         coEvery { repo.draftInfos(any(), any()) } answers {
             val prefix = "${firstArg<VersionedType>().name}#"
@@ -96,8 +102,8 @@ class FakeVersionStore(
             DraftRow(thirdArg(), arg(3), (expected ?: 0) + 1, "now", arg(4), arg(6)).also { drafts[at] = it }
         }
         coEvery { repo.deleteDraft(any(), any(), any(), anyNullable()) } answers {
-            drafts.remove(key(firstArg(), secondArg()) + "/" + thirdArg<String>())
-            true
+            val at = key(firstArg(), secondArg()) + "/" + thirdArg<String>()
+            if (drafts[at]?.rev != arg<Long?>(3)) false else { drafts.remove(at); true }
         }
         coEvery { repo.draftDelete(any(), any(), any(), any()) } answers {
             pendingDraftDeletes += key(firstArg(), secondArg()) + "/" + thirdArg<String>()
@@ -165,5 +171,6 @@ class FakeVersionStore(
         message = item[EntityVersionRepository.MESSAGE]?.s(),
         details = item[EntityVersionRepository.DETAILS]?.m()?.mapValues { it.value.s() }.orEmpty(),
         snapshot = item[EntityVersionRepository.SNAPSHOT]?.s(),
+        editedAt = item[EntityVersionRepository.EDITED_AT]?.s(),
     )
 }

@@ -16,7 +16,7 @@ import kotlin.test.assertNull
  */
 class HealthRouteTest {
 
-    private fun health(signs: Boolean, check: suspend (io.ktor.client.statement.HttpResponse) -> Unit) = testApplication {
+    private fun health(signs: Boolean = false, check: suspend (io.ktor.client.statement.HttpResponse) -> Unit) = testApplication {
         application { routing { registerHealthRoute(signs) } }
         check(client.get("/health"))
     }

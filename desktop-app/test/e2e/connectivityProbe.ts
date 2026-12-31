@@ -9,7 +9,7 @@ import type { AddressInfo } from 'net';
  */
 
 /** The toast the Mac build shows once when the internet goes. */
-export const MAC_TOAST = 'No internet. Replies need your model provider; search, memory and notes still work here.';
+export const MAC_TOAST = 'No internet. Replies need your model provider; search and memory still work here.';
 
 /** A probe target that answers anything, and can be closed and opened again on the same port. */
 export class ProbeTarget {

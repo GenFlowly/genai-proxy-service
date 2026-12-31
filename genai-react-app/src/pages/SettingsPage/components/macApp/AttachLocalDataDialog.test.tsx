@@ -82,7 +82,7 @@ describe('AttachLocalDataDialog', () => {
         await userEvent.click(await screen.findByTestId('attach-local-data-attach'))
 
         expect(sync.attachLocalData).toHaveBeenCalledTimes(1)
-        await waitFor(() => expect(showToast).toHaveBeenCalledWith('Synced with Neel K.'))
+        await waitFor(() => expect(showToast).toHaveBeenCalledWith('Synced with Neel K.', { acrossAccounts: true }))
         await waitFor(() => expect(screen.queryByTestId('attach-local-data-dialog')).not.toBeInTheDocument())
     })
 
@@ -95,6 +95,31 @@ describe('AttachLocalDataDialog', () => {
         expect(screen.queryByTestId('attach-local-data-replace')).not.toBeInTheDocument()
         await userEvent.click(screen.getByTestId('attach-local-data-attach'))
         expect(sync.attachLocalData).toHaveBeenCalledTimes(1)
+    })
+
+    test('with keys alone it asks about them, and about nothing else', async () => {
+        const { offer } = install()
+        render(<AttachLocalDataDialog />)
+        offer({ account: OFFER.account, conversations: 0, agents: 0, jobs: 0, instructions: 0, parts: 0, connectors: 0, keys: [{ name: 'OpenAI', replaces: false }, { name: 'Voyage', replaces: true }] })
+
+        const dialog = await screen.findByTestId('attach-local-data-dialog')
+        expect(dialog).toHaveTextContent('The keys for OpenAI and Voyage will sync to Neel K.')
+        expect(dialog).toHaveTextContent("Replace the key for Voyage that Neel K already has with this Mac's.")
+        expect(dialog).not.toHaveTextContent('conversations')
+        expect(screen.queryByTestId('attach-local-data-keys')).not.toBeInTheDocument()
+    })
+
+    test('a Sync that stopped halfway, or came too early, says what helps', async () => {
+        const { sync, offer } = install()
+        render(<AttachLocalDataDialog />)
+        offer(OFFER)
+        sync.attachLocalData.mockRejectedValueOnce(new Error("Error invoking remote method 'unbiase:attach-local-data': Error: ATTACH_UNFINISHED"))
+        await userEvent.click(await screen.findByTestId('attach-local-data-attach'))
+        await waitFor(() => expect(showToast).toHaveBeenCalledWith("Syncing this Mac didn't finish. Press Sync again. If Sync isn't offered any more, check your connectors in Settings: where a key is missing or an old one, type it again.", { acrossAccounts: true }))
+        expect(screen.getByTestId('attach-local-data-attach')).toBeEnabled()
+        sync.attachLocalData.mockRejectedValueOnce(new Error("Error invoking remote method 'unbiase:attach-local-data': Error: ATTACH_KEYS_UNCHECKED"))
+        await userEvent.click(screen.getByTestId('attach-local-data-attach'))
+        await waitFor(() => expect(showToast).toHaveBeenCalledWith('This Mac is still finding out which keys your account has. Try again in a moment.', { acrossAccounts: true }))
     })
 
     test('a key that replaces one the account has waits for an explicit yes before Sync (I-9 rule 9)', async () => {
@@ -135,7 +160,7 @@ describe('AttachLocalDataDialog', () => {
         offer(OFFER)
         await userEvent.click(await screen.findByTestId('attach-local-data-attach'))
 
-        await waitFor(() => expect(showToast).toHaveBeenCalledWith("The Mac app couldn't do that. Please try again."))
+        await waitFor(() => expect(showToast).toHaveBeenCalledWith("The Mac app couldn't do that. Please try again.", { acrossAccounts: true }))
         expect(screen.getByTestId('attach-local-data-dialog')).toBeInTheDocument()
     })
 
@@ -146,7 +171,18 @@ describe('AttachLocalDataDialog', () => {
         offer(OFFER)
         await userEvent.click(await screen.findByTestId('attach-local-data-attach'))
 
-        await waitFor(() => expect(showToast).toHaveBeenCalledWith('Runs are still going on this Mac. Let them finish or stop them, then try again.'))
+        await waitFor(() => expect(showToast).toHaveBeenCalledWith('Runs are still going on this Mac. Let them finish or stop them, then try again.', { acrossAccounts: true }))
+        expect(screen.getByTestId('attach-local-data-dialog')).toBeInTheDocument()
+    })
+
+    test('a refusal over keys names them', async () => {
+        const { sync, offer } = install()
+        sync.attachLocalData.mockRejectedValue(new Error('Error invoking remote method \'unbiase:attach-local-data\': Error: {"keys":"Jira, OpenAI"} ATTACH_KEYS_UNREADABLE'))
+        render(<AttachLocalDataDialog />)
+        offer(OFFER)
+        await userEvent.click(await screen.findByTestId('attach-local-data-attach'))
+
+        await waitFor(() => expect(showToast).toHaveBeenCalledWith(expect.stringContaining("this Mac can't read the key for Jira, OpenAI"), { acrossAccounts: true }))
         expect(screen.getByTestId('attach-local-data-dialog')).toBeInTheDocument()
     })
 

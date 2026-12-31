@@ -30,6 +30,15 @@ def set_fields(storage, account_id: str, conversation_id: str, changes: dict) ->
     return storage.update_item(account_id, TABLE, {"conversationId": conversation_id}, changes)
 
 
+def change(storage, account_id: str, row: dict, changes: dict, *, moves: Optional[bool] = None) -> None:
+    """A person's change to the conversation, with its time: now when it `moves` the conversation to the
+    top of its list, as a change to a Chat conversation does on the website, else a millisecond after the
+    time it had. Always later than that, since the sync goes by it."""
+    moves = common.space_of(row) == common.SPACE_CHAT if moves is None else moves
+    at = row.get("updatedAt")
+    set_fields(storage, account_id, row["conversationId"], {**changes, "updatedAt": common.later_than(at) if moves else common.just_after(at)})
+
+
 def is_unread(row: dict) -> bool:
     """A reply saved after the owner's last read; no read stamp counts as read (isUnread)."""
     replied, read = row.get("lastReplyAt"), row.get("lastReadAt")
@@ -189,7 +198,7 @@ def title(storage, account_id: str, body) -> dict:
                   if m.get("role") == "user"), None)
     found = _title_from(body["prompt"]) or _title_from(first)
     if found:
-        set_fields(storage, account_id, row["conversationId"], {"title": found[:MAX_TITLE]})
+        change(storage, account_id, row, {"title": found[:MAX_TITLE]})
     return {"title": found}
 
 
@@ -203,14 +212,14 @@ def _owned(storage, account_id: str, conversation_id: Optional[str], refusal: st
 
 
 def pin(storage, account_id: str, conversation_id: Optional[str]) -> dict:
-    _owned(storage, account_id, conversation_id, "CONVERSATION_PIN_FORBIDDEN")
-    set_fields(storage, account_id, conversation_id, {"pinnedAt": common.now_iso()})
+    row = _owned(storage, account_id, conversation_id, "CONVERSATION_PIN_FORBIDDEN")
+    change(storage, account_id, row, {"pinnedAt": common.now_iso()})
     return common.STATUS_SUCCESS
 
 
 def unpin(storage, account_id: str, conversation_id: Optional[str]) -> dict:
-    _owned(storage, account_id, conversation_id, "CONVERSATION_UNPIN_FORBIDDEN")
-    set_fields(storage, account_id, conversation_id, {"pinnedAt": None})
+    row = _owned(storage, account_id, conversation_id, "CONVERSATION_UNPIN_FORBIDDEN")
+    change(storage, account_id, row, {"pinnedAt": None})
     return common.STATUS_SUCCESS
 
 
@@ -232,13 +241,13 @@ def assign_project(storage, account_id: str, conversation_id: Optional[str], pro
         raise Refused(404, "PROJECT_NOT_FOUND")
     if common.space_of(project) != common.space_of(row):
         raise Refused(400, "PROJECT_NOT_IN_CONVERSATION_SPACE")
-    set_fields(storage, account_id, conversation_id, {"projectId": project_id, "updatedAt": common.now_iso()})
+    change(storage, account_id, row, {"projectId": project_id}, moves=True)
     return common.STATUS_SUCCESS
 
 
 def unassign_project(storage, account_id: str, conversation_id: Optional[str]) -> dict:
-    _owned(storage, account_id, conversation_id, "CONVERSATION_UNASSIGN_PROJECT_FORBIDDEN")
-    set_fields(storage, account_id, conversation_id, {"projectId": None})
+    row = _owned(storage, account_id, conversation_id, "CONVERSATION_UNASSIGN_PROJECT_FORBIDDEN")
+    change(storage, account_id, row, {"projectId": None}, moves=False)
     return common.STATUS_SUCCESS
 
 
@@ -267,8 +276,9 @@ def fork(storage, account_id: str, conversation_id: Optional[str], message_id: O
            **common.space_fields(common.space_of(source))}
     storage.put_item(account_id, TABLE, row)
     new_ids = {m["messageId"]: str(uuid.uuid4()) for m in copies}
+    parents = messages.Parents(copies)
     for message in copies:
-        previous = message.get("previousMessageId") or ""
+        previous = (parents.of(message) or {}).get("messageId")
         messages.insert(storage, account_id, {**message, "messageId": new_ids[message["messageId"]],
                                               "conversationId": fork_id, "previousMessageId": new_ids.get(previous, ""),
                                               "forkedFromMessageId": message["messageId"]})
@@ -277,15 +287,21 @@ def fork(storage, account_id: str, conversation_id: Optional[str], message_id: O
             "updatedAt": stamp, "space": common.space_of(source)}
 
 
+def _delete_messages(storage, account_id: str, conversation_id: str) -> None:
+    for message in storage.conversation_messages(account_id, conversation_id):
+        storage.delete_item(account_id, messages.TABLE, {"messageId": message["messageId"]})
+
+
 def delete(storage, account_id: str, conversation_id: Optional[str]) -> dict:
     """DELETE /conversation/{id}: the conversation and its messages go, a tombstone stays for sync."""
     from items import coding_preferences
 
     row = _owned(storage, account_id, conversation_id, "CONVERSATION_DELETE_FORBIDDEN")
-    for message in storage.conversation_messages(account_id, conversation_id):
-        storage.delete_item(account_id, messages.TABLE, {"messageId": message["messageId"]})
+    _delete_messages(storage, account_id, conversation_id)
     coding_preferences.forget(storage, account_id, "chat", conversation_id)
     storage.delete_item(account_id, TABLE, {"conversationId": conversation_id})
+    # Once more: a reply that ended meanwhile still found the row.
+    _delete_messages(storage, account_id, conversation_id)
     common.tombstone(storage, account_id, TABLE, conversation_id, space=common.space_of(row))
     return common.STATUS_SUCCESS
 

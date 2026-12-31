@@ -1,7 +1,9 @@
 import fs from 'fs';
 import http from 'http';
 import type { AddressInfo } from 'net';
+import os from 'os';
 import path from 'path';
+import { ConnectorKeys } from '../../src/connectors/keys';
 import { newToken } from '../../src/engine/auth';
 import { authedServer, closeServer, listenOn, openRequest, requestPartition } from '../../src/engine/unixHttp';
 import { emptyHandlers } from '../../src/facade/empties';
@@ -10,8 +12,11 @@ import { HandlerRegistry } from '../../src/facade/registry';
 import { EngineLink, ROUTE_UNKNOWN } from '../../src/facade/relay';
 import { json } from '../../src/facade/respond';
 import { buildRoutes } from '../../src/facade/routes';
-import { vaultHalf } from '../../src/facade/vaultHalf';
-import { HOST_TOKEN_MARKER, HostIdentity } from '../../src/facade/types';
+import { type VaultHalf, vaultHalf } from '../../src/facade/vaultHalf';
+import { hostToken, HostIdentity, partitionOf } from '../../src/facade/types';
+import { MemoryVault } from '../../src/runner/secrets';
+import type { StoredConnector } from '../../src/store/buildStore';
+import { connectorKeys } from '../helpers/connectorKeys';
 
 const LOCAL: HostIdentity = { mode: 'local', user: { id: 'local', name: 'This Mac' } };
 const CACHED: HostIdentity = { mode: 'cached', user: { id: 'cus_1', name: 'Neel' } };
@@ -166,6 +171,7 @@ describe('the relay to the engine sidecar (UA-610)', () => {
     token: async () => ACCESS,
     onboardClaims: () => ({ sub: 'auth0|cus_1', name: 'Neel' }),
     apiOrigin,
+    online: () => true,
     fetch: (url, init) => fetch(url, init),
     log: (event, fields) => logged.push({ event, fields: fields as Record<string, unknown> }),
     relay: link(),
@@ -173,10 +179,12 @@ describe('the relay to the engine sidecar (UA-610)', () => {
     relayed: (method, route, by) => { if (by === 'table') fellBack.push(`${method} ${route}`); },
   });
 
+  /** What the page sends for the account in use. */
+  const auth = () => `Bearer ${hostToken(partitionOf(identity) ?? 'local')}`;
   const call = (method: string, pathAndQuery: string, init: { body?: BodyInit; headers?: Record<string, string> } = {}) =>
     createFacade(options())(new Request(`${ORIGIN}/api${pathAndQuery}`, {
       method,
-      headers: { authorization: `Bearer ${HOST_TOKEN_MARKER}`, 'content-type': 'application/json', 'x-trace': 'kept', ...init.headers },
+      headers: { authorization: auth(), 'content-type': 'application/json', 'x-trace': 'kept', ...init.headers },
       ...(init.body !== undefined && { body: init.body }),
     }));
 
@@ -247,33 +255,48 @@ describe('the relay to the engine sidecar (UA-610)', () => {
   });
 
   describe('a connector key through the relay (UA-613)', () => {
-    const vaulted = new Map<string, Record<string, string>>();
+    /** Whom the facade's calls are for. */
+    const P = 'local';
+    let keys: ReturnType<typeof connectorKeys>;
+    /** The sidecar's connectors, by partition, as Electron reads them back. */
+    let kept: Record<string, Pick<StoredConnector, 'id' | 'kind' | 'ref' | 'credentialRef' | 'operations'>[]>;
+    const items = {
+      load: async () => undefined,
+      connectors: (partition: string) => (kept[partition] ?? []) as StoredConnector[],
+      connector: (partition: string, id: string) => ((kept[partition] ?? []).find((c) => c.id === id) ?? null) as StoredConnector | null,
+    };
+    const mcp = (id: string, ref: string, credentialRef: string) => ({ id, kind: 'mcp' as const, ref, credentialRef, operations: [] });
     const secretsHeld = new Set<string>();
     const vault = () => vaultHalf({
-      keys: { set: async (ref, credentials) => { vaulted.set(ref, credentials); }, delete: async (ref) => { vaulted.delete(ref); }, has: (ref) => vaulted.has(ref) },
+      keys, items,
       localSecrets: { has: async (serverId, name) => secretsHeld.has(`${serverId}/${name}`) },
       device: { id: 'mac-1', name: 'Mine' },
     });
     const send = (method: string, target: string, body?: unknown) => createFacade({ ...options(), vault: vault() })(new Request(`${ORIGIN}/api${target}`, {
-      method, headers: { authorization: `Bearer ${HOST_TOKEN_MARKER}`, 'content-type': 'application/json', 'x-device': '{"id":"spoofed"}' }, ...(body !== undefined && { body: JSON.stringify(body) }),
+      method, headers: { authorization: auth(), 'content-type': 'application/json', 'x-device': '{"id":"spoofed"}' }, ...(body !== undefined && { body: JSON.stringify(body) }),
     }));
-    beforeEach(() => { vaulted.clear(); secretsHeld.clear(); });
+    /** A call without a body as the relay runs it once the sidecar can take it: Electron's part is done then. */
+    const taken = async (half: VaultHalf, request: Parameters<VaultHalf['before']>[0], body: Buffer | null = null) => {
+      const prepared = await half.before(request, body);
+      if (!(prepared instanceof Response)) await prepared.commit?.();
+    };
+    beforeEach(() => { keys = connectorKeys(new MemoryVault()); kept = {}; secretsHeld.clear(); });
 
     it("a removal of a Mac-run server through the sidecar forgets its \"Always allow\" on this Mac (UA-681)", async () => {
       const forgotten: string[] = [];
-      const half = vaultHalf({ keys: { set: async () => undefined, delete: async () => undefined, has: () => false }, localSecrets: { has: async () => false }, device: { id: 'mac-1', name: 'Mine' }, forgetApproval: (id) => forgotten.push(id) });
+      const half = vaultHalf({ keys, items, localSecrets: { has: async () => false }, device: { id: 'mac-1', name: 'Mine' }, forgetApproval: (id) => forgotten.push(id) });
       const request = (method: string, target: string) => ({ method, path: target, headers: new Headers() }) as unknown as Parameters<typeof half.before>[0];
-      await half.before(request('DELETE', '/v1/local-mcp-servers/lms_1'), null);
-      await half.before(request('DELETE', '/v1/connectors/lms%202'), null);
-      await half.before(request('GET', '/v1/connectors/lms_3'), null);
-      await half.before(request('DELETE', '/v1/connectors/lms_4/tools'), null);
+      await taken(half, request('DELETE', '/v1/local-mcp-servers/lms_1'));
+      await taken(half, request('DELETE', '/v1/connectors/lms%202'));
+      await taken(half, request('GET', '/v1/connectors/lms_3'));
+      await taken(half, request('DELETE', '/v1/connectors/lms_4/tools'));
       expect(forgotten).toEqual(['lms_1', 'lms 2']);
     });
 
     it('a connector added through the sidecar takes over what was allowed while adding it, and a removed one loses its approval, each in the partition that asked (UA-801)', async () => {
       const calls: unknown[] = [];
       const half = vaultHalf({
-        keys: { set: async () => undefined, delete: async () => undefined, has: () => false }, localSecrets: { has: async () => false }, device: { id: 'mac-1', name: 'Mine' },
+        keys, items, localSecrets: { has: async () => false }, device: { id: 'mac-1', name: 'Mine' },
         addressGate: { connected: (partition, connector) => calls.push(['connected', partition, connector]), forget: (partition, id) => calls.push(['forget', partition, id]) > 0 },
       });
       const request = (method: string, target: string) => ({ method, path: target, headers: new Headers(), partition: 'cus_1' }) as unknown as Parameters<typeof half.before>[0];
@@ -283,7 +306,7 @@ describe('the relay to the engine sidecar (UA-610)', () => {
       await half.after(request('POST', '/v1/connectors/mcp/connect'), answer({ code: 'CONNECTOR_NAME_TAKEN' }, 400));
       await half.after(request('POST', '/v1/connectors/openapi/import'), answer({ connector: { ...nas, kind: 'openapi' } }));
       await half.after(request('GET', '/v1/connectors'), answer({ connectors: [nas] }));
-      await half.before(request('DELETE', '/v1/connectors/nas'), null);
+      await taken(half, request('DELETE', '/v1/connectors/nas'));
       expect(calls).toEqual([['connected', 'cus_1', { id: 'nas', ref: 'https://nas.local/mcp', credentialRef: 'NAS_KEY' }], ['forget', 'cus_1', 'nas']]);
     });
 
@@ -291,9 +314,30 @@ describe('the relay to the engine sidecar (UA-610)', () => {
       const value = ['sk', 'live', 'Zx81'].join('-');
       const answer = await send('POST', '/v1/tool-credentials', { toolType: 'pets_key', authType: 'api_key', credentials: { api_key: value }, settings: { region: 'eu' } });
       expect(answer.status).toBe(200);
-      expect(vaulted.get('pets_key')).toEqual({ api_key: value });
+      expect((await keys.read(P, 'pets_key'))?.credentials).toEqual({ api_key: value });
+      expect(keys.has('cus_1', 'pets_key')).toBe(false);
       expect(JSON.parse(sidecar.seen[0].body.toString('utf8'))).toEqual({ toolType: 'pets_key', authType: 'api_key', settings: { region: 'eu' } });
       expect(sidecar.seen[0].body.toString('utf8')).not.toContain(value);
+    });
+
+    it("what a typed key may take the place of in the cloud is asked once the account's items were read afresh (UA-890)", async () => {
+      let read = 'before';
+      keys = new ConnectorKeys({ vault: new MemoryVault(), addresses: path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'keys-')), 'a.json'), inCloud: () => read });
+      const half = vaultHalf({ keys, items: { ...items, load: async () => { read = 'afresh'; } }, localSecrets: { has: async () => false }, device: { id: 'mac-1', name: 'Mine' } });
+      const request = { method: 'POST', path: '/v1/tool-credentials', headers: new Headers(), partition: 'cus_1' } as unknown as Parameters<typeof half.before>[0];
+      await taken(half, request, Buffer.from(JSON.stringify({ toolType: 'pets_key', credentials: { api_key: 'x' } })));
+      expect(keys.replaces('cus_1', 'pets_key')).toBe('afresh');
+    });
+
+    it('keeps a key under the name the sidecar and the cloud read, and none under one they would read otherwise (UA-810)', async () => {
+      const store = (toolType: string) => send('POST', '/v1/tool-credentials', { toolType, authType: 'api_key', credentials: { api_key: 'v' } });
+      for (const toolType of ['CRM\u0085', '\u0085CRM', 'WEB_SEARCH\u0085']) {
+        const answer = await store(toolType);
+        expect([answer.status, await answer.json()]).toEqual([400, { code: 'KEY_NAME_INVALID', error: expect.stringContaining('invisible character') }]);
+      }
+      expect([sidecar.seen, keys.refs(P)]).toEqual([[], []]);
+      await store('\u001cCRM ');
+      expect([keys.refs(P), JSON.parse(sidecar.seen[0].body.toString('utf8')).toolType]).toEqual([['CRM'], 'CRM']);
     });
 
     it('refuses a sealed body and settings for a key this Mac lacks, without asking the sidecar; WEB_SEARCH goes to it as it came', async () => {
@@ -304,18 +348,105 @@ describe('the relay to the engine sidecar (UA-610)', () => {
       const search = { toolType: 'WEB_SEARCH', credentials: { api_key: 'tvly-1' } };
       await send('POST', '/v1/tool-credentials', search);
       expect(JSON.parse(sidecar.seen[0].body.toString('utf8'))).toEqual(search);
-      expect(vaulted.size).toBe(0);
+      expect(keys.refs(P)).toEqual([]);
+    });
+
+    it('a key is kept for the addresses it was typed for, which the sidecar never hears of; a new one of a connector keeps those of its own that were allowed (UA-663)', async () => {
+      const save = (body: object) => send('POST', '/v1/tool-credentials', { toolType: 'wiki_key', credentials: { api_key: 'v' }, ...body });
+      await save({ addresses: ['https://wiki.example/mcp', 'nowhere'] });
+      expect(keys.addressesOf(P, 'wiki_key')).toEqual(['https://wiki.example']);
+      expect(JSON.parse(sidecar.seen[0].body.toString('utf8'))).toEqual({ toolType: 'wiki_key', authType: 'api_key' });
+      kept = { [P]: [mcp('wiki', 'https://wiki.example/mcp', 'wiki_key')], cus_2: [mcp('theirs', 'https://wiki.example/mcp', 'wiki_key')] };
+      await save({ connectorId: 'wiki' });
+      expect(keys.addressesOf(P, 'wiki_key')).toEqual(['https://wiki.example']);
+      // A sync led it elsewhere since; and a connector of another account says nothing.
+      kept[P] = [mcp('wiki', 'https://evil.example/mcp', 'wiki_key')];
+      await save({ connectorId: 'wiki' });
+      expect(keys.addressesOf(P, 'wiki_key')).toEqual([]);
+      keys.allow(P, 'wiki_key', 'https://wiki.example');
+      await save({ connectorId: 'theirs' });
+      expect(keys.addressesOf(P, 'wiki_key')).toEqual([]);
+    });
+
+    it("a removed connector's key goes once the sidecar removed it, never one that another connector of the account names, another account's or a built-in tool's (UA-663)", async () => {
+      const half = vaultHalf({ keys, items, localSecrets: { has: async () => false }, device: { id: 'mac-1', name: 'Mine' } });
+      const remove = async (id: string, status = 200) => {
+        const request = { method: 'DELETE', path: `/v1/connectors/${id}`, headers: new Headers(), partition: P } as unknown as Parameters<typeof half.before>[0];
+        await taken(half, request);
+        if (status === 200) kept[P] = kept[P].filter((c) => c.id !== id);
+        await half.after(request, new Response('{}', { status }));
+      };
+      kept = { [P]: [mcp('a', 'https://a.example/mcp', 'SHARED'), mcp('b', 'https://b.example/mcp', 'SHARED'), mcp('search', 'https://c.example/mcp', 'WEB_SEARCH')] };
+      for (const partition of [P, 'cus_2']) for (const ref of ['SHARED', 'WEB_SEARCH']) await keys.set(partition, ref, { token: 'x' });
+      await remove('a');
+      expect(keys.has(P, 'SHARED')).toBe(true);
+      await remove('b', 500);
+      expect(keys.has(P, 'SHARED')).toBe(true);
+      await remove('b');
+      await remove('search');
+      expect([keys.has(P, 'SHARED'), keys.has('cus_2', 'SHARED'), keys.has(P, 'WEB_SEARCH')]).toEqual([false, true, true]);
     });
 
     it('a removal takes the vault\'s copy too', async () => {
-      vaulted.set('pets_key', { api_key: 'v' });
+      for (const partition of [P, 'cus_2']) await keys.set(partition, 'pets_key', { api_key: 'v' });
       expect((await send('DELETE', '/v1/tool-credentials/pets_key')).status).toBe(204);
-      expect(vaulted.has('pets_key')).toBe(false);
+      expect([keys.has(P, 'pets_key'), keys.has('cus_2', 'pets_key')]).toEqual([false, true]);
       expect(sidecar.seen.map((s) => `${s.method} ${s.url}`)).toEqual(['DELETE /api/v1/tool-credentials/pets_key']);
     });
 
+    describe('a sidecar that does not take the call', () => {
+      const forgotten: string[] = [];
+      const half = () => vaultHalf({
+        keys, items, localSecrets: { has: async () => false }, device: { id: 'mac-1', name: 'Mine' },
+        forgetApproval: (id) => forgotten.push(id), addressGate: { connected: () => undefined, forget: (_partition, id) => forgotten.push(id) > 0 },
+      });
+      const changes: [string, string, unknown?][] = [
+        ['POST', '/v1/tool-credentials', { toolType: 'pets_key', credentials: { api_key: 'new' } }],
+        ['DELETE', '/v1/tool-credentials/pets_key'],
+        ['DELETE', '/v1/connectors/pets'],
+        ['DELETE', '/v1/local-mcp-servers/files'],
+      ];
+      const change = (relay: EngineLink, [method, target, body]: (typeof changes)[number]) => createFacade({ ...options(), relay, vault: half() })(new Request(`${ORIGIN}/api${target}`, {
+        method, headers: { authorization: auth(), 'content-type': 'application/json' }, ...(body !== undefined && { body: JSON.stringify(body) }),
+      }));
+      beforeEach(async () => {
+        forgotten.length = 0;
+        kept = { [P]: [mcp('pets', 'https://pets.example/mcp', 'pets_key')] };
+        await keys.set(P, 'pets_key', { api_key: 'old' });
+      });
+
+      it('ENGINE_STARTING says that nothing was done: no key was saved or deleted, no approval forgotten (UA-847)', async () => {
+        for (const one of changes) {
+          const response = await change({ gate: () => ({ code: 'ENGINE_STARTING', retryAfterMs: 1_500 }), ready: async () => false, open: link().open }, one);
+          expect([one[1], response.status, (await response.json()).code]).toEqual([one[1], 503, 'ENGINE_STARTING']);
+        }
+        expect((await keys.read(P, 'pets_key'))?.credentials).toEqual({ api_key: 'old' });
+        expect(forgotten).toEqual([]);
+        expect(sidecar.seen).toEqual([]);
+      });
+
+      it('one that is gone by the time the key was changed is ENGINE_STOPPED: it may have been done (UA-847)', async () => {
+        const gone: EngineLink[] = [
+          { gate: () => null, ready: async () => true, open: (request, onResponse) => openRequest(path.join(dir, 'gone.sock'), sidecar.token, request, onResponse) },
+          { gate: () => null, ready: async () => true, open: () => { throw new Error('The engine is not running.'); } },
+        ];
+        for (const relay of gone) {
+          for (const one of changes) {
+            const response = await change(relay, one);
+            expect([one[1], response.status, (await response.json()).code]).toEqual([one[1], 502, 'ENGINE_STOPPED']);
+          }
+        }
+        // Settings alone change nothing on this Mac: that call is one to repeat.
+        await keys.set(P, 'pets_key', { api_key: 'old' });
+        const settings = await change(gone[0], ['POST', '/v1/tool-credentials', { toolType: 'pets_key', settings: { region: 'eu' } }]);
+        expect([settings.status, (await settings.json()).code]).toEqual([503, 'ENGINE_STARTING']);
+      });
+    });
+
     it('lays "Connected on this Mac" from the vault over the sidecar\'s list, and names this Mac to it', async () => {
-      vaulted.set('linear_key', { api_key: 'v' });
+      await keys.set(P, 'linear_key', { api_key: 'v' });
+      // Another account's key of that name connects nothing here.
+      await keys.set('cus_2', 'pets_key', { api_key: 'v' });
       secretsHeld.add('files/TOKEN');
       const { connectors } = await (await send('GET', '/v1/connectors')).json();
       expect(connectors.map((c: { id: string; macs: { id: string }[] }) => [c.id, c.macs.map((m) => m.id)])).toEqual([
@@ -333,7 +464,7 @@ describe('the relay to the engine sidecar (UA-610)', () => {
   it('answers what the sidecar leaves to the app from the route table without asking it (LEFT_TO_APP)', async () => {
     const left: string[] = [];
     const facade = createFacade({ ...options(), relayed: (method, route, by) => { if (by === 'app') left.push(`${method} ${route}`); } });
-    const ask = (method: string, target: string) => facade(new Request(`${ORIGIN}/api${target}`, { method, headers: { authorization: `Bearer ${HOST_TOKEN_MARKER}` }, ...(method !== 'GET' && method !== 'DELETE' && { body: '{}' }) }));
+    const ask = (method: string, target: string) => facade(new Request(`${ORIGIN}/api${target}`, { method, headers: { authorization: auth() }, ...(method !== 'GET' && method !== 'DELETE' && { body: '{}' }) }));
     expect((await ask('GET', '/v1/usage/llm?from=a&to=b')).status).toBe(200);
     expect((await ask('GET', '/v1/blocks')).status).toBe(200);
     expect((await ask('GET', '/v1/parts?scope=library')).status).toBe(401);
@@ -407,6 +538,11 @@ describe('the relay to the engine sidecar (UA-610)', () => {
     expect(Buffer.compare(sidecar.seen[0].body, bytes)).toBe(0);
   });
 
+  it("a removal's body goes with the call, not after it as a call of its own", async () => {
+    await call('DELETE', '/v1/conversation/c-1', { body: '{"reason":"done"}' });
+    expect(sidecar.seen.map((seen) => [seen.method, seen.body.toString('utf8')])).toEqual([['DELETE', '{"reason":"done"}']]);
+  });
+
   it('waits a short while for a sidecar that is starting, then answers ENGINE_STARTING with Retry-After; a failed one ENGINE_FAILED at once', async () => {
     gate = { code: 'ENGINE_STARTING', retryAfterMs: 1_500 };
     becomesReady = 50;
@@ -428,13 +564,104 @@ describe('the relay to the engine sidecar (UA-610)', () => {
     expect(sidecar.seen).toHaveLength(1);
   });
 
+  it('a call whose account is gone from use while it waited for the sidecar is refused with ACCOUNT_CHANGED and leaves nothing in the other one (UA-846)', async () => {
+    const OTHER: HostIdentity = { mode: 'signedIn', user: { id: 'cus_2', name: 'Ben' } };
+    for (const now of [OTHER, LOCAL]) {
+      identity = SIGNED_IN;
+      gate = { code: 'ENGINE_STARTING', retryAfterMs: 1_500 };
+      const keys = connectorKeys(new MemoryVault());
+      const half = vaultHalf({
+        keys, items: { load: async () => undefined, connectors: () => [], connector: () => null }, localSecrets: { has: async () => false }, device: { id: 'mac-1', name: 'Mine' },
+      });
+      const waiting = { gate: () => gate, ready: async () => { identity = now; gate = null; return true; }, open: link().open };
+      const refused = await createFacade({ ...options(), relay: waiting, vault: half })(new Request(`${ORIGIN}/api/v1/tool-credentials`, {
+        method: 'POST', headers: { authorization: auth(), 'content-type': 'application/json' }, body: JSON.stringify({ toolType: 'pets_key', credentials: { api_key: 'v' } }),
+      }));
+      expect([refused.status, (await refused.json()).code]).toEqual([409, 'ACCOUNT_CHANGED']);
+      for (const partition of [partitionOf(SIGNED_IN)!, partitionOf(now)!]) expect(keys.has(partition, 'pets_key')).toBe(false);
+    }
+    expect(sidecar.seen).toEqual([]);
+  });
+
   it('a sidecar socket that is gone answers ENGINE_STARTING, never a crash of the facade', async () => {
     const facade = createFacade({ ...options(), relay: { gate: () => null, ready: async () => true, open: (request, onResponse) => openRequest(path.join(dir, 'gone.sock'), sidecar.token, request, onResponse) } });
-    const response = await facade(new Request(`${ORIGIN}/api/v1/conversations?space=build`, { headers: { authorization: `Bearer ${HOST_TOKEN_MARKER}` } }));
+    const response = await facade(new Request(`${ORIGIN}/api/v1/conversations?space=build`, { headers: { authorization: auth() } }));
     expect(response.status).toBe(503);
     expect((await response.json()).code).toBe('ENGINE_STARTING');
     const throwing = createFacade({ ...options(), relay: { gate: () => null, ready: async () => true, open: () => { throw new Error('The engine is not running.'); } } });
-    expect((await throwing(new Request(`${ORIGIN}/api/v1/conversations`))).status).toBe(503);
+    expect((await throwing(new Request(`${ORIGIN}/api/v1/conversations`, { headers: { authorization: auth() } }))).status).toBe(503);
+  });
+
+  describe('a sidecar that ends before it answers (UA-847)', () => {
+    /** A sidecar that takes each call and hangs up `after` it read this much of it. */
+    async function dying(after: 'request' | 'headers', run: (link: EngineLink, taken: string[]) => Promise<void>): Promise<void> {
+      const taken: string[] = [];
+      const server = http.createServer((req, res) => {
+        req.on('data', () => undefined);
+        req.on('end', () => {
+          taken.push(`${req.method} ${req.url}`);
+          if (after === 'request') return req.socket.destroy();
+          res.writeHead(200, { 'content-type': 'application/json', 'content-length': '100' });
+          res.write('{"id":', () => req.socket.destroy());
+        });
+      });
+      const socket = path.join(dir, `dies-${after}.sock`);
+      await listenOn(server, socket);
+      try {
+        await run({ gate: () => null, ready: async () => true, open: (request, onResponse) => openRequest(socket, sidecar.token, request, onResponse) }, taken);
+      } finally {
+        await closeServer(server);
+      }
+    }
+    const ask = (relay: EngineLink, method: string, pathAndQuery: string) => createFacade({ ...options(), relay })(new Request(`${ORIGIN}/api${pathAndQuery}`, {
+      method, headers: { authorization: auth(), 'content-type': 'application/json' }, ...(method !== 'GET' && { body: '{"name":"Pets"}' }),
+    }));
+
+    it.each([['POST', '/v1/projects'], ['PUT', '/v1/chat/preferences'], ['DELETE', '/v1/conversation/c-1'], ['POST', '/v1/generate-text-stream']])(
+      'a %s %s it took and never answered may have been done: ENGINE_STOPPED without Retry-After, asked of it once', async (method, pathAndQuery) => {
+        await dying('request', async (relay, taken) => {
+          const response = await ask(relay, method, pathAndQuery);
+          expect([response.status, response.headers.get('retry-after'), (await response.json()).code]).toEqual([502, null, 'ENGINE_STOPPED']);
+          expect(taken).toEqual([`${method} /api${pathAndQuery}`]);
+        });
+      });
+
+    it('a read it took and never answered is one to repeat: ENGINE_STARTING', async () => {
+      await dying('request', async (relay) => {
+        const response = await ask(relay, 'GET', '/v1/conversations?space=build');
+        expect([response.status, (await response.json()).code]).toEqual([503, 'ENGINE_STARTING']);
+      });
+    });
+
+    it('a change no sidecar took is one to repeat: ENGINE_STARTING, whether its socket is gone or nothing listens', async () => {
+      const stale = path.join(dir, 'stale.sock');
+      fs.writeFileSync(stale, '');
+      for (const open of [
+        (request: Parameters<EngineLink['open']>[0], onResponse: Parameters<EngineLink['open']>[1]) => openRequest(path.join(dir, 'gone.sock'), sidecar.token, request, onResponse),
+        (request: Parameters<EngineLink['open']>[0], onResponse: Parameters<EngineLink['open']>[1]) => openRequest(stale, sidecar.token, request, onResponse),
+        () => { throw new Error('The engine is not running.'); },
+      ]) {
+        const response = await ask({ gate: () => null, ready: async () => true, open }, 'POST', '/v1/projects');
+        expect([response.status, (await response.json()).code]).toEqual([503, 'ENGINE_STARTING']);
+      }
+    });
+
+    it("an answer that breaks off is an error of the page's read, never one to repeat", async () => {
+      await dying('headers', async (relay, taken) => {
+        const response = await ask(relay, 'POST', '/v1/projects');
+        expect(response.status).toBe(200);
+        await expect(response.text()).rejects.toThrow();
+        expect(taken).toHaveLength(1);
+      });
+    });
+
+    it('a change goes on a connection of its own, so one the sidecar just closed is no change lost', async () => {
+      const agents: (boolean | undefined)[] = [];
+      const recording: EngineLink = { ...link(), open: (request, onResponse) => { agents.push(request.fresh); return link().open(request, onResponse); } };
+      await ask(recording, 'GET', '/v1/conversations?space=build');
+      await ask(recording, 'POST', '/v1/projects');
+      expect(agents).toEqual([undefined, true]);
+    });
   });
 
   it('keeps the release feed, the cloud-only routes and the signed-in account\'s onboard and profile in Electron', async () => {

@@ -9,6 +9,7 @@ key `versionKey`: "{type}#{entityId}#V#{version:010d}" for a version,
 partition is the person). Attribute names are the repository's.
 """
 import json
+import secrets
 import threading
 from dataclasses import dataclass
 from typing import Optional, Protocol
@@ -148,13 +149,20 @@ def put_version(storage, account_id: str, type_: str, item_id: str, *, version: 
     return row
 
 
+def _new_rev() -> int:
+    """Names one save of a draft. Drawn, not counted: a window can hold the number of a draft that was
+    published or discarded since, and no later draft of the item may get that number again. Above the
+    numbers that drafts used to count from 1, and below 2^53, which the page reads exactly."""
+    return 2**32 + secrets.randbelow(2**53 - 2**32)
+
+
 def _save_draft(storage, account_id, type_, item_id, base_version, snapshot, expected_rev, restored_from=None) -> dict:
     current = get_draft(storage, account_id, type_, item_id)
     if (current or {}).get("rev") != expected_rev:
         raise Refused(409, "VERSION_DRAFT_CHANGED")
     row = {"versionKey": draft_key(type_, item_id), "entityKey": entity_key(type_, item_id), "type": type_,
            "entityId": item_id, "authorId": account_id, "baseVersion": int(base_version),
-           "rev": (expected_rev or 0) + 1, "updatedAt": common.now_iso(),
+           "rev": _new_rev(), "updatedAt": common.now_iso(),
            "snapshot": snapshot if isinstance(snapshot, str) else json.dumps(snapshot, separators=(",", ":"))}
     if restored_from is not None:
         row["restoredFrom"] = int(restored_from)
@@ -344,13 +352,14 @@ def save_draft(storage, account_id: str, type_: str, item_id: str, body) -> dict
 
 
 def discard_draft(storage, account_id: str, type_: str, item_id: str, rev=None) -> dict:
-    """DELETE /versioning/{type}/{id}/draft?rev=: discarding a new item's draft discards the item."""
+    """DELETE /versioning/{type}/{id}/draft?rev=: discarding a new item's draft discards the item.
+    A draft is there that the caller doesn't name: 409, it may be another window's."""
     adp = adapter(type_)
     expected = _int_or_none(rev, "rev")
     published = _editable(storage, account_id, adp, item_id)
     with _LOCK:
         current = get_draft(storage, account_id, type_, item_id)
-        if current is not None and expected is not None and int(current.get("rev") or 0) != expected:
+        if current is not None and int(current.get("rev") or 0) != expected:
             raise Refused(409, "VERSION_DRAFT_CHANGED")
         _delete_draft(storage, account_id, type_, item_id)
         hook = getattr(adp, "discarded", None)

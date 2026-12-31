@@ -21,26 +21,13 @@ class CustomerDocumentsPurger(
     val isConfigured: Boolean get() = !bucket.isNullOrBlank()
 
     /** Deletes every version under the customer's prefix; returns how many. Throws when S3 refuses any. */
-    suspend fun purgeCustomer(customerId: String): Int = purgeVersions("$customerId/") { true }
-
-    /**
-     * Deletes every version of one note's document, "{customerId}/notes/{noteKey}.json";
-     * returns how many. Only that exact key goes, whatever the note key holds.
-     */
-    suspend fun purgeNote(customerId: String, noteKey: String): Int {
-        val key = "$customerId/notes/$noteKey.json"
-        return purgeVersions(key) { it == key }
-    }
-
-    private suspend fun purgeVersions(prefix: String, keep: (String) -> Boolean): Int = withContext(Dispatchers.IO) {
+    suspend fun purgeCustomer(customerId: String): Int = withContext(Dispatchers.IO) {
         val bucket = bucket?.takeIf { it.isNotBlank() } ?: return@withContext 0
         val versions = s3Client.listObjectVersionsPaginator(
-            ListObjectVersionsRequest.builder().bucket(bucket).prefix(prefix).build()
+            ListObjectVersionsRequest.builder().bucket(bucket).prefix("$customerId/").build()
         ).flatMap { page ->
-            page.versions().filter { keep(it.key()) }
-                .map { ObjectIdentifier.builder().key(it.key()).versionId(it.versionId()).build() } +
-                page.deleteMarkers().filter { keep(it.key()) }
-                    .map { ObjectIdentifier.builder().key(it.key()).versionId(it.versionId()).build() }
+            page.versions().map { ObjectIdentifier.builder().key(it.key()).versionId(it.versionId()).build() } +
+                page.deleteMarkers().map { ObjectIdentifier.builder().key(it.key()).versionId(it.versionId()).build() }
         }
         val failed = versions.chunked(MAX_KEYS_PER_DELETE).sumOf { batch ->
             s3Client.deleteObjects(

@@ -367,9 +367,6 @@ shipped four times with `saveAIConfigPreferences` alone).
 - **Instructions** — `src/stores/instructionsStore.ts`, same pattern, persisted
   at `${customerId}_instructions`. Written through by `createInstruction`
   (upsert) and `deleteInstruction` (remove all versions).
-- **Saved notes** — the `notesCache` module next to SavedNotesWidget. Written
-  through by `saveNote` / `deleteNote`; an absent cache is never fabricated
-  from a single mutation (it would paint as the complete list).
 
 ## Rules
 
@@ -384,3 +381,83 @@ shipped four times with `saveAIConfigPreferences` alone).
 3. For react-query-backed resources (agents, request-agents), the equivalent
    rule is invalidating the query key after the mutation — see
    `src/hooks/queries/queryKeys.ts`.
+
+# A Failed Change Isn't Sent Again
+
+Every API call goes through `fetchWithRetry` (`src/utils/apiUtils.ts`). After a
+failure it sends a read again, but a change only when the server says that it
+did nothing of it. The rule is in one place, `src/utils/repeatRule.ts`:
+
+| The change failed with | What happens |
+| -- | -- |
+| `SERVER_BUSY`, `RATE_LIMITED`; no network before and after the call | sent again |
+| any 500; a 502, 503 or 504 with no code; no answer at all | `ANSWER_LOST`: not sent again, the person reads that it may have been done, and what the page shows is asked for again |
+| any other answer | the server's own words, not sent again |
+
+- A change that leaves the same when it is made twice (a pin, a setting) may
+  name its entry of `SAFE_CHANGES` as `safeToRepeat`. Read what the server does
+  with the second call first, and add the call to the list in
+  `repeatRule.test.ts`. The answer that ends its tries may refuse what an earlier
+  one did without an answer: `endsUnknown(failure)` says so.
+- A page with a failure text of its own leaves it out when `noticeSaid(error)`.
+- A change whose end can be read passes `readBack`: asked once when the answer is
+  lost, it gives the answer that didn't come, or null. Commit, Discard and Restore
+  read the draft (`versioningService.ts`). `useDraftAutosave` does the same for a
+  save refused for its revision: a draft that holds what this page sent is its
+  own, any other was changed somewhere else and stays. Discard opens that one
+  instead of removing it, as nobody has seen it here.
+- Something the page makes by itself (a new instruction or part, at a pause in
+  typing) isn't made again by itself after a lost answer: `useVersionedDraft`
+  looks for it once in the person's list, and otherwise shows Try again.
+- An item without a version is its draft alone: discarding the draft deletes the
+  item. Emptied, it stays while its page is open, and goes when it is left empty.
+- A change that is sent again must not undo a newer one. A call that sets,
+  gives or takes away something names it in `changes: startChange('<thing>')`
+  (`src/utils/changeOrder.ts`), also the call that undoes it. A call that gave way
+  ends in a `ChangeReplacedError`: say nothing of it, the newer change does.
+- A change of a key (AI and embedding providers, the vector database, the search key,
+  connectors) goes through `changeKey` (`src/services/keyChanges.ts`), and a list of keys
+  through `listKeys`. The changes of one key go out one after another, and each names the
+  version of the key that the page showed, so the server leaves alone one that was saved
+  elsewhere since. The page then shows `keyChangeErrorText`, keeps what was typed and loads
+  its list again.
+- Several changes made one after another go through `changeEach`. With `onFailure`
+  it goes on after one that fails, and the page names what didn't work: `saveSharing`
+  takes access away first, and says who can still open the item. A save by the owner
+  that isn't for everyone always takes everyone's access away, listed or not. A save
+  for nobody also ends what this page still tries to give, named people included.
+- A call that sets a person's access takes `...accessChange(...)` instead of `changes`
+  (`src/utils/accessCalls.ts`). Newer isn't enough there: the server may still work on
+  the older call, and finish it last. So the newer one first waits for the older one's
+  answer, for at most 30 seconds after that was sent, or until the account leaves the
+  page. When the older one never got an answer, the server may still make it for up to
+  two minutes: `saveSharing` and `setInLibrary` then say that the access may have
+  stayed as it was, never that it was saved.
+- What waits for one account is never sent once that account has left the page: a
+  switch in the Mac app, or any sign-out (`leavePage` in `src/utils/accountFetch.ts`).
+  A waiting change ends as an aborted call. In the Mac app the person who is on the
+  page by then hears of it in words that name nothing; the card or toast of the page
+  before is gone. What a module keeps of an account is forgotten in `AuthContext`,
+  at the switch and in `forgetTabAccount`.
+- What the app itself tells (a host's refusal, a notice of the Mac app) is told once,
+  over whichever screen stands, by `AccountNotices` in `AppContent.tsx`. It goes with
+  the account it was for. Only a toast about the switch itself, or about an account
+  that ended on this Mac, is shown with `acrossAccounts`; its words may name that
+  account, and nothing in it.
+
+---
+
+# Tests Never Reach a Real Address
+
+The test build names the development servers, so `src/test/noNetwork.ts` refuses
+every call that isn't mocked (`fetch`, `XMLHttpRequest`, sockets, also to this
+machine) and fails the test that made it, with the method and the address. Mock
+the service, or answer the call:
+
+```ts
+beforeEach(() => answerCalls({ 'GET /api/v1/providers': { providers: [] } }))
+```
+
+`answerCalls` (`src/test/utils/answerCalls.ts`) matches the method and the path,
+and refuses the rest. A test that puts its own function in place of `global.fetch`
+answers for every address itself.

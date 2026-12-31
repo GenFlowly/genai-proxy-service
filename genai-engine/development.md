@@ -2,14 +2,75 @@
 
 ## Layout: engine, ports, hosts
 
-The engine runs in two places (I-9): in the cloud behind the proxy, and on the Mac as a sidecar. The folder is `genai-engine/` at the repo root (UA-659); the Fly app, its image and env names stay `retrieval-server`. The cloud image builds from this folder: `docker build -t <name> -f genai-engine/Dockerfile genai-engine` from the repo root.
+The engine runs in two places (I-9): in the cloud behind the proxy, and on the Mac as a sidecar. The folder is `genai-engine/` at the repo root (UA-659); the Fly app, its image and env names stay `retrieval-server`. The cloud image builds from the repo root, because it installs `encoding-library/` from there: `docker build -t <name> -f genai-engine/Dockerfile .`, and on Fly `flyctl deploy --config genai-engine/fly.toml` from the root. The root `.dockerignore` names what the build may copy.
 
 - `engine/` — graph runtime, nodes, LLM factory, tools, streaming, activity, turn setup (`turn_setup.py`), durable workflows (`runs.py`). A source root: its modules keep their own top-level names (`graph`, `streaming`, `runs`, ...), so log lines, pickled step outputs and checkpoints are what they were. `engine.<name>` imports are refused.
-- `ports/` — the few places the engine touches the world. Object ports (`storage`, `blobs`, `vectors`, `credentials`, `gateway`, `mcp`, `sync`) are Protocols a host installs with `ports.install()`; with none installed the engine's own cloud path runs, unchanged. `ports/cloud/` wraps that path as explicit implementations. Durability and coding are binding modules the engine imports by name (`durable_runtime`, `run_events`, `run_cleanup`, `coding_jobs`); each host puts its own on the path.
+- `ports/` — the few places the engine touches the world. Object ports (`storage`, `blobs`, `vectors`, `credentials`, `gateway`, `mcp`, `sync`, `clock`) are Protocols a host installs with `ports.install()`; with none installed the engine's own cloud path runs, unchanged. `ports/cloud/` wraps that path as explicit implementations. Durability and coding are binding modules the engine imports by name (`durable_runtime`, `run_events`, `run_cleanup`, `coding_jobs`); each host puts its own on the path.
 - `hosts/cloud/` — the FastAPI app as deployed (`app.py`, `routes/`) and the Postgres bindings. A source root too; the Dockerfile copies `engine/` and `hosts/cloud/` flat into `/app`, so the image is laid out as before the split (`tests/test_layout.py` checks every imported module is copied).
 - `hosts/mac/` — the sidecar (`python -m hosts.mac`); `hosts/mac/README.md` is the contract with Electron. How the Mac app runs it (the sockets and the token, the engine package, the supervisor, running the sidecar from this tree in development, the hidden live check) is in `desktop-app/README.md`, section "Engine".
 
 Boto3, botocore, pymilvus, psycopg-pool and the Postgres saver are imported on first use only (`ports/cloud/lazy.py`), so the Mac tree leaves them out; `tests/test_layout.py` imports every engine module with them blocked. Tests run against the cloud host: `tests/__init__.py` puts both source roots on the path.
+
+## Python version
+
+The cloud image runs the series in the repository's `.python-version` (3.12): its base (`Dockerfile`, pinned by digest), `requirements.lock.txt` (its header has the compile command) and the workflows (`python-version-file: .python-version`). The Mac's engine still runs 3.11 (`hosts/mac/requirements.lock.txt`, `desktop-app/scripts/engine/build.js`), so the code here must run on both. `python3 tools/ci/check-python-version.py .` fails on any other pin.
+
+## The encoding library
+
+The cloud image installs `encoding_library` from this repository's `encoding-library/`, never from an index: `requirements.txt` names the folder with the extras the engine needs (`../encoding-library[legacy,zilliz,prometheus]`), the lock holds their third-party packages, and the image builds and installs the folder with `--no-index`. So a push that changes `encoding-library/**` deploys the engine. The Mac app's package build copies the same folder in (`desktop-app/scripts/engine/build.js`).
+
+The library's chunker counts tokens with tiktoken's `gpt2`, which tiktoken would download on first use. The image holds the files of `encoding-library/tiktoken_cache/` in `/opt/tiktoken_cache`, and its build loads them once without a network. `RAG_TIKTOKEN_CACHE_DIR` names that folder once the engine runs the library's core.
+
+A venv for the cloud suite: `pip install --require-hashes --no-deps -r requirements.lock.txt`, then `pip install --no-deps -e ../encoding-library`, whose source it then runs as you edit it.
+
+## The unified index (search, the tools, memory recall)
+
+`ports/cloud/rag.py` asks the one hybrid search of encoding-library: Postgres for the words, each customer's own cluster
+for the vectors, DynamoDB for what an item is now. The Lambdas write it (encoding-server); the engine only reads.
+encoding-library's README has the search itself, its settings and its `rag_*` metrics.
+
+It answers every search in the cloud: `POST /search`, `search_knowledge_base` and `search_memories`, and the MEMORY
+node's recall. There is no other search and no switch. Until its database is set up (`encoding-server/postgres/README.md`),
+and while it is away, `POST /search` is a 503 with `SEARCH_UNAVAILABLE`, the tools say that search isn't available, and a
+turn goes on with the CORE memories only. Nobody waits for it: a search is refused at once.
+
+What was last saved before the index took its text has a vector and no words there. In an account with an embedding key and a
+vector database it is found by its meaning, under every use; its words alone do not find it.
+
+| Env var | Default | Meaning |
+|---|---|---|
+| `RAG_TEXT_INDEX`, `RAG_VECTORS`, `RAG_RECORDS` | none | `postgres`, `zilliz`, `dynamo`. |
+| `RAG_POSTGRES_DSN` | none | The address of the text index. A secret. Its role may only read: `rag_reader`, in encoding-library's README. A server elsewhere needs `sslmode=verify-full`. On Supabase it must be the transaction pooler, port 6543: another port is refused at the start with `DATABASE_TRANSACTION_POOLER_REQUIRED` (see [the connection budget](#rag-connections)). |
+| `DATABASE_SSL_ROOT_CERT` | none | The PEM of the CA that signed the server's certificate, unless the DSN has an `sslrootcert`. The durable runs' database is checked with the same one. |
+| `RAG_POSTGRES_MAX_CONNECTIONS` | 4 | How many connections the searches of a process may open. |
+| `RAG_FLOORS` | none | The least similarity by use (`search`, `tool`, `recall`): `search:0.5,recall:0.6`. |
+
+The index is ready once it is built from these settings and its text table has answered. What is in the way is logged as
+`rag_not_ready` with a code, and counted in `rag_not_ready_total`: `text_table_missing` until the table is made, `ConfigError`
+or a `DATABASE_...` code for a setting. A setting is read again at the next start only. A database that is away, or without
+the table, is asked again every 15 seconds while there are searches or its gauge is read, on a thread, and so is one that this stage's Lambdas never
+signed in to (`index_of_another_stage`: the address of the wrong stage). The gauge
+`rag_database_unreachable` is 1 while the database is away and 0 else, so also while the stage has none; Grafana has an alert on it.
+`rag_ready` says that it answers. A search that loses
+the database fails, and the ones after it at once, until it is back. A store that fails is an error of the search, never an
+empty answer.
+
+A customer without an embedding key or a cluster of their own is answered by words: `mode` is `keyword_only`. So is one whose key,
+model or cluster setting cannot be read (`rag_target_unreadable_total`); when the words find nothing either, that is an
+error. Items that others shared are found by their words only: no customer's cluster is ever asked another's question.
+
+<a id="rag-connections"></a>
+**Connections.** The durable runs use 7 connections per machine (`DBOS_POOL_SIZE` 4, `CHECKPOINTER_POOL_MAX` 3) of the
+session pooler, 14 with two machines, and it has 15. One is left, so the text index goes over the transaction pooler,
+where a connection takes a place in the database only while a statement runs:
+
+| | per machine | two machines | over |
+|---|---|---|---|
+| durable runs, checkpoints | 4 + 3 = 7 | 14 | session pooler (5432), 15 places |
+| searches | 4 | 8 | transaction pooler (6543), 200 clients, 15 places of its own for the role `rag_reader` |
+
+Give the text index its own role: Supabase counts places by role and database. Its statements need no session: nothing
+is prepared, and every setting is made inside the transaction it is for.
 
 ## Observability: metrics & logging
 
@@ -23,7 +84,7 @@ from encoding_library.observability import track, count, observe
 @track("vector_retrieval", source="retrieve")   # -> vector_retrieval_total + vector_retrieval_duration_seconds
 async def _retrieval_impl(...): ...
 
-count("vector_store_chunks_total", len(chunks), data_type="NOTE")
+count("vector_store_chunks_total", len(chunks), data_type="MESSAGE")
 observe("llm_request_duration_seconds", elapsed, vendor=provider)
 ```
 
@@ -36,6 +97,16 @@ Setup is already done once in `app.py` — `configure_observability(service="ret
 **Request id**: the middleware in `app.py` adopts the proxy's `X-Request-Id` (or mints one) and binds it to the logging contextvar, so every log line of a request carries `request_id` automatically — nothing to do per-module.
 
 **Production logs problems only — and never user content.** Two layers, both keyed off `APP_ENV` (`production` in `fly.production.toml`; the dev Fly app and local machines are development). (1) Level: `app.py` sets WARNING+ in production, INFO in development; an explicit `LOG_LEVEL` env var overrides. (2) Content gate: lines carrying user content — prompts, system prompts/instructions, LLM responses, memories, queries — are gated by `content_logging.py`: wrap whole-line dumps in `if LOG_USER_CONTENT:` and single content fields in `redact(value, limit)`. The gate is independent of level, so content stays out of production logs even under a temporary `LOG_LEVEL=INFO`. When adding a log line, ask: could this contain something a user typed or the model generated for them? If yes, gate it — and never log emails or names at any level. Repo-wide policy: `genai-proxy-server/development.md` → "Logging policy".
+
+## Nothing blocks the event loop
+
+One loop writes every reply of a server, so a blocking call inside an `async def` stops them all for as long as it waits.
+
+- Our own tables, KMS and S3: `await asyncio.to_thread(fn, ...)`.
+- A customer's vector DB or an embedding vendor: `await off_loop.search(customer_id, seconds, fn, ...)` (`engine/graph/off_loop.py`). It has a pool of its own (16 threads, at most 4 per customer) and a time limit: 6 s for the memory step's recall, 20 s for the `search_memories` and `search_knowledge_base` tools and for `POST /search`, 50 s for the Mac's vectors (`/vectors/upsert`, `/vectors/delete`), 120 s for the `similarity` tool. The routes then answer 504. Out of time counts as a failed search (`memory_recall_failure_total`, `vector_retrieval_total{status="error"}`), and the reply goes on without it. A thread can't be stopped, so wrap the Milvus client in `off_loop.limited(client)` (each call then has the time that is left; without that Milvus waits without end) and call `off_loop.check()` before a vendor's call: a search whose reply is gone ends there. `rag.embed_texts` gives the vendor the time that is left. The library repeats a failed call: `vector_db_endpoints.install()` gives each of its tries only the time that is left, and none after it.
+- The name of a host that a customer or a model chose: `await safe_client.beside_the_loop(check, url, customer_id=...)`, 10 s, then refused (`UNSAFE_REQUEST_HOST_UNRESOLVED`). At most 2 of its 8 threads per customer; a name that no thread was free for is `UNSAFE_REQUEST_LOOKUPS_BUSY`.
+
+`tests/test_off_loop.py` reads the source (`tests/blocking_calls.py`) and fails on a new blocking call in an `async def`, however many functions lie between.
 
 ## Per-message lookup pool (multi-model turns)
 
@@ -72,7 +143,7 @@ Every turn streams an activity log next to its content: `{"activity": <event>}` 
 Every outbound call to a third-party API MUST go through `encoding_library.utils.retry` (`@retry`, `retry_call`, or a `RetryingProxy`-wrapped client). Each retry emits `retry_attempt_total{operation}`; giving up emits `retry_exhausted_total{operation}`.
 
 - **Milvus/Zilliz**: `get_milvus_client()` already returns a retry-wrapped client — use it, never construct `MilvusClient` directly.
-- **Embeddings**: `create_embeddings()` retries internally, never on a refused key or exhausted credits (`EmbeddingKeyRejected`).
+- **Embeddings**: the library's vendors (`encoding_library.adapters`) retry internally, never on a refused key or exhausted credits.
 - **HTTP calls**: pass `retry_if=is_transient_http_error` so only connection errors, 429 and 5xx retry — a 401/404 must fail fast. Call `raise_for_status()` *inside* the retried function, or 429/5xx responses won't trigger a retry.
 - **LLM chat calls are the exception**: they retry inside the vendor SDKs (`max_retries` in `graph/llm_factory.py`), not through this util — re-issuing a generation from our layer can double-bill when the original request actually succeeded server-side. Same for key validation (SDK-level; auth errors must not retry).
 - **boto3 (DynamoDB/S3/KMS)** has its own built-in backoff — don't double-wrap.
@@ -191,7 +262,7 @@ The two connector endpoints take a URL the USER typed, which is why they live
 here rather than in the proxy — this is where the SSRF-hardened client
 (`graph_tools/providers/safe_client.py`) is. That module refuses non-https
 destinations, any host resolving to loopback/private/link-local/reserved space or
-to a special-purpose block Python 3.11 doesn't know (CGNAT, NAT64, benchmarking,
+to a special-purpose block spelled out in the module (CGNAT, NAT64, benchmarking,
 IPv4-mapped, ...), internal names (`.internal`, `.local`, `.flycast`,
 single labels; `SAFE_CLIENT_DENIED_HOST_SUFFIXES` adds more), redirects,
 unbounded time or size, and caller-set transport headers. The connection goes to
@@ -221,15 +292,15 @@ every customer can select); the TS mirror of the template lives in
 `admin-panel/src/constants/agentTemplates.ts` — keep the two in sync.
 
 The bridge between the shapes is `search_knowledge_base`
-(`graph/knowledge_tool.py`): the RETRIEVAL node's exact search core
-(`graph.nodes.retrieval.search_knowledge`) exposed as a built-in tool, so the
+(`graph/knowledge_tool.py`), a built-in tool, so the
 model writes its own queries and can refine them after reading results —
 multi-hop retrieval a feed-forward pipeline cannot express. It is
 **explicit-only**: excluded from the all-built-ins enablement default
 (`_EXPLICIT_ONLY_TOOLS` in `graph/tools_runtime.py`) so an existing pipeline
 graph with an unscoped TOOL_EXECUTOR node never starts retrieving twice; a
 TOOL_EXECUTOR config must name it in `"tools"`. `generate_pdf` is explicit-only
-too, and in production it exists only while `PDF_TOOL_ENABLED=true`: it renders
+too, and in production it exists only while `PDF_TOOL_ENABLED=true`
+(`fly.production.toml` sets it): it renders
 model-written markdown, with raw HTML escaped and every resource the document
 asks for refused except inline `data:` images.
 
@@ -319,8 +390,8 @@ Supabase `postgres` database is sufficient.
 
 - `ENGINE_SERVICE_KEY`: the shared key (32+ characters), the same Fly secret on the proxy and the engine app of a stage; without one the engine answers 503 to everything but `/health` and `/metrics`.
 - `ENGINE_SERVICE_AUTH`: `enforce` (default); `report` lets unsigned requests through, logged, counted in `service_auth_unsigned_total`, shown by the gauge `service_auth_report_mode` and reminded of with an ERROR every 10 minutes, until `ENGINE_SERVICE_AUTH_REPORT_UNTIL` (an ISO 8601 date or date and time at most 7 days ahead; without it report mode enforces), while a rollout deploys the engine before the proxy (the deploy workflows set and clear both themselves, with a 2-hour deadline); `off` runs without a key and trusts the headers it is sent, for a local stack only (refused in production).
-- Key rotation: put a new version of the stage's `EngineServiceKeySecretArn` secret in Secrets Manager (64 random letters and digits) and deploy within 7 days; the deploy gives the engine the replaced key as `ENGINE_SERVICE_KEY_PREVIOUS`, which only verifies (nothing signs with it), until `ENGINE_SERVICE_KEY_PREVIOUS_UNTIL` (2 hours), and removes it once the new proxy is live.
-- `ENGINE_MAX_BODY_BYTES`: the largest request body the engine reads (default 32 MiB, above a Mac's 200-row vector push); a larger one gets 413 before or as it streams in.
+- Key rotation: save a new value of the stage's parameter `gen-ai-proxy-service-<stage>-engine-service-key` in Parameter Store (64 random letters and digits) and deploy within 7 days; the deploy gives the engine the replaced key as `ENGINE_SERVICE_KEY_PREVIOUS`, which only verifies (nothing signs with it), until `ENGINE_SERVICE_KEY_PREVIOUS_UNTIL` (2 hours), and removes it once the new proxy is live.
+- `ENGINE_MAX_BODY_BYTES`: the largest request body the engine reads (default 32 MiB); a larger one gets 413 before or as it streams in.
 - Residual: the nonce store is per process, so a request replayed to the other production machine within 300 s is not caught.
 - Transport: the proxy reaches the engine over flycast on Fly's WireGuard-encrypted private network (6PN); that is the hop's encryption today, and the signature its authentication.
 
@@ -348,7 +419,9 @@ Ended runs don't linger. Each workflow deletes its LangGraph checkpoints when it
 deletes runs that ended more than `RUN_RETENTION_SEC` (default 30 minutes) ago, plus any checkpoint
 or event rows left without a run. An ended run's streamed events (tokens, sources, tool calls,
 activity) go sooner, once `RUN_EVENT_CONTENT_RETENTION_SEC` (default 5 minutes) has passed; its
-terminal event, which carries the answer, stays for status reads and reattach. Customer content
+terminal event, which carries the answer, stays for status reads and reattach. A run whose reply is still
+`due` (below) keeps its row and all its events, because the reply is made of them; `replies_due.py` saves it or
+gives it up, and the next sweep deletes the rest. Customer content
 therefore stays in Supabase only while a run is in flight and for under an hour after, which is what
 the privacy policy promises; keep the two settings' sum under an hour.
 
@@ -358,6 +431,85 @@ step's `ToolResult`, `PersistedError` and DBOS's own exceptions); it refuses any
 is written. DBOS's pickle path is replaced by one that refuses, so a `py_pickle` row is never
 unpickled, and at startup runs an earlier serializer left pending end `CANCELLED` without being
 read. Startup also turns on row-level security for every table in the DBOS schema.
+
+**Saving a cloud reply.** A stream's `done` waits at most `SAVE_WAIT_SEC` (5 s,
+`turn_semantics/turn.py`) for the reply to be in DynamoDB. A reply that isn't there by then ends with
+`TURN_REPLY_NOT_SAVED`, which says that it may not be saved, and its save goes on in the background for
+up to `REPLY_SAVE_SEC` (2 minutes). The replies that wait together take at most `MAX_WAITING_BYTES`
+(32 MiB, and 512 of them); one beyond that is tried for 5 s only. `turn_done_unsaved_total` counts the
+streams that ended so, `turn_reply_lost_total` the replies that were given up in the end. A reply has
+the time of its run's last event, however late that is read, and never replaces one with its id that
+ended later (`NewerReplyStored`): then only its cost counts, and it isn't a lost one.
+
+A clean stop closes the open streams within `STOP_STREAMS_SEC` (5 s, `hosts/cloud/app.py`) and then
+waits for the replies whose run has ended, as long as they are tried for. `kill_timeout` in
+`fly.toml` and `fly.production.toml` is longer than the two together.
+
+**One row says whose a turn is.** The proxy gives a turn the id of its run (`?runId=`, with the signed
+customer in it; the engine mints one for a proxy that gives none), and DBOS commits the run's row
+before a model is called. When an answer doesn't say whether the turn was taken, the proxy asks
+`POST /turns/runs/{id}/withdraw`: 200 with the turn's headers when the run is there, else 204, and
+then no run starts under that id any more. That is DBOS's own rule that an id is given once: a
+withdrawal starts a workflow that does nothing under it (`runs.withdraw`), so of a start and a
+withdrawal that meet, one gets the id and the other hears so (409 `GENERATION_RUN_ID_TAKEN`). Another
+customer's run answers as one that doesn't exist. The run that the proxy starts for a turn of its own
+path (`POST /runs`) has its id from the proxy too, and the same question answers for it; its id names
+no customer, so the row's input says whose it is. The row also names the reply (`Turn.record`: ids, no
+text), the machine that saves it, and whether that is `due`, `saved` or `lost`.
+
+**A start without a row is given up.** DBOS writes a run's row again and again for as long as its database is
+away, and no answer could say in that time whose the turn is. So a start waits `RUN_START_WAIT_SEC` (10) for its
+row, then the engine answers 503 `ENGINE_RUNS_AWAY` and the proxy runs the turn itself, without the run. A row that
+comes later ends without a model call and says `never_ran`, so nothing runs twice (`runs.start_run`). After a restart only
+the row is left: a run whose start had that limit says so in it (`start_limited`), and another process runs it only
+if it has published an event. A run publishes `run_began`, which no reader shows, before it loads its agent, so only
+one whose engine crashes between its row and that isn't run again: its stream ends as interrupted.
+
+A turn asks the database before anything of it is written (`runs.can_start`), so one that is refused leaves no chat
+behind; only a database that goes away between that and the start does. After a start without a row every start
+asks it, for 2 s at most. For `POST /runs` the refusal has the header `X-Engine-Runs-Away`, which tells the proxy not
+to ask again. `agent_run_start_given_up_total` counts the starts that were given up.
+
+An engine that starts while its database is away answers the same way, and tries again every `START_AGAIN_SEC`
+(30 s, `durable_runtime.py`). DBOS launches once in a process: if that itself fails, the runs stay off until the
+next restart, and an error says so.
+
+**A reply outlives the machine that waits for it.** `replies_due.py` looks at the runs' rows at start-up
+and then every `RUN_CLEANUP_INTERVAL_SEC`, and saves a reply that is due and that nobody waits for: a
+machine its own at once, another machine's 10 minutes after the run ended. It is saved as any other:
+once, with the time its run ended, never over a newer one, and never in a deleted conversation. One that is
+stored with that time already, by a machine that didn't get to note it, is only noted. A machine whose database
+is away for longer than it asks for a run's events leaves the reply `due` for a later look.
+
+No reply is lost without a count and a log line. A run that has ended and whose reply nobody can save any more is
+noted `lost`, `turn_reply_lost_total` counts it and an error names its id: its row lacks what a reply is saved by,
+or the machine that took it up (`runs.take`, an id that is given once) hasn't noted its end after 10 minutes. A run
+whose machine is gone for good, or that DBOS doesn't recover (below), comes to no end: `turn_runs_left_behind`
+counts it once it was silent for `LEFT_AFTER_SEC` (2 hours), which is longer than it waits for a person's answer,
+and a warning names its id. The Mac's engine keeps no such record: at its launch it finds the turns without a reply in its own store
+(`resume_finalizers`, `hosts/mac/turns.py`).
+
+**A run that has started is paid for.** So what can fail in a request comes before `runs.start_run`:
+whatever it needs from the database, and the headers of its answer, which leave out a value that no
+header takes (`turn_headers`). Nothing after it fails the request:
+`test_what_fails_after_a_run_was_started_never_fails_its_request` lets one step after the other fail.
+A turn without a stream (`/turns/generate-text`) is answered 200 once its first model's run has
+started. A space every `KEEPALIVE_SEC` keeps the connection open until all its
+models have answered, then the JSON follows. A later model that is refused, or a run that fails, is a
+result of its own in it, with `error` and no `messageId` (`turn_semantics/results.py`). A reply that
+isn't saved has its text and the code `TURN_REPLY_NOT_SAVED`.
+
+The calls a turn waits for use a client of their own with `TURN_SAVE_CONNECT_TIMEOUT_SEC` (default
+0.5) and `TURN_SAVE_READ_TIMEOUT_SEC` (0.9). One that met another transaction, a busy table or no
+answer is made again, a message's with the same client token: a prompt, a pending run and a price as
+long as one more try fits into `_WAITED_SEC` (3.8 s), so a try's two timeouts together should stay
+well under half of that; a reply by its turn, which holds a thread for one try only. A transaction
+cancelled by a condition or for its content is never made again, and a reply never replaces one with
+its id that ended later. The saves of replies have threads of their own, so a database that doesn't
+answer a turn's other writes holds no reply up.
+
+Usage (`add_usage`) is added by one call of the usual client. Its own repeat after a timeout can count
+a reply's usage twice, when the database had taken the first try.
 
 **Connection budget.** The session pooler refuses new clients once the project's pool is full (15
 on the smallest compute), counting every machine and laptop pointed at that project. Each process
@@ -374,13 +526,53 @@ pins it: the release identifier (the git sha in the cloud, set by the deploy; th
 the Mac, whose frozen build has no source to hash). With it set, each Fly machine uses its
 `FLY_MACHINE_ID` as its DBOS executor id (a machine keeps its id across deploys; before, every
 machine shared `local` and a booting machine re-ran its peer's live runs), and start-up adopts the
-runs a different release left pending on this machine or under `local`
+runs a different release left pending on this machine
 (`durable_runtime.adopt_earlier_releases`, `agent_run_adopted_total`): they move to the new release
-and recover like a crash. A replay that reaches a different step than the old release recorded ends
-in `DBOSUnexpectedStepError` at once, which the client sees as a failed reply within seconds rather
-than after the window. Unset, DBOS keeps its defaults, which is how prod runs until its deploy sets
-the variable. Recovered runs wait for DBOS's internal queue, polled every
-`DBOS_INTERNAL_QUEUE_POLL_SEC` (default 10; the Mac host sets 1).
+and recover like a crash. The runs under `local`, which a release without the setting left, name no
+machine and can be of any age: they are never run again. One ends `CANCELLED` once it was silent for 2 hours, or
+twice `RUN_RESUME_TIMEOUT_SEC` when that is more (`LEFT_AFTER_SEC`). No run is silent for that long, so a machine that
+the deploy hasn't reached, or that went back, keeps its live ones. A
+replay that reaches a different step than the old release recorded ends in `DBOSUnexpectedStepError` at once, which the client sees as a failed reply within seconds rather
+than after the window. Unset, DBOS keeps its defaults. Recovered runs wait for DBOS's internal queue,
+polled every `DBOS_INTERNAL_QUEUE_POLL_SEC` (default 10; the Mac host sets 1).
+
+**A reply doesn't wait for the runs' database.** Each statement takes as long as the database is far, some 90 ms from
+another region, and a model writes many pieces of text in that time. So a run's workflow hands its events to
+`event_writer.py`: one task per run that writes, in order and in one statement (`run_events.append`), all that came since
+the statement before. Pieces of text that follow each other become one `content` event of the same shape; the others stay
+as they are. The run's last event, a question to the person and a step's end return only when everything is written. A run
+holds at most about 1 MB (`MAX_HELD_CHARS`), then it waits; what a write raises ends it; one that is stopped writes nothing
+more. Stop (`POST /runs/{id}/cancel`) drops what is held (`event_writer.stop`), lets the finalizer of this process read what
+is written, and only then deletes the events. Characters that Postgres refuses (NUL, half a surrogate pair) are replaced
+(`hosts/cloud/storable.py`); of a statement refused for another value everything before that event is kept. What is raised
+is `EventsNotStored`: the class and SQLSTATE of the database's error, which itself quotes the row. How pieces fall together differs between two attempts of a run, so nothing that DBOS records may depend on it.
+`run_event_write_duration_seconds` is what a statement takes, `run_event_write_pieces` how many events it took along.
+What is left is the readers' part: they ask every 0.25 s (`turn.POLL_SEC`) or 0.4 s (`/runs/{id}/stream`), and an ask that
+finds nothing reads the run's status too, several statements. That delays a text, and doesn't slow a reply.
+A reader that goes in the middle of a statement leaves it to end by itself: a connection cut off in one is closed, and the
+pool has `CHECKPOINTER_POOL_MAX` (3); one that has no connection yet waits for none.
+
+**A run that brings its engine down is given up.** It takes the replies of everybody on that machine along, so a run
+is recovered only until `RUN_RECOVERY_ATTEMPTS` (3, `ports/durability.py`) engines broke down while it worked. Then its
+row ends `ERROR`, its stream and its reply end as interrupted, and its helpers and coding jobs are stopped
+(`agent_run_recovery_given_up_total`). `agent_run` counts this in its own row (`runs._crashes`), which says `at_work`
+exactly while the recovered run holds a slot. So a crash doesn't count against a run that waits for a slot, a person or a
+coding job, and an engine that is stopped in order (a deploy, the Mac app's end) takes the mark back (`runs.engine_stops`).
+A run that has recorded a new step since its last recovery starts at 0 again. From the first crash that counts on it
+goes alone: the other recovered runs wait.
+
+New runs don't wait, and nothing tells whose fault a crash was. So a crash that a new run or the machine itself causes
+counts against the recovered run that works at that moment; one long step that is cut off this way three times in a
+row ends the run.
+
+DBOS's own count (`max_recovery_attempts`) goes up with every restart, a deploy's too, and while a run waits. It is the only one that
+`request_agent_run` and `subagent_run` have, so their limit is higher (10, `RESTARTS`). A helper that brings the engine
+down ends sooner, with the run it belongs to.
+
+**Development and production are deployed alike.** `dev-proxy-server.yml` and `prod-proxy-server.yml`
+are written out separately, and so are `fly.toml` and `fly.production.toml`. A setting that only one
+of a pair has is one the other environment runs without, so `tests/test_deploys_agree.py`, which each
+deploy runs first, holds each pair to the same names.
 
 After a crash LangGraph runs the graph again from START (agent_run hands it its input again); only
 DBOS steps replay. LLM calls, tool calls (`tool_call:<name>`, at ids reserved in call order),

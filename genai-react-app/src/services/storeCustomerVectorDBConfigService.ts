@@ -7,6 +7,7 @@ import {
 import { fetchWithRetry } from "../utils/apiUtils";
 import { serverMessageErrorFrom } from "../utils/serverMessage";
 import { vectorDbAad } from '../utils/credentialSealing'
+import { changeKey, KEEPS_KEY, VECTOR_DB } from './keyChanges'
 import { forgetSealingKey, sealForAccount } from './keySealing'
 
 /**
@@ -19,20 +20,25 @@ export async function storeCustomerVectorDBConfig(
     payload: StoreCustomerVectorDBConfigRequest
 ): Promise<StoreCustomerVectorDBConfigResponse> {
     const document = JSON.stringify({ endpoint: payload.endpoint, token: payload.token })
-    const sealed = await sealForAccount(token, document, customerId => vectorDbAad(customerId, payload.vendor), 'keys')
-    const response = await fetchWithRetry(endpoints.storeCustomerVectorDBConfig, {
-        method: HttpMethod.POST,
-        headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify(sealed ? { vendor: payload.vendor, sealed } : payload),
-    });
+    return changeKey(token, VECTOR_DB, [VECTOR_DB], async ({ changes, replaces }) => {
+        const sealed = await sealForAccount(token, document, customerId => vectorDbAad(customerId, payload.vendor), 'keys')
+        const body = sealed ? { vendor: payload.vendor, sealed } : payload
+        const response = await fetchWithRetry(endpoints.storeCustomerVectorDBConfig, {
+            method: HttpMethod.POST,
+            safeToRepeat: 'provider-key',
+            changes,
+            headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({ ...body, ...await replaces() }),
+        });
 
-    if (!response.ok) {
-        forgetSealingKey()
-        throw await serverMessageErrorFrom(response, 'Failed to save Vector DB config');
-    }
+        if (!response.ok) {
+            forgetSealingKey()
+            throw await serverMessageErrorFrom(response, 'Failed to save Vector DB config');
+        }
 
-    return await response.json();
+        return await response.json() as StoreCustomerVectorDBConfigResponse;
+    }, ({ configStatus }) => configStatus?.updateSuccessful ? configStatus.savedAt ?? null : KEEPS_KEY)
 }

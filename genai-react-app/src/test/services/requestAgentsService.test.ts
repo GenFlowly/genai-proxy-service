@@ -115,7 +115,7 @@ describe('requestAgentsService', () => {
 });
 
 describe('requestTypesByAgent', () => {
-    test('each agent gets the actions it serves, as an override or as the platform agent', () => {
+    test('each agent gets the actions it serves, as an override or as the platform agent, and none for notes', () => {
         const byAgent = requestTypesByAgent([
             { requestType: 'CONVERSATION_TITLE', displayName: 'Conversation title', templateVariables: [], platformGraphId: 'GRP-TITLE',
                 entry: { scope: 'CU1', requestType: 'CONVERSATION_TITLE', mapKey: 'k', graphId: 'GRP-MY-TITLE', enabled: true } },
@@ -124,7 +124,7 @@ describe('requestTypesByAgent', () => {
         ]);
         expect(Object.fromEntries(byAgent)).toEqual({
             'GRP-MY-TITLE': ['CONVERSATION_TITLE'],
-            'GRP-TITLE': ['CONVERSATION_TITLE', 'NOTE_TITLE'],
+            'GRP-TITLE': ['CONVERSATION_TITLE'],
         });
     });
 });

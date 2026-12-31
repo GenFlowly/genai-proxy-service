@@ -62,15 +62,17 @@ class ConversationSpaceRowTest {
 
         repository.createForkedConversation(
             Conversation(customerId = "CU-forker", client = "REACT_APP", space = Space.BUILD),
-            title = "Forked x", pinnedAt = null, parentConversationId = "conv-src"
+            title = "Forked x", pinnedAt = null, parentConversationId = "conv-src", newest = listOf("m1", "m2")
         )
+        assertEquals(setOf("m1", "m2"), put.captured.item().getValue("recentMessages").ss().map { it.substringAfter('\u001f') }.toSet())
         assertEquals("build", put.captured.item()[DynamoDBConstants.SPACE_KEY]?.s())
         assertEquals("CU-forker", put.captured.item()[DynamoDBConstants.BUILD_CUSTOMER_ID_KEY]?.s())
 
         repository.createForkedConversation(
             Conversation(customerId = "CU-forker", client = "REACT_APP"),
-            title = "Forked y", pinnedAt = null, parentConversationId = "conv-src"
+            title = "Forked y", pinnedAt = null, parentConversationId = "conv-src", newest = emptyList()
         )
+        assertNull(put.captured.item()["recentMessages"])
         assertNull(put.captured.item()[DynamoDBConstants.SPACE_KEY])
         assertNull(put.captured.item()[DynamoDBConstants.BUILD_CUSTOMER_ID_KEY])
     }
@@ -88,7 +90,7 @@ class ConversationSpaceRowTest {
             QueryResponse.builder().items(item).build()
         }
 
-        assertEquals(Space.BUILD, repository.getConversationById("conv-build")?.space)
-        assertEquals(Space.CHAT, repository.getConversationById("conv-chat")?.space)
+        assertEquals(Space.BUILD, repository.getConversationById("conv-build", askedBy = "CU1")?.space)
+        assertEquals(Space.CHAT, repository.getConversationById("conv-chat", askedBy = "CU1")?.space)
     }
 }

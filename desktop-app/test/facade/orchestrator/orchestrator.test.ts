@@ -3,7 +3,8 @@ import { conversationHandlers } from '../../../src/facade/handlers/conversations
 import { cappedPreference, jobIdFor, mainPath, timeLimitMinutes } from '../../../src/facade/orchestrator/orchestrator';
 import type { Job } from '../../../src/runner/job';
 import { STOPPED_CODE } from '../../../src/runner/localJobApi';
-import { connectorKeys, MemoryVault } from '../../../src/runner/secrets';
+import { MemoryVault } from '../../../src/runner/secrets';
+import { connectorKeys } from '../../helpers/connectorKeys';
 import type { Message } from '../../../src/store/buildStore';
 import { LOCAL_IDENTITY } from '../handlers/fakeRequest';
 import { agentSpec, CACHED_IDENTITY, harness, readFrames, SIGNED_IN_IDENTITY, until, wait, type Frame, type Harness } from './harness';
@@ -547,7 +548,9 @@ describe('the local orchestrator (UA-453)', () => {
       t.cleanup();
       const vault = new MemoryVault();
       t = harness({}, connectorKeys(vault));
-      await connectorKeys(vault).set('WIKI', { token: 'x' });
+      for (const partition of ['local', 'cust_1']) await connectorKeys(vault).set(partition, 'WIKI', { token: 'x' });
+      // Another account's key of that name makes no connector of these this Mac's.
+      await connectorKeys(vault).set('cust_2', 'NOTES', { token: 'x' });
       for (const [identity, partition] of [[LOCAL_IDENTITY, 'local'], [SIGNED_IN_IDENTITY, 'cust_1']] as const) {
         const agentId = agentIn(partition, codingOnly);
         t.store.putConnector(partition, { id: 'wiki', kind: 'mcp', label: 'Wiki', ref: 'https://wiki.example/mcp', credentialRef: 'WIKI', tools: [{ name: 'ask', description: '' }] });
@@ -706,6 +709,67 @@ describe('the local orchestrator (UA-453)', () => {
 
     expect((await text(t.request({ method: 'POST', path: '/v1/generate-text', body: body('No one'), identity: { mode: 'none' } }), {})).status).toBe(FORWARD_STATUS);
     expect((await text(t.request({ method: 'POST', path: '/v1/generate-text', body: { nope: true } }), {})).status).toBe(400);
+  });
+
+  describe('a reply the store does not take (UA-860)', () => {
+    const NOT_SAVED = 'This response may not be saved. Copy it if you want to keep it: it might not be here the next time you open this chat.';
+    /** The store takes the prompt, and no reply. */
+    const noReplies = () => {
+      const append = t.store.appendMessage.bind(t.store);
+      jest.spyOn(t.store, 'appendMessage').mockImplementation((partition, input) => {
+        if (input.role === 'assistant') throw new Error('disk full');
+        return append(partition, input);
+      });
+    };
+
+    it('ends with an error of its own after its text, for whoever comes back to it too, never as done', async () => {
+      noReplies();
+      const stream = readFrames(await t.generate({ agentId: CLAUDE, prompt: 'Fix it.' }));
+      const job = await t.take();
+      const again = readFrames(t.orchestrator.reattach(job.runId, null, 1)!);
+      await runToTheEnd(t, job);
+      await Promise.all([stream.done, again.done]);
+      expect(stream.of('c')).toEqual([expect.objectContaining({ v: 'Added the line.' })]);
+      expect(stream.of('err')).toEqual([]);
+      for (const read of [stream, again]) expect(read.frames.at(-1)).toMatchObject({ t: 'done', status: 'error', c: 'TURN_REPLY_NOT_SAVED', m: NOT_SAVED });
+      expect(t.orchestrator.knowsRun(job.runId)).toBe(false);
+    });
+
+    it('says so for a turn that was stopped, and a failed turn keeps its own error', async () => {
+      noReplies();
+      const stopped = readFrames(await t.generate({ agentId: CLAUDE, prompt: 'Fix it.', generationId: 'gen-1' }));
+      await t.take();
+      expect(t.orchestrator.cancel('gen-1')).toBe(true);
+      await stopped.done;
+      expect(stopped.frames.at(-1)).toMatchObject({ t: 'done', status: 'error', c: 'TURN_REPLY_NOT_SAVED' });
+
+      const failed = readFrames(await t.generate({ agentId: CLAUDE, prompt: 'Break it.' }));
+      await t.local.fail(RUNNER, (await t.take()).jobId, 'CODING_AGENT_NOT_APPROVED', {});
+      await failed.done;
+      expect(failed.frames.at(-1)).toMatchObject({ t: 'done', status: 'error', c: 'CODING_AGENT_NOT_APPROVED' });
+    });
+
+    it('answered whole: the text with the code beside it, as the engine answers', async () => {
+      noReplies();
+      const body = { aiConfig: { aiVendor: 'OPENAI', model: 'gpt-5.4-nano' }, prompt: { prompt: 'Fix it.' }, conversationId: null, agentId: CLAUDE, client: 'web' };
+      const whole = t.handlers['generate.text'](t.request({ method: 'POST', path: '/v1/generate-text', body }), {});
+      await until(() => t.store.jobs('local', { status: 'queued' }).length === 1);
+      await runToTheEnd(t, await t.take(), 'All fixed.');
+      const answer = await whole;
+      expect(answer.status).toBe(200);
+      expect(await answer.json()).toMatchObject({ text: 'All fixed.', code: 'TURN_REPLY_NOT_SAVED', error: null });
+    });
+
+    it.each([['saved', 'TURN_FAILED'], ['not saved', 'TURN_REPLY_NOT_SAVED']])('answered whole, a turn that was stopped is a 409, its reply %s', async (saved, code) => {
+      if (saved === 'not saved') noReplies();
+      const body = { aiConfig: { aiVendor: 'OPENAI', model: 'gpt-5.4-nano' }, prompt: { prompt: 'Fix it.' }, conversationId: null, agentId: CLAUDE, client: 'web', generationId: 'gen-2' };
+      const whole = t.handlers['generate.text'](t.request({ method: 'POST', path: '/v1/generate-text', body }), {});
+      await t.take();
+      expect(t.orchestrator.cancel('gen-2')).toBe(true);
+      const answer = await whole;
+      expect(answer.status).toBe(409);
+      expect(await answer.json()).toMatchObject({ code });
+    });
   });
 
   it('writes the activity log the history read returns, phases and questions included (UA-455)', async () => {

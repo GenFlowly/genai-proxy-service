@@ -3,8 +3,7 @@ Unit tests for graph.knowledge_tool — the search_knowledge_base built-in.
 
 Run with `python -m unittest tests.test_knowledge_tool`.
 
-The tool is the bridge between the pipeline and agent shapes: the RETRIEVAL
-node's search core exposed as a model-decided tool. Pinned here:
+Pinned here:
 
   * it searches with the CALLER's customer_id (tenant isolation comes from the
     context, never a model argument),
@@ -65,17 +64,6 @@ class SearchKnowledgeBaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotRegex(out.content, r"\[\d+\]")
         self.assertEqual(out.artifacts, [])
 
-    async def test_a_note_hit_is_titled_by_the_note_and_refs_it(self):
-        out, _ = await self._run({"query": "q"}, results=[{
-            "id": "n1_0", "distance": 0.8, "source_collection": "notes_voyage_4_large",
-            "entity": {"title": "Trip plan", "note_value": "Lisbon in May", "note_key": "note-1"},
-        }])
-
-        source = out.sources[0]
-        self.assertEqual(source.title, "Trip plan")
-        self.assertEqual(source.ref, {"type": "note", "key": "note-1"})
-        self.assertTrue(source.content.startswith("Note · similarity 0.80"))
-
     async def test_a_conversation_hit_is_titled_by_its_conversation_and_refs_the_reply(self):
         out, _ = await self._run({"query": "q"}, results=[{
             "id": "m1_0", "distance": 0.88, "source_collection": "conversation_voyage_4_large",
@@ -101,20 +89,9 @@ class SearchKnowledgeBaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(out.sources[0].ref, {"type": "conversation", "key": "conv-9"})
         self.assertTrue(out.sources[0].content.startswith("Past conversation"))
 
-    async def test_an_email_hit_is_titled_by_its_subject_and_refs_the_message(self):
-        out, _ = await self._run({"query": "q"}, results=[{
-            "id": "cust-1:<abc@mail.example>", "distance": 0.7, "source_collection": "email_voyage_4_large",
-            "entity": {"subject": "Invoice March"},
-        }])
-
-        source = out.sources[0]
-        self.assertEqual(source.title, "Invoice March")
-        self.assertEqual(source.ref, {"type": "email", "key": "<abc@mail.example>"})
-        self.assertEqual(source.content, "Email · similarity 0.70")
-
     async def test_a_hit_without_its_key_has_no_ref(self):
         out, _ = await self._run({"query": "q"}, results=[{
-            "id": "n1_0", "distance": 0.8, "source_collection": "notes_voyage_4_large",
+            "id": "m1_0", "distance": 0.8, "source_collection": "conversation",
             "entity": {"title": "Loose", "note_value": "x"},
         }])
 
@@ -152,21 +129,6 @@ class SearchKnowledgeBaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Knowledge base search failed", out.content)
         self.assertNotIn("zilliz down", out.content)  # no infra detail leaks to the model
 
-    async def test_no_vector_db_sends_the_user_to_settings(self):
-        from encoding_library.utils.vector_db import VectorDBNotConfigured
-
-        out, _ = await self._run({"query": "q"}, error=VectorDBNotConfigured("cust-1"))
-
-        self.assertIn("until one is connected", out.content)
-
-    async def test_no_platform_cluster_does_not_send_a_paygo_user_to_settings(self):
-        from encoding_library.utils.vector_db import NoPlatformVectorDB
-
-        out, _ = await self._run({"query": "q"}, error=NoPlatformVectorDB("cust-1"))
-
-        self.assertIn("unavailable right now", out.content)
-        self.assertNotIn("connected", out.content)
-
 
 class _WebSearch(GraphTool):
     name = "web_search"
@@ -186,10 +148,10 @@ class NumberingWithOtherToolsTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_two_searches_and_a_web_search_number_one_to_n(self):
         hits = {
-            "plan": [{"id": "n1_0", "distance": 0.9, "source_collection": "notes_voyage_4_large",
-                      "entity": {"title": "Trip plan", "note_value": "May", "note_key": "note-1"}},
-                     {"id": "n2_0", "distance": 0.8, "source_collection": "notes_voyage_4_large",
-                      "entity": {"title": "Budget", "note_value": "2k", "note_key": "note-2"}}],
+            "plan": [{"id": "n1_0", "distance": 0.9, "source_collection": "conversation",
+                      "entity": {"title": "Trip plan", "note_value": "May", "conversation_key": "conv-1"}},
+                     {"id": "n2_0", "distance": 0.8, "source_collection": "conversation",
+                      "entity": {"title": "Budget", "note_value": "2k", "conversation_key": "conv-2"}}],
             "packing": [{"id": "m1_0", "distance": 0.85, "source_collection": "conversation_voyage_4_large",
                          "conversation_title": "Packing", "entity": {
                              "note_value": "umbrella", "conversation_key": "conv-9", "message_key": "msg-4"}}],
@@ -220,7 +182,7 @@ class NumberingWithOtherToolsTests(unittest.IsolatedAsyncioTestCase):
         ])
         self.assertEqual(sources[4]["ref"], {"type": "conversation", "key": "conv-9", "messageId": "msg-4"})
         messages = [m["content"] for m in out["loop_messages"][1:]]
-        self.assertIn("[1] Trip plan\nNote · similarity 0.90\nMay", messages[0])
+        self.assertIn("[1] Trip plan\nPast conversation · similarity 0.90\nMay", messages[0])
         self.assertIn("[2] Budget", messages[0])
         self.assertIn("[3] Page A (https://a.example)", messages[1])
         self.assertIn("[5] Packing\nPast conversation · similarity 0.85\numbrella", messages[2])

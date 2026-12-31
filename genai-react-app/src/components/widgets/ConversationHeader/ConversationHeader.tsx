@@ -11,11 +11,8 @@ import { NAV_ITEMS } from '../NavbarMenuWidget/NavbarMenu'
 import ChatMenuContent from './ChatMenuContent'
 import styles from './ConversationHeader.module.scss'
 import { useToast } from '../../../context/ToastContext'
-import {
-    shareConversation,
-    unshareConversation,
-    getConversationSharedUsers,
-} from '../../../services/conversationService'
+import { getConversationSharedUsers } from '../../../services/conversationService'
+import { saveSharing, SharingError } from '../../../services/sharingService'
 import { SearchUserResponse } from '../../../models/user.models'
 import { ICONS } from '../../../constants/icons'
 import { MoreMenu } from '../../DetailPage/DetailParts'
@@ -23,7 +20,9 @@ import { useSharedItemModeration } from '../../../hooks/useSharedItemModeration'
 import { useConversationOutline } from '../../../hooks/useConversationOutline'
 import { usePendingProjectName } from '../../../hooks/usePendingProjectName'
 import { useSpace } from '../../../hooks/useSpace'
-import { ModerationError } from '../../../services/moderationService'
+import { noticeSaid } from '../../../stores/hostRefusalStore'
+import { isReplaced } from '../../../utils/changeOrder'
+import { sharingFailureText } from '../../../utils/sharingFailure'
 
 export default function ConversationHeader(): React.ReactElement | null {
     const { t } = useTranslation()
@@ -66,12 +65,7 @@ export default function ConversationHeader(): React.ReactElement | null {
         if (isNewChat) return
         try {
             const token = await getAccessTokenSilently()
-            for (const user of users) {
-                await shareConversation(token, conversationId, user.customerId, (user.role as 'VIEW' | 'EDIT') || 'VIEW')
-            }
-            for (const user of removedUsers) {
-                await unshareConversation(token, conversationId, user.customerId)
-            }
+            await saveSharing(token, 'conversation', conversationId, users, removedUsers, conversationRole === 'OWNER')
             showToast(t('conversation.conversationHeader.shareSettingsUpdated'))
             if (mode !== 'PRIVATE') {
                 // The link is what the user shares next — put it on the
@@ -85,9 +79,10 @@ export default function ConversationHeader(): React.ReactElement | null {
                 }
             }
         } catch (err) {
+            if (isReplaced(err) || noticeSaid(err)) return
             console.error('Failed to update conversation share', err)
-            showToast(err instanceof ModerationError
-                ? t(err.code === 'CONTENT_BLOCKED' ? 'moderation.shareRefusedByFilter' : 'moderation.shareRefusedByBlock')
+            showToast(err instanceof SharingError
+                ? sharingFailureText(t, err)
                 : t('conversation.conversationHeader.shareSettingsUpdateFailed'))
         }
     }
@@ -155,7 +150,10 @@ export default function ConversationHeader(): React.ReactElement | null {
                         </span>
                     </span>
                 ) : undefined}
-                onPillClick={turn ? () => setOutlineOpen(true) : undefined}
+                onPillClick={turn ? () => {
+                    outline.openOutline()
+                    setOutlineOpen(true)
+                } : undefined}
                 pillActionLabel={t('conversation.outline.openFor', { title: displayTitle })}
                 pillExpanded={isOutlineOpen}
                 menuItems={menuItems}
@@ -190,29 +188,34 @@ export default function ConversationHeader(): React.ReactElement | null {
     // editor's chip, and New Chat in the sidebar
     return (
         <>
-            <ConversationSubBar
-                title={displayTitle}
-                items={outline.items}
-                currentId={outline.currentId}
-                onSelectItem={outline.scrollToTurn}
-                actions={(showShare || sharedByLabel || moderation.actions.length > 0) ? (
-                    <>
-                        {showShare && (
-                            <IconButton
-                                icon={ICONS.SHARE}
-                                label={t('conversation.conversationHeader.share')}
-                                onClick={() => setShareModalOpen(true)}
-                                data-testid="conversation-share-button"
-                            />
-                        )}
-                        {sharedByLabel && <span className={styles.sharedBy} data-testid="shared-by">{sharedByLabel}</span>}
-                        {moderation.actions.length > 0 && (
-                            <MoreMenu label={t('moderation.more')} items={moderation.actions} />
-                        )}
-                    </>
-                ) : undefined}
-                data-testid="conversation-sub-bar"
-            />
+            {/* The bar opens its Outline itself and doesn't say so: the press on its crumb is seen here */}
+            <div className={styles.subBar} onClickCapture={event => {
+                if ((event.target as Element).closest('[data-testid="sub-bar-crumb"]')) outline.openOutline()
+            }}>
+                <ConversationSubBar
+                    title={displayTitle}
+                    items={outline.items}
+                    currentId={outline.currentId}
+                    onSelectItem={outline.scrollToTurn}
+                    actions={(showShare || sharedByLabel || moderation.actions.length > 0) ? (
+                        <>
+                            {showShare && (
+                                <IconButton
+                                    icon={ICONS.SHARE}
+                                    label={t('conversation.conversationHeader.share')}
+                                    onClick={() => setShareModalOpen(true)}
+                                    data-testid="conversation-share-button"
+                                />
+                            )}
+                            {sharedByLabel && <span className={styles.sharedBy} data-testid="shared-by">{sharedByLabel}</span>}
+                            {moderation.actions.length > 0 && (
+                                <MoreMenu label={t('moderation.more')} items={moderation.actions} />
+                            )}
+                        </>
+                    ) : undefined}
+                    data-testid="conversation-sub-bar"
+                />
+            </div>
             {modals}
         </>
     )

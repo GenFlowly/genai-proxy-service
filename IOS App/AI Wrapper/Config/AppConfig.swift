@@ -50,7 +50,6 @@ enum AppConfig {
     static let backendBaseURL: URL = requireURL("API_BASE_URL")
     /// Web app origin — used to build shareable conversation links (`/chat/:id`) and universal links.
     static let webAppURL: URL = requireURL("WEB_APP_URL")
-    static let encodeAPIURL: URL = requireURL("ENCODE_API_URL")
     /// `POST /support`: the stage's SupportStack, the `SupportRequestUrl` output the web reads at deploy.
     static let supportRequestURL: URL = requireURL("SUPPORT_API_URL")
 
@@ -58,32 +57,6 @@ enum AppConfig {
 
     /// Sentry DSN; `nil` until provisioned (Sentry init is skipped when absent).
     static let sentryDSN: String? = reader.optionalString("SENTRY_DSN")
-
-    // MARK: - App lock
-
-    /// `APP_LOCK_TIMEOUT_SECONDS`: how long the app may stay in the background before it asks for
-    /// the device owner again.
-    static let appLockTimeout: TimeInterval = {
-        #if DEBUG
-        // `-appLockTimeoutSeconds <n>` for one run.
-        if let seconds = UserDefaults.standard.string(forKey: "appLockTimeoutSeconds") {
-            return AppLockGate.timeout(from: seconds)
-        }
-        #endif
-        return AppLockGate.timeout(from: reader.optionalString("APP_LOCK_TIMEOUT_SECONDS"))
-    }()
-
-    /// Always on, except a headless Debug run (UI tests, `--mock-backend`, injected tokens) that
-    /// doesn't pass `-appLockTimeoutSeconds`: nobody is there to enter the simulator's passcode.
-    static let appLockEnabled: Bool = {
-        #if DEBUG
-        let defaults = UserDefaults.standard
-        let headless = CommandLine.arguments.contains("--ui-testing") || CommandLine.arguments.contains("--mock-backend")
-            || defaults.string(forKey: "debugAccessToken") != nil
-        if headless { return defaults.string(forKey: "appLockTimeoutSeconds") != nil }
-        #endif
-        return true
-    }()
 
     // MARK: - Auth0
 
@@ -118,6 +91,16 @@ private func failFast<T>(_ body: () throws -> T) -> T {
 /// Mirrors genai-react-app/src/config/endpoints.ts. Base host is configurable (above).
 enum Endpoints {
     private static var base: String { AppConfig.backendBaseURL.absoluteString + "/api/v1" }
+
+    /// What stores, removes or lists keys. An answer from here can hold a key: `APIClient` keeps none of its text.
+    private static let keyPaths = [
+        "store-api-key", "store-vendor-config", "store-vector-db-config", "store-embedding-key", "embedding-keys",
+        "credentials", "tool-credentials", "developer/api-keys",
+    ]
+
+    static func isAboutKeys(_ url: URL) -> Bool {
+        keyPaths.contains { url.absoluteString == "\(base)/\($0)" || url.absoluteString.hasPrefix("\(base)/\($0)/") }
+    }
 
     static var onboardCustomer: URL { URL(string: "\(base)/onboard")! }
     static var getCustomerProfile: URL { URL(string: "\(base)/customer/profile")! }

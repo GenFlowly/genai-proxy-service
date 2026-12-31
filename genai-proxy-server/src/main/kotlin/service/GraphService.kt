@@ -17,6 +17,8 @@ import com.genflowly.DynamoDBConstants.LATEST_VERSION_KEY
 import com.genflowly.DynamoDBConstants.NODE_CONFIG_KEY
 import com.genflowly.DynamoDBConstants.NODE_ID_KEY
 import com.genflowly.DynamoDBConstants.NODE_NAME_KEY
+import com.genflowly.DynamoDBConstants.SYNC_SEQ_KEY
+import com.genflowly.DynamoDBConstants.SYNC_UPDATED_AT_KEY
 import com.genflowly.DynamoDBConstants.NODE_TYPE_KEY
 import com.genflowly.DynamoDBConstants.VERSION_KEY
 import com.genflowly.GENERATION_NODE_TYPE
@@ -361,33 +363,33 @@ class GraphService(
      * Deletes an agent: the graph and every node it owns. Deleting an owned
      * default graph is allowed — the customer falls back to the System
      * default graph (i.e. this doubles as "reset to default").
+     *
+     * The graph goes first, in one write with its sync number when a Mac may
+     * have the agent, so there is no deleted agent a Mac isn't told of. What
+     * is left of one whose deletion stopped goes when it is asked for again.
      * @throws IllegalStateException when not found / not owned (→ 404).
      */
     suspend fun deleteAgent(customerId: String, graphId: String) {
-        val graph = graphRepository.getCustomerGraph(graphId)
         // Not-owned deliberately reads as not-found (no resource-existence
         // leak) and also shields System-owned graphs from customer deletes.
-        if (graph == null || graph["customerId"]?.s() != customerId) {
-            notFound(AgentMessage.AGENT_GRAPH_NOT_FOUND, "graphId" to graphId)
-        }
+        val graph = graphRepository.graphHeads(customerId, listOf(graphId)).singleOrNull()
+            ?: notFound(AgentMessage.AGENT_GRAPH_NOT_FOUND, "graphId" to graphId)
 
         val nodeIds = graph[GRAPH_NODE_IDS_KEY]?.l()?.map { it.s() } ?: emptyList()
-        val nodes = if (buildSync != null || byDeveloperKey()) graphRepository.getCustomerGraphNodes(nodeIds) else emptyList()
-        if (byDeveloperKey()) {
-            nodes.firstOrNull { GraphNodeTypes.isCoding(it[com.genflowly.DynamoDBConstants.NODE_TYPE_KEY]?.s()) }?.let { node ->
-                invalidInput(AgentMessage.AGENT_CODING_STEP_NEEDS_SESSION, "nodeId" to (node["name"]?.s() ?: node[NODE_ID_KEY]?.s().orEmpty()))
-            }
+        val steps = if (buildSync != null || byDeveloperKey()) graphRepository.nodeTypesEverSaved(nodeIds).associateBy { it[NODE_ID_KEY]?.s() } else emptyMap()
+        // A step nothing is known of counts as a coding one: a key deletes no agent that may have one, and a Mac may have it.
+        val coding = nodeIds.firstOrNull { id -> steps[id]?.get(com.genflowly.DynamoDBConstants.NODE_TYPE_KEY)?.s()?.let(GraphNodeTypes::isCoding) != false }
+        if (coding != null && byDeveloperKey()) {
+            invalidInput(AgentMessage.AGENT_CODING_STEP_NEEDS_SESSION, "nodeId" to (steps[coding]?.get(NODE_NAME_KEY)?.s() ?: coding))
         }
-        val isCode = buildSync != null && AgentCategory.of(
-            nodes.map { it[com.genflowly.DynamoDBConstants.NODE_TYPE_KEY]?.s() },
-            graph[GRAPH_CATEGORY_KEY]?.s() ?: AgentCategory.CONVERSATION.name,
-        ) == AgentCategory.CODE.name
+        val mayBeOnAMac = coding != null || graph.containsKey(SYNC_SEQ_KEY)
+        when {
+            buildSync == null || !mayBeOnAMac -> graphRepository.deleteCustomerGraph(graphId)
+            graph.containsKey(DELETED_AT_KEY) -> numberForSync(customerId, graphId)
+            else -> buildSync.allocate(customerId) { seq -> listOf(graphRepository.deleteNumbered(graphId, seq)) }
+        }
         nodeIds.forEach { graphRepository.deleteCustomerGraphNode(it) }
-        graphRepository.deleteCustomerGraph(graphId)
-        if (isCode) numberForSync(customerId, graphId)
         versions?.deleteItem(VersionedType.AGENT, graphId)
-        runCatching { testRuns?.deleteAll(customerId, graphId) }
-            .onFailure { logger.warn(it) { "Could not delete the test runs of agent $graphId" } }
 
         // Drop this customer's request-type overrides that pointed at the
         // deleted graph — resolution reverts to the System mapping.
@@ -396,6 +398,8 @@ class GraphService(
         removedOverrides.forEach { requestAgentMapRepository.deleteMapEntry(customerId, it.requestType) }
         if (removedOverrides.isNotEmpty()) bumpRequestAgentsVersion(customerId)
         bumpAgentsVersion(customerId)
+        // They hold what was asked and answered, so failing to delete them fails the deletion, which is asked for again.
+        testRuns?.deleteAll(customerId, graphId)
 
         logger.info { "Deleted agent $graphId (+${nodeIds.size} node(s)) for customer $customerId" }
     }
@@ -468,18 +472,15 @@ class GraphService(
         return GetCustomerAgentsResponse(agents = agents)
     }
 
-    /** The customer's own graphs, and their steps by id, a page at a time; neither when they can't be read. */
+    /** The customer's own graphs, and their steps by id, a page at a time. A failed read fails the list: none of them would look deleted. */
     private suspend fun ownRows(
         customerId: String, gathering: ConversationReads.Gathering,
-    ): Pair<List<Map<String, AttributeValue>>, Map<String, Map<String, AttributeValue>>> = try {
+    ): Pair<List<Map<String, AttributeValue>>, Map<String, Map<String, AttributeValue>>> {
         suspend fun counted(pages: Flow<List<Map<String, AttributeValue>>>) = buildList {
             pages.collect { page -> page.forEach { row -> gathering.take(HeapWeight.ofRow(row)); add(row) } }
         }
         val graphs = counted(graphRepository.graphPages(customerId))
-        graphs to counted(graphRepository.nodePages(customerId)).associateBy { it[NODE_ID_KEY]?.s() ?: "" }
-    } catch (e: SdkException) {
-        logger.error(e) { "Could not read the agents of customer $customerId; listing without them" }
-        emptyList<Map<String, AttributeValue>>() to emptyMap()
+        return graphs to counted(graphRepository.nodePages(customerId)).associateBy { it[NODE_ID_KEY]?.s() ?: "" }
     }
 
     /**
@@ -662,13 +663,15 @@ class GraphService(
         isSystem: Boolean = false,
         /** Why its first version was made: created in the editor, imported, published by an admin. */
         reason: VersionReason = VersionReason.CREATED,
+        /** The Mac's own id of an agent it made, stored with the agent, so a later push finds it. */
+        syncClientId: String? = null,
     ): AgentResponse {
         requireInput(req.name.isNotBlank(), AgentMessage.AGENT_NAME_BLANK)
         requireInput(req.nodes.isNotEmpty(), AgentMessage.AGENT_NODES_EMPTY)
         validateTempIds(req.nodes)
 
         val graphId = com.genflowly.models.generateGraphId()
-        val plan = planAgentCommit(ownerId, graphId, null, snapshotOf(req), version = 1, isDefault = req.isDefault)
+        val plan = planAgentCommit(ownerId, graphId, null, snapshotOf(req), version = 1, isDefault = req.isDefault, syncClientId = syncClientId)
         commitAgent(ownerId, plan, null, reason)
         logger.info { "Created graph agent $graphId ('${req.name}', ${req.nodes.size} node(s)) for $ownerId" }
         return committedAgent(ownerId, graphId, isSystem)
@@ -797,6 +800,8 @@ class GraphService(
         val ownerId: String get() = row[CUSTOMER_ID_KEY]?.s() ?: ""
         val version: Int get() = row[LATEST_VERSION_KEY]?.n()?.toInt() ?: 1
         val updatedAt: String? get() = row["updatedAt"]?.s() ?: row["createdAt"]?.s()
+        /** When it was last edited, as the Build sync shows it. */
+        val syncUpdatedAt: String? get() = row[SYNC_UPDATED_AT_KEY]?.s() ?: updatedAt
     }
 
     /** An agent version ready to commit: the writes that publish it, and it as stored. */
@@ -841,7 +846,8 @@ class GraphService(
      * same type, keeps its id; every other step is new and gets one
      * ([fixedIds] names it, else a fresh one), and the edges, the layout and
      * the steps that list steps follow. [validate] false copies an agent as
-     * it is (a fork), as before versions.
+     * it is (a fork), as before versions. The Build sync shows it with
+     * [syncUpdatedAt], when given, else with the time of the commit.
      */
     suspend fun planAgentCommit(
         ownerId: String,
@@ -854,6 +860,8 @@ class GraphService(
         isSystem: Boolean = ownerId == SYSTEM_GRAPH_OWNER,
         validate: Boolean = true,
         fixedIds: Map<String, String> = emptyMap(),
+        syncClientId: String? = null,
+        syncUpdatedAt: String? = null,
     ): AgentCommit {
         requireInput(snapshot.name.isNotBlank(), AgentMessage.AGENT_NAME_BLANK)
         requireInput(snapshot.nodes.isNotEmpty(), AgentMessage.AGENT_NODES_EMPTY)
@@ -927,7 +935,7 @@ class GraphService(
         } + (currentById.keys - nodeIds.toSet()).map { AgentRows.nodeRowRemove(ownerId, it, now) } +
             AgentRows.graphRowPut(
                 current?.row, graphId, ownerId, snapshot.name, isDefault, nodeIds, edges, entryPoint,
-                snapshot.maxIterations, layout, category, inputName, version, now,
+                snapshot.maxIterations, layout, category, inputName, version, now, syncClientId, syncUpdatedAt,
             )
         return AgentCommit(
             graphId, ownerId, version, items,
@@ -969,15 +977,16 @@ class GraphService(
             conflict(VersionMessage.VERSION_CHANGED_SINCE_DRAFT, "base" to (current?.version ?: 0), "current" to (now ?: plan.version))
         }
         agentCommitted(plan.ownerId)
-        if (plan.snapshot.category == AgentCategory.CODE.name && plan.ownerId != SYSTEM_GRAPH_OWNER) numberForSync(plan.ownerId, plan.graphId)
+        // One that was a Code agent is numbered too: a Mac that has it lets go of it.
+        val mayBeOnAMac = plan.snapshot.category == AgentCategory.CODE.name || current?.row?.containsKey(SYNC_SEQ_KEY) == true
+        if (mayBeOnAMac && plan.ownerId != SYSTEM_GRAPH_OWNER) numberForSync(plan.ownerId, plan.graphId)
         return true
     }
 
-    /** Numbers a Code agent's live row for the Build sync, so the Mac's next pull carries it. Best effort. */
+    /** Numbers a Code agent's live row for the Build sync, so the Mac's next pull carries it. The commit stands, whatever becomes of it. */
     private suspend fun numberForSync(ownerId: String, graphId: String) {
         val sequence = buildSync ?: return
-        runCatching { sequence.allocate(ownerId) { seq -> listOf(graphRepository.syncStamp(graphId, seq)) } }
-            .onFailure { logger.error(it) { "Build sync: could not number agent $graphId" } }
+        sequence.numberStored("agent") { sequence.allocate(ownerId) { seq -> listOf(graphRepository.syncStamp(graphId, seq)) } }
     }
 
     /** After a commit to one of [ownerId]'s agents: the client caches that list agents follow it. */
@@ -1068,8 +1077,8 @@ class GraphService(
      * fully valid [GenerationNodeConfig] with a resolvable instruction, which
      * is what resolves the action; a conversation agent's step may have none,
      * like every other node type, but one it names must resolve, and one it
-     * names anew ([storedConfig] named another) must be one [ownerId] may
-     * read ([requireInstructionReadable]).
+     * names anew ([storedConfig] named another, or another version) must be
+     * one [ownerId] may read ([requireInstructionReadable]).
      */
     private suspend fun validateInstructionRef(
         ownerId: String,
@@ -1079,24 +1088,18 @@ class GraphService(
         instructionRequired: Boolean,
         storedConfig: String?,
     ) {
-        val stored = storedConfig?.let(::instructionRefOf)?.id
+        val stored = storedConfig?.let(::instructionRefOf)
         if (nodeType == GENERATION_NODE_TYPE && (instructionRequired || namesInstruction(configJson))) {
             val config = try {
                 nodeConfigJson.decodeFromString(GenerationNodeConfig.serializer(), configJson)
             } catch (e: Exception) {
                 throw InvalidInputException(AgentMessage.AGENT_NODE_GENERATION_CONFIG_INVALID, mapOf("nodeId" to nodeId), e)
             }
-            requireInstructionReadable(ownerId, nodeId, config.instructionId, config.instructionVersion, kept = config.instructionId == stored)
+            requireInstructionReadable(ownerId, nodeId, InstructionRef(config.instructionId, config.instructionVersion), stored)
             return
         }
-        val obj = try {
-            jsonParser.parseToJsonElement(configJson).jsonObject
-        } catch (e: Exception) {
-            return // JSON validity is enforced by GraphValidationService
-        }
-        val instructionId = (obj["instruction_id"] as? JsonPrimitive)?.contentOrNull ?: return
-        val pinnedVersion = (obj["instruction_version"] as? JsonPrimitive)?.intOrNull
-        requireInstructionReadable(ownerId, nodeId, instructionId, pinnedVersion, kept = instructionId == stored)
+        val named = instructionRefOf(configJson) ?: return // JSON validity is enforced by GraphValidationService
+        requireInstructionReadable(ownerId, nodeId, named, stored)
     }
 
     /** Whether a step's config names an instruction; one that isn't a JSON object counts, so the strict check reports it. */
@@ -1109,15 +1112,16 @@ class GraphService(
      * The instruction a step names must exist, and a customer's agent may
      * name only an instruction its owner can read: their own, a System one,
      * or one shared with them ([ReadableInstructions]). One they can't read
-     * answers as one that doesn't exist, so a step can't probe for ids. A reference the
-     * step already had ([kept]: unchanged by this edit, such as a forked
+     * answers as one that doesn't exist, so a step can't probe for ids. The
+     * instruction and version the step already had ([stored], such as a forked
      * System agent's) and the System agents' own steps, which only admins
-     * edit, need it to exist only.
+     * edit, need to exist only; another version of it is asked for anew.
      */
-    private suspend fun requireInstructionReadable(ownerId: String, nodeId: String, instructionId: String, pinnedVersion: Int?, kept: Boolean) {
+    private suspend fun requireInstructionReadable(ownerId: String, nodeId: String, named: InstructionRef, stored: InstructionRef?) {
+        val instructionId = named.id
         val instruction =
-            if (kept || ownerId == SYSTEM_GRAPH_OWNER) instructionRepository.head(instructionId) else readable.head(ownerId, instructionId)
-        val version = pinnedVersion ?: instruction?.version
+            if (named == stored || ownerId == SYSTEM_GRAPH_OWNER) instructionRepository.head(instructionId) else readable.head(ownerId, instructionId)
+        val version = named.version ?: instruction?.version
             ?: invalidInput(AgentMessage.AGENT_NODE_INSTRUCTION_NOT_FOUND, "nodeId" to nodeId, "instructionId" to instructionId)
         requireInput(
             instruction != null && instructionRepository.getInstruction(instructionId, version) != null,

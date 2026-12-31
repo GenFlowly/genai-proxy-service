@@ -9,7 +9,7 @@ import { isJob, Job, JobMcpServer } from './job';
 import { JsonFile } from './jsonFile';
 import type { LocalLevelRecord } from './localLevels';
 import { guardedWorkspace, judgePaths, PathScope } from './pathPolicy';
-import { LogFields } from './log';
+import { describeError, LogFields } from './log';
 import type { AskReply, AskRequest, LeftOut } from './mcp-bridge/host';
 import { type AskedBy, TooLongToShow } from './mcp-bridge/questions';
 import { McpServerOption, serverKey } from './mcpServers';
@@ -144,8 +144,8 @@ export interface LearnedNotes<Snapshot = unknown> {
   dir(folder: string): string;
   instruction(dir: string): string;
   snapshot(dir: string): Snapshot;
-  /** Checks what the run wrote and says it in one line, or null when it wrote nothing. */
-  check(dir: string, before: Snapshot, jobId: string): string | null;
+  /** Checks what the run wrote: one line for the run's record, which names the notes, and how many there are; null when it wrote nothing. */
+  check(dir: string, before: Snapshot, jobId: string): { text: string; kept: number; setAside: number } | null;
 }
 
 /** The Mac's own copy of a run's record, kept next to the imports (UA-396). */
@@ -279,6 +279,11 @@ function stringParams(params: Record<string, unknown>): Record<string, string> {
   return Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined && v !== null).map(([k, v]) => [k, String(v)]));
 }
 
+/** A failed run's params as they leave this Mac: the CLI itself can name the reason and its version, and only a short name of either is kept. */
+function failureParams(params: Record<string, unknown>): Record<string, string> {
+  return Object.fromEntries(Object.entries(stringParams(params)).filter(([key, value]) => (key !== 'reason' && key !== 'version') || /^[A-Za-z0-9_.-]{1,64}$/.test(value)));
+}
+
 /**
  * The runner's jobs, one at a time: it long-polls for the next one, finds the workspace's folder
  * (asking the first time), gets the permission level (asking when our app has none), runs the
@@ -364,7 +369,7 @@ export class JobLoop {
       try {
         reply = await this.options.api.nextJob(this.options.runnerId, this.options.waitSec ?? NEXT_JOB_WAIT_SEC);
       } catch (error) {
-        if (!(error instanceof Unreachable)) this.options.log('job poll error', { message: String((error as Error).message) });
+        if (!(error instanceof Unreachable)) this.options.log('job poll error', { error: describeError(error) });
         await this.backoff();
         continue;
       }
@@ -393,7 +398,7 @@ export class JobLoop {
     try {
       await this.execute(current);
     } catch (error) {
-      this.options.log('job error', { jobId: job.jobId, message: String((error as Error).message) });
+      this.options.log('job error', { jobId: job.jobId, error: describeError(error) });
       await this.fail(job, 'CODING_AGENT_FAILED', {});
     } finally {
       this.marker.remove();
@@ -509,15 +514,15 @@ export class JobLoop {
     if (learnedDir && learnedBefore !== null) {
       try {
         const said = this.options.learned!.check(learnedDir, learnedBefore, job.jobId);
-        if (said) push({ type: 'message', text: said });
+        if (said) push({ type: 'message', text: said.text });
       } catch (error) {
-        this.options.log('learned notes check failed', { jobId: job.jobId, message: (error as Error).message });
+        this.options.log('learned notes check failed', { jobId: job.jobId, error: describeError(error) });
       }
     }
     try {
       record?.finish(result);
     } catch (error) {
-      this.options.log('run record failed', { jobId: job.jobId, message: (error as Error).message });
+      this.options.log('run record failed', { jobId: job.jobId, error: describeError(error) });
     }
     await sender.flush().catch(ended);
     await this.report(current, result, folder, before);
@@ -549,17 +554,17 @@ export class JobLoop {
       if (current.ending) await run.stop();
       for await (const event of run.events) record?.push(inFolder(event, folder));
       const outcome = await run.result;
-      let notes: string | null = null;
+      let notes: ReturnType<LearnedNotes['check']> = null;
       try {
         notes = this.options.learned.check(learnedDir, before, `${job.jobId}-review`);
       } catch (error) {
-        this.options.log('learned notes check failed', { jobId: job.jobId, message: (error as Error).message });
+        this.options.log('learned notes check failed', { jobId: job.jobId, error: describeError(error) });
       }
-      if (notes) record?.push({ type: 'message', text: notes });
+      if (notes) record?.push({ type: 'message', text: notes.text });
       record?.finish(outcome);
-      this.options.log('review finished', { jobId: job.jobId, status: outcome.status, notes: notes ?? 'none' });
+      this.options.log('review finished', { jobId: job.jobId, status: outcome.status, notesKept: notes?.kept ?? 0, notesSetAside: notes?.setAside ?? 0 });
     } catch (error) {
-      this.options.log('review failed', { jobId: job.jobId, message: (error as Error).message });
+      this.options.log('review failed', { jobId: job.jobId, error: describeError(error) });
     } finally {
       fs.rmSync(runDir, { recursive: true, force: true });
     }
@@ -680,7 +685,7 @@ export class JobLoop {
       try {
         this.options.localLevels.remember(folder, answer.remember, id, answer.level, answer.servers.map(serverKey));
       } catch (error) {
-        this.options.log('level not kept on this Mac', { scope: answer.remember, message: (error as Error).message });
+        this.options.log('level not kept on this Mac', { scope: answer.remember, error: describeError(error) });
       }
       try {
         const saved = await this.options.api.savePreference(answer.remember, id, answer.level, answer.servers);
@@ -712,7 +717,7 @@ export class JobLoop {
       this.options.log('context pack written', { jobId: job.jobId, characters: text.length, learned: !!learned });
       return { text, description: pack?.description ?? '', dir, file };
     } catch (error) {
-      this.options.log('context pack failed', { jobId: job.jobId, message: (error as Error).message });
+      this.options.log('context pack failed', { jobId: job.jobId, error: describeError(error) });
       return null;
     }
   }
@@ -745,7 +750,7 @@ export class JobLoop {
       }
       return names.length ? { dir, names } : null;
     } catch (error) {
-      this.options.log('skills not copied', { jobId: job.jobId, message: (error as Error).message });
+      this.options.log('skills not copied', { jobId: job.jobId, error: describeError(error) });
       return null;
     }
   }
@@ -756,7 +761,7 @@ export class JobLoop {
     try {
       return this.options.recordRun(job, folder, agent, review);
     } catch (error) {
-      this.options.log('run record not started', { jobId: job.jobId, message: (error as Error).message });
+      this.options.log('run record not started', { jobId: job.jobId, error: describeError(error) });
       return null;
     }
   }
@@ -766,7 +771,7 @@ export class JobLoop {
     try {
       return this.options.recall?.(folder) ?? false;
     } catch (error) {
-      this.options.log('recall setting not read', { jobId: job.jobId, message: (error as Error).message });
+      this.options.log('recall setting not read', { jobId: job.jobId, error: describeError(error) });
       return false;
     }
   }
@@ -777,7 +782,7 @@ export class JobLoop {
     try {
       return await this.options.mcp(job, signal, this.asker(job, signal, adapter.name, run.level, scope), run);
     } catch (error) {
-      this.options.log('mcp setup failed', { jobId: job.jobId, message: String((error as Error).message) });
+      this.options.log('mcp setup failed', { jobId: job.jobId, error: describeError(error) });
       return null;
     }
   }
@@ -935,7 +940,7 @@ export class JobLoop {
       return;
     }
     if (result.status === 'failed') {
-      return this.fail(job, result.error?.code ?? 'CODING_AGENT_FAILED', stringParams(result.error?.params ?? {}));
+      return this.fail(job, result.error?.code ?? 'CODING_AGENT_FAILED', failureParams(result.error?.params ?? {}));
     }
     const git = await outcome(folder, before);
     const reply = await this.options.api.finish(this.options.runnerId, job.jobId, {

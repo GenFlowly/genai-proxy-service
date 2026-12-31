@@ -11,7 +11,7 @@ import type { Secrets, SecretStore, VendorKeyNamespace } from '../runner/secrets
 import type { BuildStore, McpServerRef } from '../store/buildStore';
 import { STAGED_KEY_SUFFIX } from './gateway';
 import { ItemSource, storeItems } from './items';
-import type { CodingPort, KeysPort, McpCallResult, McpPort, McpServerManifest, PortJobEnd, StoredKeyName } from './hostServer';
+import type { CodingPort, KeysPort, McpCallResult, McpPort, PortJobEnd, StoredKeyName } from './hostServer';
 
 const ENDED = new Set(['finished', 'failed', 'stopped']);
 const AGENTS = new Set(['claude-code', 'codex', 'opencode']);
@@ -221,23 +221,14 @@ function notAllowedResult(name: string, refused?: Refused): McpCallResult {
  */
 export function localMcpPort(deps: {
   store?: BuildStore;
-  items?: Pick<ItemSource, 'load' | 'localServers' | 'localServer'>;
+  items?: Pick<ItemSource, 'load' | 'localServer'>;
   secrets: SecretStore;
   env(): Promise<Record<string, string>>;
   gate: Pick<LocalServerGate, 'allow'>;
   call: LocalToolCall;
-}): McpPort {
+}): Pick<McpPort, 'call'> {
   const items = deps.items ?? storeItems(deps.store!);
   return {
-    async servers(partition): Promise<McpServerManifest[]> {
-      await items.load(partition);
-      return items.localServers(partition).map((server) => ({
-        id: server.id,
-        name: server.name,
-        tools: server.tools.map((tool) => ({ name: tool.name, ...(tool.description && { description: tool.description }), ...((tool as { inputSchema?: unknown }).inputSchema !== undefined && { inputSchema: (tool as { inputSchema?: unknown }).inputSchema }) })),
-        askBeforeAgentUse: server.askBeforeAgentUse,
-      }));
-    },
     async call(partition, serverId, tool, args, { caller, by } = {}) {
       await items.load(partition);
       const stored = items.localServer(partition, serverId);
@@ -276,10 +267,13 @@ export function vaultKeysPort(vault: Secrets, kept: (value: string) => void = ()
       const value = await vault.get(namespace, name(partition, vendor, true));
       if (value === null) return false;
       await vault.set(namespace, name(partition, vendor), value);
-      await vault.delete(namespace, name(partition, vendor, true));
+      // The key is in its place: an error now would say that the one before it still is. The next one is staged over this copy.
+      await vault.delete(namespace, name(partition, vendor, true)).catch(() => undefined);
       return true;
     },
     async delete(namespace, partition, vendor, staged) {
+      // The staged copy first: left behind, a removed key could still be promoted.
+      if (!staged) await vault.delete(namespace, name(partition, vendor, true));
       await vault.delete(namespace, name(partition, vendor, staged));
     },
     list(partition): StoredKeyName[] {

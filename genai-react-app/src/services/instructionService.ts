@@ -11,10 +11,10 @@ import {
 } from "../models/instruction.models";
 
 import { fetchWithRetry } from "../utils/apiUtils";
-import { searchErrorFrom } from "./searchError";
 import { SearchUserResponse } from "../models/user.models";
 import { removeInstruction, upsertInstruction } from "../stores/instructionsStore";
 import { serverMessageErrorFrom } from "../utils/serverMessage";
+import { accessChange } from '../utils/accessCalls';
 
 export async function getCustomerInstructions(token: string): Promise<GetCustomerInstructionListResponse> {
     const response = await fetchWithRetry(endpoints.getCustomerInstructions, {
@@ -43,7 +43,7 @@ export async function searchInstructions(token: string, query: string): Promise<
     })
 
     if (!response.ok) {
-        throw await searchErrorFrom(response, 'Search Instructions failed')
+        throw await serverMessageErrorFrom(response, 'Search Instructions failed')
     }
 
     return (await response.json()) as GetCustomerInstructionListResponse
@@ -97,6 +97,7 @@ export async function createInstruction(
 export async function createInstructionDraft(token: string, request: CreateInstructionDraftRequest): Promise<CreatedDraftResponse> {
     const response = await fetchWithRetry(endpoints.instructionDraft, {
         method: HttpMethod.POST,
+        background: true,
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify(request),
     })
@@ -143,6 +144,8 @@ export async function shareInstruction(
 ): Promise<void> {
     const response = await fetchWithRetry(`${endpoints.createInstruction}/share`, {
         method: HttpMethod.POST,
+        safeToRepeat: 'share',
+        ...accessChange('instruction', instructionId, targetCustomerId, role),
         headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
@@ -162,6 +165,7 @@ export async function unshareInstruction(
 ): Promise<void> {
     const response = await fetchWithRetry(`${endpoints.createInstruction}/share?instructionId=${instructionId}&targetCustomerId=${targetCustomerId}`, {
         method: HttpMethod.DELETE,
+        ...accessChange('instruction', instructionId, targetCustomerId, null),
         headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,

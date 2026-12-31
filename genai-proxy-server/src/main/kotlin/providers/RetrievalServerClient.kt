@@ -1,13 +1,12 @@
 package com.genflowly.providers
 
-import com.genflowly.messages.HasServerMessage
-import com.genflowly.messages.PaygoMessage
-import com.genflowly.messages.ServerMessage
 import com.genflowly.messages.params
 import com.genflowly.messages.TurnMessage
 import com.genflowly.models.AIVendor
 import io.ktor.client.*
+import io.ktor.client.plugins.HttpRequestTimeoutException
 import io.ktor.client.plugins.HttpTimeoutConfig
+import io.ktor.client.plugins.retry
 import io.ktor.client.plugins.timeout
 import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
 import io.ktor.client.plugins.websocket.webSocket
@@ -17,6 +16,8 @@ import io.ktor.http.*
 import io.ktor.utils.io.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flowOn
@@ -48,9 +49,13 @@ import com.genflowly.models.aiVendorFromProviderString
 import com.genflowly.models.toProviderString
 import com.genflowly.utils.SecretRedaction
 import mu.KLogger
-import com.genflowly.service.FreeCap
-import java.time.Duration
-import java.time.Instant
+import com.genflowly.service.KeyFailure
+import java.io.IOException
+import java.net.SocketTimeoutException
+import java.nio.channels.UnresolvedAddressException
+
+/** The engine answers a search after 20 s at the latest, so what is still out after this gets no answer. */
+private const val SEARCH_TIMEOUT_MS = 25_000L
 
 /**
  * Where, and for which reply, memories are used. The MEMORY node applies
@@ -407,8 +412,8 @@ private data class ModelMetadataResponse(val vendor_models: List<WireVendorModel
 /**
  * The single HTTP/WebSocket client for the Python retrieval-server. All
  * endpoints of that server are reached through this class: /retrieve (batch +
- * SSE stream), /models, /validate-key, /models/metadata, /delete-note-vectors
- * and the /voice WebSocket. No business logic lives here — callers own
+ * SSE stream), /models, /validate-key, /models/metadata, the vector
+ * deletions and the /voice WebSocket. No business logic lives here — callers own
  * validation, persistence and policy.
  */
 class RetrievalServerClient(
@@ -531,10 +536,12 @@ class RetrievalServerClient(
             if (!response.status.isSuccess()) {
                 val errorBody = response.bodyAsText()
                 logger.error { "Retrieval server error ${response.status}: ${loggable(errorBody)}" }
+                val failure = "${response.status.value} $errorBody".take(FAILURE_TEXT_LIMIT)
                 return RetrievalResult(
                     null, null, null, null, null,
                     errorMessage = attachmentErrorMessage(errorBody),
-                    failure = "${response.status.value} $errorBody".take(FAILURE_TEXT_LIMIT),
+                    failure = failure,
+                    keyFailure = keyFailure(response.status, detailOf(errorBody), failure),
                 )
             }
             val body = response.bodyAsText()
@@ -580,28 +587,24 @@ class RetrievalServerClient(
         null
     }
 
+    /** The engine's `model_gone` of a failed agent-graph run; false when it says nothing. */
+    private fun saysModelGone(answer: kotlinx.serialization.json.JsonElement?): Boolean =
+        ((answer as? kotlinx.serialization.json.JsonObject)?.get("model_gone") as? kotlinx.serialization.json.JsonPrimitive)
+            ?.contentOrNull == "true"
+
     /**
-     * Reads a /search 409 — `{"detail": {"error_type": ..., "message": ...}}`,
-     * or the plain-string `detail` older retrieval-servers send, which only
-     * ever reported a missing vector DB or embedding key.
+     * What an answer that isn't a success says about the key the run was on: the engine's `key_failure`, else what its
+     * text says. Only a 500 is a failed run: any other refusal, a 401 above all, is the engine's own and no vendor's.
      */
-    private fun searchNotConfigured(errorBody: String): SearchNotConfiguredException {
-        val detail = try {
-            json.parseToJsonElement(errorBody).jsonObject["detail"]
-        } catch (e: Exception) {
-            null
-        }
-        val structured = detail as? kotlinx.serialization.json.JsonObject
-        val message = structured?.get("message")?.jsonPrimitive?.content
-            ?: (detail as? kotlinx.serialization.json.JsonPrimitive)?.content
-            ?: "Search is not set up"
-        val reason = when (structured?.get("error_type")?.jsonPrimitive?.content) {
-            "embedding_key_missing" -> SearchSetupReason.EMBEDDING_KEY
-            "vector_db_not_configured" -> SearchSetupReason.VECTOR_DB
-            else -> if (message.contains("embedding provider")) SearchSetupReason.EMBEDDING_KEY else SearchSetupReason.VECTOR_DB
-        }
-        return SearchNotConfiguredException(reason, message)
+    private fun keyFailure(status: HttpStatusCode, detail: kotlinx.serialization.json.JsonElement?, text: String): KeyFailure {
+        if (status != HttpStatusCode.InternalServerError) return KeyFailure.OTHER
+        val said = (detail as? kotlinx.serialization.json.JsonObject)?.get("key_failure") as? kotlinx.serialization.json.JsonPrimitive
+            ?: return KeyFailure.classify(text)
+        return KeyFailure.said(said.contentOrNull)
     }
+
+    /** The `detail` of an engine's refusal; null when the answer isn't one. */
+    private fun detailOf(body: String) = runCatching { json.parseToJsonElement(body).jsonObject["detail"] }.getOrNull()
 
     /**
      * Executes a specific agent graph (request agents) through the LangGraph
@@ -649,11 +652,19 @@ class RetrievalServerClient(
             val body = response.bodyAsText()
             if (!response.status.isSuccess()) {
                 logger.error { "Agent graph execution error ${response.status}: ${loggable(body)}" }
-                return RetrievalResult(null, null, null, null, null, failure = "${response.status.value} $body".take(FAILURE_TEXT_LIMIT))
+                val detail = detailOf(body)
+                val failure = "${response.status.value} $body".take(FAILURE_TEXT_LIMIT)
+                return RetrievalResult(
+                    null, null, null, null, null,
+                    failure = failure,
+                    keyFailure = keyFailure(response.status, detail, failure),
+                    modelGone = saysModelGone(detail),
+                )
             }
             val root = json.parseToJsonElement(body).jsonObject
             val usageObj = root["usage"]?.jsonObject
             RetrievalResult(
+                modelGone = saysModelGone(root),
                 failure = (root["error"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.take(FAILURE_TEXT_LIMIT),
                 // A run that ended in error answers 200 with generated_response null and the
                 // error as data (UA-500); JsonNull.content would read as the word "null".
@@ -1180,77 +1191,66 @@ class RetrievalServerClient(
     }
 
     /**
-     * Hard-deletes a note's embeddings in the vector DB via /delete-note-vectors.
-     * Throws on transport errors — callers decide whether that is fatal.
-     */
-    suspend fun deleteNoteVectors(customerId: String, noteKey: String): Boolean {
-        val response = httpClient.post("$retrievalServerUrl/delete-note-vectors") {
-            engineCustomer(customerId)
-            contentType(ContentType.Application.Json)
-            setBody(json.encodeToString(DeleteNoteVectorsPayload(customer_id = customerId, note_key = noteKey)))
-        }
-        if (!response.status.isSuccess()) {
-            val errorBody = response.bodyAsText()
-            logger.error { "Failed to delete vectors for note $noteKey: ${response.status} $errorBody" }
-            return false
-        }
-        logger.info { "Successfully deleted vectors for note $noteKey" }
-        return true
-    }
-
-    /**
      * Unified semantic search over the customer's vector collections via
-     * /search — conversations, notes, memories, emails and future data types.
+     * /search — of the [types] named: conversation, memory, instructions, parts.
      * Returns chunk hits already grouped to one entry per source item (best
-     * snippet + score). Pass [types] to restrict the searched data types;
-     * null searches everything. [allowedKeys] maps a data type to the exact
-     * group-key values the caller may see (e.g. "instructions" to accessible
-     * instruction ids): that type is then matched by key instead of by the
-     * customer's partition, so items indexed under OTHER customers (shared
-     * instructions live under their creator) become findable — the id list IS
-     * the access control, so it must come from an authoritative ACL check.
+     * snippet + score). A hit isn't checked: whoever asks for a type says who
+     * may see its items. [allowedFrom] maps a data type to the exact items the
+     * caller may see, by the customer who made each (e.g. "instructions" to
+     * creator to instruction ids): that type is then matched by key instead of
+     * by the customer's partition, so items indexed under OTHER customers
+     * (shared instructions live under their creator) become findable — it IS
+     * the access control, so both the ids and their creators must come from
+     * the stored rows an authoritative ACL check read.
      * Never reports a failed search as an empty one: throws
-     * [SearchNotConfiguredException] when the customer is missing a setting
-     * search needs, [SearchUnavailableException] on any other error response,
-     * and propagates transport errors.
+     * [SearchUnavailableException] on an error response, and when the engine
+     * can't be reached or doesn't answer in time. Asked once: someone waits for the answer, the engine
+     * tries its vendors again by itself, and one without an index says so at
+     * once. A caller that is gone cancels it, whatever ended the call.
      */
+    @UncheckedHits
     suspend fun search(
         customerId: String,
         query: String,
         topN: Int,
-        types: List<String>? = null,
-        allowedKeys: Map<String, List<String>>? = null
-    ): List<SearchVectorHit> {
-        val response = httpClient.post("$retrievalServerUrl/search") {
-            engineCustomer(customerId)
-            contentType(ContentType.Application.Json)
-            setBody(
-                json.encodeToString(
-                    SearchPayload(
-                        customer_id = customerId,
-                        query = query,
-                        top_n = topN,
-                        types = types,
-                        allowed_keys = allowedKeys
+        types: List<String>,
+        allowedFrom: Map<String, Map<String, List<String>>>? = null
+    ): SearchAnswer {
+        val response = try {
+            httpClient.post("$retrievalServerUrl/search") {
+                retry { noRetry() }
+                timeout {
+                    requestTimeoutMillis = SEARCH_TIMEOUT_MS
+                    socketTimeoutMillis = SEARCH_TIMEOUT_MS
+                }
+                engineCustomer(customerId)
+                contentType(ContentType.Application.Json)
+                setBody(
+                    json.encodeToString(
+                        SearchPayload(
+                            customer_id = customerId,
+                            query = query,
+                            top_n = topN,
+                            types = types,
+                            allowed_from = allowedFrom
+                        )
                     )
                 )
-            )
+            }
+        } catch (e: IOException) {
+            currentCoroutineContext().ensureActive()
+            throw searchUnanswered(customerId, e)
+        } catch (e: UnresolvedAddressException) {
+            currentCoroutineContext().ensureActive()
+            throw searchUnanswered(customerId, e)
         }
         if (!response.status.isSuccess()) {
             val errorBody = response.bodyAsText()
-            searchRefusalOf(errorBody, response.headers[HttpHeaders.RetryAfter])?.let { refusal ->
-                logger.info { "Search refused for customer $customerId: ${refusal.serverMessage.name} ${refusal.params}" }
-                throw refusal
-            }
-            if (response.status == HttpStatusCode.Conflict) {
-                logger.warn { "Search not configured for customer $customerId: $errorBody" }
-                throw searchNotConfigured(errorBody)
-            }
             logger.error { "Unified search failed for customer $customerId: ${response.status} $errorBody" }
             throw SearchUnavailableException(response.status.value, "Search failed: ${response.status}")
         }
         val wire = json.decodeFromString<SearchWireResponse>(response.bodyAsText())
-        return wire.results.map {
+        val hits = wire.results.map {
             SearchVectorHit(
                 type = it.type,
                 key = it.key,
@@ -1262,6 +1262,14 @@ class RetrievalServerClient(
                 match = it.match
             )
         }
+        return SearchAnswer(hits, wire.mode, wire.part_failed)
+    }
+
+    /** The search the engine never answered, by the status a gateway would give it. */
+    private fun searchUnanswered(customerId: String, cause: Exception): SearchUnavailableException {
+        val status = if (cause is HttpRequestTimeoutException || cause is SocketTimeoutException) HttpStatusCode.GatewayTimeout else HttpStatusCode.BadGateway
+        logger.error(cause) { "Unified search for customer $customerId got no answer" }
+        return SearchUnavailableException(status.value, "Search failed: no answer")
     }
 
     /**
@@ -1302,97 +1310,6 @@ class RetrievalServerClient(
         }
         logger.info { "Successfully deleted vectors for part $partId" }
         return true
-    }
-
-    /**
-     * Embeds one user memory and upserts it into the customer's memory vector
-     * collection via the service-to-service /encode-memory (no end-user bearer
-     * token — the retrieval server holds the embedding key and vector-store
-     * connection). The route deletes the memory_key's prior vectors before
-     * inserting, so re-encodes (UPDATE operations, extraction retries) replace
-     * rather than duplicate. Throws on failure — callers decide severity.
-     */
-    suspend fun encodeMemoryVector(
-        customerId: String,
-        memoryKey: String,
-        memoryValue: String,
-        title: String,
-        createdAt: String,
-        modelType: String?,
-        modelName: String?
-    ) {
-        val response = httpClient.post("$retrievalServerUrl/encode-memory") {
-            engineCustomer(customerId)
-            contentType(ContentType.Application.Json)
-            setBody(
-                json.encodeToString(
-                    EncodeMemoryPayload(
-                        customer_id = customerId,
-                        memory_key = memoryKey,
-                        memory_value = memoryValue,
-                        title = title,
-                        created_at = createdAt,
-                        model_type = modelType,
-                        model_name = modelName,
-                    )
-                )
-            )
-        }
-        if (!response.status.isSuccess()) {
-            val errorBody = response.bodyAsText()
-            throw VectorEncodeException(
-                response.status.value, "encode-memory failed for $memoryKey: ${response.status} $errorBody",
-                retryAtOf(response.status, errorBody, response.headers[HttpHeaders.RetryAfter]),
-            )
-        }
-        logger.info { "Encoded memory $memoryKey into the vector store" }
-    }
-
-    /**
-     * Embeds one user/assistant exchange into the customer's conversation
-     * collection via the service-to-service /encode-conversation — the retry
-     * path for exchanges whose encoding-server pipeline embed never landed
-     * (that pipeline needs the end user's bearer token, which a later retry
-     * doesn't have). Writes the same rows as the pipeline and deletes the
-     * exchange's prior chunks first, so it is idempotent. Throws
-     * [VectorEncodeException] on an error response.
-     */
-    suspend fun encodeConversationVector(
-        customerId: String,
-        conversationId: String,
-        messageId: String,
-        text: String,
-        createdAt: String,
-        client: String,
-        modelType: String?,
-        modelName: String?
-    ) {
-        val response = httpClient.post("$retrievalServerUrl/encode-conversation") {
-            engineCustomer(customerId)
-            contentType(ContentType.Application.Json)
-            setBody(
-                json.encodeToString(
-                    EncodeConversationPayload(
-                        customer_id = customerId,
-                        conversation_key = conversationId,
-                        message_key = messageId,
-                        text = text,
-                        created_at = createdAt,
-                        client = client,
-                        model_type = modelType,
-                        model_name = modelName,
-                    )
-                )
-            )
-        }
-        if (!response.status.isSuccess()) {
-            val errorBody = response.bodyAsText()
-            throw VectorEncodeException(
-                response.status.value, "encode-conversation failed for $messageId: ${response.status} $errorBody",
-                retryAtOf(response.status, errorBody, response.headers[HttpHeaders.RetryAfter]),
-            )
-        }
-        logger.info { "Encoded exchange $messageId into the vector store" }
     }
 
     /**
@@ -1457,9 +1374,6 @@ class RetrievalServerClient(
 }
 
 @Serializable
-private data class DeleteNoteVectorsPayload(val customer_id: String, val note_key: String)
-
-@Serializable
 private data class DeleteCustomerVectorsPayload(
     val customer_id: String,
     /** Only this data type's collections (e.g. "conversation"); null = every type. */
@@ -1476,30 +1390,6 @@ private data class DeleteCustomerVectorsResult(val deleted: Map<String, Int> = e
 private data class DeleteMemoryVectorsPayload(val customer_id: String, val memory_key: String)
 
 @Serializable
-private data class EncodeMemoryPayload(
-    val customer_id: String,
-    val memory_key: String,
-    val memory_value: String,
-    val title: String = "",
-    val client: String = "memory",
-    val created_at: String = "",
-    val model_type: String? = null,
-    val model_name: String? = null,
-)
-
-@Serializable
-private data class EncodeConversationPayload(
-    val customer_id: String,
-    val conversation_key: String,
-    val message_key: String,
-    val text: String,
-    val created_at: String = "",
-    val client: String = "web",
-    val model_type: String? = null,
-    val model_name: String? = null,
-)
-
-@Serializable
 private data class DeleteInstructionVectorsPayload(val customer_id: String, val instruction_key: String)
 
 @Serializable
@@ -1510,15 +1400,15 @@ private data class SearchPayload(
     val customer_id: String,
     val query: String,
     val top_n: Int,
-    val types: List<String>? = null,
-    val allowed_keys: Map<String, List<String>>? = null
+    val types: List<String>,
+    val allowed_from: Map<String, Map<String, List<String>>>? = null
 )
 
 @Serializable
 private data class SearchWireHit(
     val type: String,
     val key: String,
-    val score: Double,
+    val score: Double? = null,
     val snippet: String = "",
     val title: String = "",
     val created_at: String = "",
@@ -1528,99 +1418,34 @@ private data class SearchWireHit(
 )
 
 @Serializable
-private data class SearchWireResponse(val results: List<SearchWireHit> = emptyList())
+private data class SearchWireResponse(
+    val results: List<SearchWireHit> = emptyList(), val mode: String? = null, val part_failed: Boolean = false
+)
 
-/** The customer setting a search needs but doesn't have; [code] is what API clients see. */
-enum class SearchSetupReason(val code: String) {
-    VECTOR_DB("VECTOR_DB_NOT_CONFIGURED"),
-    EMBEDDING_KEY("EMBEDDING_KEY_MISSING")
-}
-
-/** Search can't run until the customer configures [reason]; retrying won't help. */
-class SearchNotConfiguredException(val reason: SearchSetupReason, message: String) : RuntimeException(message)
-
-/**
- * The retrieval-server refused to embed a record with HTTP [status].
- * [permanent] failures (a missing customer setting, a malformed record) won't
- * succeed on retry. [retryAt] is when a refusal that names one can succeed:
- * a FREE cap's reset.
- */
-class VectorEncodeException(
-    val status: Int,
-    message: String,
-    val retryAt: Instant? = null,
-) : IllegalStateException(message) {
-    val permanent: Boolean get() = status == 409 || status == 400
-}
-
-/**
- * When an encode route's 429 can succeed: a FREE cap refusal's
- * `params.resetsAt` (body `{"error", "code": "LIMIT_REACHED", "params": {"cap", "resetsAt"}}`,
- * the proxy's own shape), else its `Retry-After` seconds from [now]. Null for any other
- * status, or a 429 that names neither.
- */
-internal fun retryAtOf(status: HttpStatusCode, errorBody: String, retryAfter: String?, now: Instant = Instant.now()): Instant? {
-    if (status != HttpStatusCode.TooManyRequests) return null
-    val body = runCatching { Json.parseToJsonElement(errorBody) as? JsonObject }.getOrNull()
-    if ((body?.get("code") as? JsonPrimitive)?.contentOrNull == PaygoMessage.LIMIT_REACHED.name) {
-        val resetsAt = ((body["params"] as? JsonObject)?.get("resetsAt") as? JsonPrimitive)?.contentOrNull
-        resetsAt?.let { runCatching { Instant.parse(it) }.getOrNull() }?.let { return it }
-    }
-    return retryAfter?.trim()?.toLongOrNull()?.takeIf { it >= 0 }?.let(now::plusSeconds)
-}
-
-/** The retrieval-server failed the search with HTTP [status]. */
+/** The engine failed the search with HTTP [status], or gave no answer (502, or 504 out of time). */
 class SearchUnavailableException(val status: Int, message: String) : RuntimeException(message)
 
 /**
- * The retrieval-server refused a search with a PAYGO message the apps show as it is: a FREE
- * cap ([PaygoMessage.LIMIT_REACHED], answered 429 with [retryAfterSeconds] until the reset)
- * or no platform key ([PaygoMessage.NO_PLATFORM_KEY], answered 503).
+ * The engine's answer, best hit first. [mode] says how it searched; null from its search over the collections.
+ * [partFailed]: a vendor or a cluster failed for some of what was asked, so without a hit to show the search failed.
  */
-class SearchRefusedException(
-    val status: HttpStatusCode,
-    override val serverMessage: ServerMessage,
-    override val params: Map<String, String> = emptyMap(),
-    val retryAfterSeconds: Long? = null,
-) : RuntimeException(serverMessage.text(params)), HasServerMessage
-
-/**
- * The PAYGO refusal in a /search error body, or null for any other error: the coded body
- * `{"error", "code", "params"}`, or a 409 `detail` naming the code (older retrieval
- * servers). Only the params the message takes pass, checked: a known `cap` and a
- * `resetsAt` instant; the wait until the reset, else `Retry-After`, is at least a second.
- */
-internal fun searchRefusalOf(errorBody: String, retryAfter: String?, now: Instant = Instant.now()): SearchRefusedException? {
-    val body = runCatching { Json.parseToJsonElement(errorBody) as? JsonObject }.getOrNull() ?: return null
-    val coded = (body["detail"] as? JsonObject)?.takeIf { it.containsKey("code") } ?: body
-    val params = (coded["params"] as? JsonObject).orEmpty()
-        .mapNotNull { (key, value) -> (value as? JsonPrimitive)?.contentOrNull?.let { key to it } }
-        .toMap()
-    return when ((coded["code"] as? JsonPrimitive)?.contentOrNull) {
-        PaygoMessage.NO_PLATFORM_KEY.name -> SearchRefusedException(HttpStatusCode.ServiceUnavailable, PaygoMessage.NO_PLATFORM_KEY)
-        PaygoMessage.LIMIT_REACHED.name -> {
-            val cap = params["cap"]?.takeIf { cap -> FreeCap.entries.any { it.code == cap } } ?: return null
-            val resetsAt = params["resetsAt"]?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: return null
-            val wait = Duration.between(now, resetsAt).seconds.takeIf { it > 0 } ?: retryAfter?.trim()?.toLongOrNull()
-            SearchRefusedException(
-                HttpStatusCode.TooManyRequests, PaygoMessage.LIMIT_REACHED,
-                mapOf("cap" to cap, "resetsAt" to resetsAt.toString()), (wait ?: 1L).coerceAtLeast(1L),
-            )
-        }
-        else -> null
+data class SearchAnswer(val hits: List<SearchVectorHit>, val mode: String? = null, val partFailed: Boolean = false) {
+    companion object {
+        /** By words alone: without an embedding key or a vector DB, or while the vendor or the cluster is away. */
+        const val KEYWORD_ONLY = "keyword_only"
     }
 }
 
 /**
- * An item-level search hit (one per conversation/note/...), decoupled from the wire format. The engine's
+ * An item-level search hit (one per conversation/memory/...), decoupled from the wire format. The engine's
  * search is hybrid (UA-637): [match] is "semantic" for an item its vectors found (then [score] is the cosine)
- * and "keyword" for one only its words found.
+ * and "keyword" for one only its words found, which has no [score].
  */
 data class SearchVectorHit(
     val type: String,
     val key: String,
     val title: String,
-    val score: Double,
+    val score: Double?,
     val snippet: String,
     val matchedChunks: Int,
     val createdAt: String,

@@ -29,7 +29,7 @@ class OnboardingIdentityTest {
     private val sub = "auth0|abc"
     private val adminEmail = "boss@genflowly.com"
     private val appConfig = AppConfig(
-        awsRegion = "us-east-1", retrievalServerUrl = "http://localhost:9999", encodingServerUrl = null,
+        awsRegion = "us-east-1", retrievalServerUrl = "http://localhost:9999",
         kmsKeyId = "test-key", attachmentsBucket = "test-bucket",
         adminEmails = setOf(adminEmail), adminCustomerIds = emptySet(),
         auth0Domain = "tenant.example.com", auth0Audience = "https://api.example.com",
@@ -56,7 +56,7 @@ class OnboardingIdentityTest {
     fun `a new profile stores only the email Auth0 verified, never one the caller chose`() = runTest {
         newProfile()
 
-        val profile = service.onboardCustomer(sub, AppConfig.CLIENT_REACT_APP, "Ada", null) { info("ada@example.com") }
+        val profile = service.onboardCustomer(sub, AppConfig.CLIENT_REACT_APP, "Ada") { info("ada@example.com") }
 
         assertEquals("ada@example.com", profile.email)
         coVerify { profileRepo.onboardCustomer(sub, AppConfig.CLIENT_REACT_APP, any(), "ada@example.com", "Ada", null, any(), any()) }
@@ -66,8 +66,8 @@ class OnboardingIdentityTest {
     fun `without a verified email from Auth0 a new profile has no email and is not an admin`() = runTest {
         newProfile()
 
-        val unverified = service.onboardCustomer(sub, AppConfig.CLIENT_REACT_APP, "Ada", null) { info(null) }
-        val failed = service.onboardCustomer(sub, AppConfig.CLIENT_REACT_APP, "Ada", null) { null }
+        val unverified = service.onboardCustomer(sub, AppConfig.CLIENT_REACT_APP, "Ada") { info(null) }
+        val failed = service.onboardCustomer(sub, AppConfig.CLIENT_REACT_APP, "Ada") { null }
 
         assertNull(unverified.email)
         assertNull(failed.email)
@@ -78,7 +78,7 @@ class OnboardingIdentityTest {
     fun `an answer for another sub is ignored`() = runTest {
         newProfile()
 
-        val profile = service.onboardCustomer(sub, AppConfig.CLIENT_REACT_APP, null, null) { info(adminEmail, of = "auth0|other") }
+        val profile = service.onboardCustomer(sub, AppConfig.CLIENT_REACT_APP, null) { info(adminEmail, of = "auth0|other") }
 
         assertNull(profile.email)
         coVerify { profileRepo.onboardCustomer(sub, AppConfig.CLIENT_REACT_APP, any(), null, null, null, any(), any()) }
@@ -108,7 +108,7 @@ class OnboardingIdentityTest {
     fun `an admin-panel sign-in on a look-alike admin domain is refused`() = runTest {
         newProfile()
         assertFailsWith<ForbiddenException> {
-            service.onboardCustomer(sub, AppConfig.CLIENT_ADMIN_PANEL, null, null) { info("boss@genflowly.\u0441om") }
+            service.onboardCustomer(sub, AppConfig.CLIENT_ADMIN_PANEL, null) { info("boss@genflowly.\u0441om") }
         }
         coVerify(exactly = 0) { profileRepo.onboardCustomer(any(), any(), any(), any(), any(), any(), any(), any()) }
     }
@@ -131,17 +131,17 @@ class OnboardingIdentityTest {
         coEvery { profileRepo.getCustomerProfile(sub, AppConfig.CLIENT_ADMIN_PANEL) } returns panelRow
         coEvery { profileRepo.refreshIdentity(any(), any(), any(), any(), any()) } returns Unit
 
-        val kept = service.onboardCustomer(sub, AppConfig.CLIENT_ADMIN_PANEL, null, null) { info(adminEmail) }
+        val kept = service.onboardCustomer(sub, AppConfig.CLIENT_ADMIN_PANEL, null) { info(adminEmail) }
         assertEquals(adminEmail, kept.email)
         coVerify(exactly = 1) { profileRepo.refreshIdentity(sub, AppConfig.CLIENT_ADMIN_PANEL, adminEmail, "Ada", null) }
 
         assertFailsWith<ForbiddenException> {
-            service.onboardCustomer(sub, AppConfig.CLIENT_ADMIN_PANEL, null, null) { info("boss@gmail.com") }
+            service.onboardCustomer(sub, AppConfig.CLIENT_ADMIN_PANEL, null) { info("boss@gmail.com") }
         }
         coVerify(exactly = 1) { profileRepo.refreshIdentity(sub, AppConfig.CLIENT_ADMIN_PANEL, "boss@gmail.com", "Ada", null) }
 
         assertFailsWith<ForbiddenException> {
-            service.onboardCustomer(sub, AppConfig.CLIENT_ADMIN_PANEL, null, null) { null }
+            service.onboardCustomer(sub, AppConfig.CLIENT_ADMIN_PANEL, null) { null }
         }
         coVerify(exactly = 2) { profileRepo.refreshIdentity(any(), any(), any(), any(), any()) }
     }
@@ -168,7 +168,7 @@ class OnboardingIdentityTest {
         )
         assertFalse(service.resolveIdentity(sub, "web-azp")!!.isAdmin)
 
-        val profile = service.onboardCustomer(sub, AppConfig.CLIENT_REACT_APP, null, null) {
+        val profile = service.onboardCustomer(sub, AppConfig.CLIENT_REACT_APP, null) {
             info(adminEmail, name = "Boss", picture = "https://cdn.example.com/b.png")
         }
 
@@ -183,7 +183,7 @@ class OnboardingIdentityTest {
         coEvery { profileRepo.getCustomerProfile(sub, AppConfig.CLIENT_REACT_APP) } returns legacy
         coEvery { profileRepo.refreshIdentity(any(), any(), any(), any(), any()) } returns Unit
 
-        val profile = service.onboardCustomer(sub, AppConfig.CLIENT_REACT_APP, null, null) { info(null, picture = "http://tracker.example/p.gif") }
+        val profile = service.onboardCustomer(sub, AppConfig.CLIENT_REACT_APP, null) { info(null, picture = "http://tracker.example/p.gif") }
 
         coVerify { profileRepo.refreshIdentity(sub, AppConfig.CLIENT_REACT_APP, null, "Ada", null) }
         assertNull(profile.email)
@@ -196,12 +196,12 @@ class OnboardingIdentityTest {
         coEvery { profileRepo.getCustomerProfile(sub, AppConfig.CLIENT_REACT_APP) } returns verified
         var asked = 0
 
-        val profile = service.onboardCustomer(sub, AppConfig.CLIENT_REACT_APP, null, null) { asked++; info(adminEmail) }
+        val profile = service.onboardCustomer(sub, AppConfig.CLIENT_REACT_APP, null) { asked++; info(adminEmail) }
         assertEquals(0, asked)
         assertEquals("ada@example.com", profile.email)
 
         coEvery { profileRepo.getCustomerProfile(sub, AppConfig.CLIENT_REACT_APP) } returns mapOf("customerId" to s("CU-1"))
-        service.onboardCustomer(sub, AppConfig.CLIENT_REACT_APP, null, null) { null }
+        service.onboardCustomer(sub, AppConfig.CLIENT_REACT_APP, null) { null }
         coVerify(exactly = 0) { profileRepo.refreshIdentity(any(), any(), any(), any(), any()) }
     }
 
@@ -210,14 +210,14 @@ class OnboardingIdentityTest {
         newProfile()
 
         assertFailsWith<ForbiddenException> {
-            service.onboardCustomer(sub, AppConfig.CLIENT_ADMIN_PANEL, null, null) { null }
+            service.onboardCustomer(sub, AppConfig.CLIENT_ADMIN_PANEL, null) { null }
         }
         assertFailsWith<ForbiddenException> {
-            service.onboardCustomer(sub, AppConfig.CLIENT_ADMIN_PANEL, null, null) { info("boss@gmail.com") }
+            service.onboardCustomer(sub, AppConfig.CLIENT_ADMIN_PANEL, null) { info("boss@gmail.com") }
         }
         coVerify(exactly = 0) { profileRepo.onboardCustomer(any(), any(), any(), any(), any(), any(), any(), any()) }
 
-        val panel = service.onboardCustomer(sub, AppConfig.CLIENT_ADMIN_PANEL, null, null) { info(adminEmail) }
+        val panel = service.onboardCustomer(sub, AppConfig.CLIENT_ADMIN_PANEL, null) { info(adminEmail) }
         assertEquals(adminEmail, panel.email)
     }
 
@@ -239,12 +239,12 @@ class OnboardingIdentityTest {
             "picture" to s("https://tracker.example/p.gif"))
         coEvery { profileRepo.getCustomerProfile(sub, AppConfig.CLIENT_REACT_APP) } returns sent
 
-        assertNull(service.onboardCustomer(sub, AppConfig.CLIENT_REACT_APP, null, null) { null }.picture)
+        assertNull(service.onboardCustomer(sub, AppConfig.CLIENT_REACT_APP, null) { null }.picture)
         coVerify(exactly = 1) { profileRepo.removePictureNotFromUserinfo(sub, AppConfig.CLIENT_REACT_APP) }
 
         coEvery { profileRepo.getCustomerProfile(sub, AppConfig.CLIENT_REACT_APP) } returns
             sent + (CustomerProfileRepository.PICTURE_FROM_USERINFO to b(true))
-        assertEquals("https://tracker.example/p.gif", service.onboardCustomer(sub, AppConfig.CLIENT_REACT_APP, null, null) { null }.picture)
+        assertEquals("https://tracker.example/p.gif", service.onboardCustomer(sub, AppConfig.CLIENT_REACT_APP, null) { null }.picture)
         coVerify(exactly = 1) { profileRepo.removePictureNotFromUserinfo(any(), any()) }
     }
 
@@ -253,11 +253,11 @@ class OnboardingIdentityTest {
         val legacy = mapOf("customerId" to s("CU-1"), "picture" to s("https://tracker.example/p.gif"))
         coEvery { profileRepo.getCustomerProfile(sub, AppConfig.CLIENT_REACT_APP) } returns legacy
 
-        assertNull(service.onboardCustomer(sub, AppConfig.CLIENT_REACT_APP, null, null) { null }.picture)
+        assertNull(service.onboardCustomer(sub, AppConfig.CLIENT_REACT_APP, null) { null }.picture)
         coVerify(exactly = 1) { profileRepo.removePictureNotFromUserinfo(sub, AppConfig.CLIENT_REACT_APP) }
 
         coEvery { profileRepo.removePictureNotFromUserinfo(any(), any()) } throws RuntimeException("throttled")
-        assertNull(service.onboardCustomer(sub, AppConfig.CLIENT_REACT_APP, null, null) { null }.picture)
+        assertNull(service.onboardCustomer(sub, AppConfig.CLIENT_REACT_APP, null) { null }.picture)
     }
 
     @Test
@@ -266,7 +266,7 @@ class OnboardingIdentityTest {
         coEvery { profileRepo.getCustomerProfile(sub, AppConfig.CLIENT_REACT_APP) } returns legacy
         coEvery { profileRepo.refreshIdentity(any(), any(), any(), any(), any()) } returns Unit
 
-        val profile = service.onboardCustomer(sub, AppConfig.CLIENT_REACT_APP, null, null) { info(null, picture = "https://cdn.example.com/a.png") }
+        val profile = service.onboardCustomer(sub, AppConfig.CLIENT_REACT_APP, null) { info(null, picture = "https://cdn.example.com/a.png") }
 
         assertEquals("https://cdn.example.com/a.png", profile.picture)
         coVerify(exactly = 0) { profileRepo.removePictureNotFromUserinfo(any(), any()) }

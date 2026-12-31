@@ -3,7 +3,6 @@ package com.genflowly.service
 import com.genflowly.di.AppScope
 import com.genflowly.observability.Metrics
 import com.genflowly.providers.CodingJobsClient
-import com.genflowly.providers.CustomerDocumentsPurger
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.S3Provider
 import com.genflowly.repository.ActivityDetailRepository
@@ -19,33 +18,36 @@ import org.slf4j.LoggerFactory
 import software.amazon.awssdk.services.s3.model.S3Exception
 
 /**
- * Permanent deletion of one conversation or note, everywhere we store it, and
- * of the coding records of an agent's deleted test run.
+ * Permanent deletion of one conversation, everywhere we store it, and of the
+ * coding records of an agent's deleted test run.
  *
  * A request removes what makes the item reachable before it returns, so no
  * listing, link or search can show it again: a conversation's row and every
- * share of it (its public link included), or a note's row. A job in
- * PurgeJobs ([PurgeJobWorker] resumes it after a restart or failure) then
- * deletes the rest in stages:
+ * share of it (its public link included). A job in PurgeJobs
+ * ([PurgeJobWorker] resumes it after a restart or failure) then deletes the
+ * rest in stages:
  *
  * - Conversation: the files its messages reference and its replies' step
  *   texts, then the messages and the rows about it (vector-DB queue,
  *   memory-extraction bookkeeping, instruction usage, the coding jobs its
  *   runs made, whoever ran them, the excerpt and title of reports on it),
  *   then its vectors.
- * - Note: its batch-mode document, every version, then its vectors.
  * - Test run: [AgentTestRunRepository] has deleted its row and record; the
  *   job deletes its coding jobs' audit records and the retrieval server's
  *   copies of them.
+ *
+ * The index is told of a conversation once its messages are gone, and again
+ * after the final sweep: that message is a job of its own ([IndexEvents]).
  *
  * The vectors live in the customer's vector DB, which may be unreachable: the
  * job then stays open and retries until they are gone, and
  * [PurgeEscalation] tells support once it has taken too long; an admin can
  * waive the vectors of a vector DB that is gone for good ([PurgeJob.vectorsWaived]).
  *
- * A reply still generating, or an encoding run still in flight, can write
- * after a stage ran, so [FINAL_SWEEP_DELAY] after the request every stage
- * runs once more. Facts learned from the item stay: they are managed in
+ * A deleted conversation takes no message, but an encoding run still in
+ * flight can write after a stage ran, so [FINAL_SWEEP_DELAY] after the
+ * request every stage runs once more. Deleting the same thing after that
+ * starts the job again. Facts learned from the item stay: they are managed in
  * Settings, and other conversations may have taught them too.
  *
  * Files are shared along the owner's own forks (a fork copies the file
@@ -66,7 +68,6 @@ class ContentDeletionService(
     private val runner: PurgeJobRunner,
     private val purge: PurgeRepository,
     private val s3Provider: S3Provider,
-    private val documentsPurger: CustomerDocumentsPurger,
     private val retrievalServerClient: RetrievalServerClient,
     private val appScope: AppScope,
     /** The coding jobs' audit records, deleted with the conversation or test run whose runs made them. */
@@ -75,6 +76,8 @@ class ContentDeletionService(
     private val codingJobs: CodingJobsClient? = null,
     /** What an unreachable vector DB leads to; without it the job just keeps retrying. */
     private val escalation: PurgeEscalation? = null,
+    /** Has the index drop a conversation once its messages are gone. */
+    private val index: IndexEvents? = null,
     private val clock: () -> Instant = Instant::now
 ) : PurgeJobHandler {
     private val logger = LoggerFactory.getLogger(ContentDeletionService::class.java)
@@ -87,10 +90,6 @@ class ContentDeletionService(
     suspend fun requestConversationDeletion(customerId: String, conversationId: String, parentId: String?) =
         request(PurgeJob(PurgeJobType.CONVERSATION, customerId, conversationId, clock(), parentId = parentId))
 
-    /** Deletes the note [noteKey] of [customerId]. Returns once nothing can show it. */
-    suspend fun requestNoteDeletion(customerId: String, noteKey: String) =
-        request(PurgeJob(PurgeJobType.NOTE, customerId, noteKey, clock()))
-
     /**
      * Deletes the coding records of [customerId]'s test run [runId], whose row and record are being
      * deleted. Returns once the job is recorded, so it is retried until done; throws if it can't be.
@@ -98,10 +97,14 @@ class ContentDeletionService(
     suspend fun requestTestRunDeletion(customerId: String, runId: String) =
         request(PurgeJob(PurgeJobType.TEST_RUN, customerId, runId, clock()))
 
+    /**
+     * Starts [requested], again if an earlier deletion of the same thing has finished. One still to
+     * finish goes on as it is, and what it was asked to delete is hidden once more.
+     */
     private suspend fun request(requested: PurgeJob) {
         require(AccountDeletionService.isDeletableCustomerId(requested.customerId)) { "Not a deletable customer id" }
         require(!requested.itemId.isNullOrBlank()) { "Nothing to delete" }
-        val created = purgeJobs.createIfAbsent(requested, dueAt = requested.requestedAt.plus(PurgeJobRunner.LEASE))
+        val created = purgeJobs.createOrRestart(requested, dueAt = requested.requestedAt.plus(PurgeJobRunner.LEASE))
         val job = purgeJobs.get(requested.type, requested.customerId, requested.itemId) ?: requested
         try {
             hide(job)
@@ -126,7 +129,7 @@ class ContentDeletionService(
         }
 
         if (stage < STAGE_HIDDEN) { hide(job); completed(STAGE_HIDDEN) }
-        if (stage < STAGE_CONTENT) { deleteContent(job); completed(STAGE_CONTENT) }
+        if (stage < STAGE_CONTENT) { deleteContent(job); tellIndex(job); completed(STAGE_CONTENT) }
         // A test run is listed only once it ended: no reply can add to it, and it has no vectors.
         if (job.type == PurgeJobType.TEST_RUN) return PurgeOutcome.Done
         if (stage < STAGE_VECTORS) { deleteVectors(job); completed(STAGE_VECTORS) }
@@ -135,9 +138,15 @@ class ContentDeletionService(
         if (clock().isBefore(finalSweepAt)) return PurgeOutcome.WaitUntil(finalSweepAt)
         hide(job)
         deleteContent(job)
+        tellIndex(job)
         deleteKeptFilesNoLongerUsed(job)
         deleteVectors(job)
         return PurgeOutcome.Done
+    }
+
+    /** Before the vectors: their vector DB being away doesn't keep the words. */
+    private suspend fun tellIndex(job: PurgeJob) {
+        if (job.type == PurgeJobType.CONVERSATION) index?.run { request(deletedConversation(job.customerId, job.itemId ?: return)) }
     }
 
     private suspend fun hide(job: PurgeJob) {
@@ -147,11 +156,7 @@ class ContentDeletionService(
                 purge.deleteConversationShares(itemId)
                 purge.deleteConversationRow(job.customerId, itemId)
             }
-            PurgeJobType.NOTE -> {
-                purge.deleteNoteRow(job.customerId, itemId)
-                purge.deletePendingVectorRow(job.customerId, itemId)
-            }
-            PurgeJobType.TEST_RUN, PurgeJobType.ACCOUNT -> Unit
+            else -> Unit
         }
     }
 
@@ -173,14 +178,11 @@ class ContentDeletionService(
                 codingJobs?.deleteConversationJobs(job.customerId, listOf(itemId))
                 if (messages > 0) logger.info("Deleted {} message(s) of conversation {}", messages, itemId)
             }
-            PurgeJobType.NOTE -> {
-                if (documentsPurger.isConfigured) documentsPurger.purgeNote(job.customerId, itemId)
-            }
             PurgeJobType.TEST_RUN -> {
                 codingAudit?.deleteJobsOfRun(job.customerId, itemId)
                 codingJobs?.deleteRunJobs(job.customerId, listOf(itemId))
             }
-            PurgeJobType.ACCOUNT -> Unit
+            else -> Unit
         }
     }
 
@@ -271,10 +273,7 @@ class ContentDeletionService(
         try {
             when (job.type) {
                 PurgeJobType.CONVERSATION -> retrievalServerClient.deleteConversationVectors(job.customerId, itemId)
-                PurgeJobType.NOTE -> check(retrievalServerClient.deleteNoteVectors(job.customerId, itemId)) {
-                    "Vector delete failed"
-                }
-                PurgeJobType.TEST_RUN, PurgeJobType.ACCOUNT -> Unit
+                else -> Unit
             }
         } catch (e: CancellationException) {
             throw e

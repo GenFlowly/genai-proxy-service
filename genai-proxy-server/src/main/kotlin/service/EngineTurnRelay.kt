@@ -26,7 +26,8 @@ private val logger = KotlinLogging.logger {}
  * relay forwards the web app's body as it came, passes the frames through and
  * keeps what cancel and reattach need. A turn the engine doesn't take (its
  * route refuses, is down, or is older than this one) falls back to the Kotlin
- * path, so the switch never costs a reply.
+ * path, so the switch never costs a reply. Whether the engine took it says the
+ * row of its run ([com.genflowly.providers.EngineRunRecord]), so none is run twice.
  */
 class EngineTurnRelay(
     private val turns: EngineTurnsClient,
@@ -41,12 +42,33 @@ class EngineTurnRelay(
         val instructionId: String?,
         val instructionVersion: String?,
         val frames: Flow<String>,
-    )
+        private val relayed: Relayed,
+    ) {
+        val replyStored: Boolean get() = relayed.replyStored
+    }
+
+    /** [body]'s frames as they come, and what the closing `done` said of them. */
+    class Relayed(body: Flow<String>) {
+        @Volatile var status: String? = null
+            private set
+
+        /** Whether the [frames] ended with word that the reply is stored. One that ended in an error, or broke off, may be stored later. */
+        val replyStored: Boolean get() = status == "ok" || status == "cancelled"
+
+        val frames: Flow<String> = flow {
+            var tail = ""
+            body.collect { chunk ->
+                tail = (tail + chunk).takeLast(TAIL_CHARS)
+                emit(chunk)
+            }
+            status = doneStatus(tail)
+        }
+    }
 
     /** response message id or client generation id -> (customer, run) */
     private val active = ConcurrentHashMap<String, Pair<String, String>>()
 
-    /** Null when the engine didn't take the turn: the caller runs the Kotlin path. */
+    /** Null when the engine didn't take the turn: the caller runs the Kotlin path. Throws when it did and its stream can't be had ([EngineTurnsClient.streamTurn]). */
     suspend fun start(identity: EngineIdentity, requestJson: String, config: AIConfig, generationId: String?): Started? {
         val opened = turns.streamTurn(identity, requestJson) ?: return fallback(identity)
         fun header(name: String) = opened.headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
@@ -54,6 +76,7 @@ class EngineTurnRelay(
         val runId = header(RUN_ID)
         val ids = listOfNotNull(responseMessageId.takeIf { it.isNotBlank() }, generationId?.takeIf { it.isNotBlank() })
         if (runId != null) ids.forEach { active[it] = identity.customerId to runId }
+        val relayed = Relayed(opened.body)
         return Started(
             conversationId = header(CONVERSATION_ID).orEmpty(),
             messageId = header(MESSAGE_ID).orEmpty(),
@@ -61,11 +84,12 @@ class EngineTurnRelay(
             runId = runId.orEmpty(),
             instructionId = header(INSTRUCTION_ID),
             instructionVersion = header(INSTRUCTION_VERSION),
-            frames = counted(opened.body, config) { ids.forEach(active::remove) },
+            frames = counted(relayed, config) { ids.forEach(active::remove) },
+            relayed = relayed,
         )
     }
 
-    /** The non-streaming turn's response body, or null when the engine didn't take it. */
+    /** The non-streaming turn's response body, or null when the engine didn't take it. Throws when it did and its answer is lost ([EngineTurnsClient.completeTurn]). */
     suspend fun complete(identity: EngineIdentity, requestJson: String): String? =
         turns.completeTurn(identity, requestJson) ?: run { fallback(identity); null }
 
@@ -77,8 +101,8 @@ class EngineTurnRelay(
     }
 
     /** The run's frames from [fromSeq] for its owner, or null when the engine has none. */
-    suspend fun reattach(identity: EngineIdentity, runId: String, fromSeq: Long): Flow<String>? =
-        turns.reattach(identity, runId, fromSeq)?.body
+    suspend fun reattach(identity: EngineIdentity, runId: String, fromSeq: Long): Relayed? =
+        turns.reattach(identity, runId, fromSeq)?.let { Relayed(it.body) }
 
     private fun fallback(identity: EngineIdentity): Started? {
         Metrics.count("generation_path_fallback_total", 1.0, "path" to GenerationPath.ENGINE.label)
@@ -86,16 +110,12 @@ class EngineTurnRelay(
         return null
     }
 
-    /** [body] relayed as it comes; its closing `done` status counts in generation_total under path engine. */
-    private fun counted(body: Flow<String>, config: AIConfig, finished: () -> Unit): Flow<String> = flow {
-        var tail = ""
+    /** The frames of [relayed]; their closing `done` status counts in generation_total under path engine. */
+    private fun counted(relayed: Relayed, config: AIConfig, finished: () -> Unit): Flow<String> = flow {
         var status = RELAY_CLOSED
         try {
-            body.collect { chunk ->
-                tail = (tail + chunk).takeLast(TAIL_CHARS)
-                emit(chunk)
-            }
-            status = doneStatus(tail) ?: "error"
+            relayed.frames.collect { emit(it) }
+            status = relayed.status ?: "error"
         } finally {
             finished()
             Metrics.count(
@@ -129,9 +149,10 @@ class EngineTurnRelay(
 }
 
 /**
- * Ids of the runs the engine path starts, `eng_<customerId>_<hex>` (the
- * engine's turn route mints them): the owner is in the id, so reattach and
- * resume can check the caller without a conversation (as [TestRuns]).
+ * Ids of the runs the engine path starts, `eng_<customerId>_<hex>`, given by
+ * the proxy with the turn: the owner is in the id, so reattach and resume can
+ * check the caller without a conversation (as [TestRuns]), and so does the
+ * engine for every question about the run.
  */
 object EngineRuns {
     private const val PREFIX = "eng_"

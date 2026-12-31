@@ -12,7 +12,8 @@ data class OnboardCustomerResponse(
     val customerName: String?,
     val customerPicture: String?,
     val customerInstructions: List<InstructionResponse>?,
-    val vectorDBConfigStatusList: List<VectorDBConfigStatus> = emptyList(),
+    /** Null when it couldn't be read; the apps then keep what they know. */
+    val vectorDBConfigStatusList: List<VectorDBConfigStatus>?,
     val onboardingCompleted: Boolean = true,
     /** True until the customer agrees to the current version of the AI data consent screen. */
     val aiDataConsentRequired: Boolean = false,

@@ -13,19 +13,30 @@ import com.genflowly.models.AccountTier
 import com.genflowly.models.CustomerAccount
 import com.genflowly.repository.CustomerCredentialsRepository
 import com.genflowly.repository.CustomerProfileRepository
+import com.genflowly.repository.KeySave
 import com.genflowly.service.CustomerAccountAdminService
 import com.genflowly.service.CustomerClassBackfill
 import com.genflowly.service.CustomerProfileService
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import mu.KotlinLogging
 import org.junit.jupiter.api.Tag
+import software.amazon.awssdk.core.exception.ApiCallTimeoutException
+import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.DeleteItemRequest
+import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItemsRequest
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItemsResponse
+import software.amazon.awssdk.services.dynamodb.model.TransactionCanceledException
+import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -209,7 +220,9 @@ class CustomerClassContractTest {
         assertTrue(credentials.getCustomerVendorItems("CU-staging").none { it["aiVendor"]?.s()?.endsWith("#PENDING") == true })
         assertNull(credentials.getCustomerApiKey("OPENAI", "CU-staging"))
 
-        assertTrue(credentials.promoteStagedApiKey("CU-staging", "OPENAI"))
+        assertNull(credentials.promoteStagedApiKey("CU-staging", "OPENAI", "ciphertext-of-another-save"))
+        assertFalse(credentials.hasStoredVendorKey("CU-staging"))
+        assertTrue(credentials.promoteStagedApiKey("CU-staging", "OPENAI", "ciphertext-new") is KeySave.Saved)
 
         assertTrue(credentials.hasStoredVendorKey("CU-staging"))
         assertEquals("ciphertext-new", credentials.getCustomerApiKey("OPENAI", "CU-staging"))
@@ -217,12 +230,87 @@ class CustomerClassContractTest {
             it.tableName(CUSTOMER_API_KEY_TABLE).key(mapOf("customerId" to s("CU-staging"), "aiVendor" to s("OPENAI#PENDING")))
         }.item()
         assertTrue(staged.isNullOrEmpty())
-        assertFalse(credentials.promoteStagedApiKey("CU-staging", "OPENAI"))
+        assertNull(credentials.promoteStagedApiKey("CU-staging", "OPENAI", "ciphertext-new"))
 
         // A refused key's staging item is removed and leaves no key behind.
         credentials.saveStagedApiKey("CU-refused", "VOYAGE", "ciphertext-bad")
-        credentials.deleteStagedApiKey("CU-refused", "VOYAGE")
+        assertFalse(credentials.deleteStagedApiKey("CU-refused", "VOYAGE", "ciphertext-of-another-save"))
+        assertTrue(credentials.deleteStagedApiKey("CU-refused", "VOYAGE", "ciphertext-bad"))
         assertFalse(credentials.hasStoredVendorKey("CU-refused"))
+    }
+
+    @Test
+    fun `a key that is being checked when it is removed is never stored, alone or with all others`() = runTest {
+        for (customerId in listOf("CU-all", "CU-one")) {
+            credentials.saveCustomerApiKey(customerId, "OPENAI", "ciphertext-old")
+            // One takes the place of a stored key, the other is that vendor's first.
+            for (vendor in listOf("OPENAI", "HUGGINGFACE")) {
+                credentials.saveStagedApiKey(customerId, vendor, "ciphertext-new")
+                credentials.saveStagedApiKey("$customerId-other", vendor, "ciphertext-new")
+            }
+
+            if (customerId == "CU-all") {
+                assertEquals(1, credentials.deleteAllCustomerApiKeys(customerId))
+            } else {
+                for (vendor in listOf("OPENAI", "HUGGINGFACE")) credentials.deleteCustomerApiKey(customerId, vendor)
+            }
+
+            for (vendor in listOf("OPENAI", "HUGGINGFACE")) {
+                assertNull(credentials.promoteStagedApiKey(customerId, vendor, "ciphertext-new"), "$customerId $vendor")
+                assertTrue(credentials.promoteStagedApiKey("$customerId-other", vendor, "ciphertext-new") is KeySave.Saved, "another account's")
+            }
+            assertFalse(credentials.hasStoredVendorKey(customerId))
+        }
+    }
+
+    @Test
+    fun `a key that is removed while it is being stored is gone, whichever comes first`() = runTest {
+        val removals = mapOf<String, suspend (String) -> Unit>(
+            "alone" to { credentials.deleteCustomerApiKey(it, "OPENAI") },
+            "with all others" to { credentials.deleteAllCustomerApiKeys(it) },
+        )
+        for ((how, remove) in removals) for (stored in listOf(null, "ciphertext-old")) for (moment in 0..5) {
+            val customerId = "CU-$how-$stored-$moment"
+            stored?.let { credentials.saveCustomerApiKey(customerId, "OPENAI", it) }
+            credentials.saveStagedApiKey(customerId, "OPENAI", "ciphertext-new")
+            var call = 0
+            fun atItsMoment() { if (call++ == moment) runBlocking { remove(customerId) } }
+            // Between any two calls of the promotion, whatever calls it makes.
+            val server = object : DynamoDbClient by ddb {
+                override fun getItem(request: GetItemRequest) = ddb.getItem(request).also { atItsMoment() }
+                override fun updateItem(request: UpdateItemRequest) = ddb.updateItem(request).also { atItsMoment() }
+                override fun deleteItem(request: DeleteItemRequest) = ddb.deleteItem(request).also { atItsMoment() }
+                override fun transactWriteItems(request: TransactWriteItemsRequest) = ddb.transactWriteItems(request).also { atItsMoment() }
+            }
+            CustomerCredentialsRepository(server, logger).promoteStagedApiKey(customerId, "OPENAI", "ciphertext-new")
+            if (call <= moment) break
+            assertFalse(credentials.hasStoredVendorKey(customerId), "$customerId")
+            assertNull(credentials.promoteStagedApiKey(customerId, "OPENAI", "ciphertext-new"), "$customerId")
+        }
+    }
+
+    @Test
+    fun `a checked key that can't be stored doesn't stay behind`() = runTest {
+        credentials.saveCustomerApiKey("CU-kept", "OPENAI", "ciphertext-old")
+        credentials.saveStagedApiKey("CU-kept", "OPENAI", "ciphertext-new")
+        assertEquals(KeySave.AnotherKey, credentials.promoteStagedApiKey("CU-kept", "OPENAI", "ciphertext-new", known = "none"))
+        assertEquals("ciphertext-old", credentials.getCustomerApiKey("OPENAI", "CU-kept"))
+        assertFalse(credentials.deleteStagedApiKey("CU-kept", "OPENAI", "ciphertext-new"))
+
+        // The write is given up on, and arrives afterwards.
+        credentials.saveStagedApiKey("CU-kept", "OPENAI", "ciphertext-new")
+        lateinit var late: TransactWriteItemsRequest
+        val silent = object : DynamoDbClient by ddb {
+            override fun getItem(request: GetItemRequest) = ddb.getItem(request)
+            override fun deleteItem(request: DeleteItemRequest) = ddb.deleteItem(request)
+            override fun transactWriteItems(request: TransactWriteItemsRequest): TransactWriteItemsResponse {
+                late = request
+                throw ApiCallTimeoutException.create(1)
+            }
+        }
+        assertFailsWith<ApiCallTimeoutException> { CustomerCredentialsRepository(silent, logger).promoteStagedApiKey("CU-kept", "OPENAI", "ciphertext-new") }
+        assertFailsWith<TransactionCanceledException> { ddb.transactWriteItems(late) }
+        assertEquals("ciphertext-old", credentials.getCustomerApiKey("OPENAI", "CU-kept"))
     }
 
     @Test

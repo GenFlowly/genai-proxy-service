@@ -1,5 +1,0 @@
-# Base requirements - common across all Lambda functions
-boto3>=1.35.0
-pydantic
-requests>=2.31.0
-genflowly-encoding-library>=0.1.49

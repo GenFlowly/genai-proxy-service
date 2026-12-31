@@ -1,3 +1,8 @@
+// Only listens for presses: the bar inside is the page's own flex child
+.subBar {
+    display: contents;
+}
+
 // 📱 The turn in view, as the desktop sub-bar shows it: Q-badge, prompt, and
 // where it is among the turns; the prompt gives way first
 .turn {

@@ -51,6 +51,7 @@ export class S3Stack extends cdk.Stack {
             ],
         });
 
+        // Nothing writes to either bucket any more; they stay for what they hold.
         new CfnOutput(this, `${RESOURCE_NAMES.ENCODING_SERVICE}-${props.stage}-bucket-output`, {
             value: this.rawEmailBucket.bucketName,
         });

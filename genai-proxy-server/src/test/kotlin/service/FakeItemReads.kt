@@ -1,5 +1,6 @@
 package com.genflowly.service
 
+import com.genflowly.models.FrozenPart
 import com.genflowly.models.Instruction
 import com.genflowly.models.ShareRole
 import com.genflowly.repository.InstructionRepository
@@ -25,11 +26,11 @@ fun SharedUsersResolver.answersRoles(shares: (String) -> List<Pair<String, Share
 fun InstructionRepository.answersFrom(rows: () -> Collection<Instruction>) {
     val repo = this
     fun newest(of: (Instruction) -> Boolean) = rows().filter(of).groupBy { it.id }.values.map { all -> all.maxBy { it.version ?: 1 } }
-    coEvery { repo.heads(any()) } answers {
+    coEvery { repo.heads(any(), any()) } answers {
         val byId = newest { true }.associateBy { it.id }
         firstArg<Collection<String>>().mapNotNull { byId[it]?.head() }
     }
-    coEvery { repo.head(any()) } answers { newest { it.id == firstArg<String>() }.firstOrNull()?.head() }
+    coEvery { repo.head(any(), any()) } answers { newest { it.id == firstArg<String>() }.firstOrNull()?.head() }
     coEvery { repo.nameOf(any(), any()) } answers {
         val version = secondArg<Int?>()
         val row = if (version == null) newest { it.id == firstArg<String>() }.firstOrNull() else rows().firstOrNull { it.id == firstArg<String>() && it.version == version }
@@ -49,6 +50,10 @@ fun InstructionRepository.answersFrom(rows: () -> Collection<Instruction>) {
     }
     coEvery { repo.findBySyncClientId(any(), any()) } answers {
         rows().firstOrNull { it.creator == firstArg<String>() && it.syncClientId == secondArg<String>() }?.id
+    }
+    coEvery { repo.lastShown(any(), any()) } answers {
+        val frozen = rows().filter { it.id == firstArg<String>() }.sortedBy { it.version ?: 1 }.fold(emptyMap<String, FrozenPart>()) { shown, row -> shown + row.frozen }
+        frozen.filterKeys { it in secondArg<Set<String>>() }
     }
     coEvery { repo.syncClientIdOf(any()) } answers { rows().firstOrNull { it.id == firstArg<String>() && it.version == 1 }?.syncClientId }
 }

@@ -29,6 +29,7 @@ from graph import durable_serializer
 from graph.durable_serializer import NAME, StrictJsonSerializer, UnsafeSerializationError
 from graph.persisted_errors import PersistedError, ScrubbingSerializer
 from graph_tools.base import Artifact, Source, ToolResult
+from ports.cloud import postgres_tls
 from streaming import user_facing_llm_error
 
 KEY = "sk-" + "proj-TEST0123456789abcdefghijklmnopqrstuvwxyz"
@@ -262,7 +263,7 @@ class DatabaseTlsTest(unittest.TestCase):
             self.assertEqual(durable_runtime._database_url(), self.URL + "?sslmode=require")
 
     def test_the_ca_file_is_private(self):
-        path = durable_runtime._write_root_cert(self.PEM)
+        path = postgres_tls.write_root_cert(self.PEM)
         self.addCleanup(os.remove, path)
         self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
         with open(path) as f:
@@ -346,8 +347,9 @@ class StartupHousekeepingTest(unittest.IsolatedAsyncioTestCase):
             await run_cleanup.sweep(3600, 300)
         streamed = conn.sql[-1]
         self.assertIn("DELETE FROM run_events e WHERE NOT e.terminal", streamed)
-        self.assertIn("w.completed_at <= %s", streamed)
-        statuses, cutoff_ms = conn.params[-1]
+        self.assertIn("w.completed_at <= %s AND w.attributes->>'reply' IS DISTINCT FROM %s", streamed)
+        statuses, cutoff_ms, kept = conn.params[-1]
+        self.assertEqual(kept, "due", "the reply is still made of them: test_run_cleanup.StreamedEventsTest")
         self.assertIn("SUCCESS", statuses)
         self.assertAlmostEqual(cutoff_ms / 1000, datetime.datetime.now().timestamp() - 300, delta=5)
 

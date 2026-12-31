@@ -57,6 +57,18 @@ class EngineTurnRelayTest {
     }
 
     @Test
+    fun `the reply counts as stored only when the stream's end says so`() = runTest {
+        suspend fun stored(vararg end: String): Boolean {
+            answers(frames.dropLast(1) + end)
+            return assertNotNull(relay.start(identity, "{}", config, null)).also { assertFalse(it.replyStored); it.frames.toList() }.replyStored
+        }
+        assertTrue(stored("{\"t\":\"done\",\"status\":\"ok\"}\n"))
+        assertTrue(stored("{\"t\":\"done\",\"status\":\"cancelled\"}\n"))
+        assertFalse(stored("{\"t\":\"done\",\"status\":\"error\",\"c\":\"TURN_REPLY_NOT_SAVED\"}\n"))
+        assertFalse(stored())
+    }
+
+    @Test
     fun `a turn the engine doesn't take hands back to the Kotlin path`() = runTest {
         coEvery { turns.streamTurn(identity, any()) } returns null
         assertNull(relay.start(identity, "{}", config, null))

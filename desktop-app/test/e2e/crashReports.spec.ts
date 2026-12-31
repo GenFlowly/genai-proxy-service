@@ -96,7 +96,11 @@ test.describe('crash reports and Export diagnostics (UA-627), CI mode, against a
     expect(JSON.parse(fs.readFileSync(path.join(userDataDir, 'crash-reports.json'), 'utf8'))).toEqual({ on: false });
     await bridge('setCrashReports', true);
 
-    fs.writeFileSync(path.join(userDataDir, 'logs', 'engine.log'), `{"event":"engine output","line":"key ${d.key} token ${d.token} at ${os.homedir()}/Projects/acme"}\n`);
+    fs.writeFileSync(path.join(userDataDir, 'logs', 'engine.log'), [
+      { event: 'engine output', stream: 'stderr', line: `ValueError: ${PROMPT}` },
+      { event: 'turn failed', message: PROMPT },
+      { at: new Date().toISOString(), v: 2, event: 'engine output', stream: 'stderr', line: `key ${d.key} token ${d.token} at ${os.homedir()}/Projects/acme` },
+    ].map((entry) => `${JSON.stringify(entry)}\n`).join(''));
     expect(await bridge('exportDiagnostics')).toBe(true);
     const [zip] = fs.readdirSync(folder).filter((name) => name.endsWith('.zip'));
     expect(zip).toMatch(/^Unbiase Code diagnostics \d{4}-\d{2}-\d{2}\.zip$/);
@@ -105,6 +109,8 @@ test.describe('crash reports and Export diagnostics (UA-627), CI mode, against a
     const files = fs.readdirSync(unzipped).map((name) => path.join(unzipped, name));
     expect(files.map((f) => path.basename(f))).toEqual(expect.arrayContaining(['about.txt', 'engine.log', 'runner.log']));
     expect(scan(d, { files })).toEqual([]);
+    expect(files.filter((f) => fs.readFileSync(f, 'utf8').includes(PROMPT))).toEqual([]);
+    expect(fs.readFileSync(path.join(unzipped, 'engine.log'), 'utf8').trim().split('\n')).toHaveLength(3);
 
     fs.rmSync(unzipped, { recursive: true, force: true });
     fs.rmSync(path.join(folder, zip));

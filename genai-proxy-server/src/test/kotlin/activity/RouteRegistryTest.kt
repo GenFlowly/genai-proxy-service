@@ -97,14 +97,14 @@ class RouteRegistryTest {
                     mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
                     mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
                     mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
-                    mockk(relaxed = true), mockk(relaxed = true), appConfig, mockk(relaxed = true),
+                    mockk(relaxed = true), appConfig, mockk(relaxed = true),
                     mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
                     codingAudit = mockk(relaxed = true), localMcpServers = mockk(relaxed = true),
                     adminGuard = guard, cacheVersionService = mockk(relaxed = true),
                     customerAccounts = mockk(relaxed = true), paygoCaps = mockk(relaxed = true),
                     customerUsage = mockk(relaxed = true), desktopReleases = mockk(relaxed = true),
                     buildSync = mockk(relaxed = true), devices = mockk(relaxed = true), deviceKeys = mockk(relaxed = true),
-                    vectorSync = mockk(relaxed = true), accountEmbeddingModel = mockk(relaxed = true),
+                    olderItems = mockk(relaxed = true), 
                     partService = mockk(relaxed = true), engineRelay = mockk(relaxed = true),
                 )
                 routes = leaves(plugin(RoutingRoot))
@@ -122,6 +122,12 @@ class RouteRegistryTest {
         val unauthenticated = routes.filterNot { it.authenticated }.map { "${it.method} ${it.path}" }.toSet()
         assertEquals(emptySet(), unauthenticated - publicRoutes, "routes answering without a credential")
         assertTrue("GET /api/v1/desktop/releases" in unauthenticated, "public routes: $unauthenticated")
+    }
+
+    @Test
+    fun `no route serves notes`() {
+        val paths = productionRoutes(docs = false).map { it.path }
+        assertEquals(emptyList(), paths.filter { "notes" in it.split('/') })
     }
 
     @Test

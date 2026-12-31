@@ -10,6 +10,7 @@ import { APIKeyStatus } from '../../../models/storeCustomerVendorAPIKeys.models'
 import { getAiPreferences, mergeAiPreferences, replaceAiPreferences } from '../../../stores/aiPreferencesStore';
 import { withQueryClient } from '../../../test/utils/queryWrapper';
 import { renderSettingsPage } from '../settingsTestUtils';
+import { answerCalls } from '../../../test/utils/answerCalls';
 
 jest.mock('../../../context/AuthContext');
 jest.mock('../../../context/ToastContext');
@@ -55,6 +56,10 @@ describe('EmbeddingModelDefaults', () => {
     };
 
     beforeEach(() => {
+        answerCalls({
+            'GET /api/v1/providers': { providers: [] },
+            'GET /api/v1/embedding-models/older-items': { canEmbedAgain: false },
+        });
         jest.clearAllMocks();
         localStorage.clear();
         testSeq += 1;

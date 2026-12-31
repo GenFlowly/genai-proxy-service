@@ -1,4 +1,5 @@
 import { AccountClass, PaygoTier, PaygoUsage } from '../models/onboardUser.models'
+import { hasLeftPage } from '../utils/accountFetch'
 import type { ServerMessage } from '../utils/serverMessage'
 import { customerKey, StorageSuffix } from '../utils/storageKeys'
 
@@ -106,9 +107,13 @@ export function replacePaygoAccount(
     persist()
 }
 
-/** Remembers [message] when it is a PAYGO refusal; returns whether it was one. */
-export function recordPaygoRefusal(message: ServerMessage | null | undefined): boolean {
+/**
+ * Remembers [message] when it is a PAYGO refusal; returns whether it was one. That of a call whose account, by its
+ * [token], has left the page isn't remembered: it says nothing of the one on the page.
+ */
+export function recordPaygoRefusal(message: ServerMessage | null | undefined, token = ''): boolean {
     if (!message || !isPaygoRefusal(message)) return false
+    if (hasLeftPage(token)) return true
     set({ ...state, refusal: { code: message.code, params: message.params ?? null } })
     return true
 }

@@ -189,7 +189,8 @@ extension DebugFixtures {
                 last = at
                 writing = writing || event.type == .stepWriting
                 conversation.blocks[0].responseMessages[0].activity.append(event)
-                if writing { conversation.blocks[0].responseMessages[0].text = String(answer.prefix(400)) }
+                // Longer than any phone's page: a shorter one stops the page before the reply's top
+                if writing { conversation.blocks[0].responseMessages[0].text = String(answer.prefix(1400)) }
             }
             try? await Task.sleep(for: .milliseconds(500))
             conversation.blocks[0].responseMessages[0].text = answer
@@ -218,6 +219,25 @@ extension DebugFixtures {
             status: .draft,
             sentAt: Date(timeIntervalSince1970: 1793500000)
         )]
+    }
+
+    /// `--mock-late-turn`: what reaches a chat that is already on the screen, one thing after the
+    /// other: its title, a request, and the rest of the answer once the request is settled.
+    @MainActor static func playLateTurn(into conversation: ConversationStore) {
+        conversation.blocks = approvalConversation
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2))
+            conversation.conversationTitle = "Fence-painting quote email"
+            try? await Task.sleep(for: .seconds(1))
+            conversation.awaitingInputs["approval-1"] = approvalRequest
+            while conversation.awaitingInputs["approval-1"] != nil { try? await Task.sleep(for: .milliseconds(200)) }
+            conversation.updateBlock("approval-block") { block in
+                block.responseMessages[0].text = "The email is on its way to Sam."
+                block.responseMessages[0].isLoading = false
+                block.isLoading = false
+                block.status = .resolved
+            }
+        }
     }
 
     static let approvalRequest = AwaitingInput(frame: [

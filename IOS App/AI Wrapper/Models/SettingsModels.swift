@@ -154,7 +154,30 @@ struct ToolCredentialStatus: Codable, Equatable, Identifiable {
     var connectedAt: String?
     /// Non-secret per-tool config, e.g. WEB_SEARCH's `max_searches_per_turn`.
     var settings: [String: String]?
+    /// Where a connector's key may be sent; nil for a key without a list, or a built-in tool's.
+    var addresses: [String]?
+    var savedAt: String?
     var id: String { toolType }
+}
+
+extension ToolCredentialStatus: KeyStatus {
+    static let kind = ChangeOrder.Key.Kind.tool
+    var key: ChangeOrder.Key { .tool(toolType) }
+    var isKeyStored: Bool { connected }
+}
+
+/// What is saved under a name for the address of a call: a key that goes there, one that goes only to
+/// other addresses and has to be typed again, or none.
+enum KeyState: Equatable {
+    case saved, elsewhere, none
+
+    /// A key's addresses say so where it has them; `connected` is about the connectors that use it already.
+    static func of(_ ref: String, for url: String, in statuses: [ToolCredentialStatus]) -> KeyState {
+        guard !ref.isEmpty, let status = statuses.first(where: { $0.toolType == ref }) else { return .none }
+        guard let addresses = status.addresses else { return status.connected ? .saved : .none }
+        if let address = KeyAddress.of(url.trimmingCharacters(in: .whitespacesAndNewlines)), addresses.contains(address) { return .saved }
+        return addresses.isEmpty ? .none : .elsewhere
+    }
 }
 
 struct GetToolCredentialStatusListResponse: Codable { var toolCredentialStatuses: [ToolCredentialStatus] }
@@ -168,14 +191,37 @@ struct StoreToolCredentialsRequest {
     var credentials: [String: String]?
     /// Omit to update credentials only; stored settings are left untouched.
     var settings: [String: String]?
+    /// Where a connector's key was typed for: it is sent to no other address.
+    var addresses: [String]?
+
+    var sets: [ChangeOrder.Key] {
+        (credentials == nil ? [] : [.tool(toolType)]) + (settings == nil ? [] : [.toolSettings(toolType)])
+    }
+}
+
+/// A key as it is sent to be stored.
+protocol SealedKeyBody: Encodable {
+    /// The `savedAt` of the stored key that this one may replace. Without it, it replaces any.
+    var knownSavedAt: String? { get set }
 }
 
 /// `POST /api/v1/tool-credentials`, as sent.
-struct StoreToolCredentialsBody: Encodable {
+struct StoreToolCredentialsBody: SealedKeyBody {
     var toolType: String
     var authType: String
     var sealed: SealedCredential?
     var settings: [String: String]?
+    var addresses: [String]?
+    var knownSavedAt: String?
+}
+
+extension StoreToolCredentialsBody {
+    init(_ request: StoreToolCredentialsRequest, sealed: SealedCredential?, takesAddresses: Bool) {
+        self.init(toolType: request.toolType, authType: request.authType, sealed: sealed, settings: request.settings)
+        guard takesAddresses, sealed != nil, let typed = request.addresses else { return }
+        // One that isn't an address goes as it is, so that the refusal names it.
+        addresses = typed.map { KeyAddress.of($0) ?? $0 }.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
+    }
 }
 
 struct StoreToolCredentialsResponse: Codable { var toolCredentialStatus: ToolCredentialStatus }
@@ -198,6 +244,8 @@ struct Connector: Codable, Equatable, Identifiable {
     var macs: [ConnectorMac] = []
     /// For kind "local": the server on the Mac.
     var local: LocalMcpServer?
+    /// The addresses its requests go to, as the cloud reads them (KeyAddress).
+    var addresses: [String] = []
 
     var runsOnMac: Bool { kind == "local" }
 
@@ -218,6 +266,29 @@ struct Connector: Codable, Equatable, Identifiable {
     func needsKey(_ statuses: [ToolCredentialStatus]) -> Bool {
         !runsOnMac && isConnectedNowhere(statuses)
     }
+
+    /// The connectors at other addresses that use the same key: a new one is sent there only if the person says so.
+    func keySharers(in connectors: [Connector]) -> [Connector] {
+        connectors.filter { other in
+            other.credentialRef == credentialRef && other.addresses.contains { !addresses.contains($0) }
+        }
+    }
+
+    /// The name for a new connector's key: the suggested one, or its first free variant where a
+    /// connector at another address has that one, whose key would be replaced.
+    static func freeCredentialRef(_ suggested: String, for url: String, in connectors: [Connector]) -> String {
+        let goesTo = KeyAddress.of(url)
+        func taken(_ ref: String) -> Bool {
+            connectors.contains { $0.credentialRef == ref && $0.addresses.contains { $0 != goesTo } }
+        }
+        var ref = suggested
+        var next = 2
+        while !ref.isEmpty, taken(ref) {
+            ref = "\(suggested)_\(next)"
+            next += 1
+        }
+        return ref
+    }
 }
 
 extension Connector {
@@ -233,6 +304,7 @@ extension Connector {
         cloud = try container.decodeIfPresent(Bool.self, forKey: .cloud)
         macs = try container.decodeIfPresent([ConnectorMac].self, forKey: .macs) ?? []
         local = try container.decodeIfPresent(LocalMcpServer.self, forKey: .local)
+        addresses = try container.decodeIfPresent([String].self, forKey: .addresses) ?? []
     }
 }
 
@@ -279,6 +351,15 @@ enum EmbeddingVendor {
     static let openAI = "OPENAI"
     static let voyage = "VOYAGE"
     static let huggingFace = "HUGGINGFACE"
+
+    /// What the pages call its key.
+    @MainActor static func keyLabel(_ vendor: String) -> String {
+        switch vendor {
+        case voyage: L("settingsPage.embeddingKeysSettings.voyageLabel")
+        case huggingFace: L("settingsPage.embeddingKeysSettings.huggingFaceLabel")
+        default: ProviderCatalog.shared.displayName(for: vendor)
+        }
+    }
 }
 
 struct EmbeddingKeyStatus: Codable, Equatable, Identifiable {
@@ -289,15 +370,22 @@ struct EmbeddingKeyStatus: Codable, Equatable, Identifiable {
     /// Why the key was refused or can't be used, as a server message code, and its params.
     var code: String?
     var params: [String: String]?
+    var savedAt: String?
     var id: String { vendor }
     var isSet: Bool { status == APIKeyStatus.valid || isAPIKeyValid }
+}
+
+extension EmbeddingKeyStatus: KeyStatus {
+    static let kind = ChangeOrder.Key.Kind.embedding
+    var key: ChangeOrder.Key { .embedding(vendor) }
+    var isKeyStored: Bool { status != APIKeyStatus.notSet }
 }
 
 struct GetEmbeddingKeysResponse: Codable { var statuses: [EmbeddingKeyStatus] }
 
 struct StoreEmbeddingKeyRequest: Codable { var vendor: String; var apiKey: String }
 /// `POST /store-embedding-key` as sent: the key sealed on this device in place of `apiKey` (UA-635).
-struct StoreEmbeddingKeyBody: Encodable { var vendor: String; var sealed: SealedCredential }
+struct StoreEmbeddingKeyBody: SealedKeyBody { var vendor: String; var sealed: SealedCredential; var knownSavedAt: String? }
 struct StoreEmbeddingKeyResponse: Codable { var keyStatus: EmbeddingKeyStatus }
 
 struct EmbeddingVendorModels: Codable, Equatable { var vendor: String; var models: [String] }

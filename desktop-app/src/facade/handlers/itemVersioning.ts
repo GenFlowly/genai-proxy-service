@@ -2,7 +2,7 @@ import type { Partition, StoredItem } from '../../store/buildStore';
 import type { FacadeRequest, Handler, RouteParams } from '../types';
 import {
   authorOf, canonical, comparableInstruction, contentOf, DraftRecord, fallbackName, hasParts, InstructionSnapshot, Items, ItemType, MAX_MESSAGE_CHARS,
-  normalizedInstructionDraft, normalizedPartDraft, PartSnapshot, validatedPart, VERSIONED_INSTRUCTIONS, VERSIONED_PARTS, VersionRecord,
+  newRev, normalizedInstructionDraft, normalizedPartDraft, PartSnapshot, validatedPart, VERSIONED_INSTRUCTIONS, VERSIONED_PARTS, VersionRecord,
 } from './items';
 import { bodyOf, isString, json, refuse } from './replies';
 
@@ -186,7 +186,7 @@ export function itemVersioningHandlers(items: Items): Record<string, Handler> {
       if (snapshot instanceof Response) return snapshot;
       const current = draftOf(kind, request.partition, published.item.id);
       if ((current?.rev ?? null) !== rev) return refuse(409, 'VERSION_DRAFT_CHANGED');
-      const saved = save(kind, request.partition, published.item.id, { baseVersion: body.baseVersion, rev: (current?.rev ?? 0) + 1, snapshot, restoredFrom: current?.restoredFrom ?? null });
+      const saved = save(kind, request.partition, published.item.id, { baseVersion: body.baseVersion, rev: newRev(), snapshot, restoredFrom: current?.restoredFrom ?? null });
       return json(draftResponse(kind, request.partition, published, saved));
     },
 
@@ -196,9 +196,10 @@ export function itemVersioningHandlers(items: Items): Record<string, Handler> {
       if (found instanceof Response) return found;
       const { kind, published } = found;
       if (!published.editable) return refuse(403, 'VERSION_NOT_EDITABLE');
-      const rev = request.query.get('rev');
+      const rev = request.query.get('rev')?.trim() || null;
+      if (rev && !/^[+-]?\d+$/.test(rev)) return refuse(400, 'INVALID_REQUEST_FORMAT');
       const current = draftOf(kind, request.partition, published.item.id);
-      if (current && rev !== null && current.rev !== Number(rev)) return refuse(409, 'VERSION_DRAFT_CHANGED');
+      if (current && (rev === null || current.rev !== Number(rev))) return refuse(409, 'VERSION_DRAFT_CHANGED');
       store.atomically(() => {
         kind.deleteDraft(request.partition, published.item.id);
         if (published.version === 0) kind.discard(request.partition, published.item.id);
@@ -249,7 +250,7 @@ export function itemVersioningHandlers(items: Items): Record<string, Handler> {
       const current = draftOf(kind, request.partition, published.item.id);
       if ((current?.rev ?? null) !== rev) return refuse(409, 'VERSION_DRAFT_CHANGED');
       const saved = save(kind, request.partition, published.item.id, {
-        baseVersion: published.version, rev: (current?.rev ?? 0) + 1, snapshot: kind.restorable(version.snapshot), restoredFrom: version.version,
+        baseVersion: published.version, rev: newRev(), snapshot: kind.restorable(version.snapshot), restoredFrom: version.version,
       });
       return json(draftResponse(kind, request.partition, published, saved));
     },

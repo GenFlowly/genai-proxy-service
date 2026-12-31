@@ -1,18 +1,22 @@
 fastapi
 uvicorn[standard]
 pydantic
-# No [ml] extra: embeddings are API-backed (Voyage/OpenAI) — local
-# sentence-transformers/torch would add ~1GB RSS and a multi-GB image.
-genflowly-encoding-library[prometheus]>=0.1.49
+# The repository's library: its extras name what the engine needs of it. The lock
+# leaves the library itself out; the image installs it from the checkout.
+../encoding-library[legacy,zilliz,prometheus]
 
-# Milvus client (previously came in via the encoding library's [ml] extra)
-pymilvus>=2.4.0
+# Milvus client (../encoding-library[zilliz] takes older ones too)
+pymilvus>=3.0.5
 
 # Metrics: /metrics endpoint scraped by Fly's org Prometheus
 prometheus-client
 prometheus-fastapi-instrumentator
 
 langgraph>=1.2
+# orjson has memory-safety bugs its author hasn't fixed (CVE-2026-120506, CVE-2026-111186): the
+# minimum versions of these two, pymilvus and the Postgres checkpointer are the first without it.
+langgraph-sdk>=0.4.16
+langsmith>=0.16.11
 # Durable agentic runs (see DURABLE_AGENTS_DBOS_PLAN.md): DBOS durable workflows
 # + LangGraph Postgres checkpointer on Supabase. Versions verified in the P0
 # spike against the Supabase session pooler (dbos 3.0.0, checkpoint-postgres
@@ -20,13 +24,12 @@ langgraph>=1.2
 # dbos is pinned exactly: durable_runtime._quiet_idle_polling sets DBOS internals
 # written against this version.
 dbos==3.4.0
-langgraph-checkpoint-postgres>=3.1.2
+langgraph-checkpoint-postgres>=3.3.0
 psycopg[binary,pool]>=3.3.6
 langchain-core
 langchain-openai
 langchain-anthropic
 langchain-google-genai
-langchain-text-splitters
 # Native tier of the BYOK vendor catalog (see graph/llm_factory.py) — each
 # wraps the vendor's own SDK/API. Everything else goes through ChatLiteLLM.
 langchain-xai
@@ -49,8 +52,8 @@ cryptography
 # image type/size; we sniff and losslessly convert/downscale for the vendors.
 # Pillow >= 11.3: first manylinux wheels bundling libavif (native AVIF decode).
 # pi-heif: the decode-only HEIF/HEIC build of pillow-heif (BSD + LGPL libheif/
-# libde265; no GPL x265 encoder). Both ship manylinux wheels for CPython 3.11
-# x86_64 — no build deps needed in the python:3.11-slim image.
+# libde265; no GPL x265 encoder). Both ship manylinux wheels for CPython 3.12
+# x86_64 — no build deps needed in the python:3.12-slim image.
 Pillow>=11.3
 pi-heif>=1.1
 # Camera RAW (DNG, CR2/CR3, NEF, ARW, RAF, ORF, RW2, PEF, X3F, ...): rawpy
@@ -72,6 +75,7 @@ pypdfium2
 pdfplumber
 
 # Model catalog for /models listing (capability metadata per model)
+# With litellm 1.109.1, no model we ship was retired on 2026-12-29 (tests/test_shipped_models.py).
 litellm
 
 # Live vendor model-metadata lookups (/models/metadata)

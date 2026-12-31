@@ -54,9 +54,14 @@ beforeEach(() => {
     })
     jest.spyOn(partService, 'searchParts').mockResolvedValue({ parts: [LIBRARY[0]] })
     jest.spyOn(partService, 'getPart').mockImplementation(async (_t, id) => [...MINE, ...SHARED, ...LIBRARY].find(p => p.id === id)!)
+    jest.spyOn(partService, 'getPartFollowers').mockResolvedValue({ followers: [], hidden: 0, failed: [] })
+    jest.spyOn(partService, 'getPartSharedUsers').mockResolvedValue([])
     jest.spyOn(instructionService, 'getInstructionUsage').mockResolvedValue({ usageCount: 0, conversations: [] })
     jest.spyOn(instructionService, 'getInstructionSharedUsers').mockResolvedValue([])
     jest.spyOn(versioningService, 'getDraft').mockResolvedValue({ publishedVersion: 2, draft: null })
+    jest.spyOn(versioningService, 'saveDraft').mockImplementation(async (_t, _k, _id, req) => ({
+        publishedVersion: 2, draft: { baseVersion: req.baseVersion, rev: (req.rev ?? 0) + 1, updatedAt: 'now' },
+    }))
     jest.spyOn(versioningService, 'getVersionHistory').mockResolvedValue({ type: 'instructions', entityId: 'x', publishedVersion: 2, versions: [] })
 })
 
@@ -115,15 +120,24 @@ describe('the Library', () => {
         expect(partService.searchParts).toHaveBeenCalledWith('tok', 'cite', 'library', 50)
     })
 
-    test('an account whose search isn\'t set up filters the Library on the page', async () => {
-        ;(partService.searchParts as jest.Mock).mockRejectedValue(new ServerMessageError('Not set up', 409, 'SEARCH_NOT_CONFIGURED'))
+    test('a search by keyword shows what it found and what a key adds', async () => {
+        ;(partService.searchParts as jest.Mock).mockResolvedValue({ parts: [LIBRARY[0]], notice: 'SEARCH_KEYWORD_ONLY' })
+        renderAt('/instructions/parts/library')
+        const list = await screen.findByTestId('parts-library')
+        expect(within(list).queryByTestId('search-notice')).not.toBeInTheDocument()
+        await userEvent.type(screen.getByTestId('library-search'), 'cite')
+        expect(await within(list).findByTestId('search-notice')).toHaveTextContent('Results by keyword. Add an embedding key for meaning-based search.')
+        expect(within(list).getByTestId('part-row-PRT-LIB')).toBeInTheDocument()
+    })
+
+    test('a Library search that failed says so, and not that no part matches', async () => {
+        ;(partService.searchParts as jest.Mock).mockRejectedValue(new ServerMessageError('Unavailable', 502, 'SEARCH_UNAVAILABLE'))
         renderAt('/instructions/parts/library')
         const list = await screen.findByTestId('parts-library')
         await within(list).findByTestId('part-row-PRT-LIB')
         await userEvent.type(screen.getByTestId('library-search'), 'clarifying')
-        await waitFor(() => expect(within(list).queryByTestId('part-row-PRT-LIB')).not.toBeInTheDocument())
-        expect(within(list).getByTestId('part-row-PRT-ASK')).toBeInTheDocument()
-        expect(list).not.toHaveTextContent("Couldn't load the parts.")
+        expect(await within(list).findByText('Search failed. Try again.')).toBeInTheDocument()
+        expect(within(list).queryByTestId('parts-empty')).not.toBeInTheDocument()
     })
 
     test('Use in an instruction lands the part pinned to the version shown', async () => {

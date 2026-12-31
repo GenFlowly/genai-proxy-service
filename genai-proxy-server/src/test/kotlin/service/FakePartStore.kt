@@ -39,7 +39,7 @@ class FakePartStore {
         coEvery { repo.getLatestVersion(any(), any()) } answers { latestOf(firstArg())?.version }
         coEvery { repo.getLatest(any(), any()) } answers { latestOf(firstArg()) }
         coEvery { repo.getLatestHead(any()) } answers { latestOf(firstArg())?.let(::headOf) }
-        coEvery { repo.heads(any()) } answers { firstArg<Collection<String>>().distinct().mapNotNull { latestOf(it)?.let(::headOf) } }
+        coEvery { repo.heads(any(), any()) } answers { firstArg<Collection<String>>().distinct().mapNotNull { latestOf(it)?.let(::headOf) } }
         coEvery { repo.headsBy(any(), any()) } answers {
             rows.values.filter { it.creator == firstArg<String>() }.map { it.id }.distinct().mapNotNull { latestOf(it)?.let(::headOf) }
                 .also { secondArg<(Int) -> Unit>()(it.size) }
@@ -65,6 +65,9 @@ class FakePartStore {
             val id = firstArg<String>()
             shares[id].orEmpty().map { ShareRow(it.key, it.value, sharedBy[id]?.get(it.key)) }
         }
+        coEvery { repo.entityShares(any(), any()) } answers {
+            firstArg<Collection<String>>().associateWith { shares[it].orEmpty().filterKeys { with -> with in secondArg<Collection<String>>() } }
+        }
         every { repo.itemsSharedWith(any(), any()) } answers {
             val prefix = secondArg<String>()
             shares.filter { it.key.startsWith(prefix) }.toSortedMap()
@@ -76,8 +79,7 @@ class FakePartStore {
             Unit
         }
         coEvery { repo.unshareEntityWithCustomer(any(), any()) } answers {
-            shares[firstArg()]?.remove(secondArg<String>())
-            Unit
+            shares[firstArg()]?.remove(secondArg<String>()) != null
         }
     }
 
@@ -106,6 +108,7 @@ class FakePartStore {
             version = item.getValue(PART_VERSION_KEY).n().toInt(),
             createdAt = item["createdAt"]?.s(),
             syncClientId = item[com.genflowly.DynamoDBConstants.ITEM_SYNC_CLIENT_ID_KEY]?.s(),
+            syncUpdatedAt = item[com.genflowly.DynamoDBConstants.SYNC_UPDATED_AT_KEY]?.s(),
         )
         rows[part.id to part.version] = part
         return true

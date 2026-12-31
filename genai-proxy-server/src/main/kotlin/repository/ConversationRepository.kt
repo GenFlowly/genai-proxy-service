@@ -1,6 +1,10 @@
 package com.genflowly.repository
 
+import com.genflowly.DynamoDBConstants.CONTEXT_SNAPSHOT_FLAG
+import com.genflowly.config.IndexWrite
+import com.genflowly.config.indexed
 import com.genflowly.config.ConversationReads
+import com.genflowly.messages.ConversationRefusedException
 import com.genflowly.utils.HeapWeight
 import com.genflowly.DynamoDBConstants.ARCHIVED_AT_KEY
 import com.genflowly.DynamoDBConstants.BUILD_CUSTOMER_ID_KEY
@@ -23,6 +27,7 @@ import com.genflowly.DynamoDBConstants.PENDING_RUNS_KEY
 import com.genflowly.DynamoDBConstants.PINNED_AT_KEY
 import com.genflowly.DynamoDBConstants.PIN_UPDATED_AT_KEY
 import com.genflowly.DynamoDBConstants.PROJECT_ID_KEY
+import com.genflowly.DynamoDBConstants.RECENT_MESSAGES_KEY
 import com.genflowly.DynamoDBConstants.SPACE_KEY
 import com.genflowly.DynamoDBConstants.SYNC_SEQ_KEY
 import com.genflowly.DynamoDBConstants.SYNC_UPDATED_AT_KEY
@@ -30,36 +35,61 @@ import com.genflowly.DynamoDBConstants.VENDORS_KEY
 import com.genflowly.models.api.ConversationSummary
 import com.genflowly.models.api.GetCustomerConversationsResponse
 import com.genflowly.models.api.GetPinnedConversationsResponse
+import com.genflowly.observability.Metrics
+import com.genflowly.utils.TtlCache
+import com.genflowly.utils.redactedForLog
+import java.time.Duration
 import java.time.Instant
+import java.time.temporal.ChronoUnit
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.count
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import com.genflowly.models.Conversation
 import com.genflowly.models.Message
-import com.genflowly.models.ModelCostShare
 import com.genflowly.models.Space
 import com.genflowly.models.retrieval.forThread
 import com.genflowly.models.toCostShare
 import mu.KLogger
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.BatchGetItemRequest
+import software.amazon.awssdk.services.dynamodb.model.BatchWriteItemRequest
+import software.amazon.awssdk.services.dynamodb.model.ConditionCheck
 import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException
 import software.amazon.awssdk.services.dynamodb.model.DeleteItemRequest
+import software.amazon.awssdk.services.dynamodb.model.DynamoDbException
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
+import software.amazon.awssdk.services.dynamodb.model.KeysAndAttributes
 import software.amazon.awssdk.services.dynamodb.model.Put
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
+import software.amazon.awssdk.services.dynamodb.model.PutRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
 import software.amazon.awssdk.services.dynamodb.model.ReturnConsumedCapacity
 import software.amazon.awssdk.services.dynamodb.model.ReturnValue
+import software.amazon.awssdk.services.dynamodb.model.ReturnValuesOnConditionCheckFailure
 import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
 import software.amazon.awssdk.services.dynamodb.model.TransactWriteItemsRequest
 import software.amazon.awssdk.services.dynamodb.model.TransactionCanceledException
 import software.amazon.awssdk.services.dynamodb.model.Update
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemResponse
+import software.amazon.awssdk.services.dynamodb.model.WriteRequest
+
+/** The condition for a conversation that exists and wasn't deleted, with its [LIVE_ROW_NAMES]. Only a deletion sets archivedAt. */
+internal const val LIVE_ROW = "attribute_exists(#cid) AND attribute_not_exists(#aa)"
+internal val LIVE_ROW_NAMES = mapOf("#cid" to CONVERSATION_ID_KEY, "#aa" to ARCHIVED_AT_KEY)
 
 /**
  * One durable run generating a conversation's reply, tracked in the pendingRuns
@@ -106,7 +136,7 @@ data class PendingRun(
 /** What a conditional touch of a conversation row found. */
 enum class TouchResult {
     TOUCHED,
-    /** No row under that key: the conversation is gone, or the key isn't the owner's. */
+    /** No live row under that key: the conversation was deleted, or the key isn't the owner's. */
     NO_ROW,
     /** The update failed for another reason; the row may well exist. */
     FAILED
@@ -136,8 +166,17 @@ data class ConversationAttributes(
     val space: Space = Space.CHAT
 )
 
-/** A reply's per-model shares as its message row stores them: compact JSON, zeros and nulls left out. */
-private val usageSharesJson = Json { ignoreUnknownKeys = true }
+/** The most messages one page of a Query holds: the smallest take ten times their stored size once parsed, so DynamoDB's 1 MB alone is no bound. */
+internal const val PAGE_ROWS = 1000
+
+/** The most a row takes in a table, as DynamoDB counts it. */
+internal const val LARGEST_ROW_BYTES = 400L * 1024
+
+/** What a message, sent or pushed, leaves free of it for what its row gets later: its place in the conversation, times, a snapshot's mark, the message it was forked from. */
+internal const val ROW_RESERVE_BYTES = 4L * 1024
+
+/** How many messages the end of a conversation is ([ConversationRepository.getNewestMessages]): more than its row names, and than a turn takes ([com.genflowly.service.TurnSize]). */
+internal const val NEWEST_MESSAGES = 51
 
 /**
  * Most reads behind one listing page. Past it the page comes back short with its key,
@@ -146,7 +185,6 @@ private val usageSharesJson = Json { ignoreUnknownKeys = true }
 private const val MAX_LISTING_QUERIES_PER_PAGE = 20
 
 /** Message attributes: a reply a context snapshot folds up to, and a fork copy's source message. */
-private const val CONTEXT_SNAPSHOT_FLAG = "contextSnapshot"
 private const val FORKED_FROM_MESSAGE_ID = "forkedFromMessageId"
 
 /**
@@ -173,6 +211,12 @@ class ConversationRepository(
     /** What whole-conversation reads may take of this instance. */
     val reads: ConversationReads = ConversationReads(),
 ) {
+    private val sequenceIndex = MessageSequenceIndex(dynamoDbClient, logger, reads.limits)
+
+    /** Who wrote the message of a conversation that the server received first, and when that was. */
+    private class FirstMessage(val author: String, val receivedAt: String)
+
+    private val firstMessages = TtlCache<String, FirstMessage>(Duration.ofMinutes(5), capacity = 10_000)
 
     suspend fun createConversation(
         conversation: Conversation
@@ -198,7 +242,7 @@ class ConversationRepository(
                 .build()
 
             dynamoDbClient.putItem(putReq)
-            if (conversation.space == Space.BUILD) stampBuildRow(conversation.customerId, conversation.conversationId)
+            if (conversation.space == Space.BUILD) stampBuildRow(conversation.customerId, conversation.conversationId, item)
             logger.info("Created Conversation for ${conversation
                 .customerId} to DynamoDB")
         } catch (e: Exception) {
@@ -211,13 +255,16 @@ class ConversationRepository(
      * Creates the Conversation row of a fork in a single put: unlike the
      * create-then-update dance of organic conversations (title generated
      * later, pin set by hand), a fork knows its title, pin state and parent at
-     * birth. Returns the stamped createdAt/updatedAt instant.
+     * birth, and the ids its [newest] copies will have, which the row names
+     * ([RECENT_MESSAGES_KEY]) in case the message index lists them late.
+     * Returns the stamped createdAt/updatedAt instant.
      */
     suspend fun createForkedConversation(
         conversation: Conversation,
         title: String,
         pinnedAt: String?,
-        parentConversationId: String
+        parentConversationId: String,
+        newest: List<String>,
     ): String = withContext(Dispatchers.IO) {
         try {
             val now = Instant.now().toString()
@@ -236,6 +283,10 @@ class ConversationRepository(
             pinnedAt?.let {
                 item[PINNED_AT_KEY] = AttributeValue.builder().s(it).build()
             }
+            if (newest.isNotEmpty()) {
+                val savedAt = System.currentTimeMillis()
+                item[RECENT_MESSAGES_KEY] = AttributeValue.fromSs(newest.map { RecentMessage(savedAt, it).encode() })
+            }
             item += spaceAttributes(conversation.space, conversation.customerId)
 
             dynamoDbClient.putItem(
@@ -244,7 +295,7 @@ class ConversationRepository(
                     .item(item)
                     .build()
             )
-            if (conversation.space == Space.BUILD) stampBuildRow(conversation.customerId, conversation.conversationId, SYNC_UPDATED_AT_KEY, PIN_UPDATED_AT_KEY)
+            if (conversation.space == Space.BUILD) stampBuildRow(conversation.customerId, conversation.conversationId, item, SYNC_UPDATED_AT_KEY, PIN_UPDATED_AT_KEY)
             logger.info("Created forked Conversation ${conversation.conversationId} " +
                 "from $parentConversationId for ${conversation.customerId}")
             now
@@ -287,20 +338,22 @@ class ConversationRepository(
      * the last-activity-ordered listing ([CONVERSATION_CUSTOMER_UPDATED_GSI_KEY]),
      * and folds the message's vendors into the row's denormalized [VENDORS_KEY]
      * String Set in the same write — list endpoints render vendor badges from
-     * that set instead of reading the Message table.
+     * that set instead of reading the Message table. [saved] is the message just
+     * saved, which the row names from then on ([RECENT_MESSAGES_KEY]).
      *
-     * Guarded by attribute_exists so a wrong (customerId, conversationId) pair —
-     * e.g. a sender who isn't the owner of a shared conversation — never
-     * creates a phantom row. Returns false in that case instead of throwing.
+     * Guarded so a wrong (customerId, conversationId) pair — e.g. a sender who
+     * isn't the owner of a shared conversation — never creates a phantom row,
+     * and a deleted conversation's row stays as the deletion left it: NO_ROW.
      */
     suspend fun touchConversation(
         customerId: String,
         conversationId: String,
         vendors: Set<String> = emptySet(),
-        stamp: ReadStamp? = null
+        stamp: ReadStamp? = null,
+        saved: String? = null,
     ): TouchResult = withContext(Dispatchers.IO) {
         try {
-            val attrNames = mutableMapOf("#ua" to "updatedAt", "#cid" to CONVERSATION_ID_KEY)
+            val attrNames = (LIVE_ROW_NAMES + ("#ua" to "updatedAt")).toMutableMap()
             val attrValues = mutableMapOf<String, AttributeValue>(
                 ":now" to AttributeValue.builder().s(Instant.now().toString()).build()
             )
@@ -310,24 +363,30 @@ class ConversationRepository(
                 ReadStamp.READ -> { updateExpression += ", #rd = :now"; attrNames["#rd"] = LAST_READ_AT_KEY }
                 null -> {}
             }
+            val adds = mutableListOf<String>()
             if (vendors.isNotEmpty()) {
-                updateExpression += " ADD #v :vendors"
+                adds += "#v :vendors"
                 attrNames["#v"] = VENDORS_KEY
                 attrValues[":vendors"] = AttributeValue.builder().ss(vendors).build()
             }
-            dynamoDbClient.updateItem(
+            if (saved != null) {
+                adds += "#rm :saved"
+                attrNames["#rm"] = RECENT_MESSAGES_KEY
+                attrValues[":saved"] = AttributeValue.fromSs(listOf(RecentMessage(System.currentTimeMillis(), saved).encode()))
+            }
+            if (adds.isNotEmpty()) updateExpression += " ADD ${adds.joinToString(", ")}"
+            val updated = dynamoDbClient.updateItem(
                 UpdateItemRequest.builder()
                     .tableName(CONVERSATION_TABLE)
-                    .key(mapOf(
-                        CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
-                        CONVERSATION_ID_KEY to AttributeValue.builder().s(conversationId).build()
-                    ))
+                    .key(conversationKey(customerId, conversationId))
                     .updateExpression(updateExpression)
-                    .conditionExpression("attribute_exists(#cid)")
+                    .conditionExpression(LIVE_ROW)
                     .expressionAttributeNames(attrNames)
                     .expressionAttributeValues(attrValues)
+                    .apply { if (saved != null) returnValues(ReturnValue.UPDATED_NEW) }
                     .build()
             )
+            if (saved != null) dropOldRecentMessages(customerId, conversationId, updated.attributes()[RECENT_MESSAGES_KEY]?.ss().orEmpty())
             TouchResult.TOUCHED
         } catch (e: ConditionalCheckFailedException) {
             TouchResult.NO_ROW
@@ -335,6 +394,25 @@ class ConversationRepository(
             // Best-effort: a failed touch must not fail the message write
             logger.error("Failed to touch conversation $conversationId", e)
             TouchResult.FAILED
+        }
+    }
+
+    /** Keeps the row's [RECENT_MESSAGES_KEY], now [entries], small. Best effort: the next message tries again. */
+    private fun dropOldRecentMessages(customerId: String, conversationId: String, entries: Collection<String>) {
+        val old = RecentMessage.surplus(entries).ifEmpty { return }
+        try {
+            dynamoDbClient.updateItem(
+                UpdateItemRequest.builder()
+                    .tableName(CONVERSATION_TABLE)
+                    .key(conversationKey(customerId, conversationId))
+                    .updateExpression("DELETE #rm :old")
+                    .conditionExpression("attribute_exists(#cid)")
+                    .expressionAttributeNames(mapOf("#rm" to RECENT_MESSAGES_KEY, "#cid" to CONVERSATION_ID_KEY))
+                    .expressionAttributeValues(mapOf(":old" to AttributeValue.fromSs(old)))
+                    .build()
+            )
+        } catch (e: Exception) {
+            logger.warn("Could not drop old recent messages of conversation $conversationId", e.redactedForLog())
         }
     }
 
@@ -370,7 +448,7 @@ class ConversationRepository(
      * multi-vendor turn fans out to N concurrent runs, so this is a String Set —
      * each parallel vendor request ADDs its own entry atomically without clobbering
      * the others. Best-effort: a failure must never fail the generation. Returns
-     * false if the conversation row doesn't exist.
+     * false if the conversation doesn't exist or was deleted.
      */
     suspend fun addPendingRun(
         customerId: String,
@@ -386,8 +464,8 @@ class ConversationRepository(
                         CONVERSATION_ID_KEY to AttributeValue.builder().s(conversationId).build()
                     ))
                     .updateExpression("ADD #pr :e")
-                    .conditionExpression("attribute_exists(#cid)")
-                    .expressionAttributeNames(mapOf("#pr" to PENDING_RUNS_KEY, "#cid" to CONVERSATION_ID_KEY))
+                    .conditionExpression(LIVE_ROW)
+                    .expressionAttributeNames(mapOf("#pr" to PENDING_RUNS_KEY) + LIVE_ROW_NAMES)
                     .expressionAttributeValues(mapOf(":e" to AttributeValue.builder().ss(run.encode()).build()))
                     .build()
             )
@@ -402,7 +480,8 @@ class ConversationRepository(
 
     /**
      * Removes one finished run from the pending set (DynamoDB drops the attribute
-     * once it's empty). Best-effort. Clears only this run's entry so the other
+     * once it's empty). Best-effort: true once the run is no longer pending, also
+     * because its conversation is gone. Clears only this run's entry so the other
      * vendors' in-flight runs stay reattachable.
      */
     suspend fun removePendingRun(
@@ -428,7 +507,7 @@ class ConversationRepository(
             )
             true
         } catch (e: ConditionalCheckFailedException) {
-            false
+            true
         } catch (e: Exception) {
             logger.error("Failed to remove pending run on conversation $conversationId", e)
             false
@@ -442,31 +521,43 @@ class ConversationRepository(
     suspend fun getPendingRuns(
         customerId: String,
         conversationId: String
-    ): List<PendingRun> = withContext(Dispatchers.IO) {
-        try {
-            val response = dynamoDbClient.getItem(
-                GetItemRequest.builder()
-                    .tableName(CONVERSATION_TABLE)
-                    .key(mapOf(
-                        CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
-                        CONVERSATION_ID_KEY to AttributeValue.builder().s(conversationId).build()
-                    ))
-                    .projectionExpression("#pr")
-                    .expressionAttributeNames(mapOf("#pr" to PENDING_RUNS_KEY))
-                    .build()
-            )
-            response.item()?.get(PENDING_RUNS_KEY)?.ss()?.mapNotNull { PendingRun.decode(it) } ?: emptyList()
-        } catch (e: Exception) {
-            logger.error("Failed to read pending runs for conversation $conversationId", e)
-            emptyList()
-        }
+    ): List<PendingRun> = pendingRunsRow(customerId, conversationId).pendingRuns()
+
+    /**
+     * Whether a run that writes the reply [responseMessageId] hasn't ended. The entry of one goes only after its reply is
+     * stored, or never will be; a deleted conversation takes no reply, and may keep the entry.
+     */
+    suspend fun isBeingWritten(customerId: String, conversationId: String, responseMessageId: String): Boolean {
+        val row = pendingRunsRow(customerId, conversationId)
+        return ARCHIVED_AT_KEY !in row && row.pendingRuns().any { it.responseMessageId == responseMessageId }
     }
 
+    private fun Map<String, AttributeValue>.pendingRuns() = this[PENDING_RUNS_KEY]?.ss().orEmpty().mapNotNull(PendingRun::decode)
+
+    private suspend fun pendingRunsRow(customerId: String, conversationId: String): Map<String, AttributeValue> = withContext(Dispatchers.IO) {
+        dynamoDbClient.getItem(
+            GetItemRequest.builder()
+                .tableName(CONVERSATION_TABLE)
+                .key(mapOf(
+                    CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
+                    CONVERSATION_ID_KEY to AttributeValue.builder().s(conversationId).build()
+                ))
+                .projectionExpression("#pr, #aa")
+                .expressionAttributeNames(mapOf("#pr" to PENDING_RUNS_KEY, "#aa" to ARCHIVED_AT_KEY))
+                .build()
+        ).item().orEmpty()
+    }
+
+    /**
+     * Stores a generated [title] on a conversation that has none: one it was given while
+     * this was being generated stands. Returns the title it has then; null when it was
+     * deleted, of which only a tombstone may be left.
+     */
     suspend fun updateConversationTitle(
         conversationId: String,
         customerId: String,
         title: String
-    ) = withContext(Dispatchers.IO) {
+    ): String? = withContext(Dispatchers.IO) {
         try {
             val updateReq = UpdateItemRequest.builder()
                 .tableName(CONVERSATION_TABLE)
@@ -475,21 +566,24 @@ class ConversationRepository(
                     CONVERSATION_ID_KEY to AttributeValue.builder().s(conversationId).build()
                 ))
                 .updateExpression("SET #t = :title")
-                // A title generated after the conversation was deleted must not
-                // bring its row back.
-                .conditionExpression("attribute_exists(#cid)")
-                .expressionAttributeNames(mapOf("#t" to "title", "#cid" to CONVERSATION_ID_KEY))
-                .expressionAttributeValues(mapOf(":title" to AttributeValue.builder().s(title).build()))
+                .conditionExpression("attribute_exists(#cid) AND attribute_not_exists(#aa) AND (attribute_not_exists(#t) OR #t = :none)")
+                .expressionAttributeNames(mapOf("#t" to "title", "#cid" to CONVERSATION_ID_KEY, "#aa" to ARCHIVED_AT_KEY))
+                .expressionAttributeValues(mapOf(":title" to s(title), ":none" to s("")))
+                .returnValuesOnConditionCheckFailure(ReturnValuesOnConditionCheckFailure.ALL_OLD)
                 .returningBuildRow()
                 .build()
 
             dynamoDbClient.updateItem(updateReq).stampSynced(customerId, conversationId, SYNC_UPDATED_AT_KEY, touch = true)
             // Title text is derived from the user's conversation — id only.
             logger.info("Updated title for conversation $conversationId")
+            title
         } catch (e: ConditionalCheckFailedException) {
-            logger.info("Not titling conversation $conversationId: it no longer exists")
+            val row = e.item().orEmpty()
+            logger.info("Not titling conversation $conversationId: it was titled meanwhile or no longer exists")
+            if (ARCHIVED_AT_KEY in row) null else row["title"]?.s()
         } catch (e: Exception) {
             logger.error("Failed to update conversation title in DynamoDB", e)
+            title
         }
     }
 
@@ -614,56 +708,73 @@ class ConversationRepository(
         conversationId: String,
         customerId: String
     ): Boolean = withContext(Dispatchers.IO) {
-        try {
-            val getReq = GetItemRequest.builder()
+        val getReq = GetItemRequest.builder()
+            .tableName(CONVERSATION_TABLE)
+            .key(mapOf(
+                CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
+                CONVERSATION_ID_KEY to AttributeValue.builder().s(conversationId).build()
+            ))
+            .projectionExpression(ARCHIVED_AT_KEY)
+            .build()
+        val response = dynamoDbClient.getItem(getReq)
+        response.item()?.containsKey(ARCHIVED_AT_KEY) == true
+    }
+
+    /**
+     * What the conversation's row says to someone who opens it or adds to it: [recentMessageIds] are its newest messages, which the message
+     * index may not list yet.
+     */
+    class ConversationHead(val title: String?, val pendingRuns: List<PendingRun>, val recentMessageIds: List<String>)
+
+    /** The [ConversationHead] of [customerId]'s conversation, read consistently (GetItem on the table key). */
+    suspend fun getConversationHead(customerId: String, conversationId: String): ConversationHead = withContext(Dispatchers.IO) {
+        val row = dynamoDbClient.getItem(
+            GetItemRequest.builder()
                 .tableName(CONVERSATION_TABLE)
-                .key(mapOf(
-                    CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
-                    CONVERSATION_ID_KEY to AttributeValue.builder().s(conversationId).build()
-                ))
-                .projectionExpression(ARCHIVED_AT_KEY)
+                .key(conversationKey(customerId, conversationId))
+                .projectionExpression("#t, #pr, #rm")
+                .expressionAttributeNames(mapOf("#t" to "title", "#pr" to PENDING_RUNS_KEY, "#rm" to RECENT_MESSAGES_KEY))
+                .consistentRead(true)
                 .build()
-            val response = dynamoDbClient.getItem(getReq)
-            response.item()?.containsKey(ARCHIVED_AT_KEY) == true
-        } catch (e: Exception) {
-            logger.error("Failed to check archive status for conversation $conversationId", e)
-            false
-        }
+        ).item().orEmpty()
+        ConversationHead(
+            title = row["title"]?.s(),
+            pendingRuns = row[PENDING_RUNS_KEY]?.ss().orEmpty().mapNotNull(PendingRun::decode),
+            recentMessageIds = row[RECENT_MESSAGES_KEY]?.ss().orEmpty().mapNotNull { RecentMessage.decode(it)?.messageId }.distinct(),
+        )
     }
 
     suspend fun getConversationTitle(
         conversationId: String,
         customerId: String
     ): String? = withContext(Dispatchers.IO) {
-        try {
-            val getReq = GetItemRequest.builder()
-                .tableName(CONVERSATION_TABLE)
-                .key(mapOf(
-                    CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
-                    CONVERSATION_ID_KEY to AttributeValue.builder().s(conversationId).build()
-                ))
-                .build()
-            val response = dynamoDbClient.getItem(getReq)
-            response.item()?.get("title")?.s()
-        } catch (e: Exception) {
-            logger.error("Failed to get conversation title from DynamoDB", e)
-            null
-        }
+        val getReq = GetItemRequest.builder()
+            .tableName(CONVERSATION_TABLE)
+            .key(mapOf(
+                CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
+                CONVERSATION_ID_KEY to AttributeValue.builder().s(conversationId).build()
+            ))
+            .build()
+        val response = dynamoDbClient.getItem(getReq)
+        response.item()?.get("title")?.s()
     }
 
     /**
      * The conversation [conversationId] on the row of the account it belongs to, by its id alone: an
-     * account it is shared with doesn't know the owner's customerId.
+     * account it is shared with doesn't know the owner's customerId. Finding whose it is can take a
+     * read of all of it, on the share of [askedBy] in the readers' budget: everyone without an account
+     * asks as [ConversationReads.PUBLIC_CLIENT], and so can't keep anyone with one from their conversations.
      */
-    suspend fun getConversationById(conversationId: String): Conversation? = withContext(Dispatchers.IO) {
-        val item = ownersRow(conversationId, rowsOf(conversationId)) ?: return@withContext null
+    suspend fun getConversationById(conversationId: String, askedBy: String): Conversation? = withContext(Dispatchers.IO) {
+        val item = ownersRow(conversationId, rowsOf(conversationId), askedBy) ?: return@withContext null
         val ownerCustomerId = item[CUSTOMER_ID_KEY]?.s() ?: return@withContext null
         val client = item["client"]?.s() ?: return@withContext null
         Conversation(
             conversationId = conversationId,
             customerId = ownerCustomerId,
             client = client,
-            space = spaceOf(item)
+            space = spaceOf(item),
+            deleted = item.containsKey(ARCHIVED_AT_KEY)
         )
     }
 
@@ -674,7 +785,7 @@ class ConversationRepository(
      */
     suspend fun isAnotherAccounts(customerId: String, conversationId: String): Boolean = withContext(Dispatchers.IO) {
         val rows = rowsOf(conversationId)
-        if (rows.isNotEmpty()) return@withContext ownersRow(conversationId, rows)?.get(CUSTOMER_ID_KEY)?.s() != customerId
+        if (rows.isNotEmpty()) return@withContext ownersRow(conversationId, rows, askedBy = customerId)?.get(CUSTOMER_ID_KEY)?.s() != customerId
         getConversationRow(customerId, conversationId) == null && hasMessages(conversationId)
     }
 
@@ -705,15 +816,32 @@ class ConversationRepository(
      * other conversation is the account's whose message the server received first. Null when neither
      * names one.
      */
-    private suspend fun ownersRow(conversationId: String, rows: List<Map<String, AttributeValue>>): Map<String, AttributeValue>? {
+    private suspend fun ownersRow(conversationId: String, rows: List<Map<String, AttributeValue>>, askedBy: String): Map<String, AttributeValue>? {
         if (rows.size <= 1) return rows.firstOrNull()
         rows.firstOrNull { it.containsKey(PARENT_CONVERSATION_ID_KEY) }?.let { return it }
-        fun receivedAt(message: Map<String, AttributeValue>) = message["updatedAt"]?.s().orEmpty()
-        var first: Map<String, AttributeValue>? = null
-        forEachRow(conversationId, listOf(CUSTOMER_ID_KEY, "updatedAt")) { message ->
-            if (first.let { it == null || receivedAt(message) < receivedAt(it) }) first = message
-        }
-        return first?.let { message -> rows.firstOrNull { it[CUSTOMER_ID_KEY] == message[CUSTOMER_ID_KEY] } }
+        // While one of the accounts deletes the conversation, its first message is another one at every moment.
+        val author = firstAuthor(conversationId, askedBy, remember = rows.none { it.containsKey(ARCHIVED_AT_KEY) }) ?: return null
+        return rows.firstOrNull { it[CUSTOMER_ID_KEY]?.s() == author }
+    }
+
+    /**
+     * The author of the message of [conversationId] that the server received first; null when it has none. Only the whole conversation
+     * tells: the index can miss the first message for a moment, and messages pushed at once get equal numbers. A link is enough to ask, so
+     * the answer is remembered for a while unless [remember] is false, and the read takes room in the readers' budget: outside a lease, in
+     * the share of [askedBy].
+     */
+    private suspend fun firstAuthor(conversationId: String, askedBy: String, remember: Boolean): String? {
+        val first = firstMessages.getOrLoad(conversationId) {
+            var first: FirstMessage? = null
+            forEachRow(conversationId, listOf(CUSTOMER_ID_KEY, "updatedAt"), contentFor = askedBy) { message ->
+                val receivedAt = message["updatedAt"]?.s().orEmpty()
+                if (first.let { it == null || receivedAt < it.receivedAt }) first = FirstMessage(message[CUSTOMER_ID_KEY]?.s().orEmpty(), receivedAt)
+            }
+            first
+        } ?: return null
+        // While it is this new, one received before it may still be on its way into the table.
+        if (!remember || first.receivedAt > Instant.now().minus(FIRST_MESSAGE_SETTLED).toString()) firstMessages.invalidate(conversationId)
+        return first.author
     }
 
     /**
@@ -1126,11 +1254,12 @@ class ConversationRepository(
      * Writes the async memory-extraction outcome onto a message. "[]" is the
      * terminal "nothing learned" marker that stops client polling.
      */
-    /** Stores the facts learned from a message. Returns false when the message no longer exists. */
+    /** Stores the facts learned from a message. Returns false when the message no longer exists, or its facts aren't [read] any more. */
     suspend fun setMessageLearnedFacts(
         conversationId: String,
         messageId: String,
-        factsJson: String
+        factsJson: String,
+        read: String? = null,
     ): Boolean = withContext(Dispatchers.IO) {
         try {
             dynamoDbClient.updateItem(
@@ -1142,10 +1271,10 @@ class ConversationRepository(
                     ))
                     .updateExpression("SET learnedFactsJson = :facts")
                     // The message may have been deleted with its conversation.
-                    .conditionExpression("attribute_exists(messageId)")
-                    .expressionAttributeValues(mapOf(
-                        ":facts" to AttributeValue.builder().s(factsJson).build()
-                    ))
+                    .conditionExpression("attribute_exists(messageId)" + if (read == null) "" else " AND learnedFactsJson = :read")
+                    .expressionAttributeValues(
+                        mapOf(":facts" to s(factsJson)) + read?.let { mapOf(":read" to s(it)) }.orEmpty()
+                    )
                     .build()
             )
             true
@@ -1179,9 +1308,11 @@ class ConversationRepository(
         }
     }
 
+    /** Removes a message its conversation's deletion overtook; that deletion's job tells the index. */
     suspend fun deleteMessage(conversationId: String, messageId: String) = withContext(Dispatchers.IO) {
         dynamoDbClient.deleteItem(
             DeleteItemRequest.builder()
+                .overrideConfiguration { it.indexed(IndexWrite.DeletedByJob) }
                 .tableName(MESSAGE_TABLE)
                 .key(mapOf(
                     "conversationId" to AttributeValue.builder().s(conversationId).build(),
@@ -1198,34 +1329,47 @@ class ConversationRepository(
     /**
      * One message as a thread sends and folds it ([forThread]): without its system prompt, memories and usage, and
      * with no more of its logs than the replay names. A thread reads one after the other and counts what it keeps.
+     * Null only when the table, read as it is now, has no such message.
      */
     suspend fun getThreadMessage(conversationId: String, messageId: String): Message? =
-        readMessage(conversationId, messageId, THREAD_ATTRIBUTES)?.forThread()
+        (readMessage(conversationId, messageId, THREAD_ATTRIBUTES) ?: readMessage(conversationId, messageId, THREAD_ATTRIBUTES, consistent = true))?.forThread()
 
-    private suspend fun readMessage(conversationId: String, messageId: String, attributes: List<String>?): Message? = withContext(Dispatchers.IO) {
+    /** The message [child] follows when the one it names isn't stored ([MissingParent]), as a thread sends it. */
+    suspend fun getThreadMessageBefore(conversationId: String, child: Message): Message? {
+        val head = MessageHead.of(child, usageOf = "")
+        val near = if (head.sequence > 0) sequenceIndex.newest(conversationId, NEWEST_MESSAGES, before = head.sequence) else null
+        return findParent(conversationId, head, head.previousMessageId, near)?.let { getThreadMessage(conversationId, it.messageId) }
+    }
+
+    /**
+     * What [child], or for null a prompt that isn't stored yet, follows when the message [named] isn't stored ([MissingParent]): looked for
+     * among [near], the newest [NEWEST_MESSAGES] messages it can follow, and in the whole conversation when that is longer and they don't
+     * have the prompt that [named] answered. Without [near], as for a child without a number, in the whole conversation.
+     */
+    internal suspend fun findParent(conversationId: String, child: MessageHead?, named: String?, near: List<MessageHead>?): MessageHead? {
+        val missing = MissingParent(child, named)
+        near?.forEach(missing::offer)
+        if (near == null || near.size >= NEWEST_MESSAGES && missing.prompt == null) messageHeads(conversationId, usageOf = "").collect(missing::offer)
+        return missing.found
+    }
+
+    private suspend fun readMessage(
+        conversationId: String, messageId: String, attributes: List<String>?, consistent: Boolean = false,
+    ): Message? = withContext(Dispatchers.IO) {
         val response = dynamoDbClient.getItem(
             GetItemRequest.builder()
                 .tableName(MESSAGE_TABLE)
                 .key(mapOf(CONVERSATION_ID_KEY to s(conversationId), MESSAGE_ID_SORT_KEY to s(messageId)))
+                .consistentRead(consistent)
                 .apply { attributes?.let { names -> projectionExpression(names.joinToString { "#$it" }); expressionAttributeNames(names.associateBy { "#$it" }) } }
                 .build()
         )
         response.item()?.takeIf { it.isNotEmpty() }?.let { itemToMessage(if (attributes == null) it else it + NO_SYSTEM_PROMPT) }
     }
 
-    /** Messages by (conversationId, messageId); missing ones are simply absent. */
-    suspend fun getMessages(keys: List<Pair<String, String>>): List<Message> = withContext(Dispatchers.IO) {
-        if (keys.isEmpty()) return@withContext emptyList()
-        dynamoDbClient.batchGetWithRetry(
-            MESSAGE_TABLE,
-            keys.distinct().map { (conversationId, messageId) ->
-                mapOf(
-                    "conversationId" to AttributeValue.builder().s(conversationId).build(),
-                    "messageId" to AttributeValue.builder().s(messageId).build()
-                )
-            }
-        ).mapNotNull { itemToMessage(it) }
-    }
+    /** Whole messages as they are now, in no order; one that is gone is absent. The caller asks for as many as it has room for at 400 KB each. */
+    suspend fun getMessages(conversationId: String, messageIds: List<String>): List<Message> =
+        rowsById(conversationId, messageIds, attributes = null, consistent = true).rows.mapNotNull { itemToMessage(mapOf(NO_SYSTEM_PROMPT) + it) }
 
     /**
      * Every message of the conversation as opening it shows them, in messageId order: a Query on the table
@@ -1243,67 +1387,157 @@ class ConversationRepository(
             .build()
     ).transform { page -> page.items().forEach { row -> itemToMessage(row + NO_SYSTEM_PROMPT)?.let { emit(it) } } }
 
-    /** What a message is called and where it stands, without its content. */
-    data class MessageRef(
-        val messageId: String,
-        val sequence: Int,
-        val previousMessageId: String?,
-        val createdAt: String?,
-        /** The bytes the message takes in the table; 0 unless [getMessageIndex] read the index sized. */
-        val storedBytes: Long = 0,
-    )
+    /** Every message of the conversation without its content, in no order to rely on ([MessageSequenceIndex.heads]), or those numbered [from] on; usage only on [usageOf]'s replies. */
+    fun messageHeads(conversationId: String, usageOf: String, from: Int? = null): Flow<MessageHead> = sequenceIndex.heads(conversationId, usageOf, from)
 
-    /** Every message's [MessageRef] and the bytes the conversation takes in the table. */
-    class MessageIndex(val refs: List<MessageRef>, val storedBytes: Long)
+    /**
+     * The conversation's newest messages without their content, in its order, [NEWEST_MESSAGES] at least while it has as many: the end of
+     * the message index, and those its row names ([recent], [ConversationHead.recentMessageIds]) that the index doesn't list yet. As many rows are read
+     * however long the conversation is; only while its index isn't filled is it read through.
+     */
+    suspend fun getNewestMessages(conversationId: String, recent: List<String>): List<MessageHead> {
+        val listed = sequenceIndex.newest(conversationId, NEWEST_MESSAGES)
+        val late = recent - listed.mapTo(mutableSetOf()) { it.messageId }
+        return (listed + if (late.isEmpty()) emptyList() else getMessageHeads(conversationId, late, usageOf = ""))
+            .sortedWith(chatOrder({ it.sequence }, { it.createdAt }, { it.messageId }))
+    }
 
-    /** A conversation's newest message, by sequence, and the bytes the conversation takes in the table. */
-    data class ConversationExtent(val latestMessageId: String?, val latestSequence: Int, val storedBytes: Long)
+    /** Whether the conversation takes more than [bytes] in the table: a Query on the table key that stops once it has read as much. */
+    suspend fun storesMoreThan(conversationId: String, bytes: Long): Boolean {
+        var read = 0.0
+        dynamoDbClient.queryPages(
+            QueryRequest.builder()
+                .tableName(MESSAGE_TABLE)
+                .keyConditionExpression("#conversationId = :cid")
+                .projectionExpression("#messageId")
+                .expressionAttributeNames(listOf(CONVERSATION_ID_KEY, "messageId").associateBy { "#$it" })
+                .expressionAttributeValues(mapOf(":cid" to s(conversationId)))
+                .returnConsumedCapacity(ReturnConsumedCapacity.TOTAL)
+                .build()
+        ).takeWhile { page ->
+            read += (page.consumedCapacity()?.capacityUnits() ?: 0.0) * EVENTUAL_READ_UNIT_BYTES
+            read <= bytes
+        }.collect()
+        return read > bytes
+    }
 
-    /** [ConversationExtent] from a projected Query on the table key (PK conversationId); keeps no row. */
-    suspend fun getExtent(conversationId: String): ConversationExtent {
-        var latestId: String? = null
-        var latest = 0
-        val bytes = forEachRow(conversationId, listOf("messageId", "sequence")) { row ->
-            val id = row["messageId"]?.s() ?: return@forEachRow
-            val sequence = row["sequence"]?.n()?.toIntOrNull() ?: return@forEachRow
-            if (latestId == null || sequence > latest) {
-                latestId = id
-                latest = sequence
+    /** The heads of [messageIds], read from the table as they are now; one that is gone is absent. */
+    suspend fun getMessageHeads(conversationId: String, messageIds: List<String>, usageOf: String): List<MessageHead> =
+        rowsById(conversationId, messageIds, MessageHead.ATTRIBUTES, consistent = true).rows.mapNotNull { MessageHead.of(it, usageOf) }
+
+    /** A message as opening its conversation shows it, and the bytes those parts of it take in the table. */
+    class MessageToOpen(val message: Message, val storedBytes: Long)
+
+    /** [messagesToOpen] for [messageIds] only, in no order; one that is gone is absent. The caller asks for as many as it has room for at 400 KB each. */
+    suspend fun getMessagesToOpen(conversationId: String, messageIds: List<String>): List<MessageToOpen> =
+        rowsById(conversationId, messageIds, OPENED_ATTRIBUTES).rows.mapNotNull { row ->
+            itemToMessage(row + NO_SYSTEM_PROMPT)?.let { MessageToOpen(it, row.storedBytes()) }
+        }
+
+    /** Messages as learning reads them, without their logs, tools and system prompt, as they are now, in no order; one that is gone is absent. The caller asks for as many as it has room for at 400 KB each. */
+    suspend fun getMessagesToLearn(conversationId: String, messageIds: List<String>): List<Message> =
+        rowsById(conversationId, messageIds, LEARNED_ATTRIBUTES, consistent = true).rows.mapNotNull { itemToMessage(it + NO_SYSTEM_PROMPT) }
+
+    /** The bytes [message] will take in the table. */
+    fun storedBytes(message: Message): Long = messageItem(message, preserveCreatedAt = false).storedBytes()
+
+    /** The bytes [messageIds] take in the table, as DynamoDB counts what it reads of them. */
+    suspend fun getStoredBytes(conversationId: String, messageIds: List<String>): Long =
+        rowsById(conversationId, messageIds, listOf("messageId"), consistent = true).readBytes
+
+    /** Some messages' texts by id, and the bytes DynamoDB read for them, which are the whole rows'. */
+    class MessageTexts(val byId: Map<String, String>, val readBytes: Long)
+
+    /** The texts of [messageIds]; one that is gone is absent. The caller asks for as many as it has room for at 400 KB each. */
+    suspend fun getTexts(conversationId: String, messageIds: List<String>): MessageTexts {
+        val read = rowsById(conversationId, messageIds, listOf("messageId", "text"))
+        return MessageTexts(textsOf(read.rows), read.readBytes)
+    }
+
+    /** The texts of every prompt of the conversation, in no order: a Query on the table key that reads all of it, 1 MB a page, and brings the prompts only. */
+    fun promptTexts(conversationId: String): Flow<MessageTexts> = dynamoDbClient.queryPages(
+        QueryRequest.builder()
+            .tableName(MESSAGE_TABLE)
+            .keyConditionExpression("#conversationId = :cid")
+            .filterExpression("#role = :user")
+            .projectionExpression("#messageId, #text")
+            .expressionAttributeNames(listOf(CONVERSATION_ID_KEY, "role", "messageId", "text").associateBy { "#$it" })
+            .expressionAttributeValues(mapOf(":cid" to s(conversationId), ":user" to s(MessageHead.USER)))
+            .returnConsumedCapacity(ReturnConsumedCapacity.TOTAL)
+            .build()
+    ).map { page -> MessageTexts(textsOf(page.items()), ((page.consumedCapacity()?.capacityUnits() ?: 0.0) * EVENTUAL_READ_UNIT_BYTES).toLong()) }
+
+    private fun textsOf(rows: List<Map<String, AttributeValue>>): Map<String, String> =
+        rows.mapNotNull { row -> (row["messageId"]?.s() ?: return@mapNotNull null) to (row["text"]?.s() ?: return@mapNotNull null) }.toMap()
+
+    private class RowsById(val rows: List<Map<String, AttributeValue>>, val readBytes: Long)
+
+    /**
+     * The [attributes] (null: all) of some messages: a BatchGetItem on the table key. What it doesn't bring is read again one by one and
+     * consistently, because a message left out would be missing from an answer that looks whole: it can be too new for the replica that
+     * answered, or DynamoDB had no capacity for it (which then fails the read). What a [consistent] one had capacity for and didn't bring isn't there.
+     */
+    private suspend fun rowsById(
+        conversationId: String, messageIds: List<String>, attributes: List<String>?, consistent: Boolean = false,
+    ): RowsById = withContext(Dispatchers.IO) {
+        val names = attributes?.associateBy { "#$it" }
+        val projection = names?.keys?.joinToString()
+        fun key(id: String) = mapOf(CONVERSATION_ID_KEY to s(conversationId), MESSAGE_ID_SORT_KEY to s(id))
+        val rows = mutableListOf<Map<String, AttributeValue>>()
+        var units = 0.0
+        for (chunk in messageIds.distinct().chunked(MAX_BATCH_GET)) {
+            val answer = dynamoDbClient.batchGetItem(
+                BatchGetItemRequest.builder()
+                    .requestItems(mapOf(
+                        MESSAGE_TABLE to KeysAndAttributes.builder().keys(chunk.map(::key)).projectionExpression(projection)
+                            .expressionAttributeNames(names).consistentRead(consistent).build()
+                    ))
+                    .returnConsumedCapacity(ReturnConsumedCapacity.TOTAL)
+                    .build()
+            )
+            val found = answer.responses()[MESSAGE_TABLE].orEmpty()
+            units += answer.consumedCapacity().sumOf { it.capacityUnits() ?: 0.0 }
+            rows += found
+            val ids = found.mapNotNullTo(mutableSetOf()) { it[MESSAGE_ID_SORT_KEY]?.s() }
+            val missing = if (consistent) answer.unprocessedKeys()[MESSAGE_TABLE]?.keys().orEmpty().mapNotNull { it[MESSAGE_ID_SORT_KEY]?.s() } else chunk - ids
+            for (id in missing) {
+                val one = dynamoDbClient.getItem(
+                    GetItemRequest.builder().tableName(MESSAGE_TABLE).key(key(id)).projectionExpression(projection)
+                        .expressionAttributeNames(names).consistentRead(true).returnConsumedCapacity(ReturnConsumedCapacity.TOTAL).build()
+                )
+                units += one.consumedCapacity()?.capacityUnits() ?: 0.0
+                one.item()?.takeIf { it.isNotEmpty() }?.let { rows += it }
             }
         }
-        return ConversationExtent(latestId, latest, bytes)
+        RowsById(rows, (units * if (consistent) EVENTUAL_READ_UNIT_BYTES / 2 else EVENTUAL_READ_UNIT_BYTES).toLong())
     }
 
     /**
-     * [MessageIndex] from a projected Query on the table key (PK conversationId). [sizedFor] reads the
-     * whole rows, a page at a time, to say how much each takes, on that customer's share of the reads.
+     * Returns once the message index lists all [count] messages of a conversation whose copies were just written, so its first
+     * opening shows them; gives up after [LISTED_WITHIN] or when the index can't be read, since the copies are there either way. Nothing to
+     * wait for while the index isn't read.
      */
-    suspend fun getMessageIndex(conversationId: String, sizedFor: String? = null): MessageIndex {
-        val refs = mutableListOf<MessageRef>()
-        val attributes = if (sizedFor != null) null else listOf("messageId", "sequence", "previousMessageId", "createdAt")
-        val bytes = forEachRow(conversationId, attributes, contentFor = sizedFor) { row ->
-            refs += MessageRef(
-                messageId = row["messageId"]?.s() ?: return@forEachRow,
-                sequence = row["sequence"]?.n()?.toIntOrNull() ?: return@forEachRow,
-                previousMessageId = row["previousMessageId"]?.s(),
-                createdAt = row["createdAt"]?.s(),
-                storedBytes = if (sizedFor != null) row.storedBytes() else 0,
-            )
+    suspend fun awaitListed(conversationId: String, count: Int) {
+        if (!sequenceIndex.isFilled()) return
+        val listed = try {
+            withTimeoutOrNull(LISTED_WITHIN) {
+                var pause = 20.milliseconds
+                while (messageHeads(conversationId, usageOf = "").count() < count) {
+                    delay(pause)
+                    pause = (pause * 2).coerceAtMost(500.milliseconds)
+                }
+                true
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.warn("Could not ask what the message index lists of conversation $conversationId", e.redactedForLog())
+            null
         }
-        return MessageIndex(refs, bytes)
-    }
-
-    /** The assistant messages that answer [turnMessageId], without their logs, tools and system prompt; read on [customerId]'s share. */
-    suspend fun getTurnResponses(conversationId: String, turnMessageId: String, customerId: String): List<Message> {
-        val responses = mutableListOf<Message>()
-        forEachRow(
-            conversationId,
-            listOf("messageId", "conversationId", "sequence", "client", "role", "customerId", "text", "aiConfig", "previousMessageId", "learnedFactsJson", "createdAt"),
-            filter = "#previousMessageId = :turn AND #role = :assistant",
-            values = mapOf(":turn" to s(turnMessageId), ":assistant" to s("assistant")),
-            contentFor = customerId,
-        ) { row -> itemToMessage(row + NO_SYSTEM_PROMPT)?.let { responses += it } }
-        return responses
+        if (listed == null) {
+            Metrics.count("conversation_index_lag_total")
+            logger.warn("The message index doesn't list all $count messages of conversation $conversationId yet")
+        }
     }
 
     /** Each message whose learned-facts list names [memoryId], with that list; read on [customerId]'s share. */
@@ -1323,38 +1557,34 @@ class ConversationRepository(
     }
 
     /**
-     * Hands [each] the [attributes] (null: all) of every message of the conversation, a page at a time: a Query
-     * on the table key (PK conversationId). Answers the bytes the whole rows take in the table,
-     * which a Query is charged for whatever it projects. [contentFor] is whom a read of attributes
+     * Hands [each] the [attributes] of every message of the conversation, a page at a time: a Query
+     * on the table key (PK conversationId), charged for the whole rows whatever it projects. [contentFor] is whom a read of attributes
      * that carry text is for: a page can be DynamoDB's whole 1 MB, so it counts towards their share
      * ([ConversationReads]) while it is read; a page of ids and numbers is small.
      */
     private suspend fun forEachRow(
         conversationId: String,
-        attributes: List<String>?,
+        attributes: List<String>,
         filter: String? = null,
         values: Map<String, AttributeValue> = emptyMap(),
         contentFor: String? = null,
         each: (Map<String, AttributeValue>) -> Unit,
-    ): Long {
+    ) {
         val request = QueryRequest.builder()
             .tableName(MESSAGE_TABLE)
             .keyConditionExpression("#conversationId = :cid")
-            .projectionExpression(attributes?.joinToString { "#$it" })
-            .expressionAttributeNames((attributes.orEmpty() + "conversationId").distinct().associateBy { "#$it" })
+            .projectionExpression(attributes.joinToString { "#$it" })
+            .expressionAttributeNames((attributes + "conversationId").distinct().associateBy { "#$it" })
             .expressionAttributeValues(mapOf(":cid" to s(conversationId)) + values)
-            .returnConsumedCapacity(ReturnConsumedCapacity.TOTAL)
             .apply {
                 filter?.let { filterExpression(it) }
             }
             .limit(PAGE_ROWS)
             .build()
-        var units = 0.0
         suspend fun read() = withContext(Dispatchers.IO) {
             var page = request
             while (true) {
                 val response = dynamoDbClient.query(page)
-                units += response.consumedCapacity()?.capacityUnits() ?: 0.0
                 response.items().forEach(each)
                 page = request.toBuilder().exclusiveStartKey(response.nextKey() ?: break).build()
             }
@@ -1370,7 +1600,6 @@ class ConversationRepository(
                 lease.settle(before)
             }
         }
-        return (units * EVENTUAL_READ_UNIT_BYTES).toLong()
     }
 
     /** Some of a conversation's messages, and where to read on: after [next], or nowhere when null. */
@@ -1561,47 +1790,128 @@ class ConversationRepository(
             } else stamped
         }
 
+    /**
+     * Stores [message] while its conversation is live, and refuses it
+     * ([ConversationRefusedException.deleted]) once the conversation was deleted. One transaction
+     * checks the row and writes the message, so a deletion comes either before it, and nothing is
+     * stored, or after it, and removes the message with the others. The row is [owner]'s; without
+     * one it is the author's own or, for someone the conversation is shared with, its owner's.
+     */
     suspend fun createMessage(
         message: Message,
-        preserveCreatedAt: Boolean = false
+        preserveCreatedAt: Boolean = false,
+        owner: String? = null
     ) = withContext(Dispatchers.IO) {
         try {
-            val item = messageItem(message, preserveCreatedAt)
-
-            val putReq = PutItemRequest.builder()
-                .tableName(MESSAGE_TABLE)
-                .item(item)
-                .build()
-
-            dynamoDbClient.putItem(putReq)
-
-            logger.info(
-                "Saved message for conversation {} to DynamoDB",
-                message.conversationId
-            )
-
-            // Fans the turn's cost/tokens into the Cost and Usage rollup.
-            // Skipped for preserveCreatedAt copies (conversation forks) —
-            // those replay an already-counted historical message, so fanning
-            // them in again would double-count it. Best-effort: never let a
-            // rollup failure fail the message save.
-            if (!preserveCreatedAt) {
-                try {
-                    usageRollupRepository.incrementLlmUsage(message)
-                } catch (e: Exception) {
-                    logger.warn("Failed to record usage rollup for message {}", message.messageId, e)
-                }
+            val stored = try {
+                val item = messageItem(message, preserveCreatedAt)
+                putInLiveConversation(item, owner ?: message.customerId, message.conversationId) ||
+                    (owner == null && otherOwnerOf(message)?.let { putInLiveConversation(item, it, message.conversationId) } == true)
+            } finally {
+                // Skipped for preserveCreatedAt copies (conversation forks) —
+                // those replay an already-counted historical message, so counting
+                // them again would double-count it. A reply that is refused or
+                // can't be stored counts too: its model was paid.
+                if (!preserveCreatedAt) countUsage(message)
             }
+
+            if (stored) logger.info("Saved message for conversation {} to DynamoDB", message.conversationId)
+            if (!stored) throw ConversationRefusedException.deleted()
+        } catch (e: ConversationRefusedException) {
+            throw e
         } catch (e: Exception) {
             logger.error("Failed to create Message in DynamoDB", e)
             throw e
         }
     }
 
+    /**
+     * Stores copies of messages that were saved before: they keep their times and count no usage. What DynamoDB has no capacity for at the
+     * moment is written again, more and more slowly, until all are there; it gives up once [COPY_ATTEMPTS] in a row stored none.
+     * Their conversation is [owner]'s, whoever wrote them.
+     */
+    suspend fun createCopies(owner: String, copies: List<Message>) =
+        writeMessages(copies, IndexWrite.Of(owner)) { copy -> WriteRequest.builder().putRequest(PutRequest.builder().item(copyItem(copy)).build()).build() }
+
+    /** Deletes the copies [messageIds] of [conversationId], whose deletion overtook them, as many as there are, in the way [createCopies] writes them. */
+    suspend fun deleteCopies(conversationId: String, messageIds: List<String>) = writeMessages(messageIds, IndexWrite.DeletedByJob) { id ->
+        WriteRequest.builder().deleteRequest { it.key(mapOf(CONVERSATION_ID_KEY to s(conversationId), MESSAGE_ID_SORT_KEY to s(id))) }.build()
+    }
+
+    private suspend fun <T> writeMessages(all: List<T>, index: IndexWrite, request: (T) -> WriteRequest) = withContext(Dispatchers.IO) {
+        for (batch in all.chunked(MAX_BATCH_WRITE)) {
+            var left = batch.map(request)
+            var attempts = 0
+            while (left.isNotEmpty()) {
+                if (attempts > 0) delay((COPY_PAUSE * (1 shl minOf(attempts, 6))))
+                val before = left.size
+                try {
+                    left = dynamoDbClient.batchWriteItem(
+                        BatchWriteItemRequest.builder().requestItems(mapOf(MESSAGE_TABLE to left)).overrideConfiguration { it.indexed(index) }.build()
+                    )
+                        .unprocessedItems()[MESSAGE_TABLE].orEmpty()
+                } catch (e: DynamoDbException) {
+                    if (!e.isThrottlingException) throw e
+                }
+                attempts = if (left.size < before) 1 else attempts + 1
+                check(attempts < COPY_ATTEMPTS) { "DynamoDB took no more copies" }
+            }
+        }
+    }
+
+    /**
+     * A copy's row. A message can fill its row to the last byte, and its copy must fit one too. So a copy without room for more goes
+     * without the id of its source, which only knowledge search uses, to leave out the source of a reply the prompt already holds; and its
+     * time is cut to the second, for a number in the sync that may be longer than the source's.
+     */
+    private fun copyItem(copy: Message): Map<String, AttributeValue> {
+        val item = messageItem(copy, preserveCreatedAt = true)
+        if (item.storedBytes() <= LARGEST_ROW_BYTES - COPY_NUMBER_BYTES) return item
+        return item - FORKED_FROM_MESSAGE_ID + ("updatedAt" to s(Instant.now().truncatedTo(ChronoUnit.SECONDS).toString()))
+    }
+
+    /** Adds the cost and tokens of [message] to its customer's usage. Best effort: a failure here never fails the message's save. */
+    suspend fun countUsage(message: Message) {
+        try {
+            usageRollupRepository.incrementLlmUsage(message)
+        } catch (e: Exception) {
+            logger.warn("Failed to record usage rollup for message {}", message.messageId, e)
+        }
+    }
+
+    /** Writes the message [item] if [owner]'s row of [conversationId] is live, both in one transaction; false if it isn't. */
+    private fun putInLiveConversation(item: Map<String, AttributeValue>, owner: String, conversationId: String): Boolean {
+        val live = ConditionCheck.builder()
+            .tableName(CONVERSATION_TABLE)
+            .key(conversationKey(owner, conversationId))
+            .conditionExpression(LIVE_ROW)
+            .expressionAttributeNames(LIVE_ROW_NAMES)
+            .build()
+        val put = Put.builder().tableName(MESSAGE_TABLE).item(item).build()
+        return try {
+            dynamoDbClient.transactWriteItems(
+                TransactWriteItemsRequest.builder()
+                    .transactItems(
+                        TransactWriteItem.builder().conditionCheck(live).build(),
+                        TransactWriteItem.builder().put(put).build()
+                    )
+                    .build()
+            )
+            true
+        } catch (e: TransactionCanceledException) {
+            if (e.cancellationReasons().any { it.code() == "ConditionalCheckFailed" }) false else throw e
+        }
+    }
+
+    /** Who owns [message]'s conversation when its author doesn't; null when they do or nobody does. */
+    private suspend fun otherOwnerOf(message: Message): String? =
+        getConversationById(message.conversationId, askedBy = message.customerId)?.customerId?.takeIf { it != message.customerId }
+
     private fun itemToMessage(item: Map<String, AttributeValue>): Message? {
-        val text = item["text"]?.s() ?: return null
+        // The message index has neither: were a row without one no message, its turn would be in the outline and on no page.
+        val text = item["text"]?.s().orEmpty()
+        val client = item["client"]?.s().orEmpty()
         val sequenceStr = item["sequence"]?.n() ?: return null
-        val client = item["client"]?.s() ?: return null
         val role = item["role"]?.s() ?: return null
         val customerId = item["customerId"]?.s() ?: return null
         val systemPrompt = item["systemPrompt"]?.s() ?: return null
@@ -1651,10 +1961,7 @@ class ConversationRepository(
                 .orEmpty(),
             costUsd = item["costUsd"]?.n()?.toDoubleOrNull(),
             reasoningCostUsd = item["reasoningCostUsd"]?.n()?.toDoubleOrNull(),
-            usageByModel = item["usageByModelJson"]?.s()
-                ?.let { runCatching { usageSharesJson.decodeFromString<List<ModelCostShare>>(it) }.getOrNull() }
-                ?.map { it.toModelShare() }
-                .orEmpty(),
+            usageByModel = storedShares(item).map { it.toModelShare() },
             learnedFactsJson = item["learnedFactsJson"]?.s(),
             activityJson = item["activityJson"]?.s()?.takeIf { it.isNotBlank() },
             stopReason = item["stopReason"]?.s()?.takeIf { it.isNotBlank() },
@@ -1719,7 +2026,7 @@ class ConversationRepository(
      */
     private suspend fun UpdateItemResponse.stampSynced(customerId: String, conversationId: String, vararg clocks: String, touch: Boolean = false) {
         if (syncSequence == null) return
-        if (spaceOf(attributes()) == Space.BUILD) stampBuildRow(customerId, conversationId, *clocks)
+        if (spaceOf(attributes()) == Space.BUILD) stampBuildRow(customerId, conversationId, attributes(), *clocks)
         else stampChatRow(customerId, conversationId, clocks.toSet(), touch)
     }
 
@@ -1749,31 +2056,41 @@ class ConversationRepository(
         }
     }
 
-    /** Numbers a build row for the sync, setting [clocks] to now. Best effort: the row's own write stands. */
-    private suspend fun stampBuildRow(customerId: String, conversationId: String, vararg clocks: String) {
+    /**
+     * Numbers a build conversation's [row], as its write left it, for the sync and sets its [clocks] to the time of that
+     * write. The write stands, whatever becomes of it. A number taken late comes after later writes: a clock one of
+     * them set stays.
+     */
+    private suspend fun stampBuildRow(customerId: String, conversationId: String, row: Map<String, AttributeValue>, vararg clocks: String) {
         val sequence = syncSequence ?: return
-        try {
-            val now = Instant.now().toString()
-            sequence.allocate(customerId) { seq -> listOf(stampUpdate(customerId, conversationId, seq, clocks.toSet(), now).asItem()) }
-        } catch (e: Exception) {
-            logger.error("Build sync: could not number conversation $conversationId", e)
+        val set = Clocks(Instant.now().toString(), clocks.associateWith { row[it]?.s() })
+        sequence.numberStored("conversation") {
+            val stamped = sequence.allocate(customerId) { seq -> listOf(stampUpdate(customerId, conversationId, seq, set).asItem()) }
+            if (stamped == null && clocks.isNotEmpty()) sequence.allocate(customerId) { seq -> listOf(stampUpdate(customerId, conversationId, seq).asItem()) }
         }
     }
 
-    private fun stampUpdate(customerId: String, conversationId: String, seq: Long, clocks: Set<String>, now: String): Update {
+    /** The clocks a write sets to [now], and where each [stood] before it. */
+    private class Clocks(val now: String, val stood: Map<String, String?>)
+
+    /** Numbers the row and sets [clocks], unless one of them was set to a later time since. */
+    private fun stampUpdate(customerId: String, conversationId: String, seq: Long, clocks: Clocks? = null): Update {
         val names = mutableMapOf("#cid" to CONVERSATION_ID_KEY, "#ss" to SYNC_SEQ_KEY)
         val values = mutableMapOf(":seq" to n(seq))
         val sets = mutableListOf("#ss = :seq")
-        clocks.forEachIndexed { i, clock ->
+        val conditions = mutableListOf("attribute_exists(#cid)")
+        clocks?.stood?.entries?.forEachIndexed { i, (clock, stood) ->
             names["#c$i"] = clock
-            values[":now"] = s(now)
+            values[":now"] = s(clocks.now)
             sets += "#c$i = :now"
+            stood?.let { values[":c$i"] = s(it) }
+            conditions += "(attribute_not_exists(#c$i) OR #c$i < :now${if (stood != null) " OR #c$i = :c$i" else ""})"
         }
         return Update.builder()
             .tableName(CONVERSATION_TABLE)
             .key(conversationKey(customerId, conversationId))
             .updateExpression("SET ${sets.joinToString(", ")}")
-            .conditionExpression("attribute_exists(#cid)")
+            .conditionExpression(conditions.joinToString(" AND "))
             .expressionAttributeNames(names)
             .expressionAttributeValues(values)
             .build()
@@ -1884,12 +2201,13 @@ class ConversationRepository(
             return Update.builder()
                 .tableName(CONVERSATION_TABLE)
                 .key(conversationKey(customerId, conversationId))
-                .updateExpression("SET ${sets.joinToString(", ")} REMOVE #t, #pa, #pid, #v, #pr, #lr, #rd, #ag")
+                .updateExpression("SET ${sets.joinToString(", ")} REMOVE #t, #pa, #pid, #v, #pr, #rm, #lr, #rd, #ag")
                 .conditionExpression("attribute_exists(#cid) AND #sp = :build AND attribute_not_exists(#aa)")
                 .expressionAttributeNames(mapOf(
                     "#cid" to CONVERSATION_ID_KEY, "#sp" to SPACE_KEY, "#aa" to ARCHIVED_AT_KEY, "#su" to SYNC_UPDATED_AT_KEY,
                     "#ss" to SYNC_SEQ_KEY, "#t" to "title", "#pa" to PINNED_AT_KEY, "#pid" to PROJECT_ID_KEY, "#v" to VENDORS_KEY,
-                    "#pr" to PENDING_RUNS_KEY, "#lr" to LAST_REPLY_AT_KEY, "#rd" to LAST_READ_AT_KEY, "#ag" to CONVERSATION_AGENT_ID_KEY,
+                    "#pr" to PENDING_RUNS_KEY, "#rm" to RECENT_MESSAGES_KEY, "#lr" to LAST_REPLY_AT_KEY, "#rd" to LAST_READ_AT_KEY,
+                    "#ag" to CONVERSATION_AGENT_ID_KEY,
                 ))
                 .expressionAttributeValues(values)
                 .build()
@@ -1927,11 +2245,13 @@ class ConversationRepository(
         if (space == Space.CHAT && message.role == "assistant" && message.createdAt != null) {
             names["#lr"] = LAST_REPLY_AT_KEY; values[":lr"] = s(message.createdAt); sets += "#lr = :lr"
         }
-        var expression = "SET ${sets.joinToString(", ")}"
+        names["#rm"] = RECENT_MESSAGES_KEY
+        values[":saved"] = AttributeValue.fromSs(listOf(RecentMessage(System.currentTimeMillis(), message.messageId).encode()))
+        var expression = "SET ${sets.joinToString(", ")} ADD #rm :saved"
         if (vendors.isNotEmpty()) {
             names["#v"] = VENDORS_KEY
             values[":vendors"] = AttributeValue.builder().ss(vendors).build()
-            expression += " ADD #v :vendors"
+            expression += ", #v :vendors"
         }
         val inSpace = if (space == Space.BUILD) "#sp = :build" else CHAT_ROW
         fun items(seq: Long?) = listOf(
@@ -1953,8 +2273,8 @@ class ConversationRepository(
                 .let { if (seq == null) it else it.numbered(seq) }
                 .asItem(),
         )
-        if (space == Space.BUILD) return requireSync().allocate(customerId) { seq -> items(seq) } != null
-        return withContext(Dispatchers.IO) {
+        val inserted = if (space == Space.BUILD) requireSync().allocate(customerId) { seq -> items(seq) } != null
+        else withContext(Dispatchers.IO) {
             try {
                 dynamoDbClient.transactWriteItems(TransactWriteItemsRequest.builder().transactItems(items(null)).build())
                 true
@@ -1962,26 +2282,31 @@ class ConversationRepository(
                 if (e.cancellationReasons().any { it.code() == "ConditionalCheckFailed" }) false else throw e
             }
         }
+        // A transaction doesn't answer the row it wrote. A push numbers a chat's messages in a row, so this looks every so often.
+        if (inserted && (message.sequence ?: 0) % RecentMessage.KEPT == 0) {
+            val row = getConversationRow(customerId, message.conversationId)
+            withContext(Dispatchers.IO) { dropOldRecentMessages(customerId, message.conversationId, row?.get(RECENT_MESSAGES_KEY)?.ss().orEmpty()) }
+        }
+        return inserted
     }
 
     /**
      * Numbers messages the server wrote into a build conversation (a reply, a fork's copies) and the
      * conversation with them, so the Mac's next pull carries them. Nothing for a chat conversation.
-     * Best effort: the messages stand either way.
+     * The messages stand, whatever becomes of it.
      */
     suspend fun recordBuildMessages(customerId: String, conversationId: String, messageIds: List<String>) {
         val sequence = syncSequence ?: return
         if (messageIds.isEmpty()) return
-        try {
+        sequence.numberStored("message") {
             val row = withContext(Dispatchers.IO) {
                 dynamoDbClient.getItem(
                     GetItemRequest.builder().tableName(CONVERSATION_TABLE).key(conversationKey(customerId, conversationId))
                         .projectionExpression("#sp").expressionAttributeNames(mapOf("#sp" to SPACE_KEY)).consistentRead(true).build()
                 ).item()
             }
-            if (row.isNullOrEmpty() || spaceOf(row) != Space.BUILD) return
-            val now = Instant.now().toString()
-            messageIds.chunked(BuildSyncSequenceRepository.MAX_ITEMS - 1).forEach { chunk ->
+            if (row.isNullOrEmpty() || spaceOf(row) != Space.BUILD) return@numberStored
+            suspend fun number(chunk: List<String>): Unit = try {
                 sequence.allocate(customerId) { seq ->
                     chunk.map { messageId ->
                         Update.builder()
@@ -1993,11 +2318,15 @@ class ConversationRepository(
                             .expressionAttributeValues(mapOf(":seq" to n(seq)))
                             .build()
                             .asItem()
-                    } + stampUpdate(customerId, conversationId, seq, emptySet(), now).asItem()
+                    } + stampUpdate(customerId, conversationId, seq).asItem()
                 }
+                Unit
+            } catch (e: DynamoDbException) {
+                // A transaction has a limit in bytes too, which counts the messages it only stamps.
+                if (chunk.size == 1 || !e.isRefusedAsInvalid()) throw e
+                chunk.chunked((chunk.size + 1) / 2).forEach { number(it) }
             }
-        } catch (e: Exception) {
-            logger.error("Build sync: could not number the messages of conversation $conversationId", e)
+            messageIds.chunked(BuildSyncSequenceRepository.MAX_ITEMS - 1).forEach { number(it) }
         }
     }
 
@@ -2010,9 +2339,12 @@ class ConversationRepository(
 
     /**
      * The customer's build rows numbered after [since] and, unless it is null, up to [upper], lowest
-     * number first, at most [limit]: the sync index's page, each row then read whole from the table.
+     * number first, at most [limit]: the sync index's page with those of [recent] ([SyncPosition])
+     * that it doesn't show, each row then read whole from the table.
      */
-    suspend fun listBuildRowsBySequence(customerId: String, since: Long, upper: Long?, limit: Int): BuildRowsPage = withContext(Dispatchers.IO) {
+    suspend fun listBuildRowsBySequence(
+        customerId: String, since: Long, upper: Long?, limit: Int, recent: Map<String, Long> = emptyMap(),
+    ): BuildRowsPage = withContext(Dispatchers.IO) {
         if (upper != null && upper <= since) return@withContext BuildRowsPage(emptyList(), null)
         val response = dynamoDbClient.query(
             QueryRequest.builder()
@@ -2025,9 +2357,14 @@ class ConversationRepository(
                 .limit(limit)
                 .build()
         )
+        // The next page goes on from the last number: the key only says that there is one.
+        val listed = response.items().associate { it.getValue(CONVERSATION_ID_KEY).s() to it.getValue(SYNC_SEQ_KEY).n().toLong() }
+        val all = (listed + recent.filter { (id, seq) -> id !in listed && seq > since && seq <= (upper ?: seq) }).entries.sortedBy { it.value }
+        val page = all.take(limit)
         BuildRowsPage(
-            wholeRows(customerId, response.items()), response.nextKey(),
-            numbers = response.items().associate { it.getValue(CONVERSATION_ID_KEY).s() to it.getValue(SYNC_SEQ_KEY).n().toLong() },
+            wholeRows(customerId, page.map { mapOf(CONVERSATION_ID_KEY to s(it.key)) }),
+            response.nextKey() ?: page.lastOrNull()?.takeIf { page.size < all.size }?.let { conversationKey(customerId, it.key) },
+            numbers = page.associate { it.key to it.value },
         )
     }
 
@@ -2115,8 +2452,15 @@ class ConversationRepository(
         mapOf(CUSTOMER_ID_KEY to s(customerId), CONVERSATION_ID_KEY to s(conversationId))
 
     private companion object {
-        /** The most messages one page holds: the smallest take ten times their stored size once parsed, so DynamoDB's 1 MB alone is no bound. */
-        const val PAGE_ROWS = 1000
+        const val MAX_BATCH_GET = 100
+        const val MAX_BATCH_WRITE = 25
+        val COPY_PAUSE = 25.milliseconds
+        const val COPY_ATTEMPTS = 12
+        /** What a build conversation's copy still gets once it is stored: its number in the sync. */
+        const val COPY_NUMBER_BYTES = 32L
+        /** Longer than any write takes from its time to the table and to every replica of it. */
+        val FIRST_MESSAGE_SETTLED: Duration = Duration.ofMinutes(1)
+        val LISTED_WITHIN = 3.seconds
         /** What one read capacity unit reads eventually consistent: two items of 4 KB. A consistent read gets half. */
         const val EVENTUAL_READ_UNIT_BYTES = 8 * 1024
         /** A condition's clause for a row of the chat space: no space, or not the build one. */
@@ -2132,6 +2476,10 @@ class ConversationRepository(
         val OPENED_ATTRIBUTES = MESSAGE_ATTRIBUTES + listOf(
             "instructionId", "instructionVersion", "learnedFactsJson", "errorJson", "stopReason", "inputTokens", "outputTokens", "totalTokens",
             "tokensReadFromCache", "reasoningTokens", "costUsd", "reasoningCostUsd", "usageByModelJson",
+        )
+        /** What [getMessagesToLearn] answers. */
+        val LEARNED_ATTRIBUTES = listOf(
+            "messageId", "conversationId", "sequence", "client", "role", "customerId", "text", "aiConfig", "previousMessageId", "learnedFactsJson", "createdAt",
         )
         /** For a read that leaves the system prompt out, which a message can't be without. */
         val NO_SYSTEM_PROMPT = "systemPrompt" to AttributeValue.fromS("")

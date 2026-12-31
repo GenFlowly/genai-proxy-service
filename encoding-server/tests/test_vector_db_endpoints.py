@@ -38,6 +38,13 @@ class CheckEndpointTests(unittest.TestCase):
             with self.assertRaises(VectorDbEndpointRefused):
                 check_endpoint("https://in03-x.api.gcp-us-west1.zillizcloud.com")
 
+    def test_a_name_that_does_not_resolve_is_refused_and_no_item_is_blamed(self):
+        with patch.object(socket, "getaddrinfo", side_effect=socket.gaierror(socket.EAI_NONAME, "not known")):
+            with self.assertRaises(VectorDbEndpointRefused) as ctx:
+                check_endpoint("https://in03-x.api.gcp-us-west1.zillizcloud.com")
+        # What encoding_library takes for the item's own fault.
+        self.assertNotIsInstance(ctx.exception, (ValueError, TypeError, LookupError, ArithmeticError))
+
     def test_a_public_https_cluster_passes(self):
         with _resolves_to("34.120.1.1"):
             check_endpoint("https://in03-x.api.gcp-us-west1.zillizcloud.com")
@@ -58,8 +65,10 @@ class LibraryConnectPathTests(unittest.TestCase):
     def test_a_device_sealed_plain_http_endpoint_is_refused_before_connecting(self):
         with patch.object(platform_vector_db, "cached_cluster", return_value=None), \
                 patch.object(vector_db, "get_zilliz_credentials", return_value=("http://x:19530", "t")):
-            with self.assertRaises(VectorDbEndpointRefused):
+            with self.assertRaises(VectorDbEndpointRefused), \
+                    self.assertLogs(vector_db_endpoints.logger, "WARNING") as logs:
                 vector_db.get_milvus_client("cust-1")
+            self.assertNotIn("cust-1", "".join(logs.output))
             with self.assertRaises(VectorDbEndpointRefused):
                 vector_db.get_milvus_client("cust-1", record_usage=False, assign=False)
         self.assertEqual(self.connected, [])
@@ -74,17 +83,16 @@ class LibraryConnectPathTests(unittest.TestCase):
 
 
 class HandlersInstallItTests(unittest.TestCase):
-    def test_every_lambda_that_connects_installs_the_check_at_import(self):
+    def test_the_heartbeat_installs_the_check_at_import(self):
         def plain(customer_id, endpoint, token, *args, **kwargs):
             return None
 
         original = vector_db._own_client
         self.addCleanup(setattr, vector_db, "_own_client", original)
-        for module in ("handlers.store_embeddings_lambda", "handlers.create_and_store_lambda",
-                       "handlers.create_collections_lambda", "handlers.zilliz_heartbeat_lambda"):
-            vector_db._own_client = plain
-            importlib.reload(importlib.import_module(module))
-            self.assertTrue(getattr(vector_db._own_client, "_endpoint_checked", False), module)
+        # Those of the index: tests/test_index_events_lambda.py, a cluster at a private address is never reached.
+        vector_db._own_client = plain
+        importlib.reload(importlib.import_module("handlers.zilliz_heartbeat_lambda"))
+        self.assertTrue(getattr(vector_db._own_client, "_endpoint_checked", False))
 
 
 if __name__ == "__main__":

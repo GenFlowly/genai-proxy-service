@@ -75,13 +75,25 @@ final class InstructionEditorModel: ObservableObject {
     var toast: (String) -> Void = { _ in }
     /// The part made or learned here, for the store's lists.
     var onPartCreated: (PartResponse) -> Void = { _ in }
+    /// The person's own parts as they are listed now.
+    var listedParts: () -> Set<String> = { [] }
 
     private var carets: [Int: Int] = [:]
     private var lastFocused: Int?
     private var nextId = 0
     private var pushed: InstructionSnapshot?
     private var renameAfterCreate: String?
-    private var creatingNew = Set<Int>()
+    /// The part being made of a New part box: one box makes one part, whatever is typed in it meanwhile.
+    private struct NewPart {
+        /// What the box held when it was last left.
+        var left: PartSnapshot
+        var isBusy = false
+        /// The part as it was sent, with the parts there were before; without `made`, nobody knows whether it was made.
+        var sent: (part: PartSnapshot, listed: Set<String>)?
+        /// The part, with the name and text it was last given from here.
+        var made: PartResponse?
+    }
+    private var newParts: [Int: NewPart] = [:]
     private var fetching = Set<String>()
 
     /// How long a box just placed keeps its ring.
@@ -344,26 +356,61 @@ final class InstructionEditorModel: ObservableObject {
         push()
     }
 
+    private func heldByNewPart(_ itemId: Int) -> PartSnapshot? {
+        guard let at = index(itemId), case .box(.newPart(let name, let text)) = items[at].segment else { return nil }
+        return PartSnapshot(name: name.trimmingCharacters(in: .whitespacesAndNewlines), text: text)
+    }
+
     /// A New part box was left: with a name and text it becomes a part.
     func createNewPart(_ itemId: Int) {
-        guard let at = index(itemId), case .box(.newPart(let name, let text)) = items[at].segment,
-              !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              creatingNew.insert(itemId).inserted else { return }
+        guard let left = heldByNewPart(itemId), !left.name.isEmpty, !left.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        var box = newParts[itemId] ?? NewPart(left: left)
+        let isBusy = box.isBusy
+        box.left = left
+        box.isBusy = true
+        newParts[itemId] = box
+        guard !isBusy else { return }
         Task {
-            defer { creatingNew.remove(itemId) }
+            defer { newParts[itemId]?.isBusy = false }
             do {
-                let created = try await PartService.create(token: try await getToken(), request: CreatePartRequest(name: name.trimmingCharacters(in: .whitespacesAndNewlines), text: text))
-                learn(created)
-                onPartCreated(created)
-                if let now = index(itemId), case .box(.newPart) = items[now].segment {
-                    items[now].segment = .box(.part(partId: created.id, version: nil))
-                    push()
-                }
+                try await makeNewPart(itemId)
             } catch {
                 toast((error as? APIError).map(\.message) ?? L("instructionsPage.sheet.partFailed"))
             }
         }
+    }
+
+    private func makeNewPart(_ itemId: Int) async throws {
+        let token = try await getToken()
+        if let box = newParts[itemId], let sent = box.sent, box.made == nil {
+            newParts[itemId]?.made = try await PartService.findCreated(token: token, sent: sent.part, before: sent.listed, draft: false)
+        } else if let box = newParts[itemId], box.made == nil {
+            newParts[itemId]?.sent = (box.left, listedParts())
+            do {
+                var created = try await PartService.create(token: token, request: CreatePartRequest(name: box.left.name, text: box.left.text))
+                (created.name, created.text) = (box.left.name, box.left.text)
+                newParts[itemId]?.made = created
+            } catch {
+                if !error.isAnswerLost { newParts[itemId]?.sent = nil }
+                throw error
+            }
+        }
+        // Leaving the box again doesn't make a second part: without the first, the commit makes it.
+        guard var made = newParts[itemId]?.made else { return }
+        onPartCreated(made)
+        while let now = heldByNewPart(itemId), now != PartSnapshot(name: made.name, text: made.text) {
+            // Still being typed in: leaving it goes on from here.
+            guard now == newParts[itemId]?.left else { return }
+            made.version = try await VersioningService.commitPart(token: token, partId: made.id, base: made.version, snapshot: now)
+            (made.name, made.text) = (now.name, now.text)
+            newParts[itemId]?.made = made
+            onPartCreated(made)
+        }
+        newParts[itemId] = nil
+        learn(made)
+        guard let at = index(itemId), case .box(.newPart) = items[at].segment else { return }
+        items[at].segment = .box(.part(partId: made.id, version: nil))
+        push()
     }
 
     /// Start from a template, or Copy an instruction: its blocks, and its name when there is none yet.
@@ -456,19 +503,14 @@ final class InstructionEditorModel: ObservableObject {
         let base = known[partId]?.latestVersion ?? 1
         let text = known[partId]?.texts[base] ?? ""
         do {
-            let token = try await getToken()
-            let saved = try await VersioningService.saveDraft(
-                token: token, type: "parts", id: partId,
-                request: SaveDraftRequest(baseVersion: base, rev: nil, snapshot: PartSnapshot(name: name, text: text))
-            )
-            let committed = try await VersioningService.commit(token: token, type: "parts", id: partId, request: CommitDraftRequest(rev: saved.draft?.rev ?? 0, message: nil))
+            let version = try await VersioningService.commitPart(token: try await getToken(), partId: partId, base: base, snapshot: PartSnapshot(name: name, text: text))
             var part = known[partId] ?? KnownPart(name: name)
             part.name = name
-            part.latestVersion = committed.version
-            part.texts[committed.version] = text
+            part.latestVersion = version
+            part.texts[version] = text
             known[partId] = part
         } catch {
-            toast(L("instructionsPage.sheet.renameFailed"))
+            toast(error.changeFailure(L("instructionsPage.sheet.renameFailed")))
         }
     }
 
@@ -698,13 +740,12 @@ struct PartPickerSheet: View {
     @State private var query = ""
     @State private var library: [PartResponse]?
     @State private var libraryFailed = false
-    @State private var found: [PartScope: [PartResponse]]?
-    @State private var searchTask: Task<Void, Never>?
+    @StateObject private var search = PartPickerSearch()
 
     private var trimmed: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private func listed(_ scope: PartScope) -> [PartResponse]? {
-        if !trimmed.isEmpty, let found { return found[scope] ?? [] }
+        if !trimmed.isEmpty, let found = search.found { return found[scope] ?? [] }
         let source: [PartResponse]?
         switch scope {
         case .mine: source = auth.myParts
@@ -739,6 +780,12 @@ struct PartPickerSheet: View {
                 .accessibilityIdentifier("part-picker-search")
             ScrollView {
                 VStack(alignment: .leading, spacing: 4) {
+                    if search.hasFailed {
+                        Text(L("layout.mobileMenu.searchFailed"))
+                            .webText(13.5).foregroundStyle(AppTheme.textMuted)
+                            .padding(.horizontal, 12).frame(minHeight: 36, alignment: .leading)
+                            .accessibilityIdentifier("part-picker-search-failed")
+                    }
                     group(.mine, title: L("instructionsPage.picker.mine"), empty: L("instructionsPage.picker.emptyMine"))
                     group(.shared, title: L("instructionsPage.picker.shared"), empty: L("instructionsPage.picker.emptyShared"))
                     group(.library, title: L("instructionsPage.picker.library"), empty: L("instructionsPage.picker.emptyLibrary"))
@@ -770,7 +817,7 @@ struct PartPickerSheet: View {
         }
         .background(AppTheme.surface)
         .onAppear { query = initialQuery }
-        .onChange(of: trimmed) { _, value in schedule(value) }
+        .onChange(of: trimmed) { _, value in search.ask(value) { try await auth.getAccessTokenSilently() } }
         .task {
             await auth.refreshParts()
             guard let token = try? await auth.getAccessTokenSilently() else { return }
@@ -782,11 +829,20 @@ struct PartPickerSheet: View {
         }
     }
 
+    /// After a failed search, a group without a match on the device isn't shown: the server may have had one.
     @ViewBuilder
     private func group(_ scope: PartScope, title: String, empty: String) -> some View {
-        MenuCardLabel(title: title)
-            .padding(.horizontal, 4)
-        if let parts = listed(scope) {
+        let parts = listed(scope)
+        if !(search.hasFailed && parts?.isEmpty == true) {
+            MenuCardLabel(title: title)
+                .padding(.horizontal, 4)
+            items(parts, scope, empty: empty)
+        }
+    }
+
+    @ViewBuilder
+    private func items(_ parts: [PartResponse]?, _ scope: PartScope, empty: String) -> some View {
+        if let parts {
             if parts.isEmpty {
                 Text(trimmed.isEmpty ? empty : L("instructionsPage.picker.noMatches"))
                     .webText(13.5).foregroundStyle(AppTheme.textMuted)
@@ -821,25 +877,34 @@ struct PartPickerSheet: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
     }
+}
 
-    /// Mine, Shared with me and the Library each searched on their own, so a part lands in the
-    /// group that decides how it's placed. A search that isn't there or set up leaves the lists
-    /// filtered here.
-    private func schedule(_ value: String) {
-        searchTask?.cancel()
+/// The server's search behind the picker: Mine, Shared with me and the Library each on their own,
+/// so a part lands in the group that decides how it's placed. Until it answers, and beside the
+/// word that it failed, the picker shows its lists filtered on the device.
+@MainActor
+final class PartPickerSearch: ObservableObject {
+    @Published private(set) var found: [PartScope: [PartResponse]]?
+    @Published private(set) var hasFailed = false
+    private(set) var task: Task<Void, Never>?
+
+    func ask(_ query: String, token: @escaping () async throws -> String) {
+        task?.cancel()
         found = nil
-        guard !value.isEmpty else { return }
-        searchTask = Task {
+        hasFailed = false
+        guard !query.isEmpty else { return }
+        task = Task {
             try? await Task.sleep(for: .milliseconds(200))
-            guard !Task.isCancelled, let token = try? await auth.getAccessTokenSilently() else { return }
+            guard !Task.isCancelled else { return }
             do {
-                async let mine = PartService.search(token: token, query: value, scope: .mine)
-                async let shared = PartService.search(token: token, query: value, scope: .shared)
-                async let library = PartService.search(token: token, query: value, scope: .library)
+                let token = try await token()
+                async let mine = PartService.search(token: token, query: query, scope: .mine)
+                async let shared = PartService.search(token: token, query: query, scope: .shared)
+                async let library = PartService.search(token: token, query: query, scope: .library)
                 let (own, others, everyone) = try await (mine, shared, library)
-                if !Task.isCancelled { found = [.mine: own, .shared: others, .library: everyone] }
+                if !Task.isCancelled { found = [.mine: own.parts, .shared: others.parts, .library: everyone.parts] }
             } catch {
-                // The lists stay filtered on the device.
+                if !Task.isCancelled { hasFailed = true }
             }
         }
     }

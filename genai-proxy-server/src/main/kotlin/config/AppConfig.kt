@@ -8,8 +8,6 @@ package com.genflowly.config
 data class AppConfig(
     val awsRegion: String,
     val retrievalServerUrl: String,
-    /** Null when ENCODING_SERVER_URL is unset — callers skip encoding-server work. */
-    val encodingServerUrl: String?,
     val kmsKeyId: String,
     /** The RSA key that seals connector keys on the device (SEALING_KMS_KEY_ID); null: sealed keys can't be stored. */
     val sealingKmsKeyId: String? = null,
@@ -60,6 +58,12 @@ data class AppConfig(
     /** CUSTOMER_CLASS_MIGRATION: "apply", "off", or anything else for a dry run (see CustomerClassBackfill). */
     val customerClassMigration: String? = null,
     /**
+     * KEY_ADDRESS_MIGRATION: "apply" refuses a connector's key that names no address and gives every
+     * key stored without one its list; "off" does neither; anything else counts what "apply" would
+     * change (see KeyAddressMigration).
+     */
+    val keyAddressMigration: String? = null,
+    /**
      * PAYGO_ENABLED: whether customer classes are in force (PAYGO on platform
      * keys, the FREE caps). Off unless set to "true": every customer then runs
      * as BYOK, on their own keys with no limits, whatever their profile says.
@@ -85,8 +89,6 @@ data class AppConfig(
     val refusePlaintextToolCredentials: Boolean = false,
     /** REFUSE_PLAINTEXT_VENDOR_KEYS: "true" refuses LLM, embedding and vector-DB keys that aren't sealed on the device (UA-635). */
     val refusePlaintextVendorKeys: Boolean = false,
-    /** SYNC_VECTORS_MAX_ROWS: the most vector rows one Mac push may carry (UA-637). */
-    val syncVectorsMaxRows: Int = DEFAULT_SYNC_VECTORS_MAX_ROWS,
     /**
      * EMBEDDING_DEFAULT_MODELS: the model an embedding key embeds with until the account chooses one, per
      * provider ("voyage=voyage-4-large,openai=text-embedding-3-small"); EmbeddingConstants fills what is unset.
@@ -108,8 +110,13 @@ data class AppConfig(
      */
     val vectorPurgeEscalationDays: Long = DEFAULT_VECTOR_PURGE_ESCALATION_DAYS,
 
+    /** The stage's index (IndexConfig.fromEnv); null where there is none, and then it is told of nothing. */
+    val index: IndexConfig? = null,
+
     /** How the API answers browsers and callers (ServingConfig.fromEnv). */
     val serving: ServingConfig = ServingConfig(),
+    /** How long a database call may wait for an answer; each field names its variable. */
+    val database: DatabaseTimeLimits = DatabaseTimeLimits(),
 ) {
     val isProduction: Boolean get() = environment == "production"
 
@@ -135,7 +142,6 @@ data class AppConfig(
         const val CLIENT_REACT_APP = "REACT_APP"
         const val DEFAULT_SYNC_BLOB_URL_SECONDS = 15L * 60
         const val CLIENT_ADMIN_PANEL = "ADMIN_PANEL"
-        const val DEFAULT_SYNC_VECTORS_MAX_ROWS = 200
         const val DEFAULT_DEVICE_MAX_ACTIVE = 10
         const val DEFAULT_DEVICE_REGISTRATIONS_PER_HOUR = 5
         const val DEFAULT_DEVELOPER_API_KEY_TTL_DAYS = 90L
@@ -145,7 +151,6 @@ data class AppConfig(
         fun fromEnv(): AppConfig = AppConfig(
             awsRegion = System.getenv("AWS_REGION") ?: "us-east-1",
             retrievalServerUrl = System.getenv("RETRIEVAL_SERVER_URL") ?: "http://retrieval-server:5001",
-            encodingServerUrl = System.getenv("ENCODING_SERVER_URL")?.takeIf { it.isNotBlank() },
             kmsKeyId = System.getenv("KMS_KEY_ID") ?: error("KMS_KEY_ID is not set"),
             sealingKmsKeyId = System.getenv("SEALING_KMS_KEY_ID")?.trim()?.takeIf { it.isNotEmpty() },
             attachmentsBucket = System.getenv("ATTACHMENTS_BUCKET") ?: "",
@@ -168,6 +173,7 @@ data class AppConfig(
             supportTopicArn = System.getenv("SUPPORT_TOPIC_ARN")?.trim()?.takeIf { it.isNotEmpty() },
             adminPanelOrigins = envList("ADMIN_PANEL_ORIGINS").map { it.trimEnd('/') }.toSet(),
             customerClassMigration = System.getenv("CUSTOMER_CLASS_MIGRATION"),
+            keyAddressMigration = System.getenv("KEY_ADDRESS_MIGRATION"),
             paygoEnabled = System.getenv("PAYGO_ENABLED")?.trim().equals("true", ignoreCase = true),
             vectorDbHostSuffixes = envList("PLATFORM_VECTOR_DB_HOST_SUFFIXES").toList().takeIf { it.isNotEmpty() },
             contextBudgetTokenCap = System.getenv("CONTEXT_BUDGET_TOKEN_CAP")?.trim()?.toIntOrNull()?.takeIf { it > 0 },
@@ -175,7 +181,6 @@ data class AppConfig(
             enginePathAll = System.getenv("ENGINE_PATH_ALL")?.trim().equals("true", ignoreCase = true),
             refusePlaintextToolCredentials = System.getenv("REFUSE_PLAINTEXT_TOOL_CREDENTIALS")?.trim().equals("true", ignoreCase = true),
             refusePlaintextVendorKeys = System.getenv("REFUSE_PLAINTEXT_VENDOR_KEYS")?.trim().equals("true", ignoreCase = true),
-            syncVectorsMaxRows = System.getenv("SYNC_VECTORS_MAX_ROWS")?.trim()?.toIntOrNull()?.takeIf { it > 0 } ?: DEFAULT_SYNC_VECTORS_MAX_ROWS,
             embeddingDefaultModels = envList("EMBEDDING_DEFAULT_MODELS").mapNotNull { entry ->
                 entry.split("=", limit = 2).takeIf { it.size == 2 && it[1].isNotBlank() }?.let { it[0].trim().lowercase() to it[1].trim() }
             }.toMap(),
@@ -187,7 +192,9 @@ data class AppConfig(
                 ?: DEFAULT_CONTENT_REPORT_RETENTION_DAYS,
             vectorPurgeEscalationDays = positiveInt("VECTOR_PURGE_ESCALATION_DAYS")?.toLong() ?: DEFAULT_VECTOR_PURGE_ESCALATION_DAYS,
 
+            index = IndexConfig.fromEnv(),
             serving = ServingConfig.fromEnv(ServingConfig.environmentOf(System.getenv("APP_ENV"))),
+            database = DatabaseTimeLimits.fromEnv(),
         )
 
         private fun positiveInt(name: String): Int? = System.getenv(name)?.trim()?.toIntOrNull()?.takeIf { it > 0 }

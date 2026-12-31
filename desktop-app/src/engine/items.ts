@@ -1,3 +1,4 @@
+import type { CloudKey } from '../connectors/keys';
 import type { BuildStore, CodingPreference, CodingScope, LocalMcpServer, McpServerRef, Partition, StoredConnector } from '../store/buildStore';
 import { LOCAL_PARTITION } from '../store/buildStore';
 import type { EngineReply, EngineRequest } from './unixHttp';
@@ -25,25 +26,29 @@ export type SavedPreference = Pick<CodingPreference, 'scope' | 'id' | 'level' | 
 export interface ItemSource {
   load(partition: Partition): Promise<void>;
   connector(partition: Partition, id: string): StoredConnector | null;
+  /** The partition's remote connectors. */
+  connectors(partition: Partition): StoredConnector[];
   localServer(partition: Partition, id: string): LocalMcpServer | null;
-  localServers(partition: Partition): LocalMcpServer[];
   preference(partition: Partition, scope: CodingScope, id: string): Pick<CodingPreference, 'level' | 'mcpServers'> | null;
   resolvePreference(partition: Partition, query: { conversationId?: string | null; agentId?: string | null; testRun?: boolean }): ResolvedPreference;
   savePreference(partition: Partition, input: { scope: CodingScope; id: string; level: string; mcpServers?: McpServerRef[] }): Promise<SavedPreference>;
-  /** The partition's memories that match, best first, at most `limit`. */
+  /** The partition's memories that match, best first, at most `limit`. Rejects when they could not be searched. */
   memories(partition: Partition, query: string, limit: number): Promise<RecalledMemory[]>;
   memory(partition: Partition, id: string): Promise<RecalledMemory | null>;
 }
 
+/** What is done with a partition's connectors as they were read, before whoever loaded them goes on. */
+export type AfterLoad = (partition: Partition, connectors: readonly StoredConnector[]) => Promise<void>;
+
 /** The Build store as an item source: nothing to load, and no memories. */
-export function storeItems(store: BuildStore): ItemSource {
+export function storeItems(store: BuildStore, afterLoad?: AfterLoad): ItemSource {
   return {
     memories: async () => [],
     memory: async () => null,
-    load: async () => undefined,
+    load: async (partition) => { await afterLoad?.(partition, store.connectors(partition)); },
     connector: (partition, id) => store.connector(partition, id),
+    connectors: (partition) => store.connectors(partition),
     localServer: (partition, id) => store.localServer(partition, id),
-    localServers: (partition) => store.localServers(partition),
     preference: (partition, scope, id) => store.preference(partition, scope, id),
     resolvePreference: (partition, query) => store.resolvePreference(partition, query),
     savePreference: async (partition, input) => store.savePreference(partition, input),
@@ -60,8 +65,8 @@ export class SwitchedItems implements ItemSource {
 
   load(partition: Partition): Promise<void> { return this.current.load(partition); }
   connector(partition: Partition, id: string): StoredConnector | null { return this.current.connector(partition, id); }
+  connectors(partition: Partition): StoredConnector[] { return this.current.connectors(partition); }
   localServer(partition: Partition, id: string): LocalMcpServer | null { return this.current.localServer(partition, id); }
-  localServers(partition: Partition): LocalMcpServer[] { return this.current.localServers(partition); }
   preference(partition: Partition, scope: CodingScope, id: string) { return this.current.preference(partition, scope, id); }
   resolvePreference(partition: Partition, query: Parameters<ItemSource['resolvePreference']>[1]): ResolvedPreference { return this.current.resolvePreference(partition, query); }
   savePreference(partition: Partition, input: Parameters<ItemSource['savePreference']>[1]): Promise<SavedPreference> { return this.current.savePreference(partition, input); }
@@ -69,13 +74,20 @@ export class SwitchedItems implements ItemSource {
   memory(partition: Partition, id: string): Promise<RecalledMemory | null> { return this.current.memory(partition, id); }
 }
 
+/** A remote connector as `/connectors` names it. */
+export type ListedConnector = Pick<StoredConnector, 'id' | 'label' | 'ref' | 'credentialRef'>;
+
 interface Snapshot {
   connectors: Map<string, StoredConnector>;
+  /** All of them, one that lacks what a call needs among them. */
+  listed: readonly ListedConnector[];
   servers: LocalMcpServer[];
   preferences: Map<string, { level: string; mcpServers: McpServerRef[] }>;
+  /** The connector keys the cloud has, by name; null where that isn't known. */
+  cloudKeys: ReadonlyMap<string, CloudKey> | null;
 }
 
-const EMPTY: Snapshot = { connectors: new Map(), servers: [], preferences: new Map() };
+const EMPTY: Snapshot = { connectors: new Map(), listed: [], servers: [], preferences: new Map(), cloudKeys: null };
 
 type Row = Record<string, unknown>;
 const isString = (value: unknown): value is string => typeof value === 'string';
@@ -90,7 +102,10 @@ const parsed = (value: unknown): unknown => {
 const refsOf = (value: unknown): McpServerRef[] => (Array.isArray(value) ? value : [])
   .filter((r): r is McpServerRef => !!r && (r.kind === 'connector' || r.kind === 'local') && isString(r.id));
 
-/** A Mac-run server as the item layer lists it (LocalMcpServer), with Electron's default for "ask before an agent uses it". */
+const cloudKeysFrom = (value: unknown): ReadonlyMap<string, CloudKey> | null => (value && typeof value === 'object'
+  ? new Map(Object.entries(value).filter((entry): entry is [string, CloudKey] => isString(entry[1]) && !!entry[1])) : null);
+
+/** A Mac-run server as the item layer lists it (LocalMcpServer). */
 function serverFrom(partition: Partition, row: Row): LocalMcpServer | null {
   if (!isString(row.id) || !isString(row.command)) return null;
   const secretNames = Array.isArray(row.secretNames) ? row.secretNames.filter(isString) : [];
@@ -104,7 +119,7 @@ function serverFrom(partition: Partition, row: Row): LocalMcpServer | null {
     tools: (Array.isArray(row.tools) ? row.tools : []).filter((t): t is { name: string; description?: string | null } => !!t && isString(t.name)),
     toolsReportedAt: isString(row.toolsReportedAt) ? row.toolsReportedAt : null,
     macs: Array.isArray(row.macs) ? row.macs.filter((m): m is { id: string; name: string } => !!m && isString(m.id) && isString(m.name)) : [],
-    askBeforeAgentUse: typeof row.askBeforeAgentUse === 'boolean' ? row.askBeforeAgentUse : secretNames.length > 0,
+    askBeforeAgentUse: row.askBeforeAgentUse !== false,
     createdAt: isString(row.createdAt) ? row.createdAt : '',
     updatedAt: isString(row.updatedAt) ? row.updatedAt : '',
   };
@@ -115,13 +130,15 @@ function serverFrom(partition: Partition, row: Row): LocalMcpServer | null {
  * address and key), `/tools` holds what a call needs (an MCP server's headers and approved tools, an
  * OpenAPI spec's operations).
  */
-function connectorsFrom(partition: Partition, listed: Row[], tools: Row[]): Map<string, StoredConnector> {
+function connectorsFrom(partition: Partition, listed: Row[], tools: Row[]): Pick<Snapshot, 'connectors' | 'listed'> {
   const out = new Map<string, StoredConnector>();
+  const all: ListedConnector[] = [];
   for (const entry of listed) {
     if (!isString(entry.id) || (entry.kind !== 'mcp' && entry.kind !== 'openapi')) continue;
     const ref = isString(entry.ref) ? entry.ref : '';
     // `cloud` is what the last synced settings snapshot said: whether the cloud holds the connector's key (hosts/mac/sync/settings.py).
     const base = { id: entry.id, accountId: partition, kind: entry.kind, label: isString(entry.label) ? entry.label : entry.id, ref, credentialRef: isString(entry.credentialRef) ? entry.credentialRef : '', inCloud: entry.cloud === true, createdAt: isString(entry.connectedAt) ? entry.connectedAt : '' } as const;
+    all.push(base);
     if (entry.kind === 'mcp') {
       const row = tools.find((t) => t.name === entry.id && t.provider === 'mcp');
       if (!row) continue;
@@ -135,7 +152,7 @@ function connectorsFrom(partition: Partition, listed: Row[], tools: Row[]): Map<
       out.set(entry.id, { ...base, headers: {}, tools: [], operations, updatedAt: '' });
     }
   }
-  return out;
+  return { connectors: out, listed: all };
 }
 
 /** A memory as the engine's search lists it (`/search?types=memory`: `key`, `title` the text, `snippet` its category or kind) or `/memories/{id}` answers it. */
@@ -156,38 +173,56 @@ function memoryFrom(row: Row | null): RecalledMemory | null {
  */
 export class EngineItems implements ItemSource {
   private readonly snapshots = new Map<Partition, Snapshot>();
-  private readonly loading = new Map<Partition, Promise<void>>();
+  private readonly loading = new Map<Partition, Promise<boolean>>();
 
-  constructor(private readonly request: (request: EngineRequest) => Promise<EngineReply>) {}
+  constructor(private readonly request: (request: EngineRequest) => Promise<EngineReply>, private readonly afterLoad?: AfterLoad) {}
 
   private headers(partition: Partition, json = false): Record<string, string> {
     const identity = partition === LOCAL_PARTITION ? { mode: 'local', partition, user: null } : { mode: 'cached', partition, user: null };
     return { 'x-identity': JSON.stringify(identity), ...(json && { 'content-type': 'application/json' }) };
   }
 
-  private async get(partition: Partition, path: string): Promise<Row | null> {
-    const reply = await this.request({ method: 'GET', path: `/api/v1${path}`, headers: this.headers(partition), partition, timeoutMs: 10_000 });
+  private async get(partition: Partition, path: string, root = '/api/v1'): Promise<Row | null> {
+    const reply = await this.request({ method: 'GET', path: `${root}${path}`, headers: this.headers(partition), partition, timeoutMs: 10_000 });
     if (reply.status !== 200) return null;
     const body: unknown = JSON.parse(reply.body.toString('utf8'));
     return body && typeof body === 'object' ? (body as Row) : null;
   }
 
-  load(partition: Partition): Promise<void> {
+  async load(partition: Partition): Promise<void> {
+    await this.refresh(partition);
+  }
+
+  /** The partition's connectors as they are now, never as they were read before; null while the sidecar can't say. */
+  async connectorsNow(partition: Partition): Promise<readonly ListedConnector[] | null> {
+    await this.loading.get(partition);
+    return (await this.refresh(partition)) ? this.snapshot(partition).listed : null;
+  }
+
+  /** Whether they could be read. */
+  private refresh(partition: Partition): Promise<boolean> {
     const running = this.loading.get(partition);
     if (running) return running;
     const next = (async () => {
       try {
-        const [listed, tools, servers, preferences] = await Promise.all(['/connectors', '/tools', '/local-mcp-servers', '/coding-preferences'].map((path) => this.get(partition, path)));
-        if (!listed || !tools || !servers || !preferences) return;
+        const [listed, tools, servers, preferences, cloud] = await Promise.all([
+          ...['/connectors', '/tools', '/local-mcp-servers', '/coding-preferences'].map((path) => this.get(partition, path)),
+          partition === LOCAL_PARTITION ? null : this.get(partition, `/${encodeURIComponent(partition)}/connector-keys`, '/engine/partitions'),
+        ]);
+        if (!listed || !tools || !servers || !preferences) return false;
         const rows = (value: unknown): Row[] => (Array.isArray(value) ? value.filter((r): r is Row => !!r && typeof r === 'object') : []);
         this.snapshots.set(partition, {
-          connectors: connectorsFrom(partition, rows(listed.connectors), rows(tools.tools)),
+          ...connectorsFrom(partition, rows(listed.connectors), rows(tools.tools)),
+          cloudKeys: cloudKeysFrom(cloud?.connectorKeys),
           servers: rows(servers.servers).map((row) => serverFrom(partition, row)).filter((s): s is LocalMcpServer => s !== null),
           preferences: new Map(rows(preferences.preferences).filter((p) => isString(p.scope) && isString(p.id) && isString(p.level))
             .map((p) => [`${p.scope}#${p.id}`, { level: p.level as string, mcpServers: refsOf(p.mcpServers) }])),
         });
+        await this.afterLoad?.(partition, this.connectors(partition));
+        return true;
       } catch {
         // The sidecar is restarting: the runs read what was loaded last.
+        return false;
       } finally {
         this.loading.delete(partition);
       }
@@ -209,17 +244,18 @@ export class EngineItems implements ItemSource {
     return this.snapshots.has(partition);
   }
 
-  /** The partition's remote connectors as last loaded, for the connector keys' upload. */
+  /** The connector keys the cloud has for the partition as the last sync said, as last loaded; null where that isn't known. */
+  cloudKeys(partition: Partition): ReadonlyMap<string, CloudKey> | null {
+    return this.snapshot(partition).cloudKeys;
+  }
+
+  /** The partition's remote connectors as last loaded. */
   connectors(partition: Partition): StoredConnector[] {
     return [...this.snapshot(partition).connectors.values()];
   }
 
   localServer(partition: Partition, id: string): LocalMcpServer | null {
     return this.snapshot(partition).servers.find((s) => s.id === id) ?? null;
-  }
-
-  localServers(partition: Partition): LocalMcpServer[] {
-    return this.snapshot(partition).servers;
   }
 
   preference(partition: Partition, scope: CodingScope, id: string) {
@@ -236,8 +272,10 @@ export class EngineItems implements ItemSource {
   }
 
   async memories(partition: Partition, query: string, limit: number): Promise<RecalledMemory[]> {
-    const found = await this.read(partition, `/search?q=${encodeURIComponent(query)}&types=memory&limit=${Math.max(1, Math.floor(limit))}`);
-    const rows = Array.isArray(found?.results) ? found.results : [];
+    const found = await this.get(partition, `/search?q=${encodeURIComponent(query)}&types=memory&limit=${Math.max(1, Math.floor(limit))}`);
+    // The caller says that the search failed; without an answer nothing is known of what there is.
+    if (!found) throw new Error('The memories could not be searched.');
+    const rows = Array.isArray(found.results) ? found.results : [];
     return rows.filter((r): r is Row => !!r && typeof r === 'object' && r.type === 'memory').map(memoryFrom).filter((m): m is RecalledMemory => m !== null);
   }
 

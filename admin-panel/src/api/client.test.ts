@@ -96,6 +96,11 @@ describe('apiFetch', () => {
         expect(error.requestId).toBe('req-abc123')
     })
 
+    it('says that what was sent is too long to save', async () => {
+        mockApi({ [`GET ${KEYS_PATH}`]: { status: 413, body: { error: 'too long', code: 'ITEM_TOO_LARGE' } } })
+        expect((await failure(apiFetch(URL_KEYS))).message).toBe('This is too long to save. Make it shorter and try again.')
+    })
+
     it('puts the detail after the message', async () => {
         mockApi({
             [`GET ${KEYS_PATH}`]: {

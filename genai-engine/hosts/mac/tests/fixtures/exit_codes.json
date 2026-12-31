@@ -1,0 +1,8 @@
+{
+  "BAD_LAUNCH": 40,
+  "VERSION": 41,
+  "SCHEMA_TOO_NEW": 42,
+  "REMOVAL": 43,
+  "STARTUP": 44,
+  "LOCKED": 45
+}

@@ -126,6 +126,30 @@ describe('an engine socket', () => {
     expect(reached).toContain('/engine/health');
   });
 
+  it("a removal's body goes with the call, not after it as a call of its own", async () => {
+    const taken: [string | undefined, string | undefined, string][] = [];
+    const reading = authedServer({
+      token,
+      onRequest: (req, res) => {
+        let text = '';
+        req.on('data', (chunk) => { text += chunk; });
+        req.on('end', () => {
+          taken.push([req.method, req.headers['content-length'], text]);
+          res.end();
+        });
+      },
+    });
+    const at = path.join(path.dirname(socket), 'read.sock');
+    await listenOn(reading, at);
+    try {
+      for (const body of ['{"why":"caf\u00e9"}', Buffer.from('{}')]) await engineRequest(at, token, { method: 'DELETE', path: '/api/v1/x', body });
+      await engineRequest(at, token, { method: 'DELETE', path: '/api/v1/x' });
+    } finally {
+      await closeServer(reading);
+    }
+    expect(taken).toEqual([['DELETE', '15', '{"why":"caf\u00e9"}'], ['DELETE', '2', '{}'], ['DELETE', undefined, '']]);
+  });
+
   it('drops an unauthenticated request with 401 before any route runs, and closes its connection', async () => {
     const before = reached.length;
     const answer = await new Promise<{ status: number; body: string; closed: boolean }>((resolve) => {

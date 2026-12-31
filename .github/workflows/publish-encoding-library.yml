@@ -50,6 +50,14 @@ jobs:
         run: |
           flake8 . --count --select=E9,F63,F7,F82,B019 --show-source --statistics
           flake8 . --count --exit-zero --max-complexity=10 --max-line-length=127 --statistics
+      # The chunker counts tokens with it, and a test may not ask for it (tools/testing/offline.py).
+      - name: Fetch the chunker's vocabulary
+        run: |
+          for attempt in 1 2 3 4 5; do
+            if python -c "import tiktoken; tiktoken.get_encoding('gpt2')"; then exit 0; fi
+            echo "attempt ${attempt} failed"; sleep $((attempt * 5))
+          done
+          echo "::error::tiktoken's gpt2 vocabulary could not be downloaded"; exit 1
       - name: Test with pytest
         run: |
           mkdir -p tests
@@ -57,9 +65,22 @@ jobs:
           if [ ! -f tests/test_dummy.py ]; then echo "def test_dummy(): pass" > tests/test_dummy.py; fi
           pytest
 
+  version:
+    name: A changed library has a new version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # A version on PyPI is never replaced: source that changed under the same number would never be published.
+      - name: Compare the source with the published version
+        run: python3 encoding-library/tests/published_version.py
+
   publish:
     name: PyPI
-    needs: build
+    needs: [build, version]
     # No other branch publishes.
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/development')
     runs-on: ubuntu-latest

@@ -83,7 +83,7 @@ def delete(storage, account_id: str, project_id: Optional[str]) -> dict:
         raise Refused(404, "PROJECT_NOT_FOUND")
     for row in storage.query(account_id, conversations.TABLE):
         if row.get("projectId") == project_id:
-            conversations.set_fields(storage, account_id, row["conversationId"], {"projectId": None})
+            conversations.change(storage, account_id, row, {"projectId": None}, moves=False)
     coding_preferences.forget(storage, account_id, "project", project_id)
     storage.delete_item(account_id, TABLE, {"projectId": project_id})
     common.tombstone(storage, account_id, TABLE, project_id, space=common.space_of(project))

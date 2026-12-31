@@ -17,7 +17,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from fastapi import APIRouter, FastAPI, Request, WebSocket
+from fastapi import APIRouter, Depends, FastAPI, Request, WebSocket
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
@@ -550,7 +550,7 @@ class RunScopingTest(unittest.TestCase):
         self.runs_route = runs_route
         self.client = signed_client(guarded_app(runs_route.router))
         status = SimpleNamespace(status="PENDING", created_at=1, updated_at=2, error=None)
-        for p in (patch.object(runs_route, "_require_ready", lambda: None),
+        for p in (patch.object(runs_route.durable_runtime, "is_ready", lambda: True),
                   patch.object(runs_route, "_owner", AsyncMock(return_value="CU-1")),
                   patch.object(runs_route, "_status", AsyncMock(return_value=status)),
                   patch.object(runs_route.run_events, "latest_seq", AsyncMock(return_value=3))):
@@ -590,15 +590,30 @@ class RunScopingTest(unittest.TestCase):
                 "llm_provider": "openai", "llm_model": "m"}
         with patch.object(self.runs_route.runs_module, "start_run", AsyncMock()) as start:
             mismatch = self.client.post("/runs", json=body, headers={"X-Customer-Id": "CU-2"})
-            squatted = self.client.post("/runs", json={**body, "run_id": "test_CU-2_abc"})
-            engine_named = self.client.post("/runs", json={**body, "run_id": "eng_CU-1_abc"})
-            mine = self.client.post("/runs", json={**body, "run_id": "test_CU-1_abc"})
+            unique = "0123456789abcdef" * 2
+            for run_id in (f"test_CU-2_{unique}", f"test_CU-1_2_{unique}", f"eng_CU-1_{unique}", "test_CU-1_abc", "run_abc", f"run_CU-1_{unique}"):
+                refused = self.client.post("/runs", json={**body, "run_id": run_id})
+                self.assertEqual((refused.status_code, refused.json()), (400, {"detail": {"code": "RUN_ID_NOT_ALLOWED"}}), run_id)
+            start.assert_not_awaited()
+            for run_id in (f"test_CU-1_{unique}", f"run_{unique}"):
+                mine = self.client.post("/runs", json={**body, "run_id": run_id})
+                self.assertEqual((mine.status_code, mine.json()), (200, {"run_id": run_id}))
+            named = self.client.post("/runs", json=body).json()["run_id"]
         self.assertEqual(mismatch.status_code, 403)
-        self.assertEqual((squatted.status_code, squatted.json()), (400, {"detail": {"code": "RUN_ID_NOT_ALLOWED"}}))
-        self.assertEqual(engine_named.status_code, 400)
-        self.assertEqual((mine.status_code, mine.json()), (200, {"run_id": "test_CU-1_abc"}))
-        self.assertEqual(start.await_count, 1)
-        self.assertEqual(start.await_args.args[1]["customer_id"], "CU-1")
+        self.assertEqual([c.args[0] for c in start.await_args_list], [f"test_CU-1_{unique}", f"run_{unique}", named])
+        self.assertRegex(named, "^run_[0-9a-f]{32}$", "a proxy that gives no id gets the run's from the engine")
+        self.assertEqual({c.args[1]["customer_id"] for c in start.await_args_list}, {"CU-1"})
+
+    def test_a_start_that_is_asked_for_again_names_the_run_it_started_and_any_other_that_has_the_id_none(self):
+        body = {"customer_id": "CU-1", "client": "web", "data_type": "text", "raw_data": {"query_data": "hi"},
+                "llm_provider": "openai", "llm_model": "m", "run_id": "run_" + "a" * 32}
+        taken = [self.runs_route.runs_module.RunIdTaken(body["run_id"], withdrawn) for withdrawn in (False, True, False)]
+        owners = AsyncMock(side_effect=["CU-1", "CU-2"])
+        with patch.object(self.runs_route.runs_module, "start_run", AsyncMock(side_effect=taken)), patch.object(self.runs_route, "_owner", owners):
+            again, withdrawn, anothers = (self.client.post("/runs", json=body, headers={"X-Customer-Id": "CU-1"}) for _ in taken)
+        self.assertEqual((again.status_code, again.json()), (200, {"run_id": body["run_id"]}))
+        for refused in (withdrawn, anothers):
+            self.assertEqual((refused.status_code, refused.json()), (409, {"detail": {"code": "GENERATION_RUN_ID_TAKEN"}}))
 
 
 class RunOwnerTest(unittest.IsolatedAsyncioTestCase):
@@ -772,7 +787,7 @@ class AttachmentKeyTest(unittest.TestCase):
         client = signed_client(guarded_app(runs_route.router))
         body = {"customer_id": "CU-1", "client": "web", "data_type": "text", "llm_provider": "openai", "llm_model": "m",
                 "raw_data": {"query_data": "q", "images": [{"s3_key": "customers/CU-2/attachments/a", "media_type": "image/png"}]}}
-        with patch.object(runs_route, "_require_ready", lambda: None), \
+        with patch.object(runs_route.durable_runtime, "is_ready", lambda: True), \
                 patch.object(runs_route.runs_module, "start_run", AsyncMock()) as start:
             refused = client.post("/runs", json=body)
             body["raw_data"]["images"][0]["s3_key"] = "customers/CU-1/attachments/a"
@@ -836,6 +851,32 @@ class AppWiringTest(unittest.TestCase):
     def test_a_production_app_without_a_key_answers_503(self):
         self.assertEqual(_probe_app(APP_ENV="production"),
                          {"runs": [503, "SERVICE_AUTH_NOT_CONFIGURED"], "health": 200})
+
+
+class RequireServiceIdentityTest(unittest.TestCase):
+    """A router that asks for the identity itself."""
+
+    def setUp(self):
+        self.served = []
+        router = APIRouter()
+
+        @router.post("/purge")
+        def purge(request: Request):
+            self.served.append(service_auth.require_customer(request))
+            return {}
+
+        self.app = FastAPI()
+        self.app.include_router(router, dependencies=[Depends(service_auth.require_service_identity)])
+
+    def test_without_the_middleware_nothing_is_served(self):
+        answer = TestClient(self.app).post("/purge", json={}, headers={"X-Customer-Id": "CU-1"})
+        self.assertEqual((answer.status_code, answer.json()["detail"]["code"]), (401, service_auth.UNAUTHORIZED))
+        self.assertEqual(self.served, [])
+
+    def test_behind_the_middleware_a_signed_request_is_served(self):
+        service_auth.install(self.app, service_auth_support.settings())
+        answer = signed_client(self.app).post("/purge", json={"customer_id": "CU-1"})
+        self.assertEqual((answer.status_code, self.served), (200, ["CU-1"]), answer.text)
 
 
 class RequireTest(unittest.TestCase):

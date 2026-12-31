@@ -13,6 +13,7 @@ struct ContentView: View {
     @EnvironmentObject var router: AppRouter
     @EnvironmentObject var auth: AuthStore
     @EnvironmentObject var conversation: ConversationStore
+    @EnvironmentObject var toasts: ToastCenter
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Not the screen's: they differ in iPad split view and Stage Manager. Starts from the
@@ -57,6 +58,8 @@ struct ContentView: View {
         .onAppear {
             // web: .splash-hidden's 250ms fade
             withAnimation(.easeOut(duration: 0.25)) { isSplashVisible = false }
+        }
+        .onChange(of: ObjectIdentifier(router), initial: true) {
             // A cited past conversation opens in the chat, at the reply the source came from.
             SourceOpener.shared.openConversation = { [router, conversation] id, messageId in
                 router.navigate(.chat)
@@ -66,9 +69,6 @@ struct ContentView: View {
         // FTUE done: on to the Chat L2 Menu, wherever it started.
         .onChange(of: auth.onboardingCompleted) { previous, completed in
             if !previous, completed, auth.isAuthenticated { router.openWithL2Menu(.chat) }
-        }
-        .onChange(of: auth.isAuth0Authenticated) { _, signedIn in
-            if !signedIn { router.showLanding() }
         }
         .environment(\.windowHeight, windowHeight)
         .environment(\.windowWidth, windowWidth)
@@ -80,7 +80,7 @@ struct ContentView: View {
 
     private var mainShell: some View {
         ZStack {
-            pageContent
+            PersonsPage(toasts: toasts, auth: auth) { pageContent }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(AppTheme.background)
                 .environment(\.allowsEdgeSwipe, !isDialogShown)
@@ -292,6 +292,28 @@ struct ContentView: View {
         case .support:
             SupportView()
         }
+    }
+}
+
+/// What a page holds goes with the person it is of, such as a message being written or an open sheet, and so does what it
+/// still has to say.
+struct PersonsPage<Page: View>: View {
+    let toasts: ToastCenter
+    @ObservedObject var auth: AuthStore
+    @ViewBuilder let page: () -> Page
+
+    var body: some View { Shown(toasts: toasts, auth: auth, page: page).id(auth.session) }
+
+    private struct Shown: View {
+        @StateObject private var toasts: PageToasts
+        private let page: () -> Page
+
+        init(toasts: ToastCenter, auth: AuthStore, page: @escaping () -> Page) {
+            _toasts = StateObject(wrappedValue: PageToasts(app: toasts, auth: auth))
+            self.page = page
+        }
+
+        var body: some View { page().environmentObject(toasts as ToastCenter) }
     }
 }
 

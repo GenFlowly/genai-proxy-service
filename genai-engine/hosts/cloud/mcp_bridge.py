@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 import coding_jobs
+from graph_tools.providers.keys import KeyAddressError, KeyRefusedError
 from graph_tools.providers.http_tool import ToolDefinitionError
 from graph_tools.providers.mcp_tool import McpTool, mcp_tools_from_record
 
@@ -36,6 +37,10 @@ _FAILED_TEXT = {
     "CODING_MCP_CONNECTOR_NOT_ACTIVE": "The connector isn't turned on.",
     "CODING_MCP_TOOL_NOT_FOUND": "The connector has no tool by that name.",
     "CODING_MCP_NOT_CONNECTED": "The connector has no key saved.",
+    "CODING_MCP_KEY_NOT_FOR_ADDRESS": (
+        "The connector's address is {address}, and its key isn't for that address. "
+        "If the address is right, type the key again."
+    ),
     "CODING_MCP_TIMEOUT": "The connector didn't answer within {seconds} seconds.",
     "CODING_MCP_UNREACHABLE": "Couldn't reach the connector.",
     "CODING_MCP_CALL_FAILED": "The call couldn't be made.",
@@ -108,7 +113,8 @@ async def _credentials(customer_id: str, tool: McpTool) -> dict:
     from graph.tool_credentials import resolve_tool_credentials
 
     resolved = await asyncio.to_thread(resolve_tool_credentials, customer_id, {tool.credential_ref})
-    return resolved.get(tool.credential_ref) or {}
+    key = resolved.get(tool.credential_ref)
+    return key.values_for(tool.url, tool.templates) if key else {}
 
 
 _OUTCOME_CODES = {
@@ -122,7 +128,7 @@ _OUTCOME_CODES = {
 
 async def call_tool(customer_id: str, connector_id: str, tool_name: str, arguments: dict) -> dict:
     """One call with the stored key: {content, isError} when the server answered, else
-    {code, params}. Never the key or the server's URL."""
+    {code, params}. Never the key, nor more of the server's URL than its address."""
     try:
         tools = await _tools(customer_id, connector_id)
         tool = tools.get(tool_name)
@@ -130,6 +136,14 @@ async def call_tool(customer_id: str, connector_id: str, tool_name: str, argumen
             raise BridgeError("CODING_MCP_TOOL_NOT_FOUND", connector=connector_id, tool=tool_name)
         try:
             credentials = await _credentials(customer_id, tool)
+        except KeyAddressError as e:
+            logger.warning("MCP bridge: %s has no key for the address of %s", customer_id, connector_id)
+            raise BridgeError(
+                "CODING_MCP_KEY_NOT_FOR_ADDRESS", connector=connector_id, address=e.params["address"],
+            )
+        except KeyRefusedError as e:
+            logger.warning("MCP bridge: %s refused the key of %s — %s", customer_id, connector_id, e.code)
+            raise BridgeError("CODING_MCP_CALL_FAILED", connector=connector_id, tool=tool_name)
         except Exception:
             logger.exception("MCP bridge: credential lookup failed for %s", customer_id)
             raise BridgeError("CODING_MCP_NOT_CONNECTED", connector=connector_id)

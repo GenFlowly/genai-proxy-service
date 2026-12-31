@@ -60,13 +60,8 @@ fun Route.registerSearchInstructionsRoutes(
                     description = "No customer profile for the signed-in user"
                     body<ErrorResponse>()
                 }
-                code(HttpStatusCode.Conflict) {
-                    description = "Search isn't set up for this customer (code SEARCH_NOT_CONFIGURED); " +
-                            "'reason' names the missing setting: VECTOR_DB_NOT_CONFIGURED or EMBEDDING_KEY_MISSING"
-                    body<SearchErrorResponse>()
-                }
                 code(HttpStatusCode.BadGateway) {
-                    description = "The search backend failed (code SEARCH_UNAVAILABLE)"
+                    description = "The search couldn't run (code SEARCH_UNAVAILABLE)"
                     body<SearchErrorResponse>()
                 }
                 code(HttpStatusCode.InternalServerError) {

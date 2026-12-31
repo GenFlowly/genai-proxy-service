@@ -12,6 +12,8 @@ import os
 import sqlite3
 import threading
 import time
+import uuid
+from typing import Callable, Optional, Union
 
 from hosts.mac.config import env_int
 
@@ -24,7 +26,23 @@ class SchemaTooNew(RuntimeError):
     pass
 
 
-MIGRATIONS: tuple[tuple[int, str], ...] = (
+# In engine_meta while text that was deleted can still be read in the file (cleanup.erase).
+ERASE_DUE = "erase_due"
+
+
+def _drop_earlier_index(conn: sqlite3.Connection) -> None:
+    there = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if "vector_collections" in there:
+        for (name,) in conn.execute("SELECT table_name FROM vector_collections").fetchall():
+            conn.execute(f'DROP TABLE IF EXISTS "{name}"')
+    for name in ("vector_collections", "search_docs", "search_chunks", "search_fts", "search_trigram"):
+        conn.execute(f"DROP TABLE IF EXISTS {name}")
+    conn.execute("DELETE FROM engine_meta WHERE key IN ('search_schema', 'search_rebuilt')")
+    if "search_docs" in there:
+        conn.execute("INSERT OR REPLACE INTO engine_meta (key, value) VALUES (?, ?)", (ERASE_DUE, uuid.uuid4().hex))
+
+
+MIGRATIONS: tuple[tuple[int, Union[str, Callable[[sqlite3.Connection], None]]], ...] = (
     (1, """
     CREATE TABLE engine_meta (
         key   TEXT PRIMARY KEY,
@@ -164,12 +182,56 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         PRIMARY KEY (account_id, usage_date)
     );
     """),
+    # A row the cloud refused keeps its mark, with the code: it isn't tried again until it changes, and it
+    # exists only on this Mac (hosts/mac/sync/only_here.py). And an account that was never pulled has deletions
+    # of what only ever was here: under a name it may have something else of its own by, as a connector's
+    # (hosts/mac/sync/state.py NAMED_TABLES), such a one doesn't go up.
+    (8, """
+    ALTER TABLE sync_marks ADD COLUMN refused TEXT;
+    DELETE FROM items WHERE tbl = 'ItemTombstones' AND (pk LIKE 'CustomerTools#%' OR pk LIKE 'CodingPreferences#%')
+        AND account_id != 'local' AND account_id NOT IN (SELECT account_id FROM sync_state WHERE last_pull_at IS NOT NULL);
+    DELETE FROM sync_marks WHERE tbl = 'ItemTombstones' AND (pk LIKE 'CustomerTools#%' OR pk LIKE 'CodingPreferences#%')
+        AND account_id NOT IN (SELECT account_id FROM sync_state WHERE last_pull_at IS NOT NULL);
+    """),
+    # The vectors made here stay here: nothing of the push to the account's vector database is left.
+    (9, """
+    DROP TABLE vector_deletes;
+    DELETE FROM engine_meta WHERE substr(key, 1, 24) = 'account_embedding_model:';
+    """),
+    # The search index asks for the messages of a conversation and the replies to a message at every change of one.
+    (10, """
+    CREATE INDEX items_by_conversation ON items (account_id, tbl, json_extract(body, '$.conversationId'));
+    CREATE INDEX items_by_previous_message ON items (account_id, tbl, json_extract(body, '$.previousMessageId'));
+    """),
+    # The rows a pull brought that couldn't be applied (hosts/mac/sync/gaps.py), each as it came: `id` and `about` are
+    # digests of the names in it, `next_at` is when it is tried again, none once it was tried often enough.
+    (11, """
+    CREATE TABLE sync_gaps (
+        seq        INTEGER PRIMARY KEY,
+        account_id TEXT    NOT NULL,
+        kind       TEXT    NOT NULL,
+        id         TEXT    NOT NULL,
+        about      TEXT    NOT NULL,
+        body       TEXT    NOT NULL,
+        attempts   INTEGER NOT NULL,
+        next_at    REAL,
+        engine     TEXT    NOT NULL,
+        UNIQUE (account_id, kind, id)
+    );
+    CREATE INDEX sync_gaps_about ON sync_gaps (account_id, about);
+    """),
+    # The index of the engines before encoding_library: hosts/mac/search.py makes the present one from the rows.
+    (12, _drop_earlier_index),
 )
 
 SCHEMA_VERSION = MIGRATIONS[-1][0]
-# Our tables that hold account rows (vector tables are listed in vector_collections).
-ACCOUNT_TABLES = ("runs", "run_events", "items", "coding_jobs", "coding_job_events", "coding_job_diffs", "sync_marks", "sync_state", "blob_sync",
-                  "vector_deletes", "usage_sync")
+# In engine_meta while a partition's rows are gone, or are another's now, and the search index still has them (hosts/mac/search.py).
+INDEX_DUE = "index_due:"
+# engine_meta, one per attach or removal under way: the files that follow its rows (storage.SqliteStorage.finish_files).
+FILES_DUE = "files_due:"
+# Our tables that hold account rows. The search index's are encoding_library's (hosts/mac/rag.py).
+ACCOUNT_TABLES = ("runs", "run_events", "items", "coding_jobs", "coding_job_events", "coding_job_diffs", "sync_marks", "sync_state", "sync_gaps",
+                  "blob_sync", "usage_sync")
 
 
 def prepare_file(path: str) -> None:
@@ -227,8 +289,11 @@ def migrate(path: str) -> int:
                 continue
             conn.execute("BEGIN IMMEDIATE")
             try:
-                for statement in _statements(script):
-                    conn.execute(statement)
+                if callable(script):
+                    script(conn)
+                else:
+                    for statement in _statements(script):
+                        conn.execute(statement)
                 conn.execute("INSERT INTO engine_meta (key, value) VALUES ('schema_version', ?)"
                              " ON CONFLICT (key) DO UPDATE SET value = excluded.value", (str(version),))
                 conn.execute("COMMIT")
@@ -263,8 +328,11 @@ class Database:
         return conn
 
     def write(self, fn):
-        """Run fn(conn) in one IMMEDIATE transaction, retrying a busy file."""
+        """Run fn(conn) in one IMMEDIATE transaction, retrying a busy file; inside another write on this
+        thread, in that one."""
         conn = self.conn()
+        if conn.in_transaction:
+            return fn(conn)
         for attempt in range(5):
             try:
                 conn.execute("BEGIN IMMEDIATE")
@@ -273,13 +341,24 @@ class Database:
                 if "locked" not in str(e) or attempt == 4:
                     raise
                 time.sleep(0.05 * (attempt + 1))
+        self._local.after = after = []
         try:
             out = fn(conn)
             conn.execute("COMMIT")
-            return out
         except BaseException:
             conn.execute("ROLLBACK")
             raise
+        for run in after:
+            run()
+        return out
+
+    def once_written(self, fn) -> None:
+        """Run fn() once the write this thread is in is in the file, where other threads can read it; at
+        once outside a write, and never when it is rolled back."""
+        if self.conn().in_transaction:
+            self._local.after.append(fn)
+        else:
+            fn()
 
     def meta(self, key: str):
         row = self.conn().execute("SELECT value FROM engine_meta WHERE key = ?", (key,)).fetchone()
@@ -288,6 +367,17 @@ class Database:
     def set_meta(self, key: str, value: str) -> None:
         self.conn().execute("INSERT INTO engine_meta (key, value) VALUES (?, ?)"
                             " ON CONFLICT (key) DO UPDATE SET value = excluded.value", (key, value))
+
+    def forget_meta(self, key: str, was: Optional[str]) -> None:
+        """Removes the value, but not one written since `was` was read."""
+        self.conn().execute("DELETE FROM engine_meta WHERE key = ? AND value = ?", (key, was))
+
+    def swap_meta(self, key: str, was: Optional[str], value: str) -> None:
+        """Sets the value, but not over what another write made of it since `was` was read."""
+        if was is None:
+            self.conn().execute("INSERT INTO engine_meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING", (key, value))
+        else:
+            self.conn().execute("UPDATE engine_meta SET value = ? WHERE key = ? AND value = ?", (value, key, was))
 
     def close(self) -> None:
         with self._lock:
@@ -298,3 +388,9 @@ class Database:
                     pass
             self._all.clear()
         self._local = threading.local()
+
+
+def index_due(db) -> list[str]:
+    """The partitions the search index is still to let go of."""
+    return [r[0][len(INDEX_DUE):] for r in db.conn().execute(
+        "SELECT key FROM engine_meta WHERE substr(key, 1, ?) = ?", (len(INDEX_DUE), INDEX_DUE)).fetchall()]

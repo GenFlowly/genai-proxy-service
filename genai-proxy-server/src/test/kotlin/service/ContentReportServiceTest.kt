@@ -1,5 +1,7 @@
 package com.genflowly.service
 
+import com.genflowly.repository.SyncChangeRepository
+import io.mockk.coVerifyOrder
 import com.genflowly.models.Conversation
 import com.genflowly.models.Instruction
 import com.genflowly.models.Message
@@ -17,6 +19,7 @@ import com.genflowly.providers.SnsNotifier
 import com.genflowly.repository.CacheVersionRepository
 import com.genflowly.repository.ContentReportRepository
 import com.genflowly.repository.ConversationRepository
+import com.genflowly.repository.MessageHead
 import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.InstructionRepository
 import com.genflowly.repository.PurgeRepository
@@ -68,9 +71,11 @@ class ContentReportServiceTest {
 
     private fun stubConversation(role: ShareRole?) {
         coEvery { conversationService.getConversationRole(conv, reporter) } returns role
-        coEvery { conversations.getConversationById(conv) } returns Conversation(conversationId = conv, customerId = owner, client = "web")
+        coEvery { conversations.getConversationById(conv, any()) } returns Conversation(conversationId = conv, customerId = owner, client = "web")
         coEvery { conversations.getConversationTitle(conv, owner) } returns "Launch"
-        coEvery { conversations.getExtent(conv) } returns ConversationRepository.ConversationExtent("m2", 2, 100)
+        coEvery { conversations.getConversationHead(owner, conv) } returns ConversationRepository.ConversationHead(null, emptyList(), listOf("m2"))
+        coEvery { conversations.getNewestMessages(conv, listOf("m2")) } returns
+            listOf(MessageHead("m1", 1, null, "user", owner, null, null, null, null), MessageHead("m2", 2, null, "user", owner, "m1", null, null, null))
         coEvery { conversations.getMessage(conv, "m2") } returns message(2, "assistant", "hi there")
         coEvery { profiles.getCustomerProfileByCustomerId(owner) } returns mapOf("username" to AttributeValue.builder().s("mara").build())
         coEvery { profiles.getCustomerProfileByCustomerId(reporter) } returns mapOf("username" to AttributeValue.builder().s("devon").build())
@@ -232,6 +237,21 @@ class ContentReportServiceTest {
     }
 
     @Test
+    fun `a shared item's owner is never named by an email address, to a public-link reader or a direct one (UA-808)`() = runTest {
+        stubConversation(ShareRole.VIEW)
+        coEvery { profiles.getCustomerProfileByCustomerId(owner) } returns mapOf(
+            "username" to AttributeValue.builder().s("mara").build(), "name" to AttributeValue.builder().s("mara@example.com").build()
+        )
+        for (share in listOf(null, ShareRole.VIEW)) {
+            coEvery { shares.getConversationShare(conv, reporter) } returns share
+            val response = service.ownerOfSharedItem(reporter, ReportedEntityType.CONVERSATION, conv)
+            assertNull(response.ownerName, "$share")
+            assertTrue(response.canBlock)
+            assertFalse("@example.com" in Json.encodeToString(response))
+        }
+    }
+
+    @Test
     fun `blocking from a shared item resolves its owner server-side, for readers who may see it only (F-10 follow-up)`() = runTest {
         stubConversation(ShareRole.VIEW)
         assertEquals(owner, service.ownerToBlock(reporter, ReportedEntityType.CONVERSATION, conv))
@@ -249,5 +269,26 @@ class ContentReportServiceTest {
         val response = service.ownerOfSharedItem(reporter, ReportedEntityType.CONVERSATION, conv)
         assertFalse(response.canBlock)
         assertFalse(response.canRemove)
+    }
+
+    @Test
+    fun `an instruction made private is taken off the Macs of everyone who had it`() = runTest {
+        val feed = mockk<SyncChangeRepository>(relaxed = true)
+        val telling = ContentReportService(
+            reports, conversationService, conversations, instructionService, instructions, profiles, purge, shares, sns, cacheVersions,
+            readers = ItemReaders(shares, cacheVersions, feed),
+        ) { now }
+        coEvery { reports.get("INS-1", reporter) } returns openReport(ReportedEntityType.INSTRUCTION).copy(entityId = "INS-1", ownerCustomerId = owner)
+        coEvery { shares.getSharesForEntity("INS-1") } returns listOf(reporter to ShareRole.VIEW, "PUBLIC" to ShareRole.VIEW)
+
+        telling.resolveReport("admin", "INS-1", reporter, ResolveContentReportRequest(ReportAction.MAKE_PRIVATE))
+
+        coVerifyOrder {
+            shares.getSharesForEntity("INS-1")
+            feed.tellAgain(listOf(owner, reporter, "PUBLIC"), "INS-1")
+            purge.deleteEntityShares("INS-1")
+            cacheVersions.bumpFor(CacheVersionRepository.Resource.INSTRUCTIONS, null, listOf(owner, reporter, "PUBLIC"))
+            feed.mark(listOf(owner, reporter), "instructions", "INS-1", any())
+        }
     }
 }

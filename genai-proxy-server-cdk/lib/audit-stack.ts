@@ -1,9 +1,7 @@
 import * as cdk from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 import * as cloudtrail from 'aws-cdk-lib/aws-cloudtrail';
-import * as guardduty from 'aws-cdk-lib/aws-guardduty';
 import * as iam from 'aws-cdk-lib/aws-iam';
-import * as kms from 'aws-cdk-lib/aws-kms';
 import * as s3 from 'aws-cdk-lib/aws-s3';
 import { STAGES } from '@genflowly/cdk-commons';
 import { RESOURCE_NAMES } from './constants';
@@ -11,7 +9,7 @@ import { accessLogsBucketName, attachmentsBucketName } from './s3-stack';
 import { stageSettings } from './stage-settings';
 import { acknowledgeNag } from './nag';
 
-/** DynamoDB tables (DynamoDBStack) whose item reads and writes the trail records: PHI, keys, credentials, the admin audit log. */
+/** DynamoDB tables (DynamoDBStack) whose item reads and writes the trail records: people's content, keys, credentials, the admin audit log. */
 export const AUDITED_TABLES: readonly string[] = [
     'Message',
     'Conversation',
@@ -40,12 +38,8 @@ export const AUDITED_TABLES: readonly string[] = [
     'AgentTestRuns',
 ];
 
-/** Context flag (`-c genai-proxy-service:guardDutyDetector=true`) that creates the region's GuardDuty detector. */
-export const GUARDDUTY_DETECTOR_CONTEXT_KEY = 'genai-proxy-service:guardDutyDetector';
-
-/** HIPAA keeps audit records six years (§164.316(b)(2)(i)). */
-const RETENTION = cdk.Duration.days(6 * 365);
-const ARCHIVE_AFTER = cdk.Duration.days(90);
+/** How long a log file is kept, and how long it is locked against deletion. */
+const RETENTION = cdk.Duration.days(365);
 
 export interface AuditStackProps extends cdk.StackProps {
     stage: STAGES;
@@ -53,8 +47,9 @@ export interface AuditStackProps extends cdk.StackProps {
 
 /**
  * The account's audit trail: every management event in every region, and item and object access on
- * the PHI tables and buckets, in a KMS-encrypted bucket kept six years. Not deployed by the CI
- * workflows: the owner deploys it once per account, after the S3 stack (its access-logs bucket).
+ * the audited tables and buckets, in a locked bucket that keeps each log file for a year. Production
+ * only (bin/cdk.ts); the production deploy creates it after the S3 stack, whose access-logs bucket
+ * it names.
  */
 export class AuditStack extends cdk.Stack {
     constructor(scope: Construct, id: string, props: AuditStackProps) {
@@ -65,50 +60,29 @@ export class AuditStack extends cdk.Stack {
         const trailArn = this.formatArn({ service: 'cloudtrail', resource: 'trail', resourceName: trailName });
         const cloudTrailService = new iam.ServicePrincipal('cloudtrail.amazonaws.com');
 
-        const key = new kms.Key(this, 'AuditTrailKey', {
-            alias: `${prefix}-audit-trail-key`,
-            description: 'Encrypts the audit trail log files',
-            enableKeyRotation: true,
-            removalPolicy: cdk.RemovalPolicy.RETAIN,
-        });
-        key.addToResourcePolicy(new iam.PolicyStatement({
-            sid: 'AuditTrailEncryptsLogFiles',
-            principals: [cloudTrailService],
-            actions: ['kms:GenerateDataKey*'],
-            resources: ['*'],
-            conditions: {
-                StringEquals: { 'aws:SourceArn': trailArn },
-                StringLike: { 'kms:EncryptionContext:aws:cloudtrail:arn': `arn:${this.partition}:cloudtrail:*:${this.account}:trail/*` },
-            },
-        }));
-        key.addToResourcePolicy(new iam.PolicyStatement({
-            sid: 'AuditTrailDescribesKey',
-            principals: [cloudTrailService],
-            actions: ['kms:DescribeKey'],
-            resources: ['*'],
-            conditions: { StringEquals: { 'aws:SourceArn': trailArn } },
-        }));
-
         const bucket = new s3.Bucket(this, 'AuditTrailBucket', {
             bucketName: trailName,
-            encryption: s3.BucketEncryption.KMS,
-            encryptionKey: key,
+            encryption: s3.BucketEncryption.S3_MANAGED,
             blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
             objectOwnership: s3.ObjectOwnership.BUCKET_OWNER_ENFORCED,
             enforceSSL: true,
             versioned: true,
-            // Each log file stays undeletable for the retention period by anyone without
-            // s3:BypassGovernanceRetention; COMPLIANCE would bind even the root user, irreversibly.
+            // Until its retention ends, only a principal with s3:BypassGovernanceRetention can delete a
+            // log file; COMPLIANCE would bind even the root user, irreversibly.
             objectLockEnabled: true,
             objectLockDefaultRetention: s3.ObjectLockRetention.governance(RETENTION),
-            removalPolicy: cdk.RemovalPolicy.RETAIN,
+            // Kept when the stack goes, but removed when the deploy that creates it fails: the bucket's
+            // name is fixed, so a leftover one would fail every later try.
+            removalPolicy: cdk.RemovalPolicy.RETAIN_ON_UPDATE_OR_DELETE,
             lifecycleRules: [
+                { id: 'expire-logs', expiration: RETENTION },
                 {
-                    id: 'archive-then-expire',
-                    transitions: [{ storageClass: s3.StorageClass.GLACIER, transitionAfter: ARCHIVE_AFTER }],
-                    expiration: RETENTION,
-                    noncurrentVersionTransitions: [{ storageClass: s3.StorageClass.GLACIER, transitionAfter: ARCHIVE_AFTER }],
-                    noncurrentVersionExpiration: RETENTION,
+                    // Expiry only hides a versioned object; this deletes it. Lifecycle skips a version
+                    // that is still locked, so a hidden or overwritten log file lasts its full year.
+                    id: 'delete-expired-logs',
+                    noncurrentVersionExpiration: cdk.Duration.days(1),
+                    expiredObjectDeleteMarker: true,
+                    abortIncompleteMultipartUploadAfter: cdk.Duration.days(1),
                 },
             ],
         });
@@ -141,14 +115,13 @@ export class AuditStack extends cdk.Stack {
             includeGlobalServiceEvents: true,
             enableLogFileValidation: true,
             s3BucketName: bucket.bucketName,
-            kmsKeyId: key.keyArn,
             advancedEventSelectors: [
                 {
                     name: 'Management events',
                     fieldSelectors: [{ field: 'eventCategory', equalTo: ['Management'] }],
                 },
                 {
-                    name: 'Item access on PHI and key tables',
+                    name: 'Item access on the audited tables',
                     fieldSelectors: [
                         { field: 'eventCategory', equalTo: ['Data'] },
                         { field: 'resources.type', equalTo: ['AWS::DynamoDB::Table'] },
@@ -160,7 +133,7 @@ export class AuditStack extends cdk.Stack {
                     ],
                 },
                 {
-                    name: 'Object access in PHI buckets',
+                    name: 'Object access in the audited buckets',
                     fieldSelectors: [
                         { field: 'eventCategory', equalTo: ['Data'] },
                         { field: 'resources.type', equalTo: ['AWS::S3::Object'] },
@@ -172,18 +145,11 @@ export class AuditStack extends cdk.Stack {
         // CloudTrail checks the bucket policy when the trail is created.
         trail.node.addDependency(bucket.policy!);
         acknowledgeNag(trail, 'HIPAA.Security-CloudTrailCloudWatchLogsEnabled',
-            'The KMS-encrypted bucket is the six-year record; CloudWatch Logs delivery with alarms is a UA-693 follow-up');
+            'The bucket is the record; no alarm reads the events, by decision (UA-693)');
+        acknowledgeNag(trail, 'HIPAA.Security-CloudTrailEncryptionEnabled',
+            'SSE-S3 by decision: the log files name who accessed what, never the content, and no app identity can read the bucket (UA-693)');
+        acknowledgeNag(bucket, 'HIPAA.Security-S3DefaultEncryptionKMS', 'SSE-S3 by decision, as for the trail (UA-693)');
         acknowledgeNag(bucket, 'HIPAA.Security-S3BucketReplicationEnabled',
-            'Versioned, with log file validation; a cross-account log archive is a UA-693 follow-up');
-
-        // An account has one detector per region: creating a second one fails the deploy.
-        const detectorFlag = this.node.tryGetContext(GUARDDUTY_DETECTOR_CONTEXT_KEY);
-        if (detectorFlag === true || detectorFlag === 'true') {
-            new guardduty.CfnDetector(this, 'GuardDutyDetector', {
-                enable: true,
-                findingPublishingFrequency: 'FIFTEEN_MINUTES',
-                features: [{ name: 'S3_DATA_EVENTS', status: 'ENABLED' }],
-            });
-        }
+            'Versioned and locked, with log file validation; one copy by decision (UA-693)');
     }
 }

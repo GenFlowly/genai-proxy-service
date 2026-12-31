@@ -113,16 +113,19 @@ class PartsTest(unittest.TestCase):
     def test_a_new_part_is_its_authors_draft_alone_until_its_first_commit(self):
         started = parts.start_draft(self.storage, ME, {"name": "New"})
         self.assertEqual(404, self.refused(parts.get, self.storage, ME, started["id"]).status)
-        e = self.refused(versions.commit_draft, self.storage, ME, parts.TYPE, started["id"], {"rev": 1})
+        rev = versions.draft(self.storage, ME, parts.TYPE, started["id"])["draft"]["rev"]
+        e = self.refused(versions.commit_draft, self.storage, ME, parts.TYPE, started["id"], {"rev": rev})
         self.assertEqual("PART_TEXT_BLANK", e.code)
-        versions.save_draft(self.storage, ME, parts.TYPE, started["id"],
-                            {"baseVersion": 0, "rev": 1, "snapshot": {"name": "New", "text": "Body."}})
-        self.assertEqual({"version": 1}, versions.commit_draft(self.storage, ME, parts.TYPE, started["id"], {"rev": 2}))
+        saved = versions.save_draft(self.storage, ME, parts.TYPE, started["id"],
+                                    {"baseVersion": 0, "rev": rev, "snapshot": {"name": "New", "text": "Body."}})
+        self.assertEqual({"version": 1}, versions.commit_draft(self.storage, ME, parts.TYPE, started["id"],
+                                                               {"rev": saved["draft"]["rev"]}))
         self.assertEqual("CREATED", versions.history(self.storage, ME, parts.TYPE, started["id"])["versions"][0]["reason"])
 
     def test_discarding_a_new_parts_draft_deletes_it(self):
         started = parts.start_draft(self.storage, ME, {})
-        versions.discard_draft(self.storage, ME, parts.TYPE, started["id"])
+        rev = versions.draft(self.storage, ME, parts.TYPE, started["id"])["draft"]["rev"]
+        versions.discard_draft(self.storage, ME, parts.TYPE, started["id"], str(rev))
         self.assertEqual([], parts.listing(self.storage, ME)["parts"])
 
     def test_its_creator_deletes_every_version_draft_and_followers_row(self):

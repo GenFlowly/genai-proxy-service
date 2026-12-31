@@ -1,5 +1,6 @@
 package com.genflowly.service
 
+import software.amazon.awssdk.services.dynamodb.model.DynamoDbException
 import com.genflowly.di.AppScope
 import com.genflowly.messages.ConversationMessage
 import com.genflowly.models.Message
@@ -19,13 +20,12 @@ import com.genflowly.repository.MemoryChangeCause
 import com.genflowly.repository.MemoryHistory
 import com.genflowly.repository.MemoryRepository
 import com.genflowly.repository.ProjectRepository
-import com.genflowly.repository.PurgeRepository
 import io.mockk.coEvery
 import io.mockk.every
 import kotlinx.coroutines.flow.asFlow
 import io.mockk.coVerify
 import io.mockk.mockk
-import io.mockk.slot
+import io.mockk.verify
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -49,13 +49,12 @@ class MemoryServiceTest {
             val memory = repo.getMemory("CU1", firstArg()) ?: return@coAnswers emptyList()
             MemoryHistory.replay("CU1", memory, repo.getChanges("CU1", firstArg()))
         }
-        coEvery { repo.deleteVersions(any()) } returns 0
+        coEvery { repo.getChanges(any(), any()) } returns emptyList()
     }
-    private val vectors = mockk<MemoryVectorService>(relaxed = true)
-    private val purge = mockk<PurgeRepository>(relaxed = true)
+    private val cleanup = mockk<MemoryCleanup>(relaxed = true)
     private val projects = mockk<ProjectRepository>()
     private val conversations = mockk<ConversationService>()
-    private val service = MemoryService(memoryRepo, mockk(), vectors, purge, projects, conversations, AppScope())
+    private val service = MemoryService(memoryRepo, mockk(), cleanup, projects, conversations, AppScope())
 
     private val profileCore = MemoryPlacement(null, MemoryKind.CORE)
     private val inA = MemoryPlacement("PRJa", MemoryKind.CORE)
@@ -97,7 +96,6 @@ class MemoryServiceTest {
                 MemoryChangeCause(MemoryChangeType.ADDED_BY_YOU)
             )
         }
-        coVerify(timeout = 5_000) { vectors.encode("CU1", any()) }
     }
 
     @Test
@@ -121,7 +119,6 @@ class MemoryServiceTest {
         service.editMemory("CU1", "MEM#1", EditMemoryRequest("Prefers concise answers.", baseVersion = 2))
 
         coVerify { memoryRepo.updateMemoryText("CU1", current.copy(versioned = true), "Prefers concise answers.", MemoryChangeCause(MemoryChangeType.EDITED_BY_YOU)) }
-        coVerify(timeout = 5_000) { vectors.encode("CU1", any()) }
     }
 
     @Test
@@ -265,14 +262,29 @@ class MemoryServiceTest {
     }
 
     @Test
-    fun `deleting its last place deletes the memory, its logs and its vectors`() = runTest {
+    fun `deleting its last place deletes the memory and starts what takes it out of everywhere else`() = runTest {
         stored(memory(inA))
         coEvery { memoryRepo.deleteMemory("CU1", "MEM#1") } returns true
 
         assertTrue(service.deleteMemory("CU1", "MEM#1", "PRJa"))
 
-        coVerify(timeout = 5_000) { purge.deleteMemoryHistory("CU1", "MEM#1") }
-        coVerify(timeout = 5_000) { vectors.delete("CU1", "MEM#1") }
+        verify(exactly = 1) { cleanup.start("CU1", listOf("MEM#1")) }
+    }
+
+    @Test
+    fun `a memory a model decided to remove goes only as the model read it`() = runTest {
+        val seen = memory(inA, inB)
+        coEvery { memoryRepo.getMemory("CU1", "MEM#1") } returns seen.copy(text = "What the person wrote.", version = seen.version + 1)
+        coEvery { memoryRepo.setPlacements(any(), any(), any(), any(), any(), any()) } returns false
+        coEvery { memoryRepo.deleteMemory(any(), any(), any(), any(), any(), any()) } returns false
+        val cause = MemoryChangeCause(MemoryChangeType.REMOVED_FROM_PROJECT)
+
+        assertFailsWith<MemoryConflictException> { service.deleteMemory("CU1", "MEM#1", "PRJa", cause, seen) }
+        assertFailsWith<MemoryConflictException> { service.deleteMemory("CU1", "MEM#1", null, cause, seen) }
+
+        coVerify { memoryRepo.setPlacements("CU1", seen, listOf(inB), cause, any(), any()) }
+        coVerify { memoryRepo.deleteMemory("CU1", "MEM#1", cause, null, null, seen) }
+        verify(exactly = 0) { cleanup.start(any(), any(), any()) }
     }
 
     @Test
@@ -358,6 +370,16 @@ class MemoryServiceTest {
         assertEquals(false, updated.conversationAvailable)
         assertNull(updated.youSaid)
         coVerify(exactly = 0) { conversations.getMessage("GONE", any()) }
+    }
+
+    @Test
+    fun `a conversation whose title can't be read is not called deleted`() = runTest {
+        stored(memory(profileCore))
+        coEvery { memoryRepo.getChanges("CU1", "MEM#1") } returns
+            listOf(MemoryChange("c1", MemoryChangeType.LEARNED, "t1", version = 1, conversationId = "CONV1", messageId = "M2"))
+        coEvery { conversations.getConversationTitle("CONV1", "CU1") } throws DynamoDbException.builder().message("internal").build()
+
+        assertFailsWith<DynamoDbException> { service.getMemoryDetail("CU1", "MEM#1") }
     }
 
     @Test
@@ -482,50 +504,6 @@ class MemoryServiceTest {
             plainQuote(reply)
         )
         assertEquals("2 * 3 = 6", plainQuote("2 * 3 = 6"))
-    }
-
-    @Test
-    fun `deleting a memory takes it out of the replies that listed it`() = runTest {
-        stored(memory(profileCore))
-        coEvery { memoryRepo.getChanges("CU1", "MEM#1") } returns listOf(
-            MemoryChange(changeId = "c1", type = MemoryChangeType.LEARNED, createdAt = "t", conversationId = "CONV1"),
-            MemoryChange(changeId = "c2", type = MemoryChangeType.UPDATED, createdAt = "t", conversationId = "CONV1"),
-            MemoryChange(changeId = "c3", type = MemoryChangeType.EDITED_BY_YOU, createdAt = "t"),
-        )
-        coEvery { memoryRepo.deleteMemory("CU1", "MEM#1") } returns true
-        coEvery { conversations.removeLearnedFact("CONV1", "MEM#1", "CU1") } returns 2
-
-        assertTrue(service.deleteMemory("CU1", "MEM#1"))
-
-        coVerify(timeout = 2000, exactly = 1) { conversations.removeLearnedFact("CONV1", "MEM#1", "CU1") }
-    }
-
-    @Test
-    fun `deleting a memory keeps its runs but drops its words from them`() = runTest {
-        stored(memory(profileCore))
-        coEvery { memoryRepo.getChanges("CU1", "MEM#1") } returns listOf(
-            MemoryChange(changeId = "c1", type = MemoryChangeType.LEARNED, createdAt = "t", conversationId = "CONV1", runId = "RUN1"),
-        )
-        coEvery { memoryRepo.deleteMemory("CU1", "MEM#1") } returns true
-        coEvery { conversations.removeLearnedFact("CONV1", "MEM#1", "CU1") } returns 1
-        coEvery { memoryRepo.getRun("CU1", "RUN1") } returns inferenceRun().copy(
-            operations = listOf(
-                com.genflowly.models.api.MemoryRunOperation("ADD", "MEM#1", "Prefers short answers.", "Says so", 2, "applied"),
-                com.genflowly.models.api.MemoryRunOperation("ADD", "MEM#2", "Uses a MacBook.", "Mentions it", 2, "applied"),
-            )
-        )
-        val written = slot<com.genflowly.models.api.MemoryRun>()
-        coEvery { memoryRepo.putRun("CU1", capture(written)) } returns Unit
-
-        assertTrue(service.deleteMemory("CU1", "MEM#1"))
-
-        coVerify(timeout = 2000, exactly = 1) { memoryRepo.putRun("CU1", any()) }
-        val (gone, kept) = written.captured.operations
-        assertEquals(null, gone.text)
-        assertEquals(null, gone.reason)
-        assertEquals("MEM#1", gone.memoryId)
-        assertEquals("Uses a MacBook.", kept.text)
-        assertEquals("Mentions it", kept.reason)
     }
 
     @Test

@@ -9,6 +9,7 @@ import com.genflowly.models.AccountClass
 import com.genflowly.models.AccountTier
 import com.genflowly.models.SystemKeyKind
 import com.genflowly.models.SystemKeyTier
+import com.genflowly.models.retrieval.RetrievalResult
 import com.genflowly.models.retrieval.StreamChunk
 import com.genflowly.models.toProviderString
 import com.genflowly.observability.Metrics
@@ -138,9 +139,15 @@ class ChatKeyResolver(
         }
     }
 
-    /** What a failed non-streamed turn's error text says about [key]; see [failureOf]. */
-    fun failureOf(key: ChatKey, failure: String?): KeyFailure =
-        if (key.platformKeyId == null) KeyFailure.OTHER else KeyFailure.classify(failure)
+    /**
+     * What the failed non-streamed turn [result] says about [key]; see [failureOf]. Never that it is rejected: a step of
+     * the turn may have run on another key, so this one only sits out a cool-down.
+     */
+    fun failureOf(key: ChatKey, result: RetrievalResult): KeyFailure = when {
+        key.platformKeyId == null -> KeyFailure.OTHER
+        result.keyFailure == KeyFailure.REJECTED -> KeyFailure.RATE_LIMITED
+        else -> result.keyFailure
+    }
 
     private fun pick(vendor: AIVendor, tier: SystemKeyTier, model: String, tried: Set<String>): ChatKey? {
         val selection = platformKeys?.select(SystemKeyKind.LLM, vendor.toProviderString(), tier, model, exclude = tried)

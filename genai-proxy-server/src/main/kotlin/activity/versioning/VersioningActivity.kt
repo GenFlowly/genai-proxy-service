@@ -8,6 +8,7 @@ import com.genflowly.messages.InvalidInputException
 import com.genflowly.messages.ModerationMessage
 import com.genflowly.messages.NotFoundException
 import com.genflowly.messages.VersionMessage
+import com.genflowly.messages.invalidInput
 import com.genflowly.messages.respondError
 import com.genflowly.messages.respondInternalError
 import com.genflowly.messages.respondMessage
@@ -25,7 +26,6 @@ import com.genflowly.service.ContentBlockedException
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.GraphValidationException
 import com.genflowly.service.VersioningService
-import com.genflowly.utils.bearerToken
 import com.genflowly.utils.isDeveloperApiKey
 import com.genflowly.utils.requireAuthenticatedCustomerId
 import io.github.smiley4.ktoropenapi.config.RouteConfig
@@ -113,13 +113,13 @@ fun Route.registerVersioningRoutes(
         delete(Routes.ITEM_DRAFT, {
             tags("Versions")
             summary = "Discard your draft of an item"
+            description = "Discards your draft at `rev`; 409 when it was saved elsewhere since, or when you have one and name none."
             itemParameters()
             request { queryParameter<Long>("rev") { required = false } }
             responses<DraftResponse>()
         }) {
             call.versioning(customerProfileService) { customerId, type, id ->
-                val rev = call.request.queryParameters["rev"]?.toLongOrNull()
-                call.respond(versioningService.discardDraft(customerId, type, id, rev))
+                call.respond(versioningService.discardDraft(customerId, type, id, call.draftRev()))
             }
         }
 
@@ -133,7 +133,7 @@ fun Route.registerVersioningRoutes(
             responses<CommitResponse>()
         }) {
             call.versioning(customerProfileService) { customerId, type, id ->
-                call.respond(versioningService.commit(customerId, type, id, call.receive<CommitRequest>(), call.bearerToken()))
+                call.respond(versioningService.commit(customerId, type, id, call.receive<CommitRequest>()))
             }
         }
 
@@ -170,6 +170,10 @@ private inline fun <reified T : Any> RouteConfig.responses() {
         code(HttpStatusCode.Conflict) { description = "Changed since you read it"; body<ErrorResponse>() }
     }
 }
+
+/** The draft that the request names (`rev`), null when it names none. One that can't be read is refused, never taken for none. */
+internal fun ApplicationCall.draftRev(): Long? = request.queryParameters["rev"]?.takeIf { it.isNotBlank() }
+    ?.let { it.toLongOrNull() ?: invalidInput(GeneralMessage.INVALID_REQUEST_FORMAT) }
 
 private suspend fun ApplicationCall.versioning(
     customerProfileService: CustomerProfileService,

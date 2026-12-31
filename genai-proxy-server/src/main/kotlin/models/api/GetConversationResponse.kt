@@ -25,7 +25,39 @@ data class GetConversationResponse(
      * A build conversation asked for outside the Mac app: only its title,
      * space and the caller's role come back, never its messages.
      */
-    val contentWithheld: Boolean = false
+    val contentWithheld: Boolean = false,
+    /** What lies before these turns; absent when they are the whole conversation, or its start. */
+    val older: OlderTurns? = null,
+)
+
+/** The turns of a conversation that lie before a page of it. */
+@Serializable
+data class OlderTurns(
+    /** Names the page before this one, for `cursor`; only the server reads it. */
+    val cursor: String,
+    /** How many turns lie before: the page's first one is number `turns` + 1. */
+    val turns: Int,
+    /** The caller's own tokens and cost in those turns, a row per vendor. */
+    val usage: List<VendorUsageTotals> = emptyList(),
+    /** The last instruction the caller used in those turns. */
+    val instruction: InstructionRef? = null,
+)
+
+@Serializable
+data class InstructionRef(val instructionId: String, val instructionVersion: String)
+
+/** Every turn of a conversation as one line, oldest first. */
+@Serializable
+data class ConversationOutlineResponse(val turns: List<OutlineTurn>)
+
+@Serializable
+data class OutlineTurn(
+    /** The turn's id on every page, as [PromptAndResponse.promptMessageId]. */
+    val promptMessageId: String,
+    val responseMessageIds: List<String>,
+    /** The start of the prompt; empty where a very long conversation has more text than one request reads. */
+    val preview: String,
+    val sender: MessageSender,
 )
 
 /** Conversation-wide token usage and exact USD cost for one AI vendor. */

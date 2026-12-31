@@ -2,7 +2,6 @@ import { QueryClient, useQuery } from '@tanstack/react-query'
 import { useAuth } from '../../context/AuthContext'
 import { PartListResponse, PartResponse, PartScope } from '../../models/part.models'
 import { getPart, getPartFollowers, getPartSharedUsers, listParts, searchParts } from '../../services/partService'
-import { ServerMessageError } from '../../utils/serverMessage'
 import { PART_FOLLOWERS_QUERY_KEY, PART_QUERY_KEY, PART_SEARCH_QUERY_KEY, PART_SHARES_QUERY_KEY, PARTS_QUERY_KEY } from './queryKeys'
 
 /** How many parts one list asks for: the sidebar counts them, the picker shows them. */
@@ -55,6 +54,12 @@ export function dropPartFromLists(client: QueryClient, partId: string): void {
     }
 }
 
+/** The ids of every part a cached list holds. */
+export function listedPartIds(client: QueryClient): ReadonlySet<string> {
+    return new Set(client.getQueriesData<PartListResponse>({ queryKey: [PARTS_QUERY_KEY] })
+        .flatMap(([, data]) => data?.parts.map(item => item.id) ?? []))
+}
+
 /** A part as a cached list holds it, for a change that knows only what changed. */
 export function cachedPart(client: QueryClient, partId: string): PartResponse | undefined {
     for (const [, data] of client.getQueriesData<PartListResponse>({ queryKey: [PARTS_QUERY_KEY] })) {
@@ -67,13 +72,9 @@ export function cachedPart(client: QueryClient, partId: string): PartResponse | 
 /** How many matches each group of the picker asks for. */
 export const PART_SEARCH_LIMIT = 8
 
-// An account without a vector store can't search; the lists already loaded are filtered instead.
-const SEARCH_NOT_SET_UP = ['SEARCH_NOT_CONFIGURED', 'EMBEDDING_KEY_MISSING']
-
 /**
  * The picker's search: Mine, Shared with me and the Library each searched on
  * their own, so a part lands in the group that decides how it's placed.
- * Null when the account's search isn't set up: the page filters the lists.
  */
 export function usePartSearch(query: string, enabled = true) {
     const { isAuthenticated, customerId, cacheVersions, getAccessTokenSilently } = useAuth()
@@ -82,15 +83,10 @@ export function usePartSearch(query: string, enabled = true) {
         queryKey: [PART_SEARCH_QUERY_KEY, customerId, trimmed, cacheVersions?.parts ?? null],
         queryFn: async () => {
             const token = await getAccessTokenSilently()
-            try {
-                const [mine, shared, library] = await Promise.all(
-                    (['mine', 'shared', 'library'] as const).map(scope => searchParts(token, trimmed, scope, PART_SEARCH_LIMIT)),
-                )
-                return { mine: mine.parts, shared: shared.parts, library: library.parts }
-            } catch (error) {
-                if (error instanceof ServerMessageError && error.status === 409 && SEARCH_NOT_SET_UP.includes(error.code ?? '')) return null
-                throw error
-            }
+            const [mine, shared, library] = await Promise.all(
+                (['mine', 'shared', 'library'] as const).map(scope => searchParts(token, trimmed, scope, PART_SEARCH_LIMIT)),
+            )
+            return { mine: mine.parts, shared: shared.parts, library: library.parts }
         },
         enabled: enabled && isAuthenticated && !!customerId && trimmed !== '',
         staleTime: Infinity,

@@ -1,5 +1,7 @@
 package com.genflowly.service
 
+import software.amazon.awssdk.services.dynamodb.model.DynamoDbException
+import com.genflowly.config.ConversationReads
 import com.genflowly.repository.SharedItem
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.emptyFlow
@@ -32,7 +34,10 @@ class SharingModerationTest {
     private val conv = "conv-1"
     private val filter = ContentFilter(listOf("badword"))
 
-    private val conversationRepo = mockk<ConversationRepository>(relaxed = true)
+    private val conversationRepo = mockk<ConversationRepository>(relaxed = true).also {
+        every { it.reads } returns ConversationReads()
+        coEvery { it.getNewestMessages(any(), any()) } returns emptyList()
+    }
     private val shareRepo = mockk<ShareRepository>(relaxed = true)
     private val blockRepo = mockk<CustomerBlockRepository>(relaxed = true)
     private val blockService = mockk<BlockService>(relaxed = true)
@@ -41,13 +46,13 @@ class SharingModerationTest {
     }
     private val conversations = ConversationService(conversationRepo, shareRepo, mockk(relaxed = true), mockk(relaxed = true), blockRepo, filter)
     private val management = ConversationManagementService(
-        conversations, conversationRepo, shareRepo, mockk(relaxed = true), mockk(relaxed = true), resolver,
+        conversations, conversationRepo, shareRepo, mockk(relaxed = true), resolver,
         mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), blockService, filter
     )
 
 
     private fun stubConversation(title: String = "Plan", texts: List<String> = listOf("all fine")) {
-        coEvery { conversationRepo.getConversationById(conv) } returns Conversation(conversationId = conv, customerId = owner, client = "web")
+        coEvery { conversationRepo.getConversationById(conv, any()) } returns Conversation(conversationId = conv, customerId = owner, client = "web")
         coEvery { conversationRepo.isConversationArchived(conv, owner) } returns false
         coEvery { conversationRepo.getConversationTitle(conv, owner) } returns title
         coEvery { conversationRepo.forEachText(conv, owner, any()) } answers { texts.forEach(thirdArg<(String) -> Unit>()) }
@@ -69,6 +74,18 @@ class SharingModerationTest {
         assertFailsWith<ContentBlockedException> { management.shareConversation(conv, "PUBLIC", owner, ShareRole.VIEW) }
         stubConversation(title = "badword title")
         assertFailsWith<ContentBlockedException> { management.shareConversation(conv, target, owner, ShareRole.VIEW) }
+        coVerify(exactly = 0) { shareRepo.shareConversationWithCustomer(any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `a conversation whose title or deletion can't be read is not shared`() = runTest {
+        val failed = DynamoDbException.builder().message("internal").build()
+        stubConversation()
+        coEvery { conversationRepo.getConversationTitle(conv, owner) } throws failed
+        assertFailsWith<DynamoDbException> { management.shareConversation(conv, target, owner, ShareRole.VIEW) }
+        stubConversation()
+        coEvery { conversationRepo.isConversationArchived(conv, owner) } throws failed
+        assertFailsWith<DynamoDbException> { management.shareConversation(conv, target, owner, ShareRole.VIEW) }
         coVerify(exactly = 0) { shareRepo.shareConversationWithCustomer(any(), any(), any(), any()) }
     }
 
@@ -125,7 +142,7 @@ class SharingModerationTest {
     private val instructionRepo = mockk<InstructionRepository>(relaxed = true)
     private val instructionService = InstructionService(
         instructionRepo, shareRepo, mockk(relaxed = true), resolver, mockk(relaxed = true), mockk(relaxed = true),
-        mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), blockService, filter
+        mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), blockService, filter
     )
     private val ins = "INS-1"
 

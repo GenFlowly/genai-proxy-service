@@ -159,3 +159,45 @@ export interface AdminCustomerUsageResponse {
     /** Every vendor-named bucket in [llm], sorted. */
     extraBuckets: string[]
 }
+
+export type IndexKind = 'conversation' | 'memory' | 'instruction' | 'part'
+
+export interface IndexKindStatus {
+    mode: 'sync' | 'batch'
+    /** Items that wait, here and in a job at the vendor. */
+    pending: number
+    submitted: number
+    /** Those of them that should be done by now. */
+    overdue: number
+    /** Items given up; a reindex tries them again. */
+    parked: number
+    /** Since when the oldest waiting one waits (UTC ISO-8601). */
+    oldestAt?: string | null
+}
+
+export type IndexWorker = 'sweep' | 'poll' | 'embed_pending'
+
+export interface IndexWorkerRun {
+    at: string
+    result: 'done' | 'stopped' | 'failed' | 'not_configured' | string
+    code?: string | null
+}
+
+export interface IndexStatus {
+    /** When the index was asked (UTC ISO-8601). */
+    at: string
+    kinds: Record<IndexKind, IndexKindStatus>
+    /** Why nothing is tried for the customer now: a word for their vendor's reason, a class name for their vector DB's. */
+    holds: { code: string, waits: number, until: string }[]
+    /** Each worker's last run; null before its first. */
+    workers: Record<IndexWorker, IndexWorkerRun | null>
+}
+
+/** GET /admin/customers/{id}/index. */
+export interface AdminCustomerIndexResponse {
+    /** Whether this stage has an index. */
+    setUp: boolean
+    /** They haven't chosen to embed their items of another model's family again; until then nobody can start a reindex. */
+    olderItemsUndecided: boolean
+    status?: IndexStatus | null
+}

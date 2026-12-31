@@ -38,9 +38,6 @@ _HOST: dict[str, str] = {
     "KEY_REPLACED_ELSEWHERE": "Your {vendor} key was replaced on {setOn} ({replacedAt}). The newer key is the one in use.",
     # The cloud couldn't re-wrap the account's keys for this Mac; the pull runs again later.
     "KEY_STORE_UNAVAILABLE": "Keys can't be read right now. Try again shortly.",
-    # The account's vector DB holds this content at another model revision or chunking (UA-637): the
-    # cloud re-embeds it in the background and the Mac's vectors go up once that is through.
-    "VECTORS_COLLECTION_STALE": "Your search index is being rebuilt for the current embedding model. Search keeps working meanwhile.",
     # The Mac's gateway couldn't reach the vendor (no network, DNS, connect timeout, TLS).
     "VENDOR_UNREACHABLE": "Your model provider couldn't be reached. Check the connection and try again.",
     # The vendor refused the Mac's WebRTC offer for a voice call, or answered no call.
@@ -54,8 +51,6 @@ _HOST: dict[str, str] = {
     "ENGINE_REQUEST_FAILED": "The request couldn't be completed. Try again.",
     "ENGINE_GRAPH_FAILED": "The agent couldn't finish this request. Try again.",
     # Search can't run until the account has these set up.
-    "SEARCH_EMBEDDING_KEY_MISSING": "Search needs an embedding provider key. Add one in Settings.",
-    "SEARCH_VECTOR_DB_NOT_CONFIGURED": "Search needs a vector database. Set one up in Settings.",
     # The account's own vector DB address isn't a public https address on port 443 or 19530.
     "VECTOR_DB_ENDPOINT_REFUSED": "Your vector database's address ({host}) can't be used: it must be a public https address on port 443 or 19530.",
     # A turn's model call failed; the provider's own words follow as the detail.

@@ -8,6 +8,8 @@ struct VendorKeyRowData: Identifiable, Equatable {
     /// Brand names render 18/500, plain labels the card's 18/600.
     var labelWeight: CGFloat = 500
     let keySet: Bool
+    /// Whether that is known yet.
+    var isKnown = true
     var savedThinkingLevel: String = ""
     var savedModel: String?
     var savedPriority: Int?
@@ -30,10 +32,9 @@ struct VendorKeySaveResult {
         self.message = message
     }
 
-    /// The app's wording of the code the server gave (never the provider's own words), else the status.
-    init(success: Bool, code: String?, params: [String: String]?, status: String?) {
-        let text = serverMessageText(ServerMessage(code: code, params: params), fallback: status ?? "")
-        self.init(success: success, message: text.isEmpty ? nil : text)
+    /// The app's wording of the code the server gave. Nil leaves it to the page's own words.
+    init(success: Bool, code: String?, params: [String: String]?) {
+        self.init(success: success, message: ServerMessage(code: code, params: params).textAboutKeys())
     }
 }
 
@@ -49,7 +50,7 @@ struct VendorApiKeysManager: View {
     var removeKeyLabel: String?
     var keyRemovedMessage: String?
     let onSaveKey: (String, String) async throws -> VendorKeySaveResult
-    var onDeleteKey: ((String) async throws -> Void)?
+    var onDeleteKey: ((String) async throws -> KeyRemoval)?
     var onSaveConfig: ((String, String, Int, String) async throws -> Void)?
 
     private struct RowState {
@@ -101,10 +102,12 @@ struct VendorApiKeysManager: View {
     private func card(_ row: VendorKeyRowData) -> some View {
         let current = state(row.vendor)
         return CredentialCard(title: row.label, hint: row.hint, message: current.message, messageKind: current.messageKind) {
-            CredentialStatusPill(
-                kind: row.keySet ? .ok : .unset,
-                text: row.keySet ? L("settingsPage.aiSettings.keySetPill") : L("settingsPage.aiSettings.keyNotSetPill")
-            )
+            if row.isKnown {
+                CredentialStatusPill(
+                    kind: row.keySet ? .ok : .unset,
+                    text: row.keySet ? L("settingsPage.aiSettings.keySetPill") : L("settingsPage.aiSettings.keyNotSetPill")
+                )
+            }
             if row.keySet, let priority = row.savedPriority {
                 CredentialStatusPill(kind: .neutral, text: priorityPill(priority))
             }
@@ -193,10 +196,7 @@ struct VendorApiKeysManager: View {
         }
     }
 
-    private func errorText(_ error: Error) -> String {
-        let text = error.localizedDescription
-        return text.isEmpty ? L("library.vendorApiKeys.genericError") : text
-    }
+    private func errorText(_ error: Error) -> String { error.keyFailure(L("library.vendorApiKeys.genericError")) }
 
     private func saveKey(_ vendor: String) async {
         let key = state(vendor).keyInput.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -242,10 +242,10 @@ struct VendorApiKeysManager: View {
             $0.messageKind = nil
         }
         do {
-            try await onDeleteKey(vendor)
+            let removal = try await onDeleteKey(vendor)
             update(vendor) {
                 $0.busy = false
-                $0.message = keyRemovedMessage ?? L("library.vendorApiKeys.keyRemoved")
+                $0.message = removal.notice ?? keyRemovedMessage ?? L("library.vendorApiKeys.keyRemoved")
                 $0.messageKind = .success
                 $0.selectedModel = ""
                 $0.priority = ""
@@ -369,7 +369,8 @@ struct AISettingsView: View {
             }
         }
         .settingsPage(
-            status: L("settingsPage.llmKeys.setCount", ["count": setCount]),
+            // The server lists the main vendors, with or without a key: none means that it hasn't said yet.
+            status: auth.aiVendorAPIKeyStatusList.isEmpty ? nil : L("settingsPage.llmKeys.setCount", ["count": setCount]),
             knowledge: [
                 KnowledgeItem(title: L("settingsPage.llmKeys.whichTitle"), text: L("settingsPage.llmKeys.whichText")),
                 KnowledgeItem(title: L("settingsPage.llmKeys.priorityTitle"), text: L("settingsPage.llmKeys.priorityText")),
@@ -377,33 +378,36 @@ struct AISettingsView: View {
             ]
         )
         .task {
-            guard let token = try? await auth.getAccessTokenSilently() else { return }
-            await catalog.load(token: token)
-            await ai.fetchModels(token: token, vendors: Self.liveModelVendors)
+            // A key can have been saved elsewhere since the last sync.
+            auth.resyncAccount()
+            await catalog.load(auth: auth)
+            await ai.fetchModels(vendors: Self.liveModelVendors)
         }
     }
 
     private func saveKey(_ vendor: String, _ apiKey: String) async throws -> VendorKeySaveResult {
-        let token = try await auth.getAccessTokenSilently()
-        let response = try await StoreConfigService.storeVendorApiKey(token: token, customerId: auth.customerId, aiVendor: vendor, apiKey: apiKey)
+        let response = try await auth.askOrThrow {
+            try await StoreConfigService.storeVendorApiKey(token: $0, customerId: auth.customerId, aiVendor: vendor, apiKey: apiKey)
+        }
         let success = response.apiKeyStatus.updateSuccessful == true
         if success {
             auth.updateVendorApiKeyStatus(response.apiKeyStatus)
             // The live lists are key-scoped, so a new key makes them stale.
-            Task { await ai.fetchModels(token: token, vendors: Self.liveModelVendors) }
+            Task { await ai.fetchModels(vendors: Self.liveModelVendors) }
         }
         return VendorKeySaveResult(
-            success: success, code: response.apiKeyStatus.code, params: response.apiKeyStatus.params, status: response.apiKeyStatus.status
+            success: success, code: response.apiKeyStatus.code, params: response.apiKeyStatus.params
         )
     }
 
     private func saveConfig(_ vendor: String, _ model: String, _ priority: Int, _ thinkingLevel: String) async throws {
-        let token = try await auth.getAccessTokenSilently()
         let level = thinkingLevel.isEmpty ? nil : thinkingLevel
-        try await StoreConfigService.storeVendorConfig(
-            token: token,
-            request: StoreCustomerVendorConfigRequest(aiVendor: vendor, model: model, priority: priority, thinkingLevel: thinkingLevel)
-        )
+        try await auth.askOrThrow {
+            try await StoreConfigService.storeVendorConfig(
+                token: $0,
+                request: StoreCustomerVendorConfigRequest(aiVendor: vendor, model: model, priority: priority, thinkingLevel: thinkingLevel)
+            )
+        }
         // The server mirrors this into preferredModels; every surface reflects it now
         // rather than at the next /onboard sync.
         var preferred = auth.aiConfigPreferences?.preferredModels ?? []
@@ -432,10 +436,14 @@ struct EmbeddingKeysSettingsView: View {
     @ObservedObject private var catalog = ProviderCatalog.shared
 
     @State private var statuses: [EmbeddingKeyStatus] = []
+    @State private var loadFailed = false
 
     private func isSet(_ vendor: String) -> Bool {
         statuses.first { $0.vendor == vendor }?.isSet == true
     }
+
+    /// The cloud lists each vendor, with or without a key.
+    private func isKnown(_ vendor: String) -> Bool { statuses.contains { $0.vendor == vendor } }
 
     private func setStatus(_ status: EmbeddingKeyStatus) {
         statuses = statuses.filter { $0.vendor != status.vendor } + [status]
@@ -453,16 +461,23 @@ struct EmbeddingKeysSettingsView: View {
         let chosenVendor = EmbeddingModelChoice.vendor(EmbeddingModelChoice.chosen(auth.aiConfigPreferences))
         let usedPill = { (vendor: String) in chosenVendor == vendor ? L("settingsPage.embeddingKeys.usedPill") : nil }
         let rows = [
-            VendorKeyRowData(vendor: EmbeddingVendor.openAI, label: catalog.displayName(for: EmbeddingVendor.openAI), keySet: isSet(EmbeddingVendor.openAI), extraPill: usedPill(EmbeddingVendor.openAI), hint: L("settingsPage.embeddingKeys.sharedHint")),
-            VendorKeyRowData(vendor: EmbeddingVendor.voyage, label: L("settingsPage.embeddingKeysSettings.voyageLabel"), keySet: isSet(EmbeddingVendor.voyage), extraPill: usedPill(EmbeddingVendor.voyage), keyPlaceholder: "pa-…")
+            VendorKeyRowData(vendor: EmbeddingVendor.openAI, label: catalog.displayName(for: EmbeddingVendor.openAI), keySet: isSet(EmbeddingVendor.openAI), isKnown: isKnown(EmbeddingVendor.openAI), extraPill: usedPill(EmbeddingVendor.openAI), hint: L("settingsPage.embeddingKeys.sharedHint")),
+            VendorKeyRowData(vendor: EmbeddingVendor.voyage, label: L("settingsPage.embeddingKeysSettings.voyageLabel"), keySet: isSet(EmbeddingVendor.voyage), isKnown: isKnown(EmbeddingVendor.voyage), extraPill: usedPill(EmbeddingVendor.voyage), keyPlaceholder: "pa-…")
         ]
         let setCount = rows.filter(\.keySet).count
         VStack(alignment: .leading, spacing: 12) {
+            if loadFailed {
+                Text(L("settingsPage.embeddingKeys.loadFailed"))
+                    .webText(13)
+                    .foregroundStyle(AppTheme.danger)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("embedding-keys-load-failed")
+            }
             VendorApiKeysManager(rows: rows, keyPlaceholder: L("settingsPage.llmKeys.enterKey"), onSaveKey: saveKey)
 
             VendorApiKeysManager(
                 rows: [
-                    VendorKeyRowData(vendor: EmbeddingVendor.huggingFace, label: L("settingsPage.embeddingKeysSettings.huggingFaceLabel"), keySet: isSet(EmbeddingVendor.huggingFace), hint: L("settingsPage.embeddingKeys.optionalHint"))
+                    VendorKeyRowData(vendor: EmbeddingVendor.huggingFace, label: L("settingsPage.embeddingKeysSettings.huggingFaceLabel"), keySet: isSet(EmbeddingVendor.huggingFace), isKnown: isKnown(EmbeddingVendor.huggingFace), hint: L("settingsPage.embeddingKeys.optionalHint"))
                 ],
                 keyPlaceholder: "hf_…",
                 keyHint: L("settingsPage.embeddingKeys.tokenHint"),
@@ -472,54 +487,70 @@ struct EmbeddingKeysSettingsView: View {
                 onDeleteKey: deleteKey
             )
 
-            ForEach(statuses.filter { $0.code?.isEmpty == false }) { status in
-                Text(serverMessageText(ServerMessage(
+            ForEach(statuses) { status in
+                if let problem = ServerMessage(
                     code: status.code, params: (status.params ?? [:]).merging(["vendor": vendorLabel(status.vendor)]) { _, label in label }
-                )))
-                    .webText(13)
-                    .foregroundStyle(AppTheme.textMuted)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityIdentifier("embedding-key-problem-\(status.vendor)")
+                ).textAboutKeys() {
+                    Text(problem)
+                        .webText(13)
+                        .foregroundStyle(AppTheme.textMuted)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityIdentifier("embedding-key-problem-\(status.vendor)")
+                }
             }
         }
         .settingsPage(
-            status: L("settingsPage.llmKeys.setCount", ["count": setCount]),
+            status: rows.allSatisfy(\.isKnown) ? L("settingsPage.llmKeys.setCount", ["count": setCount]) : nil,
             knowledge: [
                 KnowledgeItem(title: L("settingsPage.embeddingKeys.whatTitle"), text: L("settingsPage.embeddingKeys.whatText")),
                 KnowledgeItem(title: L("settingsPage.embeddingKeys.hfTitle"), text: L("settingsPage.embeddingKeys.hfText"))
             ]
         )
         .task {
-            guard let token = try? await auth.getAccessTokenSilently() else { return }
-            if let loaded = try? await EmbeddingService.getKeys(token: token) { statuses = loaded }
+            // Its OpenAI key is the one of the LLM page.
+            auth.resyncAccount()
+            await load()
+        }
+    }
+
+    private func load() async {
+        do {
+            statuses = try await EmbeddingService.getKeys(token: try await auth.getAccessTokenSilently())
+            loadFailed = false
+        } catch {
+            loadFailed = !(error is CancellationError)
         }
     }
 
     private func saveKey(_ vendor: String, _ apiKey: String) async throws -> VendorKeySaveResult {
-        let token = try await auth.getAccessTokenSilently()
         if vendor == EmbeddingVendor.openAI {
             // One OpenAI key for both pages. The embedding verdict lands asynchronously
             // (the server probes on save), so reflect the save result optimistically.
-            let response = try await StoreConfigService.storeVendorApiKey(token: token, customerId: auth.customerId, aiVendor: vendor, apiKey: apiKey)
+            let response = try await auth.askOrThrow {
+                try await StoreConfigService.storeVendorApiKey(token: $0, customerId: auth.customerId, aiVendor: vendor, apiKey: apiKey)
+            }
             let success = response.apiKeyStatus.updateSuccessful == true
             if success {
                 auth.updateVendorApiKeyStatus(response.apiKeyStatus)
                 setStatus(EmbeddingKeyStatus(vendor: vendor, isAPIKeyValid: true, status: APIKeyStatus.valid))
             }
             return VendorKeySaveResult(
-                success: success, code: response.apiKeyStatus.code, params: response.apiKeyStatus.params, status: response.apiKeyStatus.status
+                success: success, code: response.apiKeyStatus.code, params: response.apiKeyStatus.params
             )
         }
-        let status = try await EmbeddingService.storeKey(token: token, customerId: auth.customerId, vendor: vendor, apiKey: apiKey)
+        let status = try await auth.askOrThrow {
+            try await EmbeddingService.storeKey(token: $0, customerId: auth.customerId, vendor: vendor, apiKey: apiKey)
+        }
         let success = status.updateSuccessful == true
         if success { setStatus(status) }
-        return VendorKeySaveResult(success: success, code: status.code, params: status.params, status: status.status)
+        return VendorKeySaveResult(success: success, code: status.code, params: status.params)
     }
 
-    private func deleteKey(_ vendor: String) async throws {
-        let token = try await auth.getAccessTokenSilently()
-        try await EmbeddingService.deleteKey(token: token, vendor: vendor)
+    private func deleteKey(_ vendor: String) async throws -> KeyRemoval {
+        let removal = try await auth.askOrThrow { try await EmbeddingService.deleteKey(token: $0, vendor: vendor) }
         setStatus(EmbeddingKeyStatus(vendor: vendor, isAPIKeyValid: false, status: APIKeyStatus.notSet))
+        if removal == .mayComeBack { await load() }
+        return removal
     }
 }
 
@@ -533,23 +564,23 @@ struct VectorDBSettingsView: View {
     @State private var token = ""
     @State private var isSaving = false
 
-    private var connected: Bool {
-        auth.vectorDBConfigStatusList.contains { $0.vendor.lowercased() == "zilliz" && $0.status == "PRESENT" }
+    static func statusText(connected: Bool?) -> String? {
+        connected.map { $0 ? L("settingsPage.vectorDb.connected") : L("settingsPage.vectorDb.notConnected") }
     }
 
     var body: some View {
-        let statusText = connected ? L("settingsPage.vectorDb.connected") : L("settingsPage.vectorDb.notConnected")
+        let connected = auth.hasVectorDB == true, statusText = Self.statusText(connected: auth.hasVectorDB)
         VStack(alignment: .leading, spacing: 12) {
             if connected {
                 SettingsCard(title: L("dbSettings.databaseConnectionsSettingsWidget.milvusCloud")) {
-                    StatusPill(kind: .ok, text: statusText)
+                    if let statusText { StatusPill(kind: .ok, text: statusText) }
                 } content: {
                     SettingsRow(label: L("settingsPage.vectorDb.tokenRow"), description: L("settingsPage.vectorDb.tokenSaved"))
                 }
                 .accessibilityIdentifier("vector-db-connected")
             }
             CredentialCard(title: connected ? L("settingsPage.vectorDb.replaceCard") : L("dbSettings.databaseConnectionsSettingsWidget.milvusCloud")) {
-                if !connected { StatusPill(kind: .unset, text: statusText) }
+                if !connected, let statusText { StatusPill(kind: .unset, text: statusText) }
             } content: {
                 VStack(spacing: 16) {
                     InputTextWithHint(
@@ -586,6 +617,8 @@ struct VectorDBSettingsView: View {
                 KnowledgeItem(title: L("settingsPage.vectorDb.changeTitle"), text: L("settingsPage.vectorDb.changeText"))
             ]
         )
+        // It can have been changed elsewhere since the last sync.
+        .task { auth.resyncAccount() }
     }
 
     private func save() async {
@@ -606,12 +639,13 @@ struct VectorDBSettingsView: View {
         isSaving = true
         defer { isSaving = false }
         do {
-            let accessToken = try await auth.getAccessTokenSilently()
-            let response = try await StoreConfigService.storeVectorDBConfig(
-                token: accessToken,
-                customerId: auth.customerId,
-                request: StoreCustomerVectorDBConfigRequest(vendor: "Zilliz", endpoint: endpoint, token: token)
-            )
+            guard let response = try await auth.ask({
+                try await StoreConfigService.storeVectorDBConfig(
+                    token: $0,
+                    customerId: auth.customerId,
+                    request: StoreCustomerVectorDBConfigRequest(vendor: "Zilliz", endpoint: endpoint, token: token)
+                )
+            })?.get() else { return }
             if response.configStatus.updateSuccessful == true {
                 auth.updateVectorDBConfigStatus(response.configStatus)
             }
@@ -619,7 +653,7 @@ struct VectorDBSettingsView: View {
             token = ""
             toasts.showToast(L("dbSettings.databaseConnectionsSettingsWidget.zillizSavedSuccessfully"))
         } catch {
-            toasts.showToast((error as? APIError)?.message ?? L("dbSettings.databaseConnectionsSettingsWidget.errorSavingZilliz"))
+            toasts.showToast(error.keyFailure(L("dbSettings.databaseConnectionsSettingsWidget.errorSavingZilliz")))
         }
     }
 }

@@ -34,9 +34,9 @@ export interface MacConnectorAddressApproval {
     approvedAt: string
 }
 
-/** A local server or an MCP connector agents may not use `until` then (ISO 8601), because the person chose Deny when one wanted it. */
+/** A local server or a connector agents may not use `until` then (ISO 8601), because the person chose Deny when one wanted it. */
 export interface MacAgentDenial {
-    kind: 'local' | 'mcp'
+    kind: 'local' | 'mcp' | 'openapi'
     id: string
     until: string
 }
@@ -294,6 +294,10 @@ export interface MacBridge {
     agentDenials?(): Promise<MacAgentDenial[]>
     /** Takes a Deny back, so the Mac app asks again the next time an agent wants it; true when there was one. Settings only. */
     askAgain?(kind: MacAgentDenial['kind'], id: string): Promise<boolean>
+    /** The names of the connector keys on this Mac that no connector on it uses. Absent in a Mac app older than keys per account. */
+    oldConnectorKeys?(): Promise<string[]>
+    /** Asks in the Mac app's own window, then deletes those keys; how many went. Settings only. */
+    removeOldConnectorKeys?(names: string[]): Promise<number>
     /** This Mac. Absent in a Mac app older than connectors that sync (P-UA-41). */
     device?(): Promise<MacDevice>
     folders(): Promise<MacFolder[]>
@@ -510,8 +514,21 @@ export type HostIdentityMode = HostIdentity['mode']
 /** The identity of this Mac before any sign-in. */
 export const LOCAL_IDENTITY: HostIdentity = { mode: 'local', user: { id: 'local', name: 'This Mac' } }
 
-/** What the page's token getter yields under a host identity; the host swaps it for the real token, or answers locally. */
+/** What the page's token getter yields under a host identity starts with this; the host swaps it for the real token, or answers locally. */
 export const HOST_TOKEN_MARKER = 'host-identity'
+
+/**
+ * The token of a call made for this account: the marker and the account's id (desktop-app/src/facade/types.ts makes the
+ * same one). The host compares it with the account in use at each try and refuses another one's call (UA-846).
+ */
+export function hostToken(account: string): string {
+    return `${HOST_TOKEN_MARKER}.${encodeURIComponent(account)}`
+}
+
+/** Whether it is the token of a call made for a host's account. */
+export function isHostToken(token: string): boolean {
+    return token.startsWith(`${HOST_TOKEN_MARKER}.`)
+}
 
 /**
  * Version 3 of the bridge: who the app is. Any host can announce one, the Mac app beside the rest of
@@ -579,6 +596,14 @@ export interface MacSearchStatus {
     lastIndexedAt: string | null
     /** A code the page translates, such as SEARCH_MODEL_LOAD_FAILED. */
     lastError: string | null
+    /** Whether search goes by meaning too; absent from an older Mac app. */
+    semantic?: 'ready' | 'rebuilding' | 'paused_offline'
+}
+
+/** The account's "Use my embedding key on this Mac": the switch, and whether this Mac holds a key it could use. */
+export interface MacEmbeddingSetting {
+    useAccountKey: boolean
+    hasKey: boolean
 }
 
 /** The Mac app's bridge with the local search calls (UA-472), within version 3; feature-detected. */
@@ -590,6 +615,9 @@ export interface MacSearchBridge extends MacBridge {
     resumeIndexing(): Promise<MacSearchStatus>
     /** Makes an installed model the active one; its vectors are made on the next pass. */
     setActiveModel(id: string): Promise<MacSearchStatus>
+    /** Null for This Mac, which has no such switch. Both are absent from an older Mac app. */
+    getEmbeddingSetting?(): Promise<MacEmbeddingSetting | null>
+    setEmbeddingSetting?(useAccountKey: boolean): Promise<MacEmbeddingSetting>
     onSearchStatus(handler: (status: MacSearchStatus) => void): () => void
 }
 
@@ -652,6 +680,8 @@ export interface MacSyncStatus {
         conversations: number; agents: number; jobs: number; instructions: number; parts: number
         /** Remote connectors and Mac-run servers; absent from a Mac app older than connectors that sync (P-UA-41). */
         connectors?: number
+        /** Model, search and storage providers' keys; absent from an older Mac app. */
+        vendorKeys?: number
     }
     offer: MacAttachOffer | null
     /** The account is gone from the server; its data on this Mac stays until removed. */
@@ -664,7 +694,8 @@ export interface MacPartition {
     displayName: string | null
     attachedAt: string | null
     current: boolean
-    counts: { conversations: number; messages: number; agents: number; localAgents: number; jobs: number; instructions: number; parts: number }
+    /** Null when the Mac app can't say what the account has on this Mac right now. */
+    counts: { conversations: number; projects?: number; messages: number; agents: number; localAgents: number; jobs: number; instructions: number; parts: number } | null
 }
 
 /** The Mac app's bridge with the sync calls (UA-461), within version 3; feature-detected. */
@@ -672,12 +703,14 @@ export interface MacSyncBridge extends HostIdentityBridge {
     syncStatus(): Promise<MacSyncStatus>
     /** Runs a sync now; the status once it is done. */
     syncNow(): Promise<MacSyncStatus>
-    /** Attaches this Mac's own Build data to the account; how many rows moved. */
+    /** Brings the attach offer up again (onAttachOffer). Absent in a Mac app older than keys that sync with the data. */
+    offerAttach?(): Promise<void>
+    /** Attaches this Mac's own Build data to the account, as last offered; how many rows moved. */
     attachLocalData(): Promise<{ rows: number }>
     /** Not now: the offer goes away until the next sign-in. */
     dismissAttachOffer(): Promise<void>
-    /** Deletes an account's data from this Mac, that account's alone. */
-    removeAccountData(accountId: string): Promise<void>
+    /** Deletes an account's data from this Mac, that account's alone. `later`: the engine can't start, and its part goes once it does. */
+    removeAccountData(accountId: string): Promise<{ later: boolean } | void>
     partitions(): Promise<MacPartition[]>
     /** Calls the handler with each new status; returns the unsubscribe. */
     onSyncStatus(handler: (status: MacSyncStatus) => void): () => void
@@ -722,7 +755,8 @@ export type MacEngineState =
     | { kind: 'off' }
     | { kind: 'installing'; received: number; total: number | null }
     | { kind: 'starting' }
-    | { kind: 'ready'; version: string }
+    /** `removalOpen`: a removed account's data couldn't be deleted when the engine started. */
+    | { kind: 'ready'; version: string; removalOpen?: true }
     | { kind: 'degraded'; restarts: number }
     | { kind: 'failed'; code: string }
 

@@ -15,7 +15,6 @@ import com.genflowly.service.BuildSyncService
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.DesktopReleaseService
 import com.genflowly.utils.PageCursor
-import com.genflowly.utils.bearerToken
 import com.genflowly.utils.desktopRunnerId
 import com.genflowly.utils.requireAuthenticatedCustomerId
 import io.github.smiley4.ktoropenapi.get
@@ -59,10 +58,14 @@ fun Route.registerBuildSyncRoutes(
                 "message's space is its conversation's; a chat row is the account's ordinary one, read by the web and the iPhone. " +
                 "Parts, then instructions ({id, updatedAt, name, snapshot}), then agents (specs) go first and come " +
                 "back as partIds, instructionIds and agentIds { macId: serverId }; parts and instructions are last-writer-wins by " +
-                "updatedAt for their creator or an EDIT sharee (else SYNC_FORBIDDEN), an instruction naming a part the server " +
-                "doesn't have is SYNC_UNKNOWN_PART, and a pin past a part's latest version is pinned to it and answered in " +
-                "clamped; titles, projects, read marks and pins are last-writer-wins by updatedAt; messages are inserted once " +
-                "after their parent (SYNC_CONVERSATION_FULL once their conversation has reached its maximum length); tombstones win over edits; jobs mirror a Mac-run job's record, events and diff into the " +
+                "updatedAt for their creator or an EDIT sharee (else SYNC_FORBIDDEN), one of them or an agent that other changes kept " +
+                "overtaking is SYNC_UNKNOWN_PARENT (pull, then push it again), an instruction naming a part the server " +
+                "doesn't have is SYNC_UNKNOWN_PART (one the caller can't see that the instruction places stays as published, or " +
+                "becomes the text it showed once it is gone from there), a pin past a part's latest version is pinned to it, and " +
+                "a row whose part boxes changed so is answered in clamped; titles, projects, read marks and pins are last-writer-wins by updatedAt; messages are inserted once " +
+                "after their parent (SYNC_CONVERSATION_FULL once their conversation, or the turn a reply belongs to, has reached its maximum length); a row of any table that is " +
+                "larger than the database stores is refused alone with SYNC_ROW_TOO_LARGE, nothing of it kept, and the rest of the push applies; " +
+                "tombstones win over edits; jobs mirror a Mac-run job's record, events and diff into the " +
                 "audit record. Connectors ({id, kind: mcp|openapi, label, ref, credentialRef, headers, tools | operations, " +
                 "updatedAt}), local MCP servers ({id: lms_…, name, command, args, secretNames, tools, toolsReportedAt, updatedAt}) " +
                 "and coding preferences ({scope, id, level, mcpServers, updatedAt}; tombstone id {scope}#{id}) go last, " +
@@ -76,7 +79,8 @@ fun Route.registerBuildSyncRoutes(
                 "adds each row to the account's usage rollup once, by the Mac's number (seq) and its runner id in the User-Agent " +
                 "(refused as SYNC_BAD_ROW on deviceId without one). Answers { cursor, agentIds, partIds, " +
                 "instructionIds, connectorIds, rejected[{table, id, code, params}], clamped[{table, id, updatedAt}], usageSeq? (the " +
-                "last usage row of this Mac the cloud has) }; the same body twice changes nothing more."
+                "last usage row of this Mac the cloud has) }; cloudTimes: true says that every updatedAt was made with our clock's time, and an " +
+                "edit of a part, an instruction or an agent then counts from it, not from its arrival; the same body twice changes nothing more."
         }) {
             val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
             val text = call.receiveText()
@@ -85,7 +89,7 @@ fun Route.registerBuildSyncRoutes(
                 ?: return@post call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_BODY)
             if (BuildSyncService.TABLES.any { ((body[it] as? JsonArray)?.size ?: 0) > MAX_SYNC_ROWS_PER_TABLE }) return@post call.respondTooLarge()
             val result = try {
-                sync.push(customerId, body, call.bearerToken(), desktopRunnerId(call.request.headers[HttpHeaders.UserAgent]))
+                sync.push(customerId, body, desktopRunnerId(call.request.headers[HttpHeaders.UserAgent]))
             } catch (e: InvalidInputException) {
                 return@post call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
             }
@@ -106,7 +110,8 @@ fun Route.registerBuildSyncRoutes(
                 "per live memory the first time, then the operations since the cursor; usage pushes only. Chat changes are read by time; a row changed within the last " +
                 "${BuildSyncService.CHAT_WATERMARK_LAG.seconds} s may come again on the next pull, last-writer-wins by updatedAt. Code " +
                 "agents only; the parts and instructions the account owns or has shared with it, and every part those instructions " +
-                "place. settings { hash, connectors[], localMcpServers[], codingPreferences[] } is the whole of those three, " +
+                "place. settings { hash, connectors[], connectorKeys[{credentialRef, savedAt}], localMcpServers[], codingPreferences[] } is the " +
+                "whole of those (connectorKeys: every connector key the cloud has, never its value), " +
                 "answered when its hash isn't ?settingsHash: a row missing from it was removed. 400 SYNC_CURSOR_INVALID for a " +
                 "cursor that isn't this account's."
             request {

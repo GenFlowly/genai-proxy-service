@@ -22,6 +22,7 @@ from routes.connectors import (
     preview_openapi,
 )
 from tests.service_auth_support import signed_call
+from tests.stored_keys_support import stored
 
 SPEC = {
     "openapi": "3.0.0",
@@ -206,7 +207,7 @@ class McpDiscoverTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_discovery_returns_the_servers_tools(self):
         with patch.object(connectors, "resolve_tool_credentials",
-                          return_value={"NOTION": {"token": "t"}}), \
+                          return_value=stored({"NOTION": {"token": "t"}})), \
                 patch.object(connectors, "validate_url", create=True), \
                 patch.object(connectors.safe_client, "validate_url", return_value=("h", 443)), \
                 patch.object(connectors, "_list_mcp_tools",
@@ -230,7 +231,7 @@ class McpDiscoverTests(unittest.IsolatedAsyncioTestCase):
     async def test_the_header_template_is_rendered_with_the_stored_secret(self):
         listed = AsyncMock(return_value=("Notion", self._tools()))
         with patch.object(connectors, "resolve_tool_credentials",
-                          return_value={"NOTION": {"token": "secret-tok"}}), \
+                          return_value=stored({"NOTION": {"token": "secret-tok"}})), \
                 patch.object(connectors.safe_client, "validate_url", return_value=("h", 443)), \
                 patch.object(connectors, "_list_mcp_tools", listed):
             await signed_call(discover_mcp, McpDiscoverRequest(
@@ -246,7 +247,7 @@ class McpDiscoverTests(unittest.IsolatedAsyncioTestCase):
     async def test_an_unsafe_server_url_is_refused_before_connecting(self):
         error = UnsafeRequestError("UNSAFE_REQUEST_HOST_NOT_PUBLIC", host="10.0.0.1")
         with patch.object(connectors, "resolve_tool_credentials",
-                          return_value={"NOTION": {"token": "t"}}), \
+                          return_value=stored({"NOTION": {"token": "t"}})), \
                 patch.object(connectors.safe_client, "validate_url", side_effect=error), \
                 patch.object(connectors, "_list_mcp_tools", AsyncMock()) as listed:
             out = await signed_call(discover_mcp, McpDiscoverRequest(
@@ -275,7 +276,7 @@ class McpDiscoverTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(out.code, "UNSAFE_REQUEST_HOST_NOT_PUBLIC")
 
     async def test_missing_credentials_tell_the_user_to_save_the_key_first(self):
-        with patch.object(connectors, "resolve_tool_credentials", return_value={"NOTION": {}}):
+        with patch.object(connectors, "resolve_tool_credentials", return_value=stored({"NOTION": {}})):
             out = await signed_call(discover_mcp, McpDiscoverRequest(
                 customer_id="c1", server_url="https://mcp.x/mcp", credential_ref="NOTION",
             ))
@@ -285,7 +286,7 @@ class McpDiscoverTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_server_offering_no_tools_is_reported(self):
         with patch.object(connectors, "resolve_tool_credentials",
-                          return_value={"NOTION": {"token": "t"}}), \
+                          return_value=stored({"NOTION": {"token": "t"}})), \
                 patch.object(connectors.safe_client, "validate_url", return_value=("h", 443)), \
                 patch.object(connectors, "_list_mcp_tools", AsyncMock(return_value=("N", []))):
             out = await signed_call(discover_mcp, McpDiscoverRequest(
@@ -298,7 +299,7 @@ class McpDiscoverTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_an_unreachable_server_degrades_with_advice(self):
         with patch.object(connectors, "resolve_tool_credentials",
-                          return_value={"NOTION": {"token": "t"}}), \
+                          return_value=stored({"NOTION": {"token": "t"}})), \
                 patch.object(connectors.safe_client, "validate_url", return_value=("h", 443)), \
                 patch.object(connectors, "_list_mcp_tools",
                              AsyncMock(side_effect=RuntimeError("connection refused"))):
@@ -316,7 +317,7 @@ class McpDiscoverTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(out.detail)
 
     async def test_a_header_that_cannot_render_carries_the_template_code(self):
-        with patch.object(connectors, "resolve_tool_credentials", return_value={"NOTION": {"token": "t"}}):
+        with patch.object(connectors, "resolve_tool_credentials", return_value=stored({"NOTION": {"token": "t"}})):
             out = await signed_call(discover_mcp, McpDiscoverRequest(
                 customer_id="c1", server_url="https://mcp.x/mcp", credential_ref="NOTION",
                 headers={"Authorization": "Bearer {{credential.missing}}"},
@@ -329,7 +330,7 @@ class McpDiscoverTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_the_secret_never_appears_in_a_failure_response(self):
         with patch.object(connectors, "resolve_tool_credentials",
-                          return_value={"NOTION": {"token": "tok-supersecret"}}), \
+                          return_value=stored({"NOTION": {"token": "tok-supersecret"}})), \
                 patch.object(connectors.safe_client, "validate_url", return_value=("h", 443)), \
                 patch.object(connectors, "_list_mcp_tools",
                              AsyncMock(side_effect=RuntimeError("401 tok-supersecret"))):

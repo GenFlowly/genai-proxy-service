@@ -1,4 +1,4 @@
-"""Shared observability util: metrics (EMF / Prometheus) + JSON logging.
+"""Shared observability util: metrics (JSON log lines / Prometheus) + JSON logging.
 
 Usage (see the "Observability" section of genai-proxy-server/development.md
 for naming and dimension conventions):
@@ -20,6 +20,8 @@ for naming and dimension conventions):
 from .decorators import track
 from .logging_util import (
     JsonFormatter,
+    ErrorWithoutText,
+    describe_error,
     request_id_from_lambda_event,
     request_id_var,
     set_request_id,
@@ -30,10 +32,12 @@ from .secret_redaction import MARKER as REDACTED, redact, redact_value
 
 __all__ = [
     "ALLOWED_DIMENSIONS",
+    "ErrorWithoutText",
     "JsonFormatter",
     "REDACTED",
     "configure_observability",
     "count",
+    "describe_error",
     "gauge",
     "observe",
     "redact",

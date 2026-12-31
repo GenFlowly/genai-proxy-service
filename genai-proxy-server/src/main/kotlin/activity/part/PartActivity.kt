@@ -11,6 +11,7 @@ import com.genflowly.messages.InvalidInputException
 import com.genflowly.messages.ModerationMessage
 import com.genflowly.messages.NotFoundException
 import com.genflowly.messages.PartMessage
+import com.genflowly.messages.VersionMessage
 import com.genflowly.messages.respondError
 import com.genflowly.messages.respondInternalError
 import com.genflowly.messages.respondMessage
@@ -35,7 +36,6 @@ import com.genflowly.service.PartService
 import com.genflowly.service.PartSnapshot
 import com.genflowly.service.UserBlockedException
 import com.genflowly.service.VersioningService
-import com.genflowly.utils.bearerToken
 import com.genflowly.utils.ensureAiDataConsent
 import com.genflowly.utils.requireAuthenticatedCustomerId
 import io.github.smiley4.ktoropenapi.config.ResponsesConfig
@@ -87,7 +87,7 @@ fun Route.registerPartRoutes(
             call.parts(customerProfileService) { customerId ->
                 if (!call.ensureAiDataConsent(customerProfileService)) return@parts
                 val request = call.receive<CreatePartRequest>()
-                call.respond(partService.createPart(customerId, request.name, request.text, request.fromInstructionId, call.bearerToken()))
+                call.respond(partService.createPart(customerId, request.name, request.text, request.fromInstructionId))
             }
         }
 
@@ -130,13 +130,8 @@ fun Route.registerPartRoutes(
             response {
                 code(HttpStatusCode.OK) { body<PartSearchResponse>() }
                 code(HttpStatusCode.BadRequest) { body<ErrorResponse>() }
-                code(HttpStatusCode.Conflict) {
-                    description = "Search isn't set up for this customer (code SEARCH_NOT_CONFIGURED); 'reason' " +
-                        "names the missing setting: VECTOR_DB_NOT_CONFIGURED or EMBEDDING_KEY_MISSING"
-                    body<SearchErrorResponse>()
-                }
                 code(HttpStatusCode.BadGateway) {
-                    description = "The search backend failed (code SEARCH_UNAVAILABLE)"
+                    description = "The search couldn't run (code SEARCH_UNAVAILABLE)"
                     body<SearchErrorResponse>()
                 }
             }
@@ -211,7 +206,8 @@ fun Route.registerPartRoutes(
             tags("Parts")
             summary = "Delete a part"
             description = "Every version, draft and share of it; only its creator may. 409 PART_IN_USE while " +
-                "instructions place it (params.names), unless `freezeOwn` and they are all yours to edit."
+                "instructions place it (params.names), unless `freezeOwn` and they are all yours to edit; " +
+                "409 PART_DELETE_BUSY while one of them keeps being changed."
             request {
                 pathParameter<String>("partId")
                 queryParameter<Boolean>("freezeOwn") { required = false }
@@ -223,7 +219,12 @@ fun Route.registerPartRoutes(
         }) {
             call.parts(customerProfileService) { customerId ->
                 val freezeOwn = call.request.queryParameters["freezeOwn"]?.toBooleanStrictOrNull() == true
-                partService.deletePart(customerId, call.parameters["partId"].orEmpty(), freezeOwn)
+                try {
+                    partService.deletePart(customerId, call.parameters["partId"].orEmpty(), freezeOwn)
+                } catch (e: ConflictException) {
+                    if (e.serverMessage != VersionMessage.VERSION_DRAFT_CHANGED) throw e
+                    return@parts call.respondMessage(HttpStatusCode.Conflict, PartMessage.PART_DELETE_BUSY)
+                }
                 call.respond(HttpStatusCode.NoContent)
             }
         }

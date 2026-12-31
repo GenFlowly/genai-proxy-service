@@ -1,25 +1,35 @@
 """The sync client in the sidecar (UA-630), one behaviour per test as
 desktop-app/src/sync/syncEngine.test.ts has them, against a fake of the
-proxy's sync route (fake_sync_server.py) and fakes of what Electron lends
-(the session, the status sink). The clock and the timers are driven by hand,
+proxy's sync route (fake_sync_server.py) that the fake app reaches for the
+client (harness.FakeCloud), and a fake of what the client tells and asks
+Electron. The whole module runs in the sidecar's sandbox (sandbox.py). The clock and the timers are driven by hand,
 so the whole suite runs in seconds."""
 import asyncio
 import json
 import os
+import secrets
 import shutil
 import tempfile
 import time
 import unittest
 import uuid
+from types import SimpleNamespace
+from typing import Callable, Optional
+from unittest import mock
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from hosts.mac import hostclient, removals
 from hosts.mac.sync import engine as sync_engine
+from hosts.mac.sync import state as sync_state
 from hosts.mac.sync.engine import BACKOFF_MS, CODES, DEBOUNCE_MS, PERIODIC_MS, PROBE_MS, SyncClient
 from hosts.mac.sync.state import SyncState, iso
-from hosts.mac.sync.wire import NoSession, Session
+from hosts.mac.tests import sandbox
 from hosts.mac.tests.fake_sync_server import FakeSyncServer
+from hosts.mac.tests.harness import FakeCloud, FakeHost, Script, cleanup, short_dir
+
+load_tests = sandbox.whole_module(__name__)
 
 NOW = 1_800_000_000.0
 P = "cust-1"
@@ -48,8 +58,10 @@ class FakeTimers:
         self.settle = settle
         self.timers: list[list] = []
         self.seq = 0
+        self.loop = None
 
     def later(self, delay_s, fn):
+        self.loop = asyncio.get_running_loop()
         self.seq += 1
         handle = [self.clock.now + delay_s, self.seq, fn, True]
         self.timers.append(handle)
@@ -61,7 +73,8 @@ class FakeTimers:
             self.timers.remove(handle)
 
     def soon(self, fn) -> None:
-        asyncio.get_running_loop().call_soon_threadsafe(fn)
+        """From any thread, as the client's own; a thread's goes to the loop that set the timers."""
+        (asyncio._get_running_loop() or self.loop).call_soon_threadsafe(fn)
 
     def pending(self) -> list[int]:
         """The live timers' delays from now, in ms, soonest first."""
@@ -84,33 +97,15 @@ class FakeTimers:
         await self.settle()
 
 
-class FakeSession:
-    def __init__(self):
-        self.token = "token-1"
-        self.asks: list[str] = []
-        self.rejected: list[str] = []
-        # The MCP secrets Electron's vault holds, by server id (FakeSession.held_servers).
-        self.secrets: dict[str, set] = {}
-        self.asked_servers: list[dict] = []
+class FakeApp:
+    """What the client tells Electron and asks it (engine.AppLink)."""
 
-    async def session(self, partition: str) -> Session:
-        self.asks.append(partition)
-        if self.token is None:
-            raise NoSession("ACCOUNT_NOT_SIGNED_IN")
-        return Session(self.token, None, None)
-
-    async def token_rejected(self, partition: str) -> None:
-        self.rejected.append(partition)
-
-    async def held_servers(self, partition: str, servers: list[dict]) -> list[str]:
-        self.asked_servers = servers
-        return [s["id"] for s in servers if all(name in self.secrets.get(s["id"], ()) for name in s["secretNames"])]
-
-
-class FakeSink:
     def __init__(self):
         self.statuses: list[dict] = []
         self.keys: list[dict] = []
+        # The MCP secrets Electron's vault holds, by server id.
+        self.secrets: dict[str, set] = {}
+        self.asked_servers: list[dict] = []
 
     async def post(self, status: dict) -> None:
         self.statuses.append(status)
@@ -118,12 +113,19 @@ class FakeSink:
     async def post_keys(self, body: dict) -> None:
         self.keys.append(body)
 
+    async def held_servers(self, partition: str, servers: list[dict]) -> list[str]:
+        self.asked_servers = servers
+        return [s["id"] for s in servers if all(name in self.secrets.get(s["id"], ()) for name in s["secretNames"])]
+
     def phases(self) -> list[str]:
         return [s["phase"] for s in self.statuses]
 
 
 class Harness:
-    def __init__(self, test: unittest.TestCase, *, app_version: str = "1.0.0", periodic_ms: int = PERIODIC_MS, device_name: str = ""):
+    def __init__(self, test: unittest.TestCase, *, app_version: str = "1.0.0", periodic_ms: int = PERIODIC_MS, device_name: str = "",
+                 server: type = FakeSyncServer, runner_id: str = RUNNER, before: Optional[Callable[[str], None]] = None,
+                 beside: Optional["Harness"] = None):
+        """`before` writes the file an earlier version left. `beside` is the account's first Mac: the same cloud and the same time."""
         import ports
         from hosts.mac import db, use_mac_bindings
         from hosts.mac.storage import SqliteStorage
@@ -132,28 +134,40 @@ class Harness:
         self.dir = tempfile.mkdtemp(prefix="engs")
         test.addCleanup(shutil.rmtree, self.dir, True)
         path = os.path.join(self.dir, "engine.sqlite")
+        if before is not None:
+            before(path)
         db.migrate(path)
         self.database = db.Database(path)
         test.addCleanup(self.database.close)
         self.storage = SqliteStorage(self.database)
         ports.install("storage", self.storage)
         test.addCleanup(ports.reset)
-        self.clock = FakeClock(NOW)
-        self.server = FakeSyncServer(clock=self.clock).start()
-        test.addCleanup(self.server.stop)
+        self.clock = beside.clock if beside else FakeClock(NOW)
+        self.server = beside.server if beside else server(clock=self.clock)
+        self.cloud = FakeCloud(self.server, runner_id, version=app_version)
+        self.script = Script()
+        self.script.cloud = self.cloud
+        sockets, token = short_dir("engs"), secrets.token_bytes(16)
+        test.addCleanup(cleanup, sockets)
+        self.host = FakeHost(str(sockets / "h.sock"), token, self.script).start()
+        test.addCleanup(self.host.stop)
+        hostclient.install(hostclient.HostSocket(self.host.socket_path, token))
+        test.addCleanup(hostclient.install, None)
         self.timers = FakeTimers(self.clock, self.settle)
-        self.session = FakeSession()
-        self.sink = FakeSink()
+        self.sink = FakeApp()
         self.state = SyncState(self.database)
-        self.client = SyncClient(storage=self.storage, state=self.state, session=self.session, status_sink=self.sink,
+        # The marks go by the same clock as the rows.
+        for name, value in () if beside else (("time", SimpleNamespace(time=self.clock)), ("_last_number", 0)):
+            patched = mock.patch.object(sync_state, name, value)
+            patched.start()
+            test.addCleanup(patched.stop)
+        self.client = SyncClient(storage=self.storage, state=self.state, app=self.sink,
                                  clock=self.clock, scheduler=self.timers, periodic_ms=periodic_ms)
-        self.storage.add_listener(self.client.changed)
-        self.app_version = app_version
+        self.storage.add_marker(self.client.changed)
         self.device_name = device_name
 
     def sign_in(self, mode: str = "signedIn", partition: str = P) -> None:
-        self.client.account(mode=mode, partition=partition, user=USER, app_version=self.app_version, runner_id=RUNNER,
-                            device_name=self.device_name, api_origin=self.server.url)
+        self.client.account(mode=mode, partition=partition, user=USER, runner_id=self.cloud.runner_id, device_name=self.device_name)
 
     async def settle(self, timeout: float = 15.0) -> None:
         """Waits for the run in flight and every status post."""
@@ -244,7 +258,7 @@ class PushAndPull(SyncTest):
         self.assertEqual((status["account"], status["phase"], status["online"], status["pendingCount"], status["lastError"]),
                          (P, "idle", True, 0, None))
         self.assertEqual(status["lastSyncAt"], iso(NOW))
-        self.assertEqual(h.state.get(P)["cursor"], "6m", "the cursor carries the memory-history flag")
+        self.assertEqual(h.state.get(P)["cursor"], f"{h.server.seq}m", "the cursor carries the memory-history flag")
 
     async def test_asks_for_both_spaces_and_a_chat_conversation_round_trips_as_chat(self):
         h = self.h
@@ -319,6 +333,18 @@ class PushAndPull(SyncTest):
         status = h.status()
         self.assertEqual((status["phase"], status["pendingCount"], status["lastError"]), ("idle", 0, None))
 
+    async def test_a_row_written_while_it_is_pushed_goes_up_again_also_within_the_same_millisecond(self):
+        h = self.h
+        with mock.patch("hosts.mac.sync.state.time", SimpleNamespace(time=lambda: NOW)):
+            mine = h.conversation("As it was read")
+            started, go_on = h.cloud.hold(P, "POST /api/v1/sync/build")
+            h.sign_in()
+            self.assertTrue(await asyncio.to_thread(started.wait, 15))
+            h.edit(mine, at=1, title="As it is now")
+            go_on.set()
+            await h.synced()
+        self.assertEqual((h.server.conversations[mine]["title"], h.pending("Conversation")), ("As it is now", []))
+
     async def test_pushes_again_after_a_lost_200_and_the_server_has_the_row_once(self):
         h = self.h
         h.server.lose_replies = 1
@@ -340,8 +366,8 @@ class PushAndPull(SyncTest):
         h = self.h
         h.sign_in()
         await h.synced()
-        older = h.conversation("Mine, older")
-        newer = h.conversation("Mine, newer")
+        older = h.conversation("Mine, older", space="build")
+        newer = h.conversation("Mine, newer", space="build")
         h.server.put_conversation({"id": older, "title": "Theirs, newer", "createdAt": h.stamp(), "updatedAt": h.stamp(60)})
         h.server.put_conversation({"id": newer, "title": "Theirs, older", "createdAt": h.stamp(), "updatedAt": h.stamp(-60)})
 
@@ -491,15 +517,15 @@ class Triggers(SyncTest):
         self.assertEqual((h.status()["phase"], h.status()["online"]), ("idle", True))
         self.assertEqual(h.timers.pending(), [PERIODIC_MS - 2 * PROBE_MS])
 
-    async def test_a_cached_account_waits_offline_and_asks_for_a_token_when_the_origin_answers(self):
+    async def test_a_cached_account_waits_offline_and_only_asks_whether_our_api_answers(self):
         h = self.h
-        h.session.token = None
+        h.cloud.token = None
         h.sign_in(mode="cached")
         status = h.status()
         self.assertEqual((status["account"], status["phase"], status["online"]), (P, "offline", False))
         self.assertEqual(h.timers.pending(), [PROBE_MS, PERIODIC_MS])
         await h.timers.advance(PROBE_MS)
-        self.assertEqual(h.session.asks, [P])
+        self.assertEqual(h.cloud.calls, ["GET /health"])
         self.assertEqual(len(h.server.pushes) + len(h.server.pulls), 0)
         self.assertIn(PROBE_MS, h.timers.pending())
 
@@ -543,21 +569,21 @@ class ServerAnswers(SyncTest):
         self.assertEqual(h.row(mine)["updatedAt"], taken)
         self.assertEqual(h.state.pending_count(P), 0)
 
-    async def test_keeps_a_row_refused_for_an_unknown_parent_pending_tries_it_after_the_pull_and_logs_others_by_code(self):
+    async def test_tries_a_row_refused_for_an_unknown_parent_once_after_the_pull_and_logs_refusals_by_code(self):
         h = self.h
         h.sign_in()
         await h.synced()
         mine = h.conversation("Orphan reply")
         orphan = h.message(mine, "assistant", "answer", previous="66666666-6666-4666-8666-666666666666")
-        bad_agent = h.conversation("Unknown agent", agentId="77777777-7777-4777-8777-777777777777")
+        bad_agent = h.conversation("Unknown agent", agentId="77777777-7777-4777-8777-777777777777", space="build")
 
         with self.assertLogs("hosts.mac.sync.rows", level="INFO") as logs:
             await h.client.sync_now()
 
-        self.assertEqual(h.pending("Message"), [orphan])
-        self.assertEqual(h.pending("Conversation"), [])
+        self.assertEqual((h.pending("Message"), h.pending("Conversation")), ([], []))
+        self.assertEqual(h.state.refused(P), {("Message", orphan): "SYNC_UNKNOWN_PARENT", ("Conversation", bad_agent): "SYNC_UNKNOWN_AGENT"})
         self.assertNotIn(bad_agent, h.server.conversations)
-        self.assertTrue(any("table=conversations code=SYNC_UNKNOWN_AGENT" in line for line in logs.output))
+        self.assertTrue(any("table=Conversation code=SYNC_UNKNOWN_AGENT" in line for line in logs.output))
         self.assertNotIn("answer", json.dumps(logs.output))
         self.assertEqual(sum(1 for p in h.server.pushes if p.get("messages")), 2)
 
@@ -572,18 +598,18 @@ class ServerAnswers(SyncTest):
         self.assertEqual(h.row(THEIRS)["title"], "History")
         self.assertEqual(h.status()["phase"], "idle")
 
-    async def test_asks_the_host_to_drop_the_token_on_401_and_backs_off(self):
+    async def test_a_refused_token_backs_off(self):
         h = self.h
         h.server.failures = {"status": 401, "body": {"code": "UNAUTHORIZED"}, "remaining": 1}
         mine = h.conversation("Refused")
         h.sign_in()
         await h.synced()
-        self.assertEqual(h.session.rejected, [P])
+        self.assertEqual(h.cloud.rejected, [P])
         status = h.status()
         self.assertEqual((status["phase"], status["lastError"], status["pendingCount"]), ("backoff", CODES["UNAUTHORIZED"], 1))
         self.assertIsNone(h.row(mine).get("syncOrigin"))
 
-    async def test_a_bad_id_drops_that_rows_mark_and_the_rest_go(self):
+    async def test_a_bad_id_refuses_that_row_and_the_rest_go(self):
         h = self.h
         h.sign_in()
         await h.synced()
@@ -593,6 +619,7 @@ class ServerAnswers(SyncTest):
         self.assertEqual(h.server.conversations[good]["title"], "Fine")
         self.assertNotIn("chat-1", h.server.conversations)
         self.assertEqual(h.pending("Conversation"), [])
+        self.assertTrue(h.state.is_marked(P, "Conversation", "chat-1"), "it exists only here")
         self.assertEqual(h.status()["phase"], "idle")
 
     async def test_a_turns_messages_named_by_content_v3_ids_are_accepted(self):
@@ -677,7 +704,7 @@ class Partitions(SyncTest):
         await h.synced()
         local = h.conversation("Local work", partition="local")
         h.storage.attach_partition("local", P)
-        h.client.attached(P)
+        h.client.run("attach")
         await h.synced()
         self.assertEqual(h.server.conversations[local]["title"], "Local work")
         self.assertEqual(h.state.pending_count(P), 0)
@@ -699,6 +726,17 @@ class StatusToTheHost(SyncTest):
         self.assertEqual(h.sink.phases()[-1], "signedOut")
         self.assertIsNone(h.sink.statuses[-1]["account"])
 
+    async def test_a_later_status_has_a_higher_number_posted_or_answered_and_one_that_says_the_same_is_not_posted(self):
+        h = self.h
+        h.sign_in()
+        await h.synced()
+        posted = [status["seq"] for status in h.sink.statuses]
+        self.assertEqual(posted, sorted(set(posted)))
+        self.assertGreater(h.client.status()["seq"], posted[-1])
+        h.client._emit()
+        await h.settle()
+        self.assertEqual(len(h.sink.statuses), len(posted))
+
 
 class Routes(unittest.TestCase):
     """Electron's handle on the client: /engine/sync/account, /now and /status."""
@@ -713,6 +751,7 @@ class Routes(unittest.TestCase):
         class Client:
             def account(self, **kw):
                 test.calls.append(("account", kw))
+                return kw["partition"] != "cust-leaving"
 
             def status(self):
                 return {"phase": "idle", "account": "cust-1"}
@@ -728,18 +767,21 @@ class Routes(unittest.TestCase):
         self.client = TestClient(app)
 
     def test_account_now_and_status(self):
-        body = {"mode": "signedIn", "partition": "cust-1", "user": {"id": "cust-1"}, "appVersion": "1.2.3", "runnerId": "r-1",
-                "apiOrigin": "https://api.example"}
+        body = {"mode": "signedIn", "partition": "cust-1", "user": {"id": "cust-1"}, "runnerId": "r-1"}
         self.assertEqual(self.client.post("/engine/sync/account", json=body).json()["phase"], "idle")
         self.assertEqual(self.calls[-1], ("account", {"mode": "signedIn", "partition": "cust-1", "user": {"id": "cust-1"},
-                                                      "app_version": "1.2.3", "runner_id": "r-1", "device_name": "",
-                                                      "api_origin": "https://api.example"}))
+                                                      "runner_id": "r-1", "device_name": "", "leaving": False}))
+        with mock.patch.object(removals, "list_accounts") as listed:
+            self.client.post("/engine/sync/account", json={**body, "accounts": ["cust-1", 7, "cust-2"]})
+        listed.assert_called_once_with(["cust-1", "cust-2"])
+        for leaving, taken in ((True, True), ("true", False), (1, False)):
+            self.client.post("/engine/sync/account", json={**body, "leaving": leaving})
+            self.assertIs(self.calls[-1][1]["leaving"], taken)
         self.assertEqual(self.client.post("/engine/sync/account", json={"mode": "none"}).status_code, 200)
         self.assertEqual(self.calls[-1][1]["partition"], None)
-        self.assertEqual(self.client.post("/engine/sync/account", json={"mode": "signedIn", "partition": "bad id!",
-                                                                        "apiOrigin": "x"}).status_code, 400)
-        self.assertEqual(self.client.post("/engine/sync/account", json={"mode": "signedIn", "partition": "cust-1"}).status_code, 400,
-                         "no API origin to sync with")
+        self.assertEqual(self.client.post("/engine/sync/account", json={"mode": "signedIn", "partition": "bad id!"}).status_code, 400)
+        refused = self.client.post("/engine/sync/account", json={"mode": "signedIn", "partition": "cust-leaving"})
+        self.assertEqual((refused.status_code, refused.json()), (409, {"code": "ACCOUNT_NOT_SIGNED_IN"}))
         self.assertEqual(self.client.post("/engine/sync/now").json()["forced"], True)
         self.assertEqual(self.client.get("/engine/sync/status").json(), {"phase": "idle", "account": "cust-1"})
 

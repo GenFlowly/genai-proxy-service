@@ -80,11 +80,10 @@ struct OnboardingWizard: View {
         error = nil
         defer { finishing = false }
         do {
-            let token = try await auth.getAccessTokenSilently()
-            try await OnboardingService.completeOnboarding(token: token)
+            guard try await auth.ask({ try await OnboardingService.completeOnboarding(token: $0) })?.get() != nil else { return }
             auth.onboardingCompleted = true
         } catch {
-            self.error = L("onboarding.completeError")
+            self.error = error.changeFailure(L("onboarding.completeError"))
         }
     }
 }
@@ -275,20 +274,18 @@ private struct StepLlmApiKey: View {
         message = nil
         defer { busy = false }
         do {
-            let token = try await auth.getAccessTokenSilently()
-            let response = try await StoreConfigService.storeVendorApiKey(token: token, customerId: auth.customerId, aiVendor: vendor, apiKey: key)
+            guard let response = try await auth.ask({
+                try await StoreConfigService.storeVendorApiKey(token: $0, customerId: auth.customerId, aiVendor: vendor, apiKey: key)
+            })?.get() else { return }
             if response.apiKeyStatus.updateSuccessful == true {
                 auth.updateVendorApiKeyStatus(response.apiKeyStatus)
                 onNext()
             } else {
-                message = serverMessageText(
-                    ServerMessage(code: response.apiKeyStatus.code, params: response.apiKeyStatus.params),
-                    fallback: response.apiKeyStatus.status ?? ""
-                )
+                message = ServerMessage(code: response.apiKeyStatus.code, params: response.apiKeyStatus.params).textAboutKeys() ?? L("library.vendorApiKeys.keyRejected")
                 messageKind = .error
             }
         } catch {
-            message = error.localizedDescription.isEmpty ? L("onboarding.genericSaveError") : error.localizedDescription
+            message = error.keyFailure(L("onboarding.genericSaveError"))
             messageKind = .error
         }
     }
@@ -309,9 +306,7 @@ private struct StepZillizConfig: View {
     @State private var message: String?
     @State private var messageKind: WebMessageKind?
 
-    private var alreadyConfigured: Bool {
-        auth.vectorDBConfigStatusList.contains { $0.vendor == "Zilliz" && $0.status == "PRESENT" }
-    }
+    private var alreadyConfigured: Bool { auth.hasVectorDB == true }
 
     var body: some View {
         OnboardingStepShell(
@@ -366,12 +361,13 @@ private struct StepZillizConfig: View {
         message = nil
         defer { busy = false }
         do {
-            let accessToken = try await auth.getAccessTokenSilently()
-            let response = try await StoreConfigService.storeVectorDBConfig(
-                token: accessToken,
-                customerId: auth.customerId,
-                request: StoreCustomerVectorDBConfigRequest(vendor: "Zilliz", endpoint: endpointValue, token: tokenValue)
-            )
+            guard let response = try await auth.ask({
+                try await StoreConfigService.storeVectorDBConfig(
+                    token: $0,
+                    customerId: auth.customerId,
+                    request: StoreCustomerVectorDBConfigRequest(vendor: "Zilliz", endpoint: endpointValue, token: tokenValue)
+                )
+            })?.get() else { return }
             if response.configStatus.updateSuccessful == true {
                 auth.updateVectorDBConfigStatus(response.configStatus)
                 onNext()
@@ -380,7 +376,7 @@ private struct StepZillizConfig: View {
                 messageKind = .error
             }
         } catch {
-            message = error.localizedDescription.isEmpty ? L("onboarding.genericSaveError") : error.localizedDescription
+            message = error.keyFailure(L("onboarding.genericSaveError"))
             messageKind = .error
         }
     }
@@ -444,7 +440,7 @@ private struct StepVoyageApiKey: View {
     }
 
     private func fail(_ status: EmbeddingKeyStatus) {
-        message = serverMessageText(ServerMessage(code: status.code, params: status.params), fallback: status.status)
+        message = ServerMessage(code: status.code, params: status.params).textAboutKeys() ?? L("library.vendorApiKeys.keyRejected")
         messageKind = .error
     }
 
@@ -459,18 +455,18 @@ private struct StepVoyageApiKey: View {
         message = nil
         defer { busy = false }
         do {
-            let token = try await auth.getAccessTokenSilently()
-            if !key.isEmpty {
-                let status = try await EmbeddingService.storeKey(token: token, customerId: auth.customerId, vendor: EmbeddingVendor.voyage, apiKey: key)
-                guard status.updateSuccessful == true else { return fail(status) }
-            }
-            if !hfToken.isEmpty {
-                let status = try await EmbeddingService.storeKey(token: token, customerId: auth.customerId, vendor: EmbeddingVendor.huggingFace, apiKey: hfToken)
-                guard status.updateSuccessful == true else { return fail(status) }
-            }
+            guard let answer = await auth.ask({ token -> EmbeddingKeyStatus? in
+                let customerId = auth.customerId
+                for (vendor, key) in [(EmbeddingVendor.voyage, key), (EmbeddingVendor.huggingFace, hfToken)] where !key.isEmpty {
+                    let status = try await EmbeddingService.storeKey(token: token, customerId: customerId, vendor: vendor, apiKey: key)
+                    if status.updateSuccessful != true { return status }
+                }
+                return nil
+            }) else { return }
+            if let refused = try answer.get() { return fail(refused) }
             onNext()
         } catch {
-            message = error.localizedDescription.isEmpty ? L("onboarding.genericSaveError") : error.localizedDescription
+            message = error.keyFailure(L("onboarding.genericSaveError"))
             messageKind = .error
         }
     }
@@ -531,11 +527,13 @@ private struct StepTavilyApiKey: View {
         message = nil
         defer { busy = false }
         do {
-            let token = try await auth.getAccessTokenSilently()
-            try await ToolsService.storeCredentials(token: token, customerId: auth.customerId, request: StoreToolCredentialsRequest(toolType: "WEB_SEARCH", authType: "api_key", credentials: ["api_key": key]))
+            guard let saved = await auth.ask({
+                try await ToolsService.storeCredentials(token: $0, customerId: auth.customerId, request: StoreToolCredentialsRequest(toolType: "WEB_SEARCH", authType: "api_key", credentials: ["api_key": key]), name: L("settingsPage.toolsSettings.builtInWebSearchLabel"))
+            }) else { return }
+            _ = try saved.get()
             onNext()
         } catch {
-            message = error.localizedDescription.isEmpty ? L("onboarding.genericSaveError") : error.localizedDescription
+            message = error.keyFailure(L("onboarding.genericSaveError"))
             messageKind = .error
         }
     }

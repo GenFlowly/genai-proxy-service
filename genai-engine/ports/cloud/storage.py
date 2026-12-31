@@ -66,10 +66,6 @@ class CloudStorage:
         from graph.visibility import conversation_lineage
         return conversation_lineage(account_id, conversation_id)
 
-    def visible_results(self, account_id, results):
-        from graph.visibility import visible_results
-        return visible_results(account_id, results)
-
     def _key(self, account_id: str, table: str, key: dict) -> dict:
         sort = SORT_KEYS[table]
         hash_key = HASH_KEYS.get(table)

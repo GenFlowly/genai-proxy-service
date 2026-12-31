@@ -56,7 +56,7 @@ class VersioningServiceTest {
             return text(value.content)
         }
 
-        override suspend fun publish(authorId: String, id: String, published: Published?, snapshot: JsonElement, version: Int, bearerToken: String?) =
+        override suspend fun publish(authorId: String, id: String, published: Published?, snapshot: JsonElement, version: Int) =
             Publication(emptyList(), snapshot, afterCommit = {
                 this@VersioningServiceTest.published += snapshot.jsonObject.getValue("text").let { (it as JsonPrimitive).content }
             })
@@ -94,7 +94,7 @@ class VersioningServiceTest {
         coEvery { repo.deleteDraft(any(), any(), any(), anyNullable()) } answers {
             val expected = arg<Long?>(3)
             val draft = drafts[thirdArg()]
-            if (expected != null && draft?.rev != expected) false else { drafts.remove(thirdArg<String>()); true }
+            if (draft?.rev != expected) false else { drafts.remove(thirdArg<String>()); true }
         }
         coEvery { repo.draftDelete(any(), any(), any(), any()) } returns mockk<TransactWriteItem>()
         coEvery { repo.commitVersion(any(), any(), any(), any(), any(), anyNullable()) } answers {
@@ -254,18 +254,23 @@ class VersioningServiceTest {
         assertFailsWith<ForbiddenException> {
             service.commitSnapshot("READER", type, id, text("theirs"), com.genflowly.models.VersionReason.COMMITTED)
         }
-        val version = service.commitSystem("STRANGER", type, id, text("re-rendered"), com.genflowly.models.VersionReason.PART_UPDATED, mapOf("partId" to "PRT-1"))
+        val version = service.commitSystem("STRANGER", type, id, 3, text("re-rendered"), com.genflowly.models.VersionReason.PART_UPDATED, mapOf("partId" to "PRT-1"))
 
         assertEquals(4, version)
         assertEquals(Triple("PART_UPDATED", "STRANGER", owner), versions.getValue(4).let { Triple(it.reason, it.authorId, it.ownerId) })
         assertEquals(mapOf("partId" to "PRT-1"), versions.getValue(4).details)
         assertEquals(listOf("re-rendered"), published)
-        assertEquals(4, service.commitSystem("STRANGER", type, id, text("re-rendered"), com.genflowly.models.VersionReason.PART_UPDATED))
+        assertEquals(4, service.commitSystem("STRANGER", type, id, 4, text("re-rendered"), com.genflowly.models.VersionReason.PART_UPDATED))
         assertFailsWith<InvalidInputException> {
-            service.commitSystem("STRANGER", type, id, JsonObject(emptyMap()), com.genflowly.models.VersionReason.PART_UPDATED)
+            service.commitSystem("STRANGER", type, id, 4, JsonObject(emptyMap()), com.genflowly.models.VersionReason.PART_UPDATED)
         }
+        for (stale in listOf("made from v3", "re-rendered")) {
+            val overtaken = assertFailsWith<ConflictException> { service.commitSystem("STRANGER", type, id, 3, text(stale), com.genflowly.models.VersionReason.PART_UPDATED) }
+            assertEquals(VersionMessage.VERSION_DRAFT_CHANGED, overtaken.serverMessage)
+        }
+        assertEquals(4, versions.keys.max())
         refuseCommit = true
-        assertFailsWith<ConflictException> { service.commitSystem("STRANGER", type, id, text("again"), com.genflowly.models.VersionReason.PART_UPDATED) }
-        assertFailsWith<NotFoundException> { service.commitSystem("STRANGER", type, "OTHER", text("x"), com.genflowly.models.VersionReason.PART_UPDATED) }
+        assertFailsWith<ConflictException> { service.commitSystem("STRANGER", type, id, 4, text("again"), com.genflowly.models.VersionReason.PART_UPDATED) }
+        assertFailsWith<NotFoundException> { service.commitSystem("STRANGER", type, "OTHER", 1, text("x"), com.genflowly.models.VersionReason.PART_UPDATED) }
     }
 }

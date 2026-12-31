@@ -35,7 +35,8 @@ fun Route.registerStoreApiKeyRoutes(
                     "it encrypted if valid. Invalid keys are not stored; the response reports the " +
                     "validation status either way. Takes the key as typed (apiKey) or sealed on the " +
                     "device (sealed: {v: 1, keyId, wrappedKey, iv, ciphertext}, see GET " +
-                    "tool-credentials/sealing-key; AAD gfy-vendor-key:v1\\n{customerId}\\n{aiVendor}), never both."
+                    "tool-credentials/sealing-key; AAD gfy-vendor-key:v1\\n{customerId}\\n{aiVendor}), never both. " +
+                    "knownSavedAt as in POST tool-credentials."
             request {
                 body<StoreCustomerVendorApiKeyRequest> {
                     description = "AI vendor name and the API key to store"
@@ -46,6 +47,9 @@ fun Route.registerStoreApiKeyRoutes(
                 code(HttpStatusCode.OK) {
                     description = "Validation and storage status of the key"
                     body<StoreCustomerVendorApiKeyResponse>()
+                }
+                code(HttpStatusCode.Conflict) {
+                    description = "KEY_CHANGED_MEANWHILE: another key than the one knownSavedAt names is stored; KEY_SEALING_KEY_CHANGED"
                 }
             }
         }) {
@@ -68,6 +72,7 @@ fun Route.registerStoreApiKeyRoutes(
                     vendor = aiVendor,
                     apiKey = request.apiKey,
                     sealed = request.sealed,
+                    knownSavedAt = request.knownSavedAt,
                     setOn = customerCredentialsService.setOnFor(customerId, call.request.headers[HttpHeaders.UserAgent]),
                 )
             } catch (e: IllegalArgumentException) {
@@ -84,7 +89,7 @@ fun Route.registerStoreApiKeyRoutes(
         post(Routes.STORE_VENDOR_CONFIG, {
             tags("Customer")
             summary = "Store model + failover priority for an AI vendor"
-            description = "Stores which model internal generations (conversation/note titles, " +
+            description = "Stores which model internal generations (conversation titles, " +
                     "instruction personas, memory extraction) should use for this vendor, and its " +
                     "failover priority (1 = primary). Requires a stored API key for the vendor."
             request {

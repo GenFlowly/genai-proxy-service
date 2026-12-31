@@ -31,6 +31,7 @@ function), so the module-level imports here never form an import cycle.
 runs.py imports it eagerly so subagent_run is registered before DBOS.launch()
 (recovery looks a pending child up by that name).
 """
+import asyncio
 import logging
 
 from langgraph.graph import END, StateGraph
@@ -182,7 +183,7 @@ async def run_subagent(
         if not model:
             return _refused(f"The '{name}' helper runs on {label} but names no model. Do this task yourself.")
         try:
-            keyed = bool(resolve_credentials(parent_state["customer_id"], provider))
+            keyed = bool(await asyncio.to_thread(resolve_credentials, parent_state["customer_id"], provider))
         except PaygoRefusal:
             keyed = False
         if not keyed:
@@ -245,7 +246,7 @@ async def run_subagent(
         "tool_sources": [],
         "response_schema": None,
         "node_configs": child_configs,
-        "request_system_prompt": _profile_persona(profile, parent_state.get("customer_id")),
+        "request_system_prompt": await asyncio.to_thread(_profile_persona, profile, parent_state.get("customer_id")),
         "retrieval_results": [],
         "ranked_results": [],
         "web_search_results": [],
@@ -379,7 +380,7 @@ async def _run_as_child_workflow(child_state: dict, recursion_limit: int, name, 
 if durability.dbos_constructed():
     from dbos import DBOS
 
-    @DBOS.workflow(name="subagent_run")
+    @DBOS.workflow(name="subagent_run", max_recovery_attempts=durability.RESTARTS)
     async def _subagent_workflow(child_state: dict, recursion_limit: int, name) -> dict:
         from ports import partition
 

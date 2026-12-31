@@ -79,7 +79,7 @@ class InstructionListTest {
     )
     private val service = InstructionService(
         instructionRepo, parts.shareRepo, profiles, resolver, mockk(relaxed = true), mockk(relaxed = true),
-        mockk(relaxed = true), mockk(relaxed = true), AppScope(), entitlementServiceWith(), blocks, ContentFilter(emptyList()),
+        mockk(relaxed = true), AppScope(), entitlementServiceWith(), blocks, ContentFilter(emptyList()),
         store.repo, parts = partService, followers = followers.repo, cacheVersions = cache.service,
     )
     private val versioning = VersioningService(store.repo, null, listOf(InstructionVersionAdapter(service), PartVersionAdapter(partService)))
@@ -179,6 +179,35 @@ class InstructionListTest {
 
         service.deleteInstruction(owner, "INS-1")
         assertEquals(4L to 4L, cache.of(owner, Resource.INSTRUCTIONS) to cache.of(sharee, Resource.INSTRUCTIONS))
+    }
+
+    @Test
+    fun `leaving an instruction bumps its owner and the leaver only when it was shared with them`() = runTest {
+        seed("INS-1", owner, "2026-12-01T00:00:00Z")
+        seed("INS-public", owner, "2026-12-01T00:00:00Z")
+        parts.share("INS-1", sharee, ShareRole.VIEW)
+        parts.share("INS-public", "PUBLIC")
+
+        listOf("INS-1", "INS-public", "INS-nowhere").forEach { service.unshareInstruction(it, stranger, stranger) }
+        assertEquals(emptyMap(), cache.counters)
+
+        service.unshareInstruction("INS-1", sharee, sharee)
+        assertEquals(1L to 1L, cache.of(owner, Resource.INSTRUCTIONS) to cache.of(sharee, Resource.INSTRUCTIONS))
+    }
+
+    @Test
+    fun `a draft that places someone's private part describes it as one that doesn't exist`() = runTest {
+        parts.seed("PRT-private", stranger, "Secret", "Private text.")
+        coEvery { profiles.getCustomerProfileByCustomerId(stranger) } returns
+            mapOf(DynamoDBConstants.USERNAME_KEY to AttributeValue.builder().s("sam").build())
+        val boxes = listOf("PRT-private", "PRT-nowhere").map { partId ->
+            val id = service.newId()
+            versioning.startDraft(owner, VersionedType.INSTRUCTION, id, InstructionSnapshot("n", blocks = listOf(PartBlock(partId))).toJson())
+            service.listInstructions(owner).instructions.single { it.id == id }.parts.single().also { assertEquals(partId, it.partId) }.copy(partId = "")
+        }
+
+        assertEquals(boxes[1], boxes[0])
+        assertEquals(Triple(true, true, null), Triple(boxes[0].unavailable, boxes[0].deleted, boxes[0].creatorName))
     }
 
     @Test

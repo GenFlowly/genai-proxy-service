@@ -111,7 +111,7 @@ fun Route.registerMemoryRoutes(
                 if (message == null || message.customerId != customerId) {
                     return@get call.respondMessage(HttpStatusCode.NotFound, MemoryMessage.MEMORY_MESSAGE_NOT_FOUND)
                 }
-                conversationService.requireContentReadable(conversationId, call.withholdsBuildContent())
+                conversationService.requireContentReadable(conversationId, customerId, call.withholdsBuildContent())
                 val factsJson = message.learnedFactsJson
                 if (factsJson == null) {
                     call.respond(LearnedFactsResponse(status = "pending"))
@@ -124,6 +124,7 @@ fun Route.registerMemoryRoutes(
             } catch (e: ConversationOpensInMacAppException) {
                 call.respondError(HttpStatusCode.Forbidden, e, ConversationMessage.CONVERSATION_OPENS_IN_MAC_APP)
             } catch (e: Exception) {
+                e.refusal()?.let { return@get call.respondRefusal(it) }
                 logger.error("Error fetching learned facts for $messageId", e.redactedForLog())
                 call.respondMessage(HttpStatusCode.InternalServerError, MemoryMessage.MEMORY_LEARNED_FACTS_FETCH_FAILED)
             }

@@ -1,6 +1,7 @@
 package com.genflowly.service
 
 import io.mockk.verify
+import com.genflowly.config.ConversationReads
 import com.genflowly.messages.ConversationMessage
 import com.genflowly.messages.InvalidInputException
 import com.genflowly.messages.ProjectMessage
@@ -17,6 +18,7 @@ import com.genflowly.repository.ProjectRepository
 import com.genflowly.repository.ShareRepository
 import io.mockk.coEvery
 import io.mockk.coVerify
+import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
 import kotlinx.coroutines.test.runTest
@@ -36,7 +38,10 @@ class ConversationSpaceTest {
     private val cust = "cust-1"
     private val client = "REACT_APP"
 
-    private val conversationRepo = mockk<ConversationRepository>(relaxed = true)
+    private val conversationRepo = mockk<ConversationRepository>(relaxed = true).also {
+        every { it.reads } returns ConversationReads()
+        coEvery { it.getNewestMessages(any(), any()) } returns emptyList()
+    }
     private val shareRepo = mockk<ShareRepository>(relaxed = true)
     private val projectRepo = mockk<ProjectRepository>()
     private val service = ConversationService(
@@ -45,7 +50,7 @@ class ConversationSpaceTest {
     )
 
     private fun existing(id: String, space: Space, owner: String = cust) {
-        coEvery { conversationRepo.getConversationById(id) } returns
+        coEvery { conversationRepo.getConversationById(id, any()) } returns
             Conversation(conversationId = id, customerId = owner, client = client, space = space)
     }
 
@@ -88,7 +93,7 @@ class ConversationSpaceTest {
 
         assertEquals("conv-chat", service.resolveWritableConversationId(cust, client, "conv-chat", space = Space.CHAT))
         assertEquals("conv-build", service.resolveWritableConversationId(cust, client, "conv-build", space = Space.BUILD))
-        coVerify(exactly = 1) { conversationRepo.getConversationById("conv-chat") }
+        coVerify(exactly = 1) { conversationRepo.getConversationById("conv-chat", any()) }
         coVerify(exactly = 0) { conversationRepo.createConversation(any()) }
     }
 

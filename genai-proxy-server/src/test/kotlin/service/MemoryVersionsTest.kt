@@ -20,7 +20,6 @@ import com.genflowly.repository.MemoryRepository
 import com.genflowly.repository.MemorySnapshot
 import com.genflowly.repository.ProjectRepository
 import io.mockk.coEvery
-import io.mockk.coVerify
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
 import mu.KotlinLogging
@@ -63,13 +62,12 @@ class MemoryVersionsTest {
             builder.memoryRowUpdate(firstArg(), secondArg(), thirdArg(), arg(3), arg(4), arg(5))
         }
     }
-    private val vectors = mockk<MemoryVectorService>(relaxed = true)
     private val projects = mockk<ProjectRepository>().also {
         coEvery { it.getProject("CU1", any()) } answers {
             secondArg<String>().takeIf { id -> id == "PRJa" }?.let { id -> Project(id, "Launch", "t", "t") }
         }
     }
-    private val memories = MemoryService(memoryRepo, mockk(), vectors, mockk(relaxed = true), projects, mockk(), AppScope())
+    private val memories = MemoryService(memoryRepo, mockk(), mockk(relaxed = true), projects, mockk(), AppScope())
     private val versioning = VersioningService(store.repo, null, listOf(MemoryVersionAdapter(memories, memoryRepo)))
 
     private fun seed(text: String = "Report due Dec 12.", version: Int = 2, vararg placements: MemoryPlacement = arrayOf(inA)) {
@@ -93,7 +91,6 @@ class MemoryVersionsTest {
         assertEquals("Report due Dec 15." to 3, rows.getValue("CU1" to "MEM#1").let { it.text to it.version })
         val version = store.versionsOf(VersionedType.MEMORY, "MEM#1").single { it.version == 3 }
         assertEquals("COMMITTED" to "Moved the deadline", version.reason to version.message)
-        coVerify(timeout = 5_000) { vectors.encode("CU1", match { it.text == "Report due Dec 15." }) }
     }
 
     @Test

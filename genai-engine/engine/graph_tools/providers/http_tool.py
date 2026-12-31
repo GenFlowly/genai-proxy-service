@@ -29,8 +29,10 @@ import json
 import logging
 from urllib.parse import urlsplit, urlunsplit
 
+from content_logging import describe_error
 from graph_tools.messages import CodedMessage
 from graph_tools.base import GraphTool, ToolContext, ToolResult
+from graph_tools.providers.keys import KeyRefusedError, render_headers, secret_values
 from graph_tools.providers import safe_client, template
 from graph_tools.providers.template import TemplateError
 
@@ -41,11 +43,25 @@ MAX_MAX_CHARS = 32000
 
 _ALLOWED_BODY_TYPES = frozenset({"json", "form"})
 
+# Goes with an answer that a stored value was taken out of. The model may repeat it anywhere, so it
+# names neither the value nor the field it is stored under.
+REDACTED_NOTE = f"{safe_client.MARKER} stands for a value stored with this connector's key."
+
 
 class ToolDefinitionError(CodedMessage, ValueError):
     """The stored record is not a usable tool definition. str(e) is a
     user-readable sentence, and `code` and `params` name it for the apps
     (graph_tools/messages.py)."""
+
+
+def key_name(credential_ref) -> str | None:
+    """The name a definition gives its key, None without one. One with U+0085 in it is refused, as the
+    proxy does on save (ConnectorKeyAddresses.requireOwnName): strip() takes that off an end and the
+    proxy's trim doesn't, so the two would read different names. tests/fixtures/key_names.json has the cases."""
+    name = credential_ref or ""
+    if "\x85" in name:
+        raise ToolDefinitionError("KEY_NAME_INVALID")
+    return name.strip() or None
 
 
 def pin_origin(url_template: str) -> tuple[str, str]:
@@ -98,6 +114,17 @@ def _truncate(text: str, limit: int) -> tuple[str, bool]:
     return text[:limit], True
 
 
+def _rendered(data) -> str:
+    return data if isinstance(data, str) else json.dumps(data, indent=2, default=str)
+
+
+def _shows_a_marker(text: str, answer: str) -> bool:
+    """Whether `text`, the start of the cleaned `answer`, has a marker in it that `answer` hasn't:
+    a server may write the same word itself, and what was cut off is of no use to anyone."""
+    last = text.rfind(safe_client.MARKER)
+    return last >= 0 and not answer.startswith(text[:last + len(safe_client.MARKER)])
+
+
 def _walk_path(data, path: str):
     """Resolve a dotted path. Integer segments index into lists."""
     current = data
@@ -132,7 +159,7 @@ class HttpTool(GraphTool):
         self.name = name
         self.description = description
         self.parameters = _validate_parameters(as_dict(record.get("parameters"), "parameters"))
-        self.credential_ref = (record.get("credentialRef") or "").strip() or None
+        self.credential_ref = key_name(record.get("credentialRef"))
 
         request = as_dict(record.get("request"), "request")
         self.method = (request.get("method") or "GET").upper()
@@ -198,6 +225,14 @@ class HttpTool(GraphTool):
             return names
         return set()
 
+    @property
+    def templates(self) -> dict:
+        """What the request is rendered from, for StoredKey.values_for to see where a key would stand."""
+        return {
+            "url": self.path_template, "headers": self.header_templates,
+            "query": self.query_templates, "body": self.body_template,
+        }
+
     def build_request(self, args: dict, credentials: dict) -> dict:
         """Render the template into a concrete request.
 
@@ -220,25 +255,27 @@ class HttpTool(GraphTool):
         return {
             "method": self.method,
             "url": url,
-            "headers": template.render_mapping(self.header_templates, args, credentials),
+            "headers": render_headers(self.header_templates, args, credentials),
             "query": template.render_mapping(self.query_templates, args, credentials),
             "body": template.render_body(self.body_template, args, credentials),
             "bodyType": self.body_type,
         }
 
-    def transform_response(self, response: safe_client.HttpResponse) -> str:
-        """Turn the HTTP response into the string the model will read."""
+    def transform_response(self, response: safe_client.HttpResponse, credentials: dict) -> str:
+        """Turn the HTTP response into the string the model will read, without the secrets the
+        request was made with; REDACTED_NOTE says so where one was in it. JSON is read first and
+        cleaned then: a key that is a number would take the text apart, and JSON may spell any
+        character of one as an escape."""
+        secrets = secret_values(credentials)
         if self.response_mode == "text":
-            text, cut = _truncate(response.text, self.max_chars)
-            return text + ("\n\n[truncated]" if cut or response.truncated else "")
+            return self._shown(safe_client.redact(response.text, secrets, cut_off=response.truncated), response.text, response.truncated)
 
         try:
             data = json.loads(response.text) if response.text.strip() else None
-        except json.JSONDecodeError:
-            text, cut = _truncate(response.text, self.max_chars)
+        except ValueError:
             return (
                 "The response was not valid JSON. Raw body:\n"
-                + text + ("\n\n[truncated]" if cut else "")
+                + self._shown(safe_client.redact(response.text, secrets, cut_off=response.truncated), response.text)
             )
 
         if self.response_mode == "json_path":
@@ -250,12 +287,26 @@ class HttpTool(GraphTool):
                 )
             data = value
 
-        rendered = data if isinstance(data, str) else json.dumps(data, indent=2, default=str)
-        text, cut = _truncate(rendered, self.max_chars)
-        return text + ("\n\n[truncated]" if cut or response.truncated else "")
+        cleaned = safe_client.redact_all(data, secrets)
+        rendered = _rendered(cleaned)
+        return self._shown(rendered, rendered if cleaned == data else _rendered(data), response.truncated)
+
+    def _shown(self, cleaned: str, answer: str, truncated: bool = False) -> str:
+        """As much of `cleaned` as the model gets, and what there is to say of it. `answer` is the
+        same before the stored values were taken out."""
+        text, cut = _truncate(cleaned, self.max_chars)
+        return (
+            text
+            + ("\n\n[truncated]" if cut or truncated else "")
+            + (f"\n\n{REDACTED_NOTE}" if _shows_a_marker(text, answer) else "")
+        )
 
     async def run(self, args: dict, context: ToolContext) -> ToolResult:
-        credentials = context.secrets(self.credential_ref) if self.credential_ref else {}
+        try:
+            credentials = context.secrets(self.credential_ref, self.origin, self.templates) if self.credential_ref else {}
+        except KeyRefusedError as e:
+            logger.warning("HttpTool %s: refused its key for %s — %s", self.name, self.origin, e.code)
+            return ToolResult(content=f"'{self.name}' could not be called: {e}")
         if self.credential_ref and not credentials:
             return ToolResult(content=(
                 f"'{self.name}' is not connected yet — no credentials are stored for it. "
@@ -277,6 +328,7 @@ class HttpTool(GraphTool):
             response = await safe_client.request(
                 prepared["method"],
                 prepared["url"],
+                customer_id=context.customer_id,
                 headers=prepared["headers"],
                 params=prepared["query"] or None,
                 json_body=prepared["body"] if self.body_type == "json" else None,
@@ -286,20 +338,18 @@ class HttpTool(GraphTool):
             logger.warning("HttpTool %s: refused — %s", self.name, e)
             return ToolResult(content=f"'{self.name}' could not be called: {e}")
         except Exception as e:
-            # An upstream error can quote the credential back at us.
-            logger.error(
-                "HttpTool %s: request failed — %s",
-                self.name, safe_client.redact(e, (credentials or {}).values()),
-            )
+            # An upstream error can quote the credential, and what was sent, back at us.
+            logger.error("HttpTool %s: request failed — %s", self.name, describe_error(e))
             return ToolResult(content=(
                 f"'{self.name}' failed to reach {self.origin}. "
                 "Try again, or answer without it and say the call did not go through."
             ))
 
         if not response.ok:
-            body, _ = _truncate(response.text, 1000)
+            body = safe_client.redact(response.text, secret_values(credentials), cut_off=response.truncated)
+            body, _ = _truncate(body, 1000)
             return ToolResult(content=(
                 f"'{self.name}' returned HTTP {response.status_code}.\n{body}"
             ))
 
-        return ToolResult(content=self.transform_response(response))
+        return ToolResult(content=self.transform_response(response, credentials))

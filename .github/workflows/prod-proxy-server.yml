@@ -13,7 +13,11 @@ on:
       - '!genai-proxy-server-cdk/lambda/support/**'
       - '!genai-proxy-server-cdk/bin/support.ts'
       - 'genai-engine/**'
+      # The engine's image installs the library from this checkout.
+      - 'encoding-library/**'
+      - '.dockerignore'
       - '.github/workflows/prod-proxy-server.yml'
+      - '.github/actions/flyctl/**'
       - '.github/actions/github-packages-token/**'
   workflow_dispatch:
 
@@ -84,52 +88,57 @@ jobs:
 
       # The stacks' IAM rules, e.g. which key each service may use with KMS
       # (UA-510): a grant that widens fails here, before anything deploys.
+      # The time limits are the test steps' and not the job's, which could end it
+      # before the engine's auth settings are restored.
       - name: Test CDK stacks
+        timeout-minutes: 15
         working-directory: ${{ env.CDK_APP_PATH }}
         run: npm test
 
       - name: Set up Python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
-          python-version: '3.11'
+          python-version-file: .python-version
           cache: 'pip'
-          cache-dependency-path: genai-engine/requirements.lock.txt
-
-      # The same push that bumps the encoding-library pin also publishes it
-      # (publish-encoding-library.yml) — pip here can race the PyPI upload
-      # and its CDN propagation, which failed this very deploy twice on
-      # 2026-10-30. Wait for the pinned version to be servable first, probing
-      # with pip itself: the JSON API lists a new version before the /simple/
-      # index pip reads, which the CDN caches for up to 10 minutes.
-      - name: Wait for the pinned encoding-library on PyPI
-        working-directory: genai-engine
-        run: |
-          VERSION=$(sed -n 's/^genflowly-encoding-library==\([^ \\]*\).*$/\1/p' requirements.lock.txt | head -1)
-          if [ -z "$VERSION" ]; then echo "::error::no encoding-library pin found in requirements.lock.txt"; exit 1; fi
-          for i in $(seq 1 60); do
-            if pip download -q --no-deps --no-cache-dir --only-binary :all: -d "$RUNNER_TEMP/encoding-library-probe" \
-                "genflowly-encoding-library==${VERSION}" > /dev/null 2>&1; then
-              echo "genflowly-encoding-library ${VERSION} is installable from PyPI"; exit 0
-            fi
-            echo "waiting for genflowly-encoding-library ${VERSION} on PyPI (${i}/60)"; sleep 10
-          done
-          echo "::error::genflowly-encoding-library ${VERSION} never became installable from PyPI"; exit 1
+          cache-dependency-path: |
+            genai-engine/requirements.lock.txt
+            encoding-library/requirements-build.lock.txt
+            tools/ci/requirements-lint.lock.txt
 
       - name: Test Retrieval Server
+        timeout-minutes: 45
         working-directory: genai-engine
         run: |
-          python -m pip install --upgrade pip
-          # The pinned library from the wheel the wait step downloaded: a fresh
-          # index lookup can land on a PyPI CDN edge that hasn't seen the publish
-          # yet. The lock install below then finds the pin already satisfied.
-          pip install --no-deps "$RUNNER_TEMP"/encoding-library-probe/genflowly_encoding_library-*.whl
-          pip install -r requirements.lock.txt
-          pip install -q flake8 flake8-bugbear
-          flake8 . --count --select=E9,F63,F7,F82,B019 --show-source --statistics
+          pip install --require-hashes --no-deps --only-binary=:all: -r requirements.lock.txt
+          # The library from this checkout, built with its hash-pinned backend: nothing of it from an index.
+          pip install --require-hashes --no-deps --only-binary=:all: -r ../encoding-library/requirements-build.lock.txt
+          pip install --no-index --no-build-isolation --no-deps ../encoding-library
+          # The lint's packages in an environment of their own, away from the ones the tests run with.
+          python -m venv "$RUNNER_TEMP/lint"
+          "$RUNNER_TEMP/lint/bin/pip" install -q --require-hashes --no-deps --only-binary=:all: -r ../tools/ci/requirements-lint.lock.txt
+          "$RUNNER_TEMP/lint/bin/flake8" . --count --select=E9,F63,F7,F82,B019 --show-source --statistics
           python -m unittest discover -s tests -t . -v
 
-      - name: Install CDK
-        run: npm install -g aws-cdk@2.1152.0
+      # Before the first stack deploys: a download that fails must not leave new stacks with old apps.
+      - name: Set up Fly.io CLI
+        uses: ./.github/actions/flyctl
+
+      # Both images before anything is deployed: a build that fails leaves the stacks and both apps as
+      # they are. The releases below take these two.
+      - name: Build the Fly images
+        id: images
+        # Every try of both images, with the pauses between them.
+        timeout-minutes: 105
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: |
+          # The engine's from the repository's root: it installs encoding-library/ from there, and
+          # .dockerignore there names what is sent. Its Dockerfile is the one beside the config.
+          # --local-only: the images are built on this runner. Fly's shared builder froze on the
+          # proxy's Kotlin compile or dropped it, and it reuses layers; the runner starts without a cache.
+          engine=$(BUILD_MINUTES=20 bash .github/scripts/build_fly_image.sh "genai-retrieval-server-$STAGE" genai-engine/fly.production.toml --local-only)
+          proxy=$(cd genai-proxy-server && bash ../.github/scripts/build_fly_image.sh "genai-proxy-server-$STAGE" fly.production.toml --local-only)
+          { echo "engine=$engine"; echo "proxy=$proxy"; } >> "$GITHUB_OUTPUT"
 
       # The stage's OIDC deploy role (GitHubOidcStack), named by the repository variable
       # AWS_DEPLOY_ROLE_ARN_<STAGE>; no workflow holds an AWS access key (UA-694).
@@ -142,11 +151,11 @@ jobs:
 
       - name: Deploy KMS stack
         working-directory: ${{ env.CDK_APP_PATH }}
-        run: cdk deploy gen-ai-proxy-service-KmsStack --require-approval never
+        run: node_modules/.bin/cdk deploy gen-ai-proxy-service-KmsStack --require-approval never
 
       - name: Deploy DynamoDB stack
         working-directory: ${{ env.CDK_APP_PATH }}
-        run: cdk deploy gen-ai-proxy-service-DynamoDBStack --require-approval never
+        run: node_modules/.bin/cdk deploy gen-ai-proxy-service-DynamoDBStack --require-approval never
 
       # DynamoDBStack can report success while a table it never re-applied stays on the
       # AWS-owned key or without PITR (the drift behind UA-692). Report every table of the
@@ -178,18 +187,15 @@ jobs:
       # Must deploy before FlyioIamStack, which imports the bucket ARN
       - name: Deploy S3 stack
         working-directory: ${{ env.CDK_APP_PATH }}
-        run: cdk deploy gen-ai-proxy-service-S3Stack --require-approval never
+        run: node_modules/.bin/cdk deploy gen-ai-proxy-service-S3Stack --require-approval never
 
-      # No output of this stack carries a secret (UA-678): the Fly apps' keys are in Secrets Manager.
+      # No output of this stack carries a secret (UA-678): the Fly apps' keys are in Parameter Store.
       # A rotation adds a key generation while the old keys keep working, and drops the old
       # generation in a later deploy (FLY_ACCESS_KEY_GENERATIONS), so staging the keys below is
       # always safe.
       - name: Deploy FlyioIamStack
         working-directory: ${{ env.CDK_APP_PATH }}
-        run: cdk deploy gen-ai-proxy-service-FlyioIamStack --require-approval never
-
-      - name: Set up Fly.io CLI
-        uses: superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1 # 1.6
+        run: node_modules/.bin/cdk deploy gen-ai-proxy-service-FlyioIamStack --require-approval never
 
       # UA-679: the engine refuses an unsigned call when it enforces the proxy's signature, and the
       # engine deploys before the proxy, so an engine that enforced ahead of a proxy that doesn't
@@ -212,7 +218,7 @@ jobs:
       # on a device. Both apps get ENGINE_SERVICE_KEY, which the proxy signs its engine requests
       # with and the engine checks them by, and ENGINE_SERVICE_AUTH: enforce, or report while a
       # rollout still lets unsigned requests through (the engine gets the mode the step above
-      # chose, the proxy the configured one) (UA-679). Every value is read from Secrets Manager and
+      # chose, the proxy the configured one) (UA-679). Every value is read from Parameter Store and
       # masked before any other use; a missing or empty one stops the job before any `flyctl
       # secrets` call.
       # Staged: each app's `flyctl deploy` below applies them in its release.
@@ -231,39 +237,49 @@ jobs:
           # read these secrets with its own AWS credentials anyway: the environment's branch rules
           # are what keep such a job from running.
           masked() { require "$1" "$2"; printf '::add-mask::%s\n' "$2"; } # nosemgrep: unsafe-add-mask-workflow-command -- a job that can stop workflow commands can read these secrets with its own credentials; the mask only guards against accidental prints (UA-678)
-          output() {
-            aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-FlyioIamStack \
-              --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text
-          }
+          parameter() { printf 'gen-ai-proxy-service-%s-%s' "$STAGE" "$1"; }
           # The stack deploy above creates this read grant, and IAM can take seconds to apply it.
           secret() {
-            local arn
-            arn=$(output "$1") || fail "cannot read the $1 output"
-            require "$1" "$arn"
             for _ in 1 2 3 4 5 6; do
-              aws secretsmanager get-secret-value --secret-id "$arn" --query SecretString --output text && return 0
+              aws ssm get-parameter --name "$(parameter "$1")" --with-decryption --query Parameter.Value --output text && return 0
               sleep 10
             done
-            fail "cannot read the secret $1 names"
+            fail "cannot read the parameter $1"
           }
           field() { printf '%s' "$2" | jq -r --arg k "$1" '.[$k] // empty | strings' 2>/dev/null || true; }
           fly_import() { flyctl secrets import --app "$1" --stage; }
 
-          PROXY_KEY=$(secret ProxyAwsAccessKeySecretArn) || fail "no proxy AWS key"
+          PROXY_KEY=$(secret proxy-aws-access-key) || fail "no proxy AWS key"
           masked "the proxy AWS key" "$PROXY_KEY"
           PROXY_SECRET_ACCESS_KEY=$(field secretAccessKey "$PROXY_KEY")
           masked "the proxy secretAccessKey" "$PROXY_SECRET_ACCESS_KEY"
           PROXY_ACCESS_KEY_ID=$(field accessKeyId "$PROXY_KEY")
           require "the proxy accessKeyId" "$PROXY_ACCESS_KEY_ID"
 
-          RETRIEVAL_KEY=$(secret RetrievalAwsAccessKeySecretArn) || fail "no retrieval AWS key"
+          RETRIEVAL_KEY=$(secret retrieval-aws-access-key) || fail "no retrieval AWS key"
           masked "the retrieval AWS key" "$RETRIEVAL_KEY"
           RETRIEVAL_SECRET_ACCESS_KEY=$(field secretAccessKey "$RETRIEVAL_KEY")
           masked "the retrieval secretAccessKey" "$RETRIEVAL_SECRET_ACCESS_KEY"
           RETRIEVAL_ACCESS_KEY_ID=$(field accessKeyId "$RETRIEVAL_KEY")
           require "the retrieval accessKeyId" "$RETRIEVAL_ACCESS_KEY_ID"
 
-          ENGINE_SERVICE_KEY=$(secret EngineServiceKeySecretArn) || fail "no engine service key"
+          # A rolled back rotation can leave the name of a deleted key: neither app may get one. A new
+          # key takes some seconds to work.
+          works() {
+            for _ in 1 2 3 4 5 6; do
+              if (
+                unset AWS_SESSION_TOKEN
+                export AWS_ACCESS_KEY_ID="$2" AWS_SECRET_ACCESS_KEY="$3"
+                aws sts get-caller-identity --query Account --output text >/dev/null 2>&1
+              ); then return 0; fi
+              sleep 10
+            done
+            fail "AWS refuses $1"
+          }
+          works "the proxy AWS key" "$PROXY_ACCESS_KEY_ID" "$PROXY_SECRET_ACCESS_KEY"
+          works "the retrieval AWS key" "$RETRIEVAL_ACCESS_KEY_ID" "$RETRIEVAL_SECRET_ACCESS_KEY"
+
+          ENGINE_SERVICE_KEY=$(secret engine-service-key) || fail "no engine service key"
           masked "the engine service key" "$ENGINE_SERVICE_KEY"
           for mode in "$ENGINE_SERVICE_AUTH" "$ENGINE_MODE"; do
             case "$mode" in
@@ -276,17 +292,16 @@ jobs:
             fail "report mode needs its end, ENGINE_SERVICE_AUTH_REPORT_UNTIL"
           fi
 
-          # A key replaced in Secrets Manager within 7 days: the engine also verifies with the one it
+          # A key replaced in Parameter Store within 7 days: the engine also verifies with the one it
           # replaced (nothing signs with it), for 2 hours, since the live proxy signs with that one
           # until its own deploy; "Restore the engine's auth settings" removes it once that is live.
-          KEY_ARN=$(output EngineServiceKeySecretArn) || fail "cannot read the EngineServiceKeySecretArn output"
-          KEY_SINCE=$(aws secretsmanager get-secret-value --secret-id "$KEY_ARN" --query CreatedDate --output text) || KEY_SINCE=""
+          KEY_VERSIONS=$(aws ssm get-parameter-history --name "$(parameter engine-service-key)" --with-decryption --output json) || KEY_VERSIONS='{}'
+          KEY_SINCE=$(jq -r '.Parameters // [] | max_by(.Version) | .LastModifiedDate // empty' <<<"$KEY_VERSIONS")
           PREVIOUS_UNTIL=$(KEY_SINCE="$KEY_SINCE" bash .github/scripts/engine_auth_mode.sh grace)
           ENGINE_SERVICE_KEY_PREVIOUS=""
           if [ -n "$PREVIOUS_UNTIL" ]; then
-            ENGINE_SERVICE_KEY_PREVIOUS=$(aws secretsmanager get-secret-value --secret-id "$KEY_ARN" \
-              --version-stage AWSPREVIOUS --query SecretString --output text 2>/dev/null) || ENGINE_SERVICE_KEY_PREVIOUS=""
-            if [ -z "$ENGINE_SERVICE_KEY_PREVIOUS" ] || [ "$ENGINE_SERVICE_KEY_PREVIOUS" = "None" ] \
+            ENGINE_SERVICE_KEY_PREVIOUS=$(jq -r '.Parameters // [] | sort_by(.Version) | if length > 1 then .[-2].Value else "" end' <<<"$KEY_VERSIONS")
+            if [ -z "$ENGINE_SERVICE_KEY_PREVIOUS" ] \
               || [ "$ENGINE_SERVICE_KEY_PREVIOUS" = "$ENGINE_SERVICE_KEY" ]; then
               echo "the engine service key replaced no other within 7 days"
               ENGINE_SERVICE_KEY_PREVIOUS=""
@@ -315,11 +330,13 @@ jobs:
             | fly_import "genai-proxy-server-$STAGE"
 
       - name: Deploy Retrieval Server to Fly.io
-        working-directory: genai-engine
+        timeout-minutes: 30
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          ENGINE_IMAGE: ${{ steps.images.outputs.engine }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_CA_CERT: ${{ secrets.SUPABASE_CA_CERT }}
+          RAG_POSTGRES_DSN: ${{ secrets.RAG_POSTGRES_DSN }}
         run: |
           APP_NAME="genai-retrieval-server-${{ env.STAGE }}"
           
@@ -349,15 +366,19 @@ jobs:
             flyctl secrets set --app "$APP_NAME" --stage DATABASE_SSL_ROOT_CERT="$SUPABASE_CA_CERT"
           fi
 
+          # Where the index has its text (encoding-server/postgres/README.md); the CA above vouches for it too. Without both, the deploy
+          # goes on, and the engine answers every search with "not available".
+          if [ -n "$RAG_POSTGRES_DSN" ] && [ -n "$SUPABASE_CA_CERT" ]; then
+            flyctl secrets set --app "$APP_NAME" --stage RAG_POSTGRES_DSN="$RAG_POSTGRES_DSN"
+          else
+            echo "::warning title=No search on production::The environment lacks RAG_POSTGRES_DSN or SUPABASE_CA_CERT. Nothing is searched or recalled until encoding-server/postgres/README.md is done for this stage."
+          fi
+
           # Pin the prod config: the default fly.toml is dev-only (Flycast + auto_stop)
-          # --no-cache: an unpinned dependency (genflowly-encoding-library>=X)
-          # resolves differently over time on PyPI, but Fly's remote builder
-          # caches Docker layers by file content hash — a requirements.txt
-          # that hasn't changed text can silently reuse a pip-install layer
-          # resolved against a now-stale PyPI snapshot (2026-10-25 outage: a
-          # crash-looping image shipped with an old library wheel). Always
-          # rebuild from scratch so this class of staleness can't recur.
-          flyctl deploy --config fly.production.toml --app $APP_NAME --no-cache --yes
+          # ENGINE_RELEASE pins DBOS's application_version to this commit, so
+          # the new machines adopt the runs the old release left in flight
+          # (genai-engine/development.md, "Releases, recovery and replay").
+          flyctl deploy --config genai-engine/fly.production.toml --app $APP_NAME --image "$ENGINE_IMAGE" --yes --env ENGINE_RELEASE=${{ github.sha }}
 
       # A rolling deploy updates a crash-stopped machine without starting it and
       # still reports success (2026-10-10 outage): start anything stopped, then
@@ -384,10 +405,12 @@ jobs:
           exit 1
 
       - name: Deploy Proxy Server to Fly.io
+        timeout-minutes: 30
         id: deploy_proxy
         working-directory: ${{ env.SERVICE_APP_PATH }}
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          PROXY_IMAGE: ${{ steps.images.outputs.proxy }}
           AUTH0_MGMT_DOMAIN: ${{ secrets.AUTH0_MGMT_DOMAIN }}
           AUTH0_MGMT_CLIENT_ID: ${{ secrets.AUTH0_MGMT_CLIENT_ID }}
           AUTH0_MGMT_CLIENT_SECRET: ${{ secrets.AUTH0_MGMT_CLIENT_SECRET }}
@@ -399,14 +422,6 @@ jobs:
           KMS_KEY_ID=$(aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-KmsStack --query "Stacks[0].Outputs[?OutputKey=='KmsKeyArnOutput'].OutputValue" --output text)
           # The public half seals connector keys on the device; the proxy only reads it (GetPublicKey).
           SEALING_KMS_KEY_ID=$(aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-KmsStack --query "Stacks[0].Outputs[?OutputKey=='SealingKmsKeyArnOutput'].OutputValue" --output text)
-          # The API URL is a plain stack output (no CloudFormation export), so it
-          # must come from describe-stacks — list-exports returned empty, which
-          # silently disabled all proxy->encoding-server ingestion.
-          ENCODING_SERVER_URL=$(aws cloudformation describe-stacks --stack-name encoding-service-ApiGatewayStack --query "Stacks[0].Outputs[?OutputKey=='encodingservice${{ env.STAGE }}apigwApiEndpoint'].OutputValue" --output text)
-          if [ -z "$ENCODING_SERVER_URL" ] || [ "$ENCODING_SERVER_URL" = "None" ]; then
-            echo "Failed to resolve ENCODING_SERVER_URL from encoding-service-ApiGatewayStack outputs" >&2
-            exit 1
-          fi
           ATTACHMENTS_BUCKET=$(aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-S3Stack --query "Stacks[0].Outputs[?OutputKey=='AttachmentsBucketName'].OutputValue" --output text)
           RELEASES_BUCKET=$(aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-S3Stack --query "Stacks[0].Outputs[?OutputKey=='DesktopReleasesBucketName'].OutputValue" --output text)
 
@@ -415,9 +430,10 @@ jobs:
           # restarted the only machine on the old image and dropped live
           # requests while the JVM booted.
           # Content reports are emailed through the support topic, named per stage by SupportStack.
-          SUPPORT_TOPIC_ARN="arn:aws:sns:${{ env.AWS_REGION }}:$(aws sts get-caller-identity --query Account --output text):gen-ai-proxy-service-${{ env.STAGE }}-support-requests"
+          AWS_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+          SUPPORT_TOPIC_ARN="arn:aws:sns:${{ env.AWS_REGION }}:$AWS_ACCOUNT_ID:gen-ai-proxy-service-${{ env.STAGE }}-support-requests"
 
-          flyctl secrets set --app $APP_NAME --stage AWS_REGION=${{ env.AWS_REGION }} KMS_KEY_ID=$KMS_KEY_ID SEALING_KMS_KEY_ID=$SEALING_KMS_KEY_ID SUPPORT_TOPIC_ARN="$SUPPORT_TOPIC_ARN" AUTH0_SPA_DOMAIN="$AUTH0_SPA_DOMAIN" AUTH0_API_AUDIENCE="$AUTH0_API_AUDIENCE" RETRIEVAL_SERVER_URL="http://${RETRIEVAL_APP}.flycast" ENCODING_SERVER_URL=$ENCODING_SERVER_URL ATTACHMENTS_BUCKET=$ATTACHMENTS_BUCKET RELEASES_BUCKET=$RELEASES_BUCKET ADMIN_EMAILS="$ADMIN_EMAILS" AUTH0_REACT_APP_CLIENT_IDS="$AUTH0_REACT_APP_CLIENT_IDS" AUTH0_ADMIN_PANEL_CLIENT_IDS="$AUTH0_ADMIN_PANEL_CLIENT_IDS"
+          flyctl secrets set --app $APP_NAME --stage AWS_REGION=${{ env.AWS_REGION }} AWS_ACCOUNT_ID=$AWS_ACCOUNT_ID KMS_KEY_ID=$KMS_KEY_ID SEALING_KMS_KEY_ID=$SEALING_KMS_KEY_ID SUPPORT_TOPIC_ARN="$SUPPORT_TOPIC_ARN" AUTH0_SPA_DOMAIN="$AUTH0_SPA_DOMAIN" AUTH0_API_AUDIENCE="$AUTH0_API_AUDIENCE" RETRIEVAL_SERVER_URL="http://${RETRIEVAL_APP}.flycast" ATTACHMENTS_BUCKET=$ATTACHMENTS_BUCKET RELEASES_BUCKET=$RELEASES_BUCKET ADMIN_EMAILS="$ADMIN_EMAILS" AUTH0_REACT_APP_CLIENT_IDS="$AUTH0_REACT_APP_CLIENT_IDS" AUTH0_ADMIN_PANEL_CLIENT_IDS="$AUTH0_ADMIN_PANEL_CLIENT_IDS"
 
           # Auth0 Management API credentials (a machine-to-machine app granted
           # delete:users), so account deletion also removes the Auth0 login.
@@ -427,7 +443,7 @@ jobs:
             flyctl secrets set --app "$APP_NAME" --stage AUTH0_MGMT_DOMAIN="$AUTH0_MGMT_DOMAIN" AUTH0_MGMT_CLIENT_ID="$AUTH0_MGMT_CLIENT_ID" AUTH0_MGMT_CLIENT_SECRET="$AUTH0_MGMT_CLIENT_SECRET"
           fi
 
-          flyctl deploy --config fly.production.toml --app $APP_NAME --yes
+          flyctl deploy --config fly.production.toml --app $APP_NAME --image "$PROXY_IMAGE" --yes
 
       # After the proxy deploy, even when a step above failed: the configured mode goes back on the
       # engine once the new proxy is live and signs, the replaced key comes off it once the proxy
@@ -444,3 +460,9 @@ jobs:
           ENGINE_APP: genai-retrieval-server-${{ env.STAGE }}
           PROXY_HEALTH_URL: https://genai-proxy-server-${{ env.STAGE }}.fly.dev/health
         run: bash .github/scripts/engine_auth_mode.sh restore
+
+      # The account's CloudTrail trail, in production only. Last, so a failure here can't hold back
+      # a release; after the S3 stack, whose access-logs bucket it logs to.
+      - name: Deploy the audit trail
+        working-directory: ${{ env.CDK_APP_PATH }}
+        run: node_modules/.bin/cdk deploy gen-ai-proxy-service-AuditStack --require-approval never

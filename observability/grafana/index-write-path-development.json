@@ -1,0 +1,4001 @@
+{
+  "uid": "index-write-path-development",
+  "title": "Unified RAG write path (Development)",
+  "tags": [
+    "genflowly",
+    "observability",
+    "development"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "refresh": "",
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "type": "row",
+      "title": "Events",
+      "collapsed": true,
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 1
+      },
+      "panels": [
+        {
+          "type": "timeseries",
+          "title": "Events by result",
+          "description": "Events the indexer took from its queue. A failed one is tried again. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 1,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
+              "region": "default",
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-events-lambda",
+                  "accountId": "571600870493"
+                }
+              ],
+              "expression": "filter metric = \"index_events_total\" | stats sum(value) as total by bin(5m) as time, `operation`, `result` | sort time asc",
+              "statsGroups": [
+                "operation",
+                "result"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Failed events by code",
+          "description": "Every try that failed. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 1,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
+              "region": "default",
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-events-lambda",
+                  "accountId": "571600870493"
+                }
+              ],
+              "expression": "filter metric = \"index_events_total\" and `result` = \"failed\" | stats sum(value) as total by bin(5m) as time, `operation`, `code` | sort time asc",
+              "statsGroups": [
+                "operation",
+                "code"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Events that failed for good",
+          "description": "They are in the dead letter queue. The source says whether the cause is ours or the customer's. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 9,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
+              "region": "default",
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-events-lambda",
+                  "accountId": "571600870493"
+                }
+              ],
+              "expression": "filter metric = \"index_events_dead_total\" | stats sum(value) as total by bin(5m) as time, `operation`, `code`, `source` | sort time asc",
+              "statsGroups": [
+                "operation",
+                "code",
+                "source"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Events that returned",
+          "description": "Dead letters the sweep sent to the queue again. After two weeks one stays where it is. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 9,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
+              "region": "default",
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-sweep-lambda",
+                  "accountId": "571600870493"
+                }
+              ],
+              "expression": "filter metric = \"index_events_returned_total\" | stats sum(value) as returned by bin(5m) as time | sort time asc",
+              "statsGroups": []
+            },
+            {
+              "refId": "B",
+              "id": "q1",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
+              "region": "default",
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-sweep-lambda",
+                  "accountId": "571600870493"
+                }
+              ],
+              "expression": "filter metric = \"index_events_return_failed_total\" | stats sum(value) as could_not_look by bin(5m) as time | sort time asc",
+              "statsGroups": []
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Messages waiting",
+          "description": "In the queue, and in the dead letter queue. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 17,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Metrics",
+              "metricQueryType": 0,
+              "metricEditorMode": 0,
+              "namespace": "AWS/SQS",
+              "metricName": "ApproximateNumberOfMessagesVisible",
+              "statistic": "Maximum",
+              "dimensions": {
+                "QueueName": [
+                  "encoding-service-development-index-events",
+                  "encoding-service-development-index-events-dlq"
+                ]
+              },
+              "matchExact": true,
+              "region": "default",
+              "period": "300",
+              "expression": "",
+              "label": "${PROP('Dim.QueueName')}",
+              "alias": ""
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Age of the oldest message",
+          "description": "Second passes of a deletion wait 15 minutes, and the pages of a reindex up to an hour. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 17,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "lineWidth": 2,
+                "fillOpacity": 8,
+                "showPoints": "auto"
+              },
+              "unit": "s"
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Metrics",
+              "metricQueryType": 0,
+              "metricEditorMode": 0,
+              "namespace": "AWS/SQS",
+              "metricName": "ApproximateAgeOfOldestMessage",
+              "statistic": "Maximum",
+              "dimensions": {
+                "QueueName": [
+                  "encoding-service-development-index-events"
+                ]
+              },
+              "matchExact": true,
+              "region": "default",
+              "period": "300",
+              "expression": "",
+              "label": "${PROP('Dim.QueueName')}",
+              "alias": ""
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Duration of a delivery (avg / max)",
+          "description": "One run of the indexer. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 25,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "lineWidth": 2,
+                "fillOpacity": 8,
+                "showPoints": "auto"
+              },
+              "unit": "ms"
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Metrics",
+              "metricQueryType": 0,
+              "metricEditorMode": 0,
+              "namespace": "AWS/Lambda",
+              "metricName": "Duration",
+              "statistic": "Average",
+              "dimensions": {
+                "FunctionName": [
+                  "encoding-service-development-index-events-lambda"
+                ]
+              },
+              "matchExact": true,
+              "region": "default",
+              "period": "300",
+              "expression": "",
+              "label": "avg ${PROP('Dim.FunctionName')}",
+              "alias": ""
+            },
+            {
+              "refId": "B",
+              "id": "q1",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Metrics",
+              "metricQueryType": 0,
+              "metricEditorMode": 0,
+              "namespace": "AWS/Lambda",
+              "metricName": "Duration",
+              "statistic": "Maximum",
+              "dimensions": {
+                "FunctionName": [
+                  "encoding-service-development-index-events-lambda"
+                ]
+              },
+              "matchExact": true,
+              "region": "default",
+              "period": "300",
+              "expression": "",
+              "label": "max ${PROP('Dim.FunctionName')}",
+              "alias": ""
+            }
+          ]
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "type": "row",
+      "title": "Lambdas",
+      "collapsed": true,
+      "gridPos": {
+        "x": 0,
+        "y": 33,
+        "w": 24,
+        "h": 1
+      },
+      "panels": [
+        {
+          "type": "timeseries",
+          "title": "Runs of the workers by result",
+          "description": "Done: got through all there was. Stopped: at its deadline, the next run goes on. not_configured: there is no Postgres yet. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 34,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
+              "region": "default",
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-sweep-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-poll-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-poll-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-embed-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-embed-lambda",
+                  "accountId": "571600870493"
+                }
+              ],
+              "expression": "filter metric = \"index_worker_runs_total\" | stats sum(value) as total by bin(5m) as time, `operation`, `result` | sort time asc",
+              "statsGroups": [
+                "operation",
+                "result"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Failed runs by code",
+          "description": "Runs that ended before their work. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 34,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
+              "region": "default",
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-sweep-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-poll-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-poll-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-embed-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-embed-lambda",
+                  "accountId": "571600870493"
+                }
+              ],
+              "expression": "filter metric = \"index_worker_runs_total\" and `result` = \"failed\" | stats sum(value) as total by bin(5m) as time, `operation`, `code` | sort time asc",
+              "statsGroups": [
+                "operation",
+                "code"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Errors and throttles",
+          "description": "As Lambda counts them, a run that is killed at its time limit too. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 42,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Metrics",
+              "metricQueryType": 0,
+              "metricEditorMode": 0,
+              "namespace": "AWS/Lambda",
+              "metricName": "Errors",
+              "statistic": "Sum",
+              "dimensions": {
+                "FunctionName": [
+                  "encoding-service-development-index-events-lambda",
+                  "encoding-service-development-index-sweep-lambda",
+                  "encoding-service-development-index-poll-lambda",
+                  "encoding-service-development-index-embed-lambda",
+                  "encoding-service-development-index-status-lambda",
+                  "encoding-service-development-index-schema-lambda",
+                  "encoding-service-development-index-heartbeat-lambda"
+                ]
+              },
+              "matchExact": true,
+              "region": "default",
+              "period": "300",
+              "expression": "",
+              "label": "errors ${PROP('Dim.FunctionName')}",
+              "alias": ""
+            },
+            {
+              "refId": "B",
+              "id": "q1",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Metrics",
+              "metricQueryType": 0,
+              "metricEditorMode": 0,
+              "namespace": "AWS/Lambda",
+              "metricName": "Throttles",
+              "statistic": "Sum",
+              "dimensions": {
+                "FunctionName": [
+                  "encoding-service-development-index-events-lambda",
+                  "encoding-service-development-index-sweep-lambda",
+                  "encoding-service-development-index-poll-lambda",
+                  "encoding-service-development-index-embed-lambda",
+                  "encoding-service-development-index-status-lambda",
+                  "encoding-service-development-index-schema-lambda",
+                  "encoding-service-development-index-heartbeat-lambda"
+                ]
+              },
+              "matchExact": true,
+              "region": "default",
+              "period": "300",
+              "expression": "",
+              "label": "throttles ${PROP('Dim.FunctionName')}",
+              "alias": ""
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Duration (max)",
+          "description": "The longest run. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 42,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "lineWidth": 2,
+                "fillOpacity": 8,
+                "showPoints": "auto"
+              },
+              "unit": "ms"
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Metrics",
+              "metricQueryType": 0,
+              "metricEditorMode": 0,
+              "namespace": "AWS/Lambda",
+              "metricName": "Duration",
+              "statistic": "Maximum",
+              "dimensions": {
+                "FunctionName": [
+                  "encoding-service-development-index-events-lambda",
+                  "encoding-service-development-index-sweep-lambda",
+                  "encoding-service-development-index-poll-lambda",
+                  "encoding-service-development-index-embed-lambda",
+                  "encoding-service-development-index-status-lambda",
+                  "encoding-service-development-index-schema-lambda",
+                  "encoding-service-development-index-heartbeat-lambda"
+                ]
+              },
+              "matchExact": true,
+              "region": "default",
+              "period": "300",
+              "expression": "",
+              "label": "${PROP('Dim.FunctionName')}",
+              "alias": ""
+            }
+          ]
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "type": "row",
+      "title": "Items that wait",
+      "collapsed": true,
+      "gridPos": {
+        "x": 0,
+        "y": 50,
+        "w": 24,
+        "h": 1
+      },
+      "panels": [
+        {
+          "type": "timeseries",
+          "title": "Items waiting",
+          "description": "Items without their vectors, by how they get them and how far they are, as the last worker saw them. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 51,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
+              "region": "default",
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-events-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-sweep-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-poll-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-poll-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-embed-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-embed-lambda",
+                  "accountId": "571600870493"
+                }
+              ],
+              "expression": "filter metric = \"rag_pending_items\" | stats max(value) as max by bin(5m) as time, `mode`, `state` | sort time asc",
+              "statsGroups": [
+                "mode",
+                "state"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Items given up",
+          "description": "Tried too often. A new save or a reindex tries them again. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 51,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
+              "region": "default",
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-events-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-sweep-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-poll-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-poll-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-embed-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-embed-lambda",
+                  "accountId": "571600870493"
+                }
+              ],
+              "expression": "filter metric = \"rag_items_parked_total\" | stats sum(value) as total by bin(5m) as time, `kind`, `code` | sort time asc",
+              "statsGroups": [
+                "kind",
+                "code"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Items sent back to wait",
+          "description": "A vendor's answer did not have them. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 59,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
+              "region": "default",
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-events-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-sweep-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-poll-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-poll-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-embed-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-embed-lambda",
+                  "accountId": "571600870493"
+                }
+              ],
+              "expression": "filter metric = \"rag_items_released_total\" | stats sum(value) as total by bin(5m) as time, `vendor`, `code` | sort time asc",
+              "statsGroups": [
+                "vendor",
+                "code"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Customers on hold for long",
+          "description": "What the customer has to repair, such as a key that is refused. Counted when a wait has become long, and now and then while it goes on. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 59,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
+              "region": "default",
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-events-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-sweep-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-poll-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-poll-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-embed-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-embed-lambda",
+                  "accountId": "571600870493"
+                }
+              ],
+              "expression": "filter metric = \"index_long_holds_total\" | stats sum(value) as total by bin(5m) as time, `code` | sort time asc",
+              "statsGroups": [
+                "code"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Settings or keys that cannot be read",
+          "description": "By each run, for each customer it was about to serve. Their items wait. Source `customer`: what is stored for one customer can never be read. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 67,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
+              "region": "default",
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-events-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-sweep-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-poll-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-poll-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-embed-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-embed-lambda",
+                  "accountId": "571600870493"
+                }
+              ],
+              "expression": "filter metric = \"index_settings_unreadable_total\" | stats sum(value) as total by bin(5m) as time, `source`, `code` | sort time asc",
+              "statsGroups": [
+                "source",
+                "code"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Items that may not be embedded",
+          "description": "The customer's settings or our own say no. Their words are written all the same. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 67,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
+              "region": "default",
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-events-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-sweep-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-poll-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-poll-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-embed-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-embed-lambda",
+                  "accountId": "571600870493"
+                }
+              ],
+              "expression": "filter metric = \"rag_embed_not_allowed_total\" | stats sum(value) as total by bin(5m) as time, `kind` | sort time asc",
+              "statsGroups": [
+                "kind"
+              ]
+            }
+          ]
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "type": "row",
+      "title": "Embeddings",
+      "collapsed": true,
+      "gridPos": {
+        "x": 0,
+        "y": 75,
+        "w": 24,
+        "h": 1
+      },
+      "panels": [
+        {
+          "type": "timeseries",
+          "title": "Requests to vendors",
+          "description": "Without batch jobs. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 76,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
+              "region": "default",
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-events-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-sweep-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-poll-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-poll-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-embed-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-embed-lambda",
+                  "accountId": "571600870493"
+                }
+              ],
+              "expression": "filter metric = \"rag_embed_requests_total\" | stats sum(value) as total by bin(5m) as time, `vendor`, `model` | sort time asc",
+              "statsGroups": [
+                "vendor",
+                "model"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Time of a request (avg / max)",
+          "description": "Without batch jobs. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 76,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "lineWidth": 2,
+                "fillOpacity": 8,
+                "showPoints": "auto"
+              },
+              "unit": "s"
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
+              "region": "default",
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-events-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-sweep-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-poll-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-poll-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-embed-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-embed-lambda",
+                  "accountId": "571600870493"
+                }
+              ],
+              "expression": "filter metric = \"rag_embed_latency_seconds\" | stats avg(value) as avg, max(value) as max by bin(5m) as time, `vendor` | sort time asc",
+              "statsGroups": [
+                "vendor"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Tokens",
+          "description": "With those of batch jobs. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 84,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
+              "region": "default",
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-events-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-sweep-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-poll-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-poll-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-embed-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-embed-lambda",
+                  "accountId": "571600870493"
+                }
+              ],
+              "expression": "filter metric = \"rag_embed_tokens_total\" | stats sum(value) as total by bin(5m) as time, `vendor`, `model` | sort time asc",
+              "statsGroups": [
+                "vendor",
+                "model"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Embeddings without a price",
+          "description": "Their usage is recorded without a cost: the model has no price in the table. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 84,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
+              "region": "default",
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-events-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-sweep-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-poll-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-poll-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-embed-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-embed-lambda",
+                  "accountId": "571600870493"
+                }
+              ],
+              "expression": "filter metric = \"index_usage_unpriced_total\" | stats sum(value) as total by bin(5m) as time, `vendor`, `model` | sort time asc",
+              "statsGroups": [
+                "vendor",
+                "model"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Batch jobs",
+          "description": "How they began and ended. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 92,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
+              "region": "default",
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-events-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-sweep-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-poll-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-poll-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-embed-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-embed-lambda",
+                  "accountId": "571600870493"
+                }
+              ],
+              "expression": "filter metric = \"rag_batch_jobs_total\" | stats sum(value) as total by bin(5m) as time, `vendor`, `state` | sort time asc",
+              "statsGroups": [
+                "vendor",
+                "state"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Age of a batch job when its results came (avg / max)",
+          "description": "From sending it. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 92,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "lineWidth": 2,
+                "fillOpacity": 8,
+                "showPoints": "auto"
+              },
+              "unit": "s"
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
+              "region": "default",
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-events-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-sweep-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-poll-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-poll-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-embed-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-embed-lambda",
+                  "accountId": "571600870493"
+                }
+              ],
+              "expression": "filter metric = \"rag_batch_job_age_seconds\" | stats avg(value) as avg, max(value) as max by bin(5m) as time, `vendor` | sort time asc",
+              "statsGroups": [
+                "vendor"
+              ]
+            }
+          ]
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "type": "row",
+      "title": "Index",
+      "collapsed": true,
+      "gridPos": {
+        "x": 0,
+        "y": 100,
+        "w": 24,
+        "h": 1
+      },
+      "panels": [
+        {
+          "type": "timeseries",
+          "title": "Chunks written",
+          "description": "Words go to Postgres, vectors to the customer's vector database or ours. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 101,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
+              "region": "default",
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-events-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-sweep-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-poll-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-poll-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-embed-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-embed-lambda",
+                  "accountId": "571600870493"
+                }
+              ],
+              "expression": "filter metric = \"rag_chunks_written_total\" | stats sum(value) as total by bin(5m) as time, `store`, `kind` | sort time asc",
+              "statsGroups": [
+                "store",
+                "kind"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Chunks deleted",
+          "description": "With those of a customer's deletion. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 101,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
+              "region": "default",
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-events-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-sweep-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-poll-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-poll-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-embed-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-embed-lambda",
+                  "accountId": "571600870493"
+                }
+              ],
+              "expression": "filter metric = \"rag_chunks_deleted_total\" | stats sum(value) as total by bin(5m) as time, `store` | sort time asc",
+              "statsGroups": [
+                "store"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "From the save to the words (avg / max)",
+          "description": "How long an item cannot be found by its words. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 109,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "lineWidth": 2,
+                "fillOpacity": 8,
+                "showPoints": "auto"
+              },
+              "unit": "s"
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
+              "region": "default",
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-events-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-sweep-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-poll-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-poll-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-embed-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-embed-lambda",
+                  "accountId": "571600870493"
+                }
+              ],
+              "expression": "filter metric = \"rag_text_index_lag_seconds\" | stats avg(value) as avg, max(value) as max by bin(5m) as time, `kind` | sort time asc",
+              "statsGroups": [
+                "kind"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "From the words to the vectors (max)",
+          "description": "How long an item cannot be found by its meaning. By batch job that is hours. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 109,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "lineWidth": 2,
+                "fillOpacity": 8,
+                "showPoints": "auto"
+              },
+              "unit": "s"
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
+              "region": "default",
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-events-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-sweep-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-poll-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-poll-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-embed-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-embed-lambda",
+                  "accountId": "571600870493"
+                }
+              ],
+              "expression": "filter metric = \"rag_vector_index_lag_seconds\" | stats max(value) as max by bin(5m) as time, `mode`, `kind` | sort time asc",
+              "statsGroups": [
+                "mode",
+                "kind"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Errors by adapter and operation",
+          "description": "What a store, a vendor or the pipeline refused. Most are tried again. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 117,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
+              "region": "default",
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-events-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-sweep-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-poll-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-poll-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-embed-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-embed-lambda",
+                  "accountId": "571600870493"
+                }
+              ],
+              "expression": "filter metric = \"rag_adapter_errors_total\" | stats sum(value) as total by bin(5m) as time, `adapter`, `operation` | sort time asc",
+              "statsGroups": [
+                "adapter",
+                "operation"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Errors by code",
+          "description": "The same errors. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 117,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
+              "region": "default",
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-events-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-sweep-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-poll-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-poll-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-embed-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-embed-lambda",
+                  "accountId": "571600870493"
+                }
+              ],
+              "expression": "filter metric = \"rag_adapter_errors_total\" | stats sum(value) as total by bin(5m) as time, `adapter`, `code` | sort time asc",
+              "statsGroups": [
+                "adapter",
+                "code"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Collections that do not fit",
+          "description": "A collection in the vector database was made with other settings than the index needs. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 125,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
+              "region": "default",
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-events-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-sweep-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-poll-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-poll-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-embed-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-embed-lambda",
+                  "accountId": "571600870493"
+                }
+              ],
+              "expression": "filter metric = \"rag_collection_param_mismatch_total\" | stats sum(value) as total by bin(5m) as time, `kind`, `code` | sort time asc",
+              "statsGroups": [
+                "kind",
+                "code"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Batch jobs left after a deletion",
+          "description": "No stored key can delete them at the vendor. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 125,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
+              "region": "default",
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-events-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-events-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-sweep-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-poll-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-poll-lambda",
+                  "accountId": "571600870493"
+                },
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-embed-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-embed-lambda",
+                  "accountId": "571600870493"
+                }
+              ],
+              "expression": "filter metric = \"index_vendor_jobs_left_total\" | stats sum(value) as total by bin(5m) as time, `code` | sort time asc",
+              "statsGroups": [
+                "code"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Deletions that nobody sends again",
+          "description": "Open deletions of customers that the proxy has not sent for two days, as each sweep counts them. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 133,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Logs",
+              "queryLanguage": "CWLI",
+              "region": "default",
+              "logGroups": [
+                {
+                  "arn": "arn:aws:logs:us-east-1:571600870493:log-group:/aws/lambda/encoding-service-development-index-sweep-lambda:*",
+                  "name": "/aws/lambda/encoding-service-development-index-sweep-lambda",
+                  "accountId": "571600870493"
+                }
+              ],
+              "expression": "filter metric = \"index_deletions_unattended_total\" | stats max(value) as max by bin(5m) as time | sort time asc",
+              "statsGroups": []
+            }
+          ]
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    }
+  ],
+  "templating": {
+    "list": []
+  }
+}

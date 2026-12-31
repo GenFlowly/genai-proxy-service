@@ -1,6 +1,6 @@
 import { followRun, isNetworkLoss, newRunCursor, ReplyRecoveryFailed, turnClockEvent } from '../../services/followRunService';
 import { reattachRun } from '../../services/reattachRunService';
-import { StreamGenerationError, StreamTruncatedError } from '../../services/generateTextStreamService';
+import { REPLY_NOT_SAVED, StreamGenerationError, StreamTruncatedError } from '../../services/generateTextStreamService';
 import { isActivityEvent } from '@genflowly/component-library';
 
 jest.mock('../../services/reattachRunService');
@@ -62,6 +62,21 @@ describe('followRun', () => {
         mockReattach.mockRejectedValue(new StreamGenerationError('quota'));
         await expect(followRun(token, newRunCursor('run_1'), 'c1', callbacks)).rejects.toBeInstanceOf(StreamGenerationError);
         expect(mockReattach).toHaveBeenCalledTimes(1);
+    });
+
+    test('a run already over whose reply may not be saved leaves the cursor inactive and says so', async () => {
+        mockReattach.mockRejectedValue(new StreamGenerationError('not saved', REPLY_NOT_SAVED));
+        const cursor = newRunCursor('run_1');
+        await followRun(token, cursor, 'c1', callbacks);
+        expect(cursor).toMatchObject({ active: false, isLost: true });
+        expect(mockReattach).toHaveBeenCalledTimes(1);
+    });
+
+    test.each([0, 7])('a reply that came whole and may not be saved is the verdict of its stream (after event %d)', async (seq) => {
+        mockReattach.mockRejectedValue(new StreamGenerationError('not saved', REPLY_NOT_SAVED, seq));
+        const cursor = newRunCursor('run_1');
+        await expect(followRun(token, cursor, 'c1', callbacks)).rejects.toMatchObject({ code: REPLY_NOT_SAVED });
+        expect(cursor.isLost).toBeUndefined();
     });
 
     test('Stop aborts a wait between attempts', async () => {

@@ -16,12 +16,15 @@ final class AIStore: ObservableObject {
     @Published var modelsByVendor: [AIVendor: [String]] = [:]
     @Published var isLoadingModels = false
 
+    private weak var auth: AuthStore?
     private var customerId: String?
     private var loadedPreferencesSignature = ""
     /// True once the USER changed a selection this session. Config seeded from
     /// preferences never sets it, so a fresh server value can overwrite a stale cached
     /// seed but never a pick the user made.
     private var userMadeSelection = false
+
+    func configure(auth: AuthStore) { self.auth = auth }
 
     func attach(customerId: String?) {
         guard self.customerId != customerId else { return }
@@ -35,6 +38,7 @@ final class AIStore: ObservableObject {
             selectedAgentId = nil
             config = []
             modelsByVendor = [:]
+            isLoadingModels = false
             loadedPreferencesSignature = ""
             userMadeSelection = false
             return
@@ -145,7 +149,7 @@ final class AIStore: ObservableObject {
     /// Version-gated query (`useCustomerAgents` + versionGatedQuery): served straight
     /// from the cached envelope when the /onboard `agents` counter is unchanged,
     /// fetched once otherwise. Same-client mutations pass `force`.
-    func fetchAgents(token: String, version: Int?, force: Bool = false) async {
+    func fetchAgents(version: Int?, force: Bool = false) async {
         guard let customerId else { return }
         let key = StorageSuffix.customerKey(customerId, StorageSuffix.customerAgents)
         if !force, let version, let envelope = CacheStore.shared.readEnvelope(GetCustomerAgentsResponse.self, key: key), envelope.version == version {
@@ -153,9 +157,9 @@ final class AIStore: ObservableObject {
             dropStaleAgentPick()
             return
         }
+        guard let answer = await auth?.ask({ try await AgentsService.getCustomerAgents(token: $0) }), customerId == self.customerId else { return }
         do {
-            let response = try await AgentsService.getCustomerAgents(token: token)
-            guard customerId == self.customerId else { return }
+            let response = try answer.get()
             agents = response.agents
             agentsLoadFailed = false
             CacheStore.shared.write(response, key: key, version: version)
@@ -181,7 +185,7 @@ final class AIStore: ObservableObject {
 
     /// The request-type → agent mapping, gated on the /onboard `requestAgents` counter the
     /// same way the agent list is (useRequestAgents).
-    func fetchRequestAgents(token: String, version: Int?, force: Bool = false) async {
+    func fetchRequestAgents(version: Int?, force: Bool = false) async {
         guard let customerId else { return }
         let key = StorageSuffix.customerKey(customerId, StorageSuffix.requestAgents)
         let envelope = CacheStore.shared.readEnvelope(GetCustomerRequestAgentsResponse.self, key: key)
@@ -189,8 +193,9 @@ final class AIStore: ObservableObject {
             requestAgents = envelope.value
             return
         }
+        guard let answer = await auth?.ask({ try await RequestAgentsService.getRequestAgents(token: $0) }), customerId == self.customerId else { return }
         do {
-            let response = try await RequestAgentsService.getRequestAgents(token: token)
+            let response = try answer.get()
             requestAgents = response
             CacheStore.shared.write(response, key: key, version: version)
         } catch {
@@ -213,15 +218,11 @@ final class AIStore: ObservableObject {
 
     /// Picking an agent makes it the default — stored locally and pushed to the account
     /// preferences so it follows the user across devices.
-    func selectAgent(id: String, token: String, onFailure: @escaping () -> Void) {
+    func selectAgent(id: String, onFailure: @escaping (Error) -> Void) {
         selectedAgentId = id
         persistSelections()
         Task {
-            do {
-                try await SaveAIConfigService.savePreferences(token: token, preferredAgentId: id)
-            } catch {
-                onFailure()
-            }
+            if case .failure(let error)? = await auth?.ask({ try await SaveAIConfigService.savePreferences(token: $0, preferredAgentId: id) }) { onFailure(error) }
         }
     }
 
@@ -232,21 +233,20 @@ final class AIStore: ObservableObject {
     /// refetch. Skipped without a valid-key vendor.
     /// Forgets every cached list and asks the vendors again. Which model is selected is a
     /// separate thing, and stays as it is.
-    func refreshModels(token: String, vendors: [AIVendor]) async {
+    func refreshModels(vendors: [AIVendor]) async {
         modelsByVendor = [:]
         if let customerId {
             CacheStore.shared.remove(StorageSuffix.customerKey(customerId, StorageSuffix.aiVendorModels))
         }
-        await fetchModels(token: token, vendors: vendors)
+        await fetchModels(vendors: vendors)
     }
 
-    func fetchModels(token: String, vendors: [AIVendor]) async {
+    func fetchModels(vendors: [AIVendor]) async {
         guard !vendors.isEmpty else { return }
-        let session = customerId
         isLoadingModels = true
-        defer { isLoadingModels = false }
-        guard let response = try? await TextGenerationModelsService.getModels(token: token, vendors: vendors),
-              session == customerId else { return }
+        guard let answer = await auth?.ask({ try await TextGenerationModelsService.getModels(token: $0, vendors: vendors) }) else { return }
+        isLoadingModels = false
+        guard case .success(let response) = answer else { return }
         for entry in response.aiVendorModelList {
             modelsByVendor[entry.aiVendor] = entry.modelsList
         }

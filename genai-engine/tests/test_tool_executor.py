@@ -13,14 +13,16 @@ counts, and both are pinned here:
     state (which the durable runtime checkpoints to Postgres).
 """
 import asyncio
+import threading
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import graph.nodes.tool_executor as tool_executor_module
 from graph.lookup_pool import LookupPool
 from graph.nodes.tool_executor import tool_executor
 from graph.state import _merge_scratch
 from graph_tools.base import UNAVAILABLE_TOOLS_KEY, GraphTool, Source, ToolContext, ToolResult
+from tests.stored_keys_support import stored
 
 
 class _Recorder(GraphTool):
@@ -60,13 +62,9 @@ async def _run(state, tools, resolved=None, resolve_error=None, settings=None):
     """Execute the node with `tools` as the request's enabled set. `settings`
     maps credential_ref -> plain per-customer tool settings, riding the same
     resolution call as the credentials."""
-    resolver = AsyncMock(return_value=(resolved or {}, settings or {}))
-    if resolve_error:
-        resolver = AsyncMock(side_effect=resolve_error)
+    resolver = MagicMock(return_value=(stored(resolved or {}), settings or {}), side_effect=resolve_error)
     with patch.object(tool_executor_module, "tools_for", return_value=tools), \
-            patch.object(tool_executor_module, "resolve_tool_credentials_and_settings") as sync_resolver, \
-            patch.object(tool_executor_module.asyncio, "to_thread", resolver):
-        sync_resolver.return_value = (resolved or {}, settings or {})
+            patch.object(tool_executor_module, "resolve_tool_credentials_and_settings", resolver):
         return await tool_executor("node-1")(state)
 
 
@@ -114,7 +112,7 @@ class CredentialTests(unittest.IsolatedAsyncioTestCase):
             resolved={"WEB_SEARCH": {"api_key": "tvly-customer"}},
         )
 
-        self.assertEqual(tool.seen_context.secrets("WEB_SEARCH"), {"api_key": "tvly-customer"})
+        self.assertEqual(tool.seen_context.secrets("WEB_SEARCH", "https://api.tavily.com/search", {}), {"api_key": "tvly-customer"})
         self.assertEqual(tool.seen_context.customer_id, "cust-1")
 
     async def test_a_tool_sees_only_an_empty_map_for_another_tools_ref(self):
@@ -125,35 +123,36 @@ class CredentialTests(unittest.IsolatedAsyncioTestCase):
             resolved={"WEB_SEARCH": {"api_key": "k"}},
         )
 
-        self.assertEqual(tool.seen_context.secrets("EMAIL"), {})
+        self.assertEqual(tool.seen_context.secrets("EMAIL", "https://api.tavily.com/search", {}), {})
 
     async def test_resolution_is_skipped_when_no_tool_needs_credentials(self):
         tool = _Recorder("generate_pdf")
-        resolver = AsyncMock(return_value={})
         with patch.object(tool_executor_module, "tools_for", return_value=[tool]), \
-                patch.object(tool_executor_module.asyncio, "to_thread", resolver):
+                patch.object(tool_executor_module, "resolve_tool_credentials_and_settings") as resolver:
             await tool_executor("node-1")(
                 _state([{"id": "1", "name": "generate_pdf"}], ["generate_pdf"])
             )
 
-        resolver.assert_not_awaited()
+        resolver.assert_not_called()
 
-    async def test_resolution_happens_off_the_event_loop(self):
-        # boto3 + KMS are blocking and this process serves every tenant on one
-        # loop, so the fetch must go through asyncio.to_thread.
+    async def test_the_reads_happen_off_the_event_loop(self):
+        # boto3 + KMS are blocking and this process serves every tenant on one loop.
         tool = _Recorder("web_search", credential_ref="WEB_SEARCH")
-        resolver = AsyncMock(return_value=({"WEB_SEARCH": {"api_key": "k"}}, {}))
-        with patch.object(tool_executor_module, "tools_for", return_value=[tool]), \
-                patch.object(tool_executor_module, "resolve_tool_credentials_and_settings") as sync_resolver, \
-                patch.object(tool_executor_module.asyncio, "to_thread", resolver):
+        threads = []
+
+        def read(result):
+            return lambda *_: (threads.append(threading.current_thread()), result)[1]
+
+        resolver = MagicMock(side_effect=read(({"WEB_SEARCH": {"api_key": "k"}}, {})))
+        with patch.object(tool_executor_module, "tools_for", side_effect=read([tool])), \
+                patch.object(tool_executor_module, "resolve_tool_credentials_and_settings", resolver):
             await tool_executor("node-1")(
                 _state([{"id": "1", "name": "web_search"}], ["web_search"])
             )
 
-        resolver.assert_awaited_once()
-        self.assertIs(resolver.await_args.args[0], sync_resolver)
-        self.assertEqual(resolver.await_args.args[1], "cust-1")
-        self.assertEqual(resolver.await_args.args[2], {"WEB_SEARCH"})
+        resolver.assert_called_once_with("cust-1", {"WEB_SEARCH"})
+        self.assertEqual(len(threads), 2)
+        self.assertNotIn(threading.current_thread(), threads)
 
     async def test_resolution_failure_does_not_abort_the_turn(self):
         # The tool still runs and degrades on an empty credential map, so the
@@ -165,7 +164,7 @@ class CredentialTests(unittest.IsolatedAsyncioTestCase):
             resolve_error=RuntimeError("kms denied"),
         )
 
-        self.assertEqual(tool.seen_context.secrets("WEB_SEARCH"), {})
+        self.assertEqual(tool.seen_context.secrets("WEB_SEARCH", "https://api.tavily.com/search", {}), {})
         self.assertEqual(out["loop_messages"][1]["content"], "web_search ran")
 
     async def test_credentials_never_appear_in_the_returned_state(self):
@@ -209,7 +208,7 @@ class SourceTests(unittest.IsolatedAsyncioTestCase):
         # title alone (no empty "()" where the url would be).
         tool = _Recorder("search_knowledge_base", sources=[
             Source(title="Trip plan", url="", content="Lisbon in May", origin="knowledge",
-                   ref={"type": "note", "key": "note-1"}),
+                   ref={"type": "conversation", "key": "conv-1"}),
             Source(title="", url="", origin="knowledge",
                    ref={"type": "conversation", "key": "conv-1", "messageId": "msg-1"}),
         ])
@@ -226,7 +225,7 @@ class SourceTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("()", msg)
         self.assertEqual(out["tool_sources"], [
             {"index": 1, "title": "Trip plan", "url": "", "origin": "knowledge",
-             "ref": {"type": "note", "key": "note-1"}},
+             "ref": {"type": "conversation", "key": "conv-1"}},
             {"index": 2, "title": "", "url": "", "origin": "knowledge",
              "ref": {"type": "conversation", "key": "conv-1", "messageId": "msg-1"}},
             {"index": 3, "title": "W", "url": "https://w", "origin": "web"},
@@ -742,10 +741,8 @@ class SpillTests(unittest.IsolatedAsyncioTestCase):
             context.store = store
             return context
 
-        resolver = AsyncMock(return_value={})
         with patch.object(tool_executor_module, "tools_for", return_value=tools), \
-                patch.object(tool_executor_module, "make_tool_context", _context_with_store), \
-                patch.object(tool_executor_module.asyncio, "to_thread", resolver):
+                patch.object(tool_executor_module, "make_tool_context", _context_with_store):
             return await tool_executor("node-1")(state)
 
     def _big_tool(self):

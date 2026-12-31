@@ -20,7 +20,11 @@ import {
 } from '../../../../services/conversationHistoryService'
 import { clearHistoryCache, loadHistoryCache, saveHistoryCache, setExpandedProject } from '../../../../components/widgets/ConversationHistoryWidget/historyCache'
 import { CONVERSATION_LIST_CHANGED_EVENT } from '../../../../constants/events'
+import { noteEngineReady } from '../../../../stores/engineStore'
+import { ChangeReplacedError } from '../../../../utils/changeOrder'
+import { ServerMessageError } from '../../../../utils/serverMessage'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { answerCalls } from '../../../utils/answerCalls'
 
 jest.mock('../../../../context/AuthContext')
 jest.mock('../../../../context/ConversationContext')
@@ -291,6 +295,66 @@ describe('ConversationHistoryComponent', () => {
         await waitFor(() => {
             expect(screen.getByText('Failed to load history')).toBeInTheDocument()
         })
+    })
+
+    describe("once the Mac app's engine is ready (UA-823)", () => {
+        const starting = () => new ServerMessageError('Starting the engine…', 503, 'ENGINE_STARTING')
+        const project = { projectId: 'PRJ1', name: 'Kitchen', createdAt: null, updatedAt: null }
+        const asked = () => [mockGetCustomerConversations, mockGetPinnedConversations, mockGetProjects, mockGetProjectConversations].map(call => call.mock.calls.length)
+
+        test('the chats, the pinned ones, the projects and an open project that failed are asked for again, and nothing else', async () => {
+            mockGetCustomerConversations.mockRejectedValueOnce(starting())
+            mockGetPinnedConversations.mockRejectedValueOnce(starting())
+            mockGetProjects.mockRejectedValueOnce(starting()).mockResolvedValue({ projects: [project] })
+            mockGetProjectConversations.mockRejectedValueOnce(starting()).mockResolvedValue({ conversations: [{ conversationId: 'in-1', title: 'Quinces', projectId: 'PRJ1', createdAt: null, updatedAt: null }], lastEvaluatedKey: null })
+            setExpandedProject('PRJ1', true)
+            render(<ConversationHistoryComponent />)
+            expect(await screen.findByText('Failed to load history')).toBeInTheDocument()
+            expect(asked()).toEqual([1, 1, 1, 0])
+
+            await act(async () => noteEngineReady())
+            expect(await screen.findByTestId('conv-history-item-conv-1')).toBeInTheDocument()
+            expect(await screen.findByTestId('conv-history-project-PRJ1')).toBeInTheDocument()
+            expect(asked()).toEqual([2, 2, 2, 1])
+
+            await act(async () => noteEngineReady())
+            expect(await screen.findByText('Quinces')).toBeInTheDocument()
+            expect(asked()).toEqual([2, 2, 2, 2])
+
+            await act(async () => noteEngineReady())
+            expect(asked()).toEqual([2, 2, 2, 2])
+        })
+
+        test('a refusal that lands after the engine got ready is asked again too', async () => {
+            const refused = deferred<never>()
+            mockGetCustomerConversations.mockReturnValueOnce(refused.promise)
+            render(<ConversationHistoryComponent />)
+            await waitFor(() => expect(mockGetCustomerConversations).toHaveBeenCalledTimes(1))
+            await act(async () => noteEngineReady())
+            await act(async () => refused.reject(starting()))
+            expect(await screen.findByTestId('conv-history-item-conv-1')).toBeInTheDocument()
+            expect(mockGetCustomerConversations).toHaveBeenCalledTimes(2)
+        })
+
+        test('nothing asks again by itself while it is not', async () => {
+            mockGetCustomerConversations.mockRejectedValue(starting())
+            render(<ConversationHistoryComponent />)
+            await screen.findByText('Failed to load history')
+            await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)) })
+            expect(mockGetCustomerConversations).toHaveBeenCalledTimes(1)
+        })
+    })
+
+    test('a project the engine may have made is not called failed: its own notice says what became of it (UA-847)', async () => {
+        mockCreateProject.mockRejectedValueOnce(new ServerMessageError('x', 502, 'ENGINE_STOPPED')).mockRejectedValueOnce(new Error('nope'))
+        jest.spyOn(console, 'error').mockImplementation(() => {})
+        render(<ConversationHistoryComponent />)
+        fireEvent.click(await screen.findByTestId('conv-history-new-project'))
+        fireEvent.change(screen.getByPlaceholderText('Project name'), { target: { value: 'My Research' } })
+        await act(async () => { fireEvent.click(screen.getByTestId('new-project-create-btn')) })
+        expect(mockShowToast).not.toHaveBeenCalled()
+        await act(async () => { fireEvent.click(screen.getByTestId('new-project-create-btn')) })
+        expect(mockShowToast).toHaveBeenCalledTimes(1)
     })
 
     test('does not fetch when not authenticated', async () => {
@@ -769,6 +833,22 @@ describe('ConversationHistoryComponent', () => {
             expect(screen.queryByText('Pinned')).not.toBeInTheDocument()
             openRowMenu('conv-1')
             expect(screen.getByTestId('conv-pin-btn-conv-1')).toBeInTheDocument()
+        })
+
+        test('a pin that an unpin took the place of ends unpinned, without a word of the pin (UA-851)', async () => {
+            let giveUp = () => {}
+            ;(pinConversation as jest.Mock).mockReturnValue(new Promise((_resolve, reject) => { giveUp = () => reject(new ChangeReplacedError()) }))
+            ;(unpinConversation as jest.Mock).mockResolvedValue(undefined)
+            render(<ConversationHistoryComponent />)
+            await waitFor(() => expect(screen.getByTestId('conv-history-item-conv-1')).toBeInTheDocument())
+            openRowMenu('conv-1')
+            fireEvent.click(screen.getByTestId('conv-pin-btn-conv-1'))
+            openRowMenu('conv-1')
+            fireEvent.click(screen.getByTestId('conv-unpin-btn-conv-1'))
+            await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith('Conversation unpinned'))
+            await act(async () => { giveUp() })
+            expect(mockShowToast).toHaveBeenCalledTimes(1)
+            expect(screen.queryByText('Pinned')).not.toBeInTheDocument()
         })
 
         test('unpinning returns the item to the date groups and shows a toast', async () => {
@@ -1355,6 +1435,145 @@ describe('ConversationHistoryComponent', () => {
             expect(mockShowToast).toHaveBeenCalledWith('Project created')
         })
 
+        test('a move that a newer one took the place of leaves the newer one as it is, without a word (UA-851)', async () => {
+            const project = (projectId: string, name: string) => ({ projectId, name, createdAt: '2026-10-01T00:00:00Z', updatedAt: '2026-10-01T00:00:00Z' })
+            mockGetProjects.mockResolvedValue({ projects: [project('proj-1', 'Research'), project('proj-2', 'Travel')] })
+            let giveUp = () => {}
+            mockAssignToProject
+                .mockReturnValueOnce(new Promise((_resolve, reject) => { giveUp = () => reject(new ChangeReplacedError()) }))
+                .mockResolvedValue(undefined)
+            ;(unassignConversationFromProject as jest.Mock).mockRejectedValue(new ChangeReplacedError())
+            render(<ConversationHistoryComponent />)
+            await waitFor(() => expect(screen.getByTestId('conv-history-item-conv-1')).toBeInTheDocument())
+            const move = async (projectId: string) => {
+                openRowMenu('conv-1')
+                fireEvent.click(screen.getByTestId('conv-move-btn-conv-1'))
+                await act(async () => { fireEvent.click(screen.getByTestId(`move-to-project-${projectId}`)) })
+            }
+            await move('proj-1')
+            fireEvent.click(screen.getByTestId('conv-history-project-proj-1'))
+            await move('proj-2')
+            expect(mockShowToast).toHaveBeenCalledWith('Moved to Travel')
+            await act(async () => { giveUp() })
+            fireEvent.click(screen.getByTestId('conv-history-project-proj-2'))
+            expect(screen.getAllByTestId('conv-history-item-conv-1')).toHaveLength(1)
+            fireEvent.click(screen.getByTestId('conv-history-project-proj-2'))
+            expect(screen.queryByTestId('conv-history-item-conv-1')).not.toBeInTheDocument()
+            fireEvent.click(screen.getByTestId('conv-history-project-proj-2'))
+
+            mockShowToast.mockClear()
+            openRowMenu('conv-1')
+            fireEvent.click(screen.getByTestId('conv-move-btn-conv-1'))
+            await act(async () => { fireEvent.click(screen.getByTestId('remove-from-project-btn')) })
+            expect(unassignConversationFromProject).toHaveBeenCalled()
+            expect(mockShowToast).not.toHaveBeenCalled()
+        })
+
+        describe('a chat moved twice in a row (UA-861)', () => {
+            const PLACES = ['proj-0', 'proj-1', 'proj-2', 'proj-3']
+            type End = { answer: () => void; replace: () => void; refuse: () => void }
+            let ends: End[]
+
+            /** Opens the picker of conv-1, and first the project it is in. */
+            const openPicker = async () => {
+                for (const id of PLACES) {
+                    const row = screen.getByTestId(`conv-history-project-${id}`)
+                    if (row.getAttribute('aria-expanded') === 'false') await act(async () => { fireEvent.click(row) })
+                }
+                openRowMenu('conv-1')
+                fireEvent.click(screen.getByTestId('conv-move-btn-conv-1'))
+            }
+            const move = async (to: string | null) => {
+                await openPicker()
+                await act(async () => { fireEvent.click(screen.getByTestId(to ? `move-to-project-${to}` : 'remove-from-project-btn')) })
+            }
+
+            /** Opens the history with conv-1 in proj-0 and makes [moves] (null: out of its project), none answered yet. */
+            const movedTo = async (...moves: (string | null)[]) => {
+                ends = []
+                const send = () => new Promise<void>((resolve, reject) => {
+                    ends.push({ answer: resolve, replace: () => reject(new ChangeReplacedError()), refuse: () => reject(new Error('no')) })
+                })
+                jest.spyOn(console, 'error').mockImplementation(() => { })
+                mockGetProjects.mockResolvedValue({ projects: PLACES.map(id => ({ projectId: id, name: id, createdAt: '2026-10-01T00:00:00Z', updatedAt: '2026-10-01T00:00:00Z' })) })
+                const conversation = { ...defaultConversations[0], projectId: 'proj-0', projectName: 'proj-0' }
+                mockGetCustomerConversations.mockResolvedValue({ conversations: [conversation], lastEvaluatedKey: null })
+                mockGetProjectConversations.mockImplementation(async (_t: string, projectId: string) => ({
+                    conversations: projectId === 'proj-0' ? [conversation] : [],
+                    lastEvaluatedKey: null,
+                }))
+                mockAssignToProject.mockImplementation(send)
+                ;(unassignConversationFromProject as jest.Mock).mockImplementation(send)
+                render(<ConversationHistoryComponent />)
+                await waitFor(() => expect(screen.getByTestId('conv-history-project-proj-0')).toBeInTheDocument())
+                for (const to of moves) await move(to)
+            }
+            const end = (which: number, how: keyof End) => act(async () => { ends[which][how]() })
+            /** The project whose picker entry is the chat's own, null when it is in none. */
+            const place = async () => {
+                await openPicker()
+                const at = PLACES.find(id => (screen.getByTestId(`move-to-project-${id}`) as HTMLButtonElement).disabled)
+                return at ?? null
+            }
+
+            test('both fail: it is back where it was before them', async () => {
+                await movedTo('proj-1', 'proj-2')
+                await end(0, 'replace')
+                await end(1, 'refuse')
+                expect(await place()).toBe('proj-0')
+            })
+
+            test('the newer fails first: the same', async () => {
+                await movedTo('proj-1', null)
+                await end(1, 'refuse')
+                expect(await place()).toBe('proj-0')
+            })
+
+            test('the first was made and the second fails: it is where the first put it', async () => {
+                await movedTo('proj-1', 'proj-2')
+                await end(0, 'answer')
+                await end(1, 'refuse')
+                expect(await place()).toBe('proj-1')
+            })
+
+            test('the first is refused while the second is on its way: the second stands', async () => {
+                await movedTo('proj-1', 'proj-2')
+                await end(0, 'refuse')
+                await end(1, 'answer')
+                expect(await place()).toBe('proj-2')
+            })
+
+            test('an answer that comes after a newer one does not count for where it is', async () => {
+                await movedTo('proj-1', 'proj-2', 'proj-3')
+                await end(1, 'answer')
+                await end(0, 'answer')
+                await end(2, 'refuse')
+                expect(await place()).toBe('proj-2')
+            })
+
+            test('taken out of its project on another device since: a move that fails leaves it out', async () => {
+                await movedTo('proj-1')
+                await end(0, 'answer')
+                mockGetCustomerConversations.mockResolvedValue({ conversations: [defaultConversations[0]], lastEvaluatedKey: null })
+                await act(async () => { window.dispatchEvent(new CustomEvent(CONVERSATION_LIST_CHANGED_EVENT)) })
+                const chats = within(screen.getByTestId('chats-widget'))
+                fireEvent.click(await chats.findByTestId('conv-history-item-conv-1-more'))
+                fireEvent.click(screen.getByTestId('conv-move-btn-conv-1'))
+                await act(async () => { fireEvent.click(screen.getByTestId('move-to-project-proj-2')) })
+                expect(chats.queryByTestId('conv-history-item-conv-1')).not.toBeInTheDocument()
+                await end(1, 'refuse')
+                expect(chats.getByTestId('conv-history-item-conv-1')).toBeInTheDocument()
+            })
+
+            test('a move after the others ended starts from where they left it', async () => {
+                await movedTo('proj-1')
+                await end(0, 'answer')
+                await move('proj-2')
+                await end(1, 'refuse')
+                expect(await place()).toBe('proj-1')
+            })
+        })
+
         test('moves a conversation into a project via the picker', async () => {
             mockGetProjects.mockResolvedValue({
                 projects: [
@@ -1812,6 +2031,7 @@ describe('ConversationHistoryComponent', () => {
     })
 
     test('a row shows its vendors and when it was updated; a fork nests under its parent', async () => {
+        answerCalls({ 'GET /api/v1/providers': { providers: [] } })
         const today = new Date()
         today.setHours(9, 15, 0, 0)
         mockGetCustomerConversations.mockResolvedValue({
@@ -1898,6 +2118,7 @@ describe('ConversationHistoryComponent', () => {
 
             act(() => { window.dispatchEvent(new CustomEvent(CONVERSATION_LIST_CHANGED_EVENT)) })
             await waitFor(() => expect(mockGetCustomerConversations).toHaveBeenCalledTimes(3))
+            expect(mockGetProjects).toHaveBeenCalledTimes(2)
         })
 
         test('opens a conversation on Build, and deleting the open one returns to Build', async () => {

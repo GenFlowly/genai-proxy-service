@@ -45,7 +45,7 @@ jest.mock('../../../components/common/ShareModal/ShareModal', () => function Moc
     if (!props.isOpen) return null
     return (
         <div data-testid="share-modal">
-            <button onClick={() => props.onSave('SPECIFIC', [{ customerId: 'c1', role: 'EDIT' }], [])}>Save sharing</button>
+            <button onClick={() => props.onSave('SPECIFIC', [{ customerId: 'c1', username: 'ann', role: 'EDIT' }], [{ customerId: 'c2', username: 'bo' }])}>Save sharing</button>
         </div>
     )
 })
@@ -102,6 +102,7 @@ beforeEach(() => {
     jest.spyOn(instructionService, 'searchInstructions').mockResolvedValue({ instructions: [GPA, { ...GPA, version: 1 }] })
     jest.spyOn(instructionService, 'deleteInstruction').mockResolvedValue(undefined)
     jest.spyOn(instructionService, 'shareInstruction').mockResolvedValue(undefined)
+    jest.spyOn(instructionService, 'unshareInstruction').mockResolvedValue(undefined)
     jest.spyOn(moderationService, 'getSharedItemOwner').mockResolvedValue({ ownerCustomerId: 'C9', ownerName: 'Maria', ownerUsername: 'maria' } as any)
     jest.spyOn(versioningService, 'getDraft').mockResolvedValue({ publishedVersion: 4, draft: null })
     jest.spyOn(versioningService, 'saveDraft').mockImplementation(async (_t, _k, _id, req: any) => ({
@@ -109,6 +110,14 @@ beforeEach(() => {
     }))
     jest.spyOn(versioningService, 'commitDraft').mockResolvedValue({ version: 5 })
     jest.spyOn(versioningService, 'discardDraft').mockResolvedValue({ publishedVersion: 4, draft: null })
+    jest.spyOn(versioningService, 'restoreVersion').mockImplementation(async (_t, _k, _id, req): Promise<any> => ({
+        publishedVersion: 4,
+        draft: { baseVersion: 4, rev: 1, updatedAt: 'now', restoredFrom: req.version },
+        snapshot: { name: VC.name, blocks: [{ type: 'text', text: `Text of v${req.version}` }] },
+    }))
+    jest.spyOn(versioningService, 'getVersion').mockImplementation(async (_t, _k, _id, version): Promise<any> => ({
+        summary: { version, reason: 'COMMITTED', createdAt: '2026-11-30T12:00:00Z', authorId: 'C1' }, snapshot: { name: VC.name, blocks: [], frozen: {} }, text: '',
+    }))
     jest.spyOn(versioningService, 'getVersionHistory').mockResolvedValue({
         type: 'instructions', entityId: 'INS-VC', publishedVersion: 4, versions: HISTORY, draft: null,
     })
@@ -164,6 +173,17 @@ describe('the sidebar', () => {
         await userEvent.type(search, 'help')
         await waitFor(() => expect(rows()).toEqual(['General Purpose Assistant131 chats']))
         expect(instructionService.searchInstructions).toHaveBeenCalledWith('tok', 'help')
+    })
+
+    test('a search by keyword says what a key adds, and only while searching', async () => {
+        ;(instructionService.searchInstructions as jest.Mock).mockResolvedValue({ instructions: [GPA], notice: 'SEARCH_KEYWORD_ONLY' })
+        renderAt('/instructions/INS-VC')
+        await screen.findByTestId('instruction-sheet')
+        const search = screen.getByTestId('instructions-search')
+        await userEvent.type(search, 'help')
+        expect(await screen.findByTestId('search-notice')).toHaveTextContent('Results by keyword. Add an embedding key for meaning-based search.')
+        await userEvent.clear(search)
+        expect(screen.queryByTestId('search-notice')).not.toBeInTheDocument()
     })
 
     test('a failed search says so', async () => {
@@ -320,12 +340,60 @@ describe('the dock', () => {
         expect(screen.getByTestId('instruction-version')).toHaveTextContent('Draft · changes since v4')
     })
 
+    test('who can use it isn\'t "Only you" before the list is read, nor when it can\'t be', async () => {
+        const answers: ((error?: Error) => void)[] = []
+        jest.mocked(instructionService.getInstructionSharedUsers).mockImplementation(() => new Promise((resolve, reject) => {
+            answers.push(error => error ? reject(error) : resolve([]))
+        }))
+        renderAt('/instructions/INS-VC')
+        const sharing = await screen.findByTestId('instruction-details-sharing')
+        expect(sharing).toHaveTextContent('SharingLoading…')
+        await waitFor(() => expect(answers).toHaveLength(1))
+        await act(async () => answers[0](new Error('network')))
+        await waitFor(() => expect(sharing).toHaveTextContent("SharingCouldn't load who can open this."))
+
+        await userEvent.click(screen.getByTestId('instruction-manage-sharing'))
+        await userEvent.click(screen.getByText('Save sharing'))
+        await waitFor(() => expect(answers).toHaveLength(2))
+        await act(async () => answers[1]())
+        await waitFor(() => expect(sharing).toHaveTextContent('SharingOnly you'))
+    })
+
+    test('a list that can\'t be read again after a save is not shown as it was before', async () => {
+        renderAt('/instructions/INS-VC')
+        const sharing = await screen.findByTestId('instruction-details-sharing')
+        await waitFor(() => expect(sharing).toHaveTextContent('SharingOnly you'))
+        jest.mocked(instructionService.getInstructionSharedUsers).mockRejectedValue(new Error('network'))
+        await userEvent.click(screen.getByTestId('instruction-manage-sharing'))
+        await userEvent.click(screen.getByText('Save sharing'))
+        await waitFor(() => expect(sharing).toHaveTextContent("SharingCouldn't load who can open this."))
+    })
+
+    test('an instruction never committed is only yours, without asking', async () => {
+        renderAt('/instructions/new')
+        expect(await screen.findByTestId('instruction-details-sharing')).toHaveTextContent('SharingOnly you')
+        expect(instructionService.getInstructionSharedUsers).not.toHaveBeenCalled()
+    })
+
     test('Manage sharing saves who can use it', async () => {
         renderAt('/instructions/INS-VC')
         await userEvent.click(await screen.findByTestId('instruction-manage-sharing'))
         await userEvent.click(screen.getByText('Save sharing'))
         await waitFor(() => expect(instructionService.shareInstruction).toHaveBeenCalledWith('tok', 'INS-VC', 'c1', 'EDIT'))
         expect(mockShowToast).toHaveBeenCalledWith('Sharing saved.')
+    })
+
+    test('someone who could not be removed: it says who can still use it, saves the rest, and reads the list again', async () => {
+        jest.spyOn(console, 'error').mockImplementation(() => { })
+        ;(instructionService.unshareInstruction as jest.Mock).mockImplementation(async (_t, _id, customerId) => { if (customerId === 'c2') throw new Error('network') })
+        renderAt('/instructions/INS-VC')
+        await userEvent.click(await screen.findByTestId('instruction-manage-sharing'))
+        const read = (instructionService.getInstructionSharedUsers as jest.Mock).mock.calls.length
+        await userEvent.click(screen.getByText('Save sharing'))
+        await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith('Can still open it: @bo.'))
+        expect(instructionService.shareInstruction).toHaveBeenCalledWith('tok', 'INS-VC', 'c1', 'EDIT')
+        expect(mockShowToast).not.toHaveBeenCalledWith('Sharing saved.')
+        await waitFor(() => expect(instructionService.getInstructionSharedUsers).toHaveBeenCalledTimes(read + 1))
     })
 })
 
@@ -425,7 +493,7 @@ describe('phone', () => {
         await screen.findByTestId('instruction-sheet')
         expect(screen.queryByTestId('instructions-sidebar')).not.toBeInTheDocument()
         expect(screen.queryByTestId('instruction-dock')).not.toBeInTheDocument()
-        expect(screen.getByTestId('detail-row-details')).toHaveTextContent('v4 · Only you')
+        await waitFor(() => expect(screen.getByTestId('detail-row-details')).toHaveTextContent('v4 · Only you'))
         await waitFor(() => expect(screen.getByTestId('detail-row-usage')).toHaveTextContent('44 chats · last Nov 30, 2026'))
         expect(screen.getByTestId('detail-row-usage')).toHaveAttribute('href', '/instructions/INS-VC/usage')
         expect(screen.getByTestId('detail-row-versions')).toHaveAttribute('href', '/instructions/INS-VC/history')

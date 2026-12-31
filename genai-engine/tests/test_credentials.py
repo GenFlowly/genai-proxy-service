@@ -84,6 +84,21 @@ class CredentialResolverTest(unittest.TestCase):
         self.assertEqual(creds, {"groq_api_key": "gsk-real"})
         table.get_item.assert_called_once_with(Key={"customerId": "cust-1", "aiVendor": "groq"})
 
+    def test_a_key_held_for_its_accounts_deletion_is_none(self):
+        from encoding_library.utils import vendor_keys
+
+        self.assertEqual(vendor_keys.HELD_FOR_DELETION, credentials.HELD_FOR_DELETION)
+        ddb, kms, table = _fake_clients({})
+        row = {"apiKey": base64.b64encode(b"sk-oai").decode(), credentials.HELD_FOR_DELETION: True}
+        table.get_item.side_effect = lambda Key, ConsistentRead=False: {"Item": row}
+
+        self.assertIsNone(CredentialResolver(dynamodb_resource=ddb, kms_client=kms).api_key("cust-1", "openai"))
+        with patch.object(credentials, "_shared_clients", return_value=(ddb, kms)):
+            self.assertIsNone(credentials.stored_customer_key("cust-1", "OPENAI"))
+            kms.decrypt.assert_not_called()
+            del row[credentials.HELD_FOR_DELETION]
+            self.assertEqual("sk-oai", credentials.stored_customer_key("cust-1", "OPENAI"))
+
     def test_missing_key_returns_empty_dict(self):
         ddb, kms, _ = _fake_clients({})  # nothing stored
         r = CredentialResolver(dynamodb_resource=ddb, kms_client=kms)
