@@ -2718,6 +2718,8 @@
             "lastSync": "Last sync",
             "never": "Never",
             "pending": "Pending changes",
+            "onlyHere": "Only on this Mac",
+            "onlyHereText": "Drafts, and items the cloud can't take. They are safe here but not on your other devices.",
             "lastError": "Last error",
             "noError": "None",
             "syncNow": "Sync now",

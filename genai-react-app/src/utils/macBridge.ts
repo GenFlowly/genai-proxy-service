@@ -696,6 +696,8 @@ export interface MacPartition {
     current: boolean
     /** Null when the Mac app can't say what the account has on this Mac right now. */
     counts: { conversations: number; projects?: number; messages: number; agents: number; localAgents: number; jobs: number; instructions: number; parts: number } | null
+    /** How many things of the account the cloud doesn't have; null when the Mac app can't say. Absent in an older Mac app. */
+    unsynced?: number | null
 }
 
 /** The Mac app's bridge with the sync calls (UA-461), within version 3; feature-detected. */

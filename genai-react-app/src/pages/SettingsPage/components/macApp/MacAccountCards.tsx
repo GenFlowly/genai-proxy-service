@@ -65,6 +65,14 @@ export function MacAccountCards(): React.ReactElement | null {
     /** How many statuses the Mac app sent; one that came while the page was read is later than the one read. */
     const statusesSent = useRef(0)
 
+    /** The latest question for the accounts on this Mac; an answer to an earlier one shows nothing. */
+    const accountsAsked = useRef(0)
+    const readPartitions = useCallback(async () => {
+        const asked = ++accountsAsked.current
+        const accounts = bridge ? await bridge.partitions() : []
+        if (accountsAsked.current === asked) setPartitions(accounts)
+    }, [bridge])
+
     const load = useCallback(async () => {
         if (!identityBridge) {
             setLoading(false)
@@ -73,21 +81,20 @@ export function MacAccountCards(): React.ReactElement | null {
         try {
             setFailed(false)
             const sentBefore = statusesSent.current
-            const [who, sync, accounts] = await Promise.all([
+            const [who, sync] = await Promise.all([
                 identityBridge.identity(),
                 bridge ? bridge.syncStatus() : Promise.resolve(null),
-                bridge ? bridge.partitions() : Promise.resolve([]),
+                readPartitions(),
             ])
             setIdentity(who)
             if (statusesSent.current === sentBefore) setStatus(sync)
-            setPartitions(accounts)
         } catch (error) {
             console.error(error)
             setFailed(true)
         } finally {
             setLoading(false)
         }
-    }, [identityBridge, bridge])
+    }, [identityBridge, bridge, readPartitions])
 
     useEffect(() => {
         void load()
@@ -102,12 +109,14 @@ export function MacAccountCards(): React.ReactElement | null {
         const stopStatus = bridge?.onSyncStatus(next => {
             statusesSent.current += 1
             setStatus(next)
+            // What stays on this Mac is known once a sync has ended.
+            if (next.phase === 'idle') readPartitions().catch(console.error)
         })
         return () => {
             stopIdentity()
             stopStatus?.()
         }
-    }, [identityBridge, bridge, load])
+    }, [identityBridge, bridge, load, readPartitions])
 
     /**
      * One bridge call, the page read again after it, a toast when the Mac app refused. A sign-out ends, and data
@@ -158,6 +167,7 @@ export function MacAccountCards(): React.ReactElement | null {
     const offline = !!status && (!status.online || status.phase === 'offline')
     const local = status?.local ?? { conversations: 0, agents: 0, jobs: 0, instructions: 0, parts: 0, connectors: 0 }
     const localTotal = local.conversations + local.agents + local.jobs + (local.instructions ?? 0) + (local.parts ?? 0) + (local.connectors ?? 0) + (local.vendorKeys ?? 0)
+    const onlyHere = status?.phase === 'idle' && status.pendingCount === 0 ? partitions.find(partition => partition.current)?.unsynced ?? 0 : 0
     const size = narrow ? 'lg' : 'md'
 
     const identityPills = identity && hasAccount ? (
@@ -249,6 +259,15 @@ export function MacAccountCards(): React.ReactElement | null {
                                 action={<span className={styles.meta} data-testid="mac-account-pending">{status.pendingCount}</span>}
                                 stackOnNarrow={false}
                             />
+                            {onlyHere > 0 && (
+                                <SettingsRow
+                                    label={t('settingsPage.macAccount.onlyHere')}
+                                    description={t('settingsPage.macAccount.onlyHereText')}
+                                    action={<span className={styles.meta}>{onlyHere}</span>}
+                                    stackOnNarrow={false}
+                                    data-testid="mac-account-only-here"
+                                />
+                            )}
                             <SettingsRow
                                 label={t('settingsPage.macAccount.lastError')}
                                 action={<span className={styles.meta} data-testid="mac-account-last-error">{status.lastError ? syncErrorText(status.lastError, status.minimumVersion) : t('settingsPage.macAccount.noError')}</span>}
