@@ -1,0 +1,68 @@
+{
+  "entries": [
+    {
+      "id": "github",
+      "name": "GitHub",
+      "descriptionKey": "connectorCatalog.github",
+      "logo": "github",
+      "address": "https://api.githubcopilot.com/mcp/",
+      "connects": "key"
+    },
+    {
+      "id": "linear",
+      "name": "Linear",
+      "descriptionKey": "connectorCatalog.linear",
+      "logo": "linear",
+      "address": "https://mcp.linear.app/mcp",
+      "connects": "key"
+    },
+    {
+      "id": "stripe",
+      "name": "Stripe",
+      "descriptionKey": "connectorCatalog.stripe",
+      "logo": "stripe",
+      "address": "https://mcp.stripe.com",
+      "connects": "key"
+    },
+    {
+      "id": "supabase",
+      "name": "Supabase",
+      "descriptionKey": "connectorCatalog.supabase",
+      "logo": "supabase",
+      "address": "https://mcp.supabase.com/mcp",
+      "connects": "key"
+    },
+    {
+      "id": "huggingface",
+      "name": "Hugging Face",
+      "descriptionKey": "connectorCatalog.huggingface",
+      "logo": "huggingface",
+      "address": "https://huggingface.co/mcp",
+      "connects": "none"
+    },
+    {
+      "id": "context7",
+      "name": "Context7",
+      "descriptionKey": "connectorCatalog.context7",
+      "logo": "context7",
+      "address": "https://mcp.context7.com/mcp",
+      "connects": "none"
+    },
+    {
+      "id": "deepwiki",
+      "name": "DeepWiki",
+      "descriptionKey": "connectorCatalog.deepwiki",
+      "logo": "deepwiki",
+      "address": "https://mcp.deepwiki.com/mcp",
+      "connects": "none"
+    },
+    {
+      "id": "cloudflare-docs",
+      "name": "Cloudflare Docs",
+      "descriptionKey": "connectorCatalog.cloudflareDocs",
+      "logo": "cloudflare",
+      "address": "https://docs.mcp.cloudflare.com/mcp",
+      "connects": "none"
+    }
+  ]
+}

@@ -1,0 +1,74 @@
+@import '../../../styles/themes.scss';
+
+.tile {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    width: 100%;
+    height: 100%;
+    min-height: 4.5rem;
+    padding: 0.75rem 1rem;
+    text-align: left;
+    background: transparent;
+    border: 1px solid $color-border;
+    border-radius: 8px;
+    color: $color-text-primary;
+    cursor: pointer;
+
+    &:hover,
+    &:focus-visible {
+        border-color: $color-primary;
+    }
+}
+
+.logo {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    width: 2.25rem;
+    height: 2.25rem;
+    border-radius: 8px;
+    border: 1px solid $color-border;
+    color: $color-text-primary;
+}
+
+.letter {
+    font-size: 1rem;
+    font-weight: 600;
+    line-height: 1;
+}
+
+.text {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 0.15rem;
+    min-width: 0;
+}
+
+.name {
+    font-size: 0.95rem;
+    font-weight: 600;
+}
+
+.description {
+    font-size: 0.8125rem;
+    color: $color-text-muted;
+}
+
+.state {
+    flex-shrink: 0;
+}
+
+.connects {
+    font-size: 0.75rem;
+    color: $color-text-muted;
+    white-space: nowrap;
+}
+
+.note {
+    margin: 0;
+    font-size: 0.875rem;
+    color: $color-text-muted;
+}
