@@ -1,5 +1,5 @@
 import React from 'react'
-import { render, screen, act, fireEvent, cleanup } from '@testing-library/react'
+import { render, screen, act, fireEvent, cleanup, waitFor } from '@testing-library/react'
 import { useServiceWorkerUpdate } from './useServiceWorkerUpdate'
 import { SW_UPDATE_AVAILABLE_EVENT } from '../serviceWorkerRegistration'
 
@@ -53,6 +53,39 @@ describe('useServiceWorkerUpdate', () => {
         unmount()
         dispatchUpdate({} as ServiceWorker)
         expect(screen.queryByText('available')).not.toBeInTheDocument()
+    })
+
+    describe('a worker that was waiting before the page listened', () => {
+        const registered = (waiting: unknown, controller: unknown) => {
+            const container = Object.assign(new EventTarget(), { controller, getRegistration: async () => ({ waiting }) })
+            Object.defineProperty(navigator, 'serviceWorker', { value: container, configurable: true })
+        }
+
+        afterEach(() => {
+            cleanup()
+            delete (navigator as any).serviceWorker
+        })
+
+        test('is reported, and applied', async () => {
+            const postMessage = jest.fn()
+            registered({ postMessage }, {})
+            render(<Probe />)
+            expect(await screen.findByText('available')).toBeInTheDocument()
+            fireEvent.click(screen.getByText('apply'))
+            expect(postMessage).toHaveBeenCalledWith({ type: 'SKIP_WAITING' })
+        })
+
+        test.each([
+            ['no worker waits', null, {}],
+            ['the page is not run by an earlier worker', {}, null],
+        ])('is not reported when %s', async (_name, waiting, controller) => {
+            registered(waiting, controller)
+            const read = jest.spyOn(navigator.serviceWorker, 'getRegistration')
+            render(<Probe />)
+            await waitFor(() => expect(read).toHaveBeenCalled())
+            await read.mock.results[0].value
+            expect(screen.getByText('none')).toBeInTheDocument()
+        })
     })
 
     test('reloads once the new worker takes control', () => {
