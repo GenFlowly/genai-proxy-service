@@ -223,6 +223,35 @@ class McpDiscoverTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(out.tool_count, 1)
         self.assertEqual(out.tools[0].name, "search")
 
+    async def test_the_real_mcp_client_reports_the_servers_name_and_tools(self):
+        # The SDK's own Client against an in-memory server: a fake shaped like the code would
+        # pass whatever attribute the code reads, as UA-983's did.
+        from contextlib import asynccontextmanager
+
+        from graph_tools.providers import mcp_tool
+        from mcp import Client
+        from mcp.server.mcpserver import MCPServer
+
+        server = MCPServer("Fake Wiki")
+
+        @server.tool()
+        def ask_question(question: str) -> str:
+            """Answers a question about a repository."""
+            return question
+
+        @asynccontextmanager
+        async def in_memory(_url, _headers, _timeout, *, customer_id):
+            async with Client(server) as client:
+                yield client
+
+        with patch.object(mcp_tool, "mcp_session", in_memory):
+            name, tools = await connectors._list_mcp_tools("https://mcp.example.com/mcp", {}, [], "c1")
+
+        self.assertEqual(name, "Fake Wiki")
+        self.assertEqual([tool.name for tool in tools], ["ask_question"])
+        self.assertEqual(tools[0].description, "Answers a question about a repository.")
+        self.assertIn("question", tools[0].inputSchema["properties"])
+
     async def test_credentials_are_resolved_not_accepted_from_the_caller(self):
         # The request model has no field for a credential value at all.
         self.assertNotIn("credentials", McpDiscoverRequest.model_fields)

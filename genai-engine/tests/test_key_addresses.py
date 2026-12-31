@@ -381,7 +381,7 @@ class CallerTests(KeyTestCase):
             async def call_tool(_name, _args):
                 return SimpleNamespace(content=said, is_error=self.status != 200)
 
-            yield SimpleNamespace(initialize_result=SimpleNamespace(server_info=SimpleNamespace(name=said)), list_tools=list_tools, call_tool=call_tool)
+            yield SimpleNamespace(server_info=SimpleNamespace(name=said), list_tools=list_tools, call_tool=call_tool)
 
         for patched in (
             patch.object(safe_client, "request", request), patch.object(safe_client, "validate_url", return_value=("h", 443)),

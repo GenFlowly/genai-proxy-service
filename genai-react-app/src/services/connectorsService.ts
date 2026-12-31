@@ -265,6 +265,57 @@ export function freeCredentialRef(url: string, address: string, connectors: Conn
     return ref
 }
 
+/** How a popular connector is connected: with a key the person types, or with nothing. */
+export type CatalogConnects = 'key' | 'none'
+
+/**
+ * A popular connector, from the cloud's reviewed list (genai-proxy-server
+ * src/main/resources/connectors/catalog.json). `descriptionKey` is an i18n key;
+ * `logo` a Simple Icons slug.
+ */
+export interface CatalogEntry {
+    id: string
+    name: string
+    descriptionKey: string
+    logo: string
+    address: string
+    connects: CatalogConnects
+}
+
+export interface ConnectorCatalogResponse {
+    entries: CatalogEntry[]
+}
+
+/** An MCP address as two spellings of it compare: host in lower case, no trailing slash. */
+export function sameServerAddress(a: string, b: string): boolean {
+    const normal = (address: string) => {
+        try {
+            const url = new URL(address.trim())
+            return `${url.protocol}//${url.host.toLowerCase()}${url.pathname.replace(/\/+$/, '')}${url.search}`
+        } catch {
+            return address.trim()
+        }
+    }
+    return normal(a) === normal(b)
+}
+
+/** The popular connectors the page offers as tiles. */
+export async function getConnectorCatalog(token: string): Promise<ConnectorCatalogResponse> {
+    const response = await fetchWithRetry(endpoints.connectorCatalog, {
+        method: HttpMethod.GET,
+        headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+        },
+    })
+
+    if (!response.ok) {
+        throw await errorFrom(response, 'Get connector catalog failed')
+    }
+
+    return (await response.json()) as ConnectorCatalogResponse
+}
+
 /** Every connector the customer has, derived from their tools. */
 export async function listConnectors(token: string): Promise<ListConnectorsResponse> {
     const response = await fetchWithRetry(endpoints.connectors, {
