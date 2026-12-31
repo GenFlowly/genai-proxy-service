@@ -578,9 +578,9 @@ class RecoveryPacingTest(unittest.IsolatedAsyncioTestCase):
                 await runs._run_agent_graph("recovered-x", dict(_RUN_INPUT))
                 self.assertEqual(self.rows["recovered-x"], {"crashes": counted, "at_work": False, "steps": steps})
 
-    async def _crash_again_and_again(self, waits) -> tuple[list, dict]:
-        """Four starts of an engine with two recovered runs, `waits` and one under which it breaks down each time: how
-        often each worked when it did, and what became of them at the fifth."""
+    async def _crash_again_and_again(self, waits, waiting) -> tuple[list, dict]:
+        """Four starts of an engine with two recovered runs, `waits` and one under which it breaks down each time, once
+        `waiting` is set: how often each worked when it did, and what became of them at the fifth."""
         loads, at_work = [], asyncio.Event()
 
         class Kills(_FakeGraph):
@@ -597,12 +597,13 @@ class RecoveryPacingTest(unittest.IsolatedAsyncioTestCase):
              patch.object(runs, "_give_up", AsyncMock(side_effect=RuntimeError("given up"))):
             for _ in range(4):
                 at_work.clear()
+                waiting.clear()
                 started = {name: asyncio.create_task(runs._run_agent_graph(f"recovered-{name}", {**_RUN_INPUT, "graph_id": name}))
                            for name in ("waits", "kills")}
                 if (await asyncio.wait({started["kills"], asyncio.create_task(at_work.wait())}, timeout=10,
                                        return_when=asyncio.FIRST_COMPLETED))[0] == set():
                     self.fail("the run that kills never worked")
-                await asyncio.sleep(0.1)
+                await asyncio.wait_for(waiting.wait(), 10)
                 ended = {name: str(task.exception()) for name, task in started.items() if task.done()}
                 for task in started.values():  # the engine breaks down: nobody notes anything any more
                     task.cancel()
@@ -616,11 +617,14 @@ class RecoveryPacingTest(unittest.IsolatedAsyncioTestCase):
                 snap.interrupts = [SimpleNamespace(value={"type": "coding_agent", "job": "J", "time_limit_sec": 3600})]
                 return snap
 
+        waiting = asyncio.Event()
+
         async def job(_request):
+            waiting.set()
             await asyncio.sleep(3600)
 
         with patch.object(runs, "_wait_for_coding_job", job):
-            loads, ended = await self._crash_again_and_again(Coding())
+            loads, ended = await self._crash_again_and_again(Coding(), waiting)
         self.assertEqual(ended, {"kills": "given up"})
         self.assertEqual((loads.count("waits"), loads.count("kills")), (4, 3))
         self.assertEqual(self.rows["recovered-waits"], {"crashes": 0, "at_work": False, "steps": 0})

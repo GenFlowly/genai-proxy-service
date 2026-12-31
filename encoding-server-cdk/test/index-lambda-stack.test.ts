@@ -275,11 +275,3 @@ test('both stages can be deployed by hand, production from main only', () => {
     if (name.startsWith('prod-')) assert.match(workflow, /^    if: github\.ref == 'refs\/heads\/main'/m, name);
   }
 });
-
-// CloudFormation refuses to take an export away while another stack imports it.
-test("development's Lambda stack lets go of the old secrets before the data stack takes their exports away", () => {
-  const steps = readFileSync(join(__dirname, '../../.github/workflows/dev-encoding-server.yml'), 'utf8');
-  const alone = steps.indexOf('cdk deploy encoding-service-IndexLambdaStack --exclusively');
-  const all = steps.indexOf('cdk deploy encoding-service-S3Stack encoding-service-IndexDataStack');
-  assert.ok(alone > 0 && alone < all);
-});

@@ -186,20 +186,6 @@ jobs:
           docker rmi index-lambda:${GITHUB_SHA::7}
           docker system prune -f
 
-      # A stack's export can't go while another stack imports it, and the data stack deploys first. So a Lambda stack
-      # that still imports the Postgres secrets lets go of them before. Production never had one: this step goes once
-      # development has been through it.
-      - name: Let IndexLambdaStack go of the Postgres secrets
-        working-directory: ${{ env.ENCODING_CDK_PATH }}
-        env:
-          INDEX_IMAGE_TAG: ${{ env.INDEX_IMAGE_TAG }}
-          EMBEDDING_DEFAULT_MODELS: ${{ vars.EMBEDDING_DEFAULT_MODELS }}
-        run: |
-          TEMPLATE=$(aws cloudformation get-template --stack-name encoding-service-IndexLambdaStack --query TemplateBody --output json || true)
-          if grep -q 'ExportsOutputRefIndexPostgres' <<< "$TEMPLATE"; then
-            node_modules/.bin/cdk deploy encoding-service-IndexLambdaStack --exclusively --require-approval never
-          fi
-
       # S3Stack holds the documents' buckets; nothing here writes to them.
       - name: Deploy S3Stack, IndexDataStack, IndexLambdaStack
         working-directory: ${{ env.ENCODING_CDK_PATH }}

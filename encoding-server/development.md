@@ -283,7 +283,21 @@ the first deploy without them is through.
            | {name: .Properties.TableName, kept: .DeletionPolicy}'
    ```
 
-2. **Delete them in this order**, since each uses what the next ones export. Wait for each to be gone.
+2. **Take the API off its own address.** A custom domain that a person mapped to the API stops `ApiGatewayStack` with
+   `DELETE_FAILED` on its `Stage`. This deletes the mappings to this API only:
+
+   ```sh
+   API=$(aws cloudformation describe-stack-resources --stack-name encoding-service-ApiGatewayStack \
+     --query "StackResources[?ResourceType=='AWS::ApiGatewayV2::Api'].PhysicalResourceId" --output text)
+   for domain in $([ -n "$API" ] && aws apigatewayv2 get-domain-names --query 'Items[].DomainName' --output text); do
+     for id in $(aws apigatewayv2 get-api-mappings --domain-name "$domain" --query "Items[?ApiId=='$API'].ApiMappingId" --output text); do
+       echo "$domain $id" && aws apigatewayv2 delete-api-mapping --domain-name "$domain" --api-mapping-id "$id"
+     done
+   done
+   ```
+
+   The domain itself, its certificate and its DNS record in Cloudflare have no use after that.
+3. **Delete them in this order**, since each uses what the next ones export. Wait for each to be gone.
 
    ```sh
    for stack in ApiGatewayStack StepFunctionsV2Stack LambdaStack SqsStack; do
@@ -292,10 +306,12 @@ the first deploy without them is through.
    done
    ```
 
+   It stops at a `DELETE_FAILED`. With "concurrent update operation" (409) as the reason, start it again: it goes on where it was.
+
    With `SqsStack` go the earlier queue, its dead letter queue and what is in them.
-3. **What stays:** the two tables of step 1, which then belong to no stack; the table `VectorSyncPending`; the buckets
+4. **What stays:** the two tables of step 1, which then belong to no stack; the table `VectorSyncPending`; the buckets
    `encoding-service-<stage>-bucket` and `genflowly-<stage>-customer-documents`; the vectors of the customers.
-4. **Last, the five earlier image repositories.** `lib/ecr-stack.ts` keeps them, and their `exportValue` lines, only for these
+5. **Last, the five earlier image repositories.** `lib/ecr-stack.ts` keeps them, and their `exportValue` lines, only for these
    stacks: take both out, and those of `lib/s3-stack.ts`. Where they are kept after that deploy, as on production,
    `aws ecr delete-repository --force --repository-name <name>` removes one.
 
