@@ -94,6 +94,26 @@ describe('the Terminal switch', () => {
     expect(state.on).toBe(true);
   });
 
+  it("gives the copy Claude Code's .claude.json, which it reads inside CLAUDE_CONFIG_DIR, and keeps the copy's own (UA-991)", async () => {
+    layClaudeCodeHome(home);
+    home.file('.claude.json', JSON.stringify({ mcpServers: { grafana: { command: 'docker' } }, projects: {} }));
+    const first = await toggle.turnOn();
+    const copied = path.join(first.claudeCopy, '.claude.json');
+    expect(JSON.parse(fs.readFileSync(copied, 'utf8'))).toEqual({ mcpServers: { grafana: { command: 'docker' } }, projects: {} });
+    expect(fs.statSync(copied).mode & 0o777).toBe(0o600);
+    expect(log).toHaveBeenCalledWith('vendor config copied', { vendor: 'claude-code', from: path.join(home.root, '.claude.json'), to: first.claudeCopy });
+
+    fs.writeFileSync(copied, '{"edited": "in Terminal"}');
+    await toggle.turnOff();
+    await toggle.turnOn();
+    expect(fs.readFileSync(copied, 'utf8')).toBe('{"edited": "in Terminal"}');
+
+    fs.rmSync(copied);
+    await toggle.turnOff();
+    await toggle.turnOn();
+    expect(fs.existsSync(copied)).toBe(true);
+  });
+
   it('turning off keeps the copies and the date they were made; turning on again copies nothing', async () => {
     layClaudeCodeHome(home);
     layCodexHome(home);
@@ -168,8 +188,7 @@ describe('the Terminal switch', () => {
     const real = vendorHomes({}, home.root, home.root);
     expect(toggle.homes()).toEqual(real);
     await toggle.turnOn();
-    expect(toggle.homes()).toEqual({ ...real, claudeCode: store.paths.vendorCopy('claude-code'), codex: store.paths.vendorCopy('codex') });
-    expect(toggle.homes().claudeJson).toBe(path.join(home.root, '.claude.json'));
+    expect(toggle.homes()).toEqual({ ...real, claudeCode: store.paths.vendorCopy('claude-code'), claudeJson: path.join(store.paths.vendorCopy('claude-code'), '.claude.json'), codex: store.paths.vendorCopy('codex') });
     await toggle.turnOff();
     expect(toggle.homes()).toEqual(real);
   });

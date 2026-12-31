@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { harnessHomes } from '../agentConnections/homes';
 import type { Vendor } from './model';
 
 /** Where each vendor keeps its data on this Mac. */
@@ -28,7 +29,7 @@ export function vendorHomes(env: NodeJS.ProcessEnv = process.env, home = os.home
   return {
     home: base,
     claudeCode: abs(moved('CLAUDE_CONFIG_DIR')) ?? path.join(base, '.claude'),
-    claudeJson: path.join(base, '.claude.json'),
+    claudeJson: harnessHomes(env, base, !!sourcesHome).claudeJson,
     codex: abs(moved('CODEX_HOME')) ?? path.join(base, '.codex'),
     opencodeData: path.join(abs(moved('XDG_DATA_HOME')) ?? path.join(base, '.local', 'share'), 'opencode'),
     opencodeConfig: path.join(abs(moved('XDG_CONFIG_HOME')) ?? path.join(base, '.config'), 'opencode'),
