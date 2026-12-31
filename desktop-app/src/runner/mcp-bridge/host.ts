@@ -8,10 +8,10 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, CallToolResult, ListToolsRequestSchema, Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { McpStdioServer, PermissionLevel } from '../../adapters/types';
 import type { HeldConnectors } from '../../connectors/held';
-import { callFailure, ConnectorCaller } from '../../connectors/caller';
 import { ADDRESS_NOT_ALLOWED, ADDRESS_REFUSED, checkServer, ConnectorCallError, KEY_NOT_ALLOWED, type Permit, type RemoteOptions } from '../../connectors/mcpRemote';
 import { operationOrigins } from '../../connectors/origins';
-import type { FetchDeps } from '../../connectors/safeClient';
+import type { EngineConnectorAnswer } from '../../engine/app';
+import type { ConnectorTickets } from '../../engine/connectorGateway';
 import type { Partition, StoredConnector } from '../../store/buildStore';
 import type { ApiReply, ReportedTool } from '../api';
 import type { JobMcpServer } from '../job';
@@ -71,6 +71,8 @@ export const LEFT_OUT_MESSAGES = {
   CONNECTOR_LEFT_OUT_KEY_NOT_ALLOWED: "{name} is left out of this run: sending its key to {address} wasn't allowed on this Mac. Run it again at this Mac and choose Allow.",
   /** UA-801: the connector leads to an address no connector here may use, such as this Mac's own. */
   CONNECTOR_LEFT_OUT_REFUSED: '{name} is left out of this run: {address} leads to an address a connector on this Mac may not use.',
+  /** UA-964: the engine on this Mac, which calls the connector, is starting, restarting or couldn't start. */
+  CONNECTOR_LEFT_OUT_ENGINE: "{name} is left out of this run: the engine on this Mac isn't running yet. Run it again once it has started.",
 } as const;
 
 export type LeftOutCode = keyof typeof LEFT_OUT_MESSAGES;
@@ -89,6 +91,26 @@ export interface LeftOut {
   name: string;
   reason: string;
   message?: { code: LeftOutCode; params: Record<string, string>; text: string };
+}
+
+/** A held connector's tools as they were approved: an MCP server's discovered ones, an API's operations. */
+function connectorTools(connector: StoredConnector): Tool[] {
+  const schema = (value: unknown): Tool['inputSchema'] => {
+    let parsed = value;
+    if (typeof parsed === 'string') {
+      try {
+        parsed = JSON.parse(parsed);
+      } catch {
+        parsed = null;
+      }
+    }
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) && (parsed as { type?: unknown }).type === 'object' ? parsed as Tool['inputSchema'] : { type: 'object' };
+  };
+  if (connector.kind === 'mcp') return connector.tools.map((t) => ({ name: t.name, description: t.description, inputSchema: schema(t.inputSchema) }));
+  return connector.operations.flatMap((op) => {
+    const row = op as { name?: unknown; description?: unknown; parameters?: unknown } | null;
+    return row && typeof row.name === 'string' && row.name ? [{ name: row.name, description: typeof row.description === 'string' ? row.description : '', inputSchema: schema(row.parameters) }] : [];
+  });
 }
 
 /** The MCP bridge's limits for a job's connector calls (McpBridgeActivity.kt), kept when this Mac makes them itself. */
@@ -146,9 +168,22 @@ export interface HostConnectors {
   remote?: RemoteOptions;
   /** Whether an MCP connector may reach a server at a private address: the person's approval on this Mac (UA-801). Without it none may. */
   addressGate: Pick<ConnectorAddressGate, 'allow'>;
-  /** How an OpenAPI connector's operation is sent (connectors/httpTool.ts); without it, such a connector is left out. */
-  fetch?: FetchDeps;
+  /** The engine on this Mac, which makes each call through its connector gateway (UA-964); null where none runs, which leaves such connectors out. */
+  engine: EngineConnectors | null;
 }
+
+/** The engine as a run's connectors reach it: whether it is up, the run's tickets, and the call itself. */
+export interface EngineConnectors {
+  /** True once it is ready within `ms`; false at once while it installs or once it failed. */
+  ready(ms: number): Promise<boolean>;
+  tickets: Pick<ConnectorTickets, 'mint'>;
+  call(partition: string, connectorId: string, tool: string, args: Record<string, unknown>, ticket: string, signal: AbortSignal): Promise<EngineConnectorAnswer>;
+}
+
+/** How long a run's start waits for an engine that is starting before its connectors are left out. */
+export const ENGINE_WAIT_MS = 20_000;
+/** What a call the engine couldn't take is recorded as. */
+const ENGINE_NOT_RUNNING = 'CONNECTOR_ENGINE_NOT_RUNNING';
 
 /** What the recall tools search for a job: the app's searcher, scoped to the job's workspace record and the global notes. */
 export interface RecallOptions {
@@ -379,21 +414,23 @@ export class McpHost {
 
   /**
    * A connector this Mac holds, served from the app: its approved tools listed as they were approved,
-   * each call made here with the key read from the vault just then, and kept in the job's record. An
-   * MCP connector keeps one connection for the run, opened at the first call. One that leads to a
-   * private address, or whose key was never allowed to go to its address, is put to the person before
-   * the run starts, as a local server is, and is left out when they don't allow it; each connection is
-   * checked again, an API connector's call at the origin it really goes to, and the same question is
-   * asked at most once a run while the key stays the same.
+   * each call made by the engine on this Mac (the cloud's own code, through the connector gateway,
+   * which adds the key read from the vault just then) and kept in the job's record. One that leads to
+   * a private address, or whose key was never allowed to go to its address, is put to the person
+   * before the run starts, as a local server is, and is left out when they don't allow it; each
+   * connection is checked again by the gateway, which asks this run's questions through the call's
+   * ticket, the same question at most once a run while the key stays the same. While the engine
+   * isn't running the connector is left out, and a call it can't take fails: no other way calls it.
    */
   private async heldConnector(name: string, connector: StoredConnector) {
-    const { held, fetch, addressGate, partition } = this.options.connectors!;
+    const { held, addressGate, partition, engine } = this.options.connectors!;
     const remote: RemoteOptions = { ...this.options.connectors!.remote, signal: this.closing.signal };
     const ended = this.options.signal ? AbortSignal.any([this.options.signal, this.closing.signal]) : this.closing.signal;
     const { log } = this.options;
-    if (connector.kind === 'openapi' && !fetch) {
-      this.skipped.push({ name: connector.label, reason: "this Mac app can't call it yet" });
-      log('mcp server skipped', { server: connector.id, reason: 'no operation runner' });
+    if (!engine || !(await engine.ready(ENGINE_WAIT_MS))) {
+      const params = { name: connector.label };
+      this.skipped.push({ name: connector.label, reason: "the engine on this Mac isn't running", message: { code: 'CONNECTOR_LEFT_OUT_ENGINE', params, text: leftOutText('CONNECTOR_LEFT_OUT_ENGINE', params) } });
+      log('mcp server skipped', { server: connector.id, reason: 'engine not running' });
       return null;
     }
     const answers = new Map<string, Promise<boolean>>();
@@ -413,9 +450,9 @@ export class McpHost {
       log('mcp server skipped', { server: connector.id, reason: `${what} not allowed on this Mac` });
       return null;
     }
-    const caller = new ConnectorCaller(connector, { key: () => held.key(connector), permit, remote, fetch: fetch ?? {} });
+    const tools = connectorTools(connector);
     return {
-      list: async (): Promise<Tool[]> => caller.tools,
+      list: async (): Promise<Tool[]> => tools,
       call: async (tool: string, args: Record<string, unknown>): Promise<CallToolResult> => {
         const argumentsText = JSON.stringify(args);
         const record: Record<string, unknown> = {
@@ -426,23 +463,27 @@ export class McpHost {
           this.options.recordCall?.({ ...record, status: 'refused', durationMs: 0, code });
           return text(said, true);
         };
-        if (!caller.has(tool)) return refuse('CODING_MCP_TOOL_NOT_FOUND', `No tool named ${tool}.`);
+        if (!tools.some((t) => t.name === tool)) return refuse('CODING_MCP_TOOL_NOT_FOUND', `No tool named ${tool}.`);
         if (argumentsText.length > MAX_CONNECTOR_ARGUMENT_CHARS) return refuse('CODING_MCP_ARGUMENTS_TOO_LARGE', `The arguments to ${tool} are over ${MAX_CONNECTOR_ARGUMENT_CHARS} characters.`);
         if (this.connectorCalls >= MAX_CONNECTOR_CALLS) return refuse('CODING_MCP_CALL_LIMIT', `This run has made its ${MAX_CONNECTOR_CALLS} connector calls.`);
         this.connectorCalls++;
         const started = Date.now();
+        const ticket = engine.tickets.mint({ partition, connectorId: connector.id, permit, ...(this.options.by && { by: this.options.by }), signal: ended });
         try {
-          const answer = await caller.call(tool, args);
+          const answer = await engine.call(partition, connector.id, tool, args, ticket.value, ended).catch((): EngineConnectorAnswer => ({ text: '', isError: true, code: ENGINE_NOT_RUNNING }));
+          if (answer.code) {
+            const said = answer.code === ENGINE_NOT_RUNNING ? `The call to ${tool} didn't go through: the engine on this Mac isn't running right now.` : answer.text || `The call to ${tool} didn't go through (${answer.code}).`;
+            this.options.recordCall?.({ ...record, status: 'failed', durationMs: Date.now() - started, code: answer.code });
+            log('connector call failed', { server: connector.id, code: answer.code });
+            return text(said, true);
+          }
           const chars = answer.text.length;
           this.options.recordCall?.({ ...record, status: 'used', durationMs: Date.now() - started, excerpt: answer.text.slice(0, RECORD_EXCERPT_CHARS), resultChars: chars, isError: answer.isError });
           log('connector called', { server: connector.id, ok: !answer.isError, ms: Date.now() - started });
           const shown = chars > MAX_CONNECTOR_RESULT_CHARS ? `${answer.text.slice(0, MAX_CONNECTOR_RESULT_CHARS)}\n\n[Cut at ${MAX_CONNECTOR_RESULT_CHARS} of ${chars} characters.]` : answer.text;
           return text(shown || 'The call succeeded but returned no content.', answer.isError);
-        } catch (error) {
-          const { code, text: said } = callFailure(error, connector.label, tool);
-          this.options.recordCall?.({ ...record, status: 'failed', durationMs: Date.now() - started, code });
-          log('connector call failed', { server: connector.id, code });
-          return text(said, true);
+        } finally {
+          ticket.drop();
         }
       },
     };
@@ -466,10 +507,9 @@ export class McpHost {
     if (!connector.credentialRef) return null;
     // No API connector reaches a private address, so nobody is asked about one.
     const onlyPublic: Permit = async (server) => (server.isPublic ? permit(server) : true);
-    const { fetch } = this.options.connectors!;
     const origins = operationOrigins(connector.operations);
     const codes: (LeftOutCode | null)[] = [];
-    for (const origin of origins) codes.push(await refusalOf(origin, onlyPublic, { ...remote, lookup: fetch?.lookup ?? remote.lookup }));
+    for (const origin of origins) codes.push(await refusalOf(origin, onlyPublic, remote));
     return origins.length && codes.every((code) => code === 'CONNECTOR_LEFT_OUT_KEY_NOT_ALLOWED') ? { code: 'CONNECTOR_LEFT_OUT_KEY_NOT_ALLOWED', address: origins[0] } : null;
   }
 

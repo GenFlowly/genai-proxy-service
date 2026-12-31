@@ -7,6 +7,7 @@ import type { AskedBy } from '../runner/mcp-bridge/questions';
 import type { VendorKeyNamespace } from '../runner/secrets';
 import { isVendorKeyUploadItem, type VendorKeyUploadItem, type VendorKeyUploadOutcome } from '../sync/vendorKeyUpload';
 import type { CloudGateway } from './cloud';
+import { type ConnectorGateway, connectorRoute } from './connectorGateway';
 import { GATEWAY_CODES } from './contract';
 import type { VendorGateway } from './gateway';
 import type { HostSocket } from './supervisor';
@@ -58,8 +59,6 @@ export interface McpCallResult {
 export interface McpPort {
   /** `caller` is aborted once the sidecar no longer waits for the answer; `by` is the agent that calls, when the sidecar names it. */
   call(partition: string, serverId: string, tool: string, args: Record<string, unknown>, from?: { caller?: AbortSignal; by?: AskedBy }): Promise<McpCallResult | null>;
-  /** The same for a remote connector of the partition (engine/connectorCalls.ts), called by the app with its key. */
-  connector(partition: string, connectorId: string, tool: string, args: Record<string, unknown>, from?: { caller?: AbortSignal; by?: AskedBy }): Promise<McpCallResult | null>;
 }
 
 /** A vendor key the vault holds for a partition: its namespace and vendor, never its value. */
@@ -94,6 +93,10 @@ export interface AgentsPort {
 
 export interface EngineHostOptions {
   gateway: VendorGateway;
+  /** `/connector/…` and `/connector-draft/…`: a connector's call with its key added (UA-962); without it those routes answer 404. */
+  connectorGateway?: Pick<ConnectorGateway, 'handle'>;
+  /** `GET /host/connector-keys`: the partition's connector keys the vault holds, by name, with the names of their credentials; never a value. */
+  connectorKeys?(partition: string): Promise<Record<string, string[]>>;
   coding: CodingPort;
   mcp: McpPort;
   /** `/host/keys…`; without it those routes answer 404. */
@@ -213,7 +216,8 @@ export function vendorRoute(pathname: string): { vendor: string; rest: string } 
 /**
  * Electron's side of the host socket (UA-606, UA-607): one authenticated server per launch, with the
  * launch's token. It answers the vendor gateway (`/vendor/*`, WebSocket upgrades included), the coding
- * port (`/coding/jobs…`), the MCP port (`/mcp/servers/<id>/call`, `/mcp/connectors/<id>/call`), the keys port (`/host/keys…`, values in only:
+ * port (`/coding/jobs…`), the MCP port for Mac-run servers (`/mcp/servers/<id>/call`), the connector gateway
+ * (`/connector/…`, `/connector-draft/…`, `/host/connector-keys`), the keys port (`/host/keys…`, values in only:
  * a key never leaves this process), our API for the sync (`/cloud/…`, the account's token added here),
  * the agents Electron holds (`/agents/<id>`), `/host/run-active` and `/host/crash-report`.
  */
@@ -247,7 +251,8 @@ export class EngineHost implements HostSocket {
     // account, whoever the app is by the time the call is made (contract v2).
     const partition = requestPartition(req);
     const scoped = url.pathname.startsWith('/vendor/') || url.pathname.startsWith('/coding/') || url.pathname.startsWith('/mcp/') || url.pathname.startsWith('/host/keys') || url.pathname.startsWith('/agents/')
-      || url.pathname.startsWith('/cloud/') || url.pathname === '/host/sync-keys' || url.pathname === '/host/mac-keys';
+      || url.pathname.startsWith('/cloud/') || url.pathname === '/host/sync-keys' || url.pathname === '/host/mac-keys'
+      || url.pathname.startsWith('/connector/') || url.pathname.startsWith('/connector-draft/') || url.pathname === '/host/connector-keys';
     if (scoped && !partition) {
       req.resume();
       return refuse(res, 400, GATEWAY_CODES.PARTITION_REQUIRED);
@@ -258,6 +263,12 @@ export class EngineHost implements HostSocket {
     }
     const vendor = vendorRoute(url.pathname);
     if (vendor) return this.options.gateway.handle(req, res, partition!, vendor.vendor, vendor.rest, url.search);
+    const connector = connectorRoute(url.pathname);
+    if (connector && this.options.connectorGateway) return this.options.connectorGateway.handle(req, res, partition!, connector, url.search);
+    if (url.pathname === '/host/connector-keys' && method === 'GET' && this.options.connectorKeys) {
+      req.resume();
+      return send(res, 200, { keys: await this.options.connectorKeys(partition!) });
+    }
     if (url.pathname === '/host/run-active' && method === 'POST') {
       const body = await readJson(req).catch(() => undefined);
       const active = (body as { active?: unknown } | null)?.active;
@@ -513,8 +524,7 @@ export class EngineHost implements HostSocket {
 
   private async mcp(req: http.IncomingMessage, res: http.ServerResponse, url: URL, method: string, partition: string): Promise<void> {
     const parts = url.pathname.split('/').filter(Boolean);
-    const kind = parts[1] === 'servers' ? 'call' : parts[1] === 'connectors' ? 'connector' : null;
-    if (kind && parts.length === 4 && parts[3] === 'call' && method === 'POST') {
+    if (parts[1] === 'servers' && parts.length === 4 && parts[3] === 'call' && method === 'POST') {
       const serverId = decodeURIComponent(parts[2]);
       const body = await readJson(req).catch(() => undefined) as { tool?: unknown; arguments?: unknown; agentName?: unknown } | null | undefined;
       if (!body || typeof body.tool !== 'string' || (body.arguments !== undefined && (typeof body.arguments !== 'object' || body.arguments === null || Array.isArray(body.arguments)))) {
@@ -524,13 +534,13 @@ export class EngineHost implements HostSocket {
       const left = new AbortController();
       res.once('close', () => left.abort());
       try {
-        const result = await this.options.mcp[kind](partition, serverId, body.tool, (body.arguments ?? {}) as Record<string, unknown>, {
+        const result = await this.options.mcp.call(partition, serverId, body.tool, (body.arguments ?? {}) as Record<string, unknown>, {
           caller: left.signal, ...(typeof body.agentName === 'string' && body.agentName && { by: { agentName: body.agentName, stepName: null } }),
         });
-        this.options.log('engine mcp call', { kind: parts[1], ok: !!result && !result.isError, ms: Date.now() - started });
+        this.options.log('engine mcp call', { ok: !!result && !result.isError, ms: Date.now() - started });
         return result ? send(res, 200, result) : refuse(res, 404, 'MCP_SERVER_NOT_FOUND');
       } catch {
-        this.options.log('engine mcp call', { kind: parts[1], ok: false, ms: Date.now() - started });
+        this.options.log('engine mcp call', { ok: false, ms: Date.now() - started });
         return refuse(res, 502, 'MCP_SERVER_FAILED');
       }
     }

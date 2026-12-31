@@ -1,8 +1,8 @@
 import fs from 'fs';
 import path from 'path';
 import type { HeldConnectors } from '../connectors/held';
+import type { ConnectorKeys } from '../connectors/keys';
 import { MCP_TIMEOUT_MS, type RemoteOptions } from '../connectors/mcpRemote';
-import type { FetchDeps } from '../connectors/safeClient';
 import type { EngineGate } from '../facade/facade';
 import type { EngineLink } from '../facade/relay';
 import { LogFields, RunnerLog } from '../runner/log';
@@ -17,7 +17,7 @@ import { buildStoreImported, snapshotBuildStoreOnce } from './buildImport';
 import { exportDiagnostics } from './diagnostics';
 import { engineOutput } from './engineLog';
 import { CloudGateway, type CloudGatewayOptions } from './cloud';
-import { connectorCalls } from './connectorCalls';
+import { ConnectorDrafts, ConnectorGateway, ConnectorTickets, TICKET_HEADER } from './connectorGateway';
 import { VendorGateway, vendorBases } from './gateway';
 import { VendorKeyUploader } from '../sync/vendorKeyUpload';
 import { wrappedKeysPort } from './deviceKeys';
@@ -85,11 +85,16 @@ export interface EngineAppDeps {
   serverEnv(): Promise<Record<string, string>>;
   /** Whether a Mac-run server's command line may start: the person's approval on this Mac (UA-681). */
   localServerGate: Pick<LocalServerGate, 'allow'>;
-  /** Whether an MCP connector may reach a server at a private address: the person's approval on this Mac (UA-801). */
+  /** The partition's connector keys in the vault (UA-663), for the gateway's drafts and the sidecar's list of them. */
+  connectorKeys: Pick<ConnectorKeys, 'read' | 'refs'>;
+  /** Whether a connector may reach a server at a private address, and its key its address: the person's approval on this Mac (UA-801, UA-663). */
   addressGate: Pick<ConnectorAddressGate, 'allow'>;
   /** How a remote connector is reached, for an MCP server and for an API's operations. */
   connectorRemote: RemoteOptions;
-  connectorFetch: FetchDeps;
+  /** The discoveries and previews the page started (the facade's vaultHalf mints them). */
+  connectorDrafts: ConnectorDrafts;
+  /** The calls coding runs have in flight (runner/mcp-bridge/host.ts mints them). */
+  connectorTickets: ConnectorTickets;
   powerSave: PowerSave;
   /** Whether the Mac is online now (Electron's net.isOnline). */
   online?(): boolean;
@@ -119,9 +124,21 @@ export interface EngineApp {
   vendorKeysInCloud: VendorKeysInCloudOf;
   /** Every secret the engine side holds now: the launch's token and the keys the gateway has read. */
   secrets(): string[];
+  /**
+   * A coding run's call of a connector the sidecar holds (UA-964): `POST /engine/partitions/{p}/connectors/{id}/call` on its api
+   * socket, the run's ticket for the gateway's questions; the answer's text, whether it is an error and, when no answer came, why.
+   */
+  connectorCall(partition: string, connectorId: string, tool: string, args: Record<string, unknown>, ticket: string, signal: AbortSignal): Promise<EngineConnectorAnswer>;
   /** Writes the diagnostics zip to the file given (the save panel's); returns it. */
   exportDiagnostics(file: string): Promise<string>;
   stop(): Promise<void>;
+}
+
+/** What the sidecar answers for a coding run's connector call: the text the run gets, whether it is an error, and why no answer came. */
+export interface EngineConnectorAnswer {
+  text: string;
+  isError: boolean;
+  code: string | null;
 }
 
 /** The facade's gate for a sidecar state: nothing while ready, ENGINE_FAILED once it can't run, else ENGINE_STARTING. */
@@ -233,11 +250,23 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
     bases: vendorBases(deps.env, !deps.isPackaged),
     allowLoopbackHttp: testHttp,
   });
-  const connector = connectorCalls({ items, connectors: deps.connectors, addressGate: deps.addressGate, remote: deps.connectorRemote, fetch: deps.connectorFetch, inUse: deps.inUse, kept: (value) => gateway.scrubAlso(value) });
+  const connectorGateway = new ConnectorGateway({
+    items, held: deps.connectors, keys: deps.connectorKeys, addressGate: deps.addressGate, drafts: deps.connectorDrafts, tickets: deps.connectorTickets,
+    remote: deps.connectorRemote, inUse: deps.inUse, kept: (value) => gateway.scrubAlso(value), busy: () => holder.supervisor?.callStarted() ?? (() => undefined), log: deps.log,
+  });
   const host = new EngineHost({
     gateway,
+    connectorGateway,
+    connectorKeys: async (partition) => {
+      const held: Record<string, string[]> = {};
+      for (const ref of deps.connectorKeys.refs(partition)) {
+        const key = await deps.connectorKeys.read(partition, ref);
+        if (key && Object.keys(key.credentials).length) held[ref] = Object.keys(key.credentials);
+      }
+      return held;
+    },
     coding: localCodingPort({ jobs: deps.localJobs, store: deps.store, items, connectors: deps.connectors, stopJob: deps.stopJob }),
-    mcp: { connector, ...localMcpPort({
+    mcp: localMcpPort({
       items,
       secrets: deps.mcpSecrets,
       env: deps.serverEnv,
@@ -255,7 +284,7 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
           await client.close().catch(() => undefined);
         }
       },
-    }) },
+    }),
     keys: vaultKeysPort(vault, (value) => gateway.scrubAlso(value)),
     ...(deps.deviceKey && deps.runnerId && {
       wrappedKeys: wrappedKeysPort({
@@ -330,6 +359,20 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
     partitions,
     vendorKeysInCloud: vendorKeysInCloud({ link, request: (request) => supervisor.request(request), log: deps.log }),
     secrets,
+    connectorCall: async (partition, connectorId, tool, args, ticket, signal) => {
+      const ended = supervisor.callStarted();
+      try {
+        const reply = await supervisor.request({
+          method: 'POST', path: `/engine/partitions/${encodeURIComponent(partition)}/connectors/${encodeURIComponent(connectorId)}/call`, partition,
+          headers: { 'content-type': 'application/json', [TICKET_HEADER]: ticket }, body: JSON.stringify({ tool, arguments: args }), signal,
+        });
+        const body = JSON.parse(reply.body.toString('utf8') || 'null') as Partial<EngineConnectorAnswer> & { code?: unknown } | null;
+        if (reply.status !== 200 || !body || typeof body.text !== 'string') return { text: '', isError: true, code: typeof body?.code === 'string' ? body.code : 'MCP_UNREACHABLE' };
+        return { text: body.text, isError: body.isError === true, code: typeof body.code === 'string' ? body.code : null };
+      } finally {
+        ended();
+      }
+    },
     exportDiagnostics: async (file) => exportDiagnostics({
       file,
       logsDir: deps.logsDir,

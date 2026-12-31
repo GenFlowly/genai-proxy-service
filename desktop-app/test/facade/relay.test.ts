@@ -5,6 +5,7 @@ import os from 'os';
 import path from 'path';
 import { ConnectorKeys } from '../../src/connectors/keys';
 import { newToken } from '../../src/engine/auth';
+import { ConnectorDrafts, DRAFT_HEADER } from '../../src/engine/connectorGateway';
 import { authedServer, closeServer, listenOn, openRequest, requestPartition } from '../../src/engine/unixHttp';
 import { emptyHandlers } from '../../src/facade/empties';
 import { createFacade, EngineGate, FacadeOptions } from '../../src/facade/facade';
@@ -267,7 +268,7 @@ describe('the relay to the engine sidecar (UA-610)', () => {
     };
     const mcp = (id: string, ref: string, credentialRef: string) => ({ id, kind: 'mcp' as const, ref, credentialRef, operations: [] });
     const secretsHeld = new Set<string>();
-    const vault = () => vaultHalf({
+    const vault = () => vaultHalf({ drafts: new ConnectorDrafts(),
       keys, items,
       localSecrets: { has: async (serverId, name) => secretsHeld.has(`${serverId}/${name}`) },
       device: { id: 'mac-1', name: 'Mine' },
@@ -282,9 +283,34 @@ describe('the relay to the engine sidecar (UA-610)', () => {
     };
     beforeEach(() => { keys = connectorKeys(new MemoryVault()); kept = {}; secretsHeld.clear(); });
 
+    it('a discovery or a preview the page starts goes to the sidecar with a draft id only, the draft holding what the page named, until the answer (UA-962)', async () => {
+      const drafts = new ConnectorDrafts();
+      const half = vaultHalf({ drafts, keys, items, localSecrets: { has: async () => false }, device: { id: 'mac-1', name: 'Mine' } });
+      const request = (target: string, partition: string) => ({ method: 'POST', path: target, partition, headers: new Headers({ [DRAFT_HEADER]: 'forged-by-the-page' }) }) as unknown as Parameters<typeof half.before>[0];
+      const discover = request('/v1/connectors/mcp/discover', 'acct-1');
+      const prepared = await half.before(discover, Buffer.from(JSON.stringify({ serverUrl: ' https://mcp.example.com/mcp ', headers: { Authorization: 'Bearer {{credential.token}}' }, credentialRef: 'KEY' })));
+      if (prepared instanceof Response) throw new Error('refused');
+      const id = prepared.headers.get(DRAFT_HEADER)!;
+      expect(id).not.toBe('forged-by-the-page');
+      expect(drafts.get(id, 'acct-1', 'mcp')).toEqual({ partition: 'acct-1', kind: 'mcp', url: 'https://mcp.example.com/mcp', headers: { Authorization: 'Bearer {{credential.token}}' }, credentialRef: 'KEY', name: 'mcp.example.com' });
+      expect([drafts.get(id, 'local', 'mcp'), drafts.get(id, 'acct-1', 'spec')]).toEqual([null, null]);
+      await half.after(discover, new Response('{}'));
+      expect(drafts.get(id, 'acct-1', 'mcp')).toBeNull();
+      const preview = request('/v1/connectors/openapi/preview', 'local');
+      const spec = await half.before(preview, Buffer.from(JSON.stringify({ specUrl: 'https://api.example.com/openapi.json', credentialRef: 'KEY' })));
+      if (spec instanceof Response) throw new Error('refused');
+      expect(drafts.get(spec.headers.get(DRAFT_HEADER)!, 'local', 'spec')).toMatchObject({ url: 'https://api.example.com/openapi.json', headers: {}, credentialRef: '' });
+      const misnamed = await half.before(request('/v1/connectors/mcp/discover', 'local'), Buffer.from(JSON.stringify({ serverUrl: 'https://mcp.example.com/mcp', credentialRef: 'GITHUB\u0085' })));
+      expect(misnamed instanceof Response && [misnamed.status, ((await misnamed.json()) as { code: string }).code]).toEqual([400, 'KEY_NAME_INVALID']);
+      const plain = await half.before(request('/v1/connectors/mcp/discover', 'local'), Buffer.from(JSON.stringify({ serverUrl: 'https://mcp.example.com/mcp', headers: { Authorization: 'Bearer sk-live-1234567890abcdef' } })));
+      expect(plain instanceof Response && [plain.status, ((await plain.json()) as { code: string }).code]).toEqual([400, 'CONNECTOR_HEADER_PLAIN_TEXT_KEY']);
+      const other = await half.before({ method: 'POST', path: '/v1/connectors/mcp/connect', partition: 'local', headers: new Headers({ [DRAFT_HEADER]: 'forged' }) } as unknown as Parameters<typeof half.before>[0], Buffer.from('{}'));
+      expect(other instanceof Response ? null : other.headers.get(DRAFT_HEADER)).toBeNull();
+    });
+
     it("a removal of a Mac-run server through the sidecar forgets its \"Always allow\" on this Mac (UA-681)", async () => {
       const forgotten: string[] = [];
-      const half = vaultHalf({ keys, items, localSecrets: { has: async () => false }, device: { id: 'mac-1', name: 'Mine' }, forgetApproval: (id) => forgotten.push(id) });
+      const half = vaultHalf({ drafts: new ConnectorDrafts(), keys, items, localSecrets: { has: async () => false }, device: { id: 'mac-1', name: 'Mine' }, forgetApproval: (id) => forgotten.push(id) });
       const request = (method: string, target: string) => ({ method, path: target, headers: new Headers() }) as unknown as Parameters<typeof half.before>[0];
       await taken(half, request('DELETE', '/v1/local-mcp-servers/lms_1'));
       await taken(half, request('DELETE', '/v1/connectors/lms%202'));
@@ -295,7 +321,7 @@ describe('the relay to the engine sidecar (UA-610)', () => {
 
     it('a connector added through the sidecar takes over what was allowed while adding it, and a removed one loses its approval, each in the partition that asked (UA-801)', async () => {
       const calls: unknown[] = [];
-      const half = vaultHalf({
+      const half = vaultHalf({ drafts: new ConnectorDrafts(),
         keys, items, localSecrets: { has: async () => false }, device: { id: 'mac-1', name: 'Mine' },
         addressGate: { connected: (partition, connector) => calls.push(['connected', partition, connector]), forget: (partition, id) => calls.push(['forget', partition, id]) > 0 },
       });
@@ -323,7 +349,7 @@ describe('the relay to the engine sidecar (UA-610)', () => {
     it("what a typed key may take the place of in the cloud is asked once the account's items were read afresh (UA-890)", async () => {
       let read = 'before';
       keys = new ConnectorKeys({ vault: new MemoryVault(), addresses: path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'keys-')), 'a.json'), inCloud: () => read });
-      const half = vaultHalf({ keys, items: { ...items, load: async () => { read = 'afresh'; } }, localSecrets: { has: async () => false }, device: { id: 'mac-1', name: 'Mine' } });
+      const half = vaultHalf({ drafts: new ConnectorDrafts(), keys, items: { ...items, load: async () => { read = 'afresh'; } }, localSecrets: { has: async () => false }, device: { id: 'mac-1', name: 'Mine' } });
       const request = { method: 'POST', path: '/v1/tool-credentials', headers: new Headers(), partition: 'cus_1' } as unknown as Parameters<typeof half.before>[0];
       await taken(half, request, Buffer.from(JSON.stringify({ toolType: 'pets_key', credentials: { api_key: 'x' } })));
       expect(keys.replaces('cus_1', 'pets_key')).toBe('afresh');
@@ -369,7 +395,7 @@ describe('the relay to the engine sidecar (UA-610)', () => {
     });
 
     it("a removed connector's key goes once the sidecar removed it, never one that another connector of the account names, another account's or a built-in tool's (UA-663)", async () => {
-      const half = vaultHalf({ keys, items, localSecrets: { has: async () => false }, device: { id: 'mac-1', name: 'Mine' } });
+      const half = vaultHalf({ drafts: new ConnectorDrafts(), keys, items, localSecrets: { has: async () => false }, device: { id: 'mac-1', name: 'Mine' } });
       const remove = async (id: string, status = 200) => {
         const request = { method: 'DELETE', path: `/v1/connectors/${id}`, headers: new Headers(), partition: P } as unknown as Parameters<typeof half.before>[0];
         await taken(half, request);
@@ -396,7 +422,7 @@ describe('the relay to the engine sidecar (UA-610)', () => {
 
     describe('a sidecar that does not take the call', () => {
       const forgotten: string[] = [];
-      const half = () => vaultHalf({
+      const half = () => vaultHalf({ drafts: new ConnectorDrafts(),
         keys, items, localSecrets: { has: async () => false }, device: { id: 'mac-1', name: 'Mine' },
         forgetApproval: (id) => forgotten.push(id), addressGate: { connected: () => undefined, forget: (_partition, id) => forgotten.push(id) > 0 },
       });
@@ -469,13 +495,15 @@ describe('the relay to the engine sidecar (UA-610)', () => {
     expect((await ask('GET', '/v1/blocks')).status).toBe(200);
     expect((await ask('GET', '/v1/parts?scope=library')).status).toBe(401);
     expect((await ask('PUT', '/v1/request-agents/TITLE')).status).toBe(401);
-    expect((await ask('POST', '/v1/connectors/mcp/discover')).status).toBe(501);
     expect((await ask('GET', '/v1/versioning/memories/m1/versions')).status).toBe(501);
     expect(sidecar.seen).toEqual([]);
-    expect(left).toEqual(['GET /v1/usage/*', 'GET /v1/blocks', 'GET /v1/parts', 'PUT /v1/request-agents/*', 'POST /v1/connectors/mcp/discover', 'GET /v1/versioning/:type/:entityId/versions']);
+    expect(left).toEqual(['GET /v1/usage/*', 'GET /v1/blocks', 'GET /v1/parts', 'PUT /v1/request-agents/*', 'GET /v1/versioning/:type/:entityId/versions']);
     await ask('GET', '/v1/parts');
     await ask('GET', '/v1/request-agents');
-    expect(sidecar.seen.map((s) => s.url)).toEqual(['/api/v1/parts', '/api/v1/request-agents']);
+    // A discovery and a preview are the sidecar's: the cloud's own code, through the connector gateway (UA-963).
+    await ask('POST', '/v1/connectors/mcp/discover');
+    await ask('POST', '/v1/connectors/openapi/preview');
+    expect(sidecar.seen.map((s) => s.url)).toEqual(['/api/v1/parts', '/api/v1/request-agents', '/api/v1/connectors/mcp/discover', '/api/v1/connectors/openapi/preview']);
   });
 
   it('a route not in the table that the sidecar does not serve is forwarded as before, for an account; refused as This Mac', async () => {
@@ -570,7 +598,7 @@ describe('the relay to the engine sidecar (UA-610)', () => {
       identity = SIGNED_IN;
       gate = { code: 'ENGINE_STARTING', retryAfterMs: 1_500 };
       const keys = connectorKeys(new MemoryVault());
-      const half = vaultHalf({
+      const half = vaultHalf({ drafts: new ConnectorDrafts(),
         keys, items: { load: async () => undefined, connectors: () => [], connector: () => null }, localSecrets: { has: async () => false }, device: { id: 'mac-1', name: 'Mine' },
       });
       const waiting = { gate: () => gate, ready: async () => { identity = now; gate = null; return true; }, open: link().open };

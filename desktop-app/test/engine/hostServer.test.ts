@@ -46,7 +46,7 @@ describe('the coding and MCP ports on the host socket', () => {
     host = new EngineHost({
       gateway: new VendorGateway({ key: async () => null, log: () => undefined }),
       coding: localCodingPort({ jobs, store: temp.store, stopJob: (jobId) => stopped.push(jobId), newId: () => 'job_from_port_1' }),
-      mcp: { connector: async () => null, ...localMcpPort({
+      mcp: { ...localMcpPort({
         store: temp.store,
         secrets,
         env: async () => ({ PATH: '/usr/bin:/bin' }),
@@ -342,7 +342,7 @@ describe('the keys port on the host socket (UA-615)', () => {
     host = new EngineHost({
       gateway: new VendorGateway({ key: async () => null, log: () => undefined }),
       coding: noCoding,
-      mcp: { call: async () => null, connector: async () => null },
+      mcp: { call: async () => null },
       keys: vaultKeysPort(vault, (value) => scrubbed.push(value)),
       keysNotTaken: (p, names) => void notTaken.push([p, names]),
       uploadKeys: async (p, items) => {
@@ -448,7 +448,7 @@ describe('the keys port on the host socket (UA-615)', () => {
     const bare = new EngineHost({
       gateway: new VendorGateway({ key: async () => null, log: () => undefined }),
       coding: { start: () => ({ status: 400, code: 'INVALID_INPUT' }), get: () => null, events: () => null, ended: () => null, questions: () => [], watch: () => () => undefined, answer: () => false, stop: () => false },
-      mcp: { call: async () => null, connector: async () => null },
+      mcp: { call: async () => null },
       runActive: () => undefined,
       knownPartition: () => true,
       log: () => undefined,

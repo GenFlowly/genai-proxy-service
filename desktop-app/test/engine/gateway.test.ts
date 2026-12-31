@@ -24,7 +24,7 @@ interface Seen {
 const noCoding: CodingPort = {
   start: () => ({ status: 400, code: 'INVALID_INPUT' }), get: () => null, events: () => null, ended: () => null, questions: () => [], watch: () => () => undefined, answer: () => false, stop: () => false,
 };
-const noMcp: McpPort = { call: async () => null, connector: async () => null };
+const noMcp: McpPort = { call: async () => null };
 
 /** A vendor on this Mac's loopback: records each call, streams SSE, fails with the key echoed, and upgrades /v1/realtime. */
 const upgraded = new Set<{ destroy(): void }>();

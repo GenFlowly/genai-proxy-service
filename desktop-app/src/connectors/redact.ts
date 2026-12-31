@@ -166,6 +166,43 @@ export function without(text: string, found: readonly Needle[], cutOff = false):
   return out;
 }
 
+/** A needle as UTF-8 bytes, which is how a secret stands in an answer of any text encoding that keeps ASCII. */
+export interface ByteNeedle {
+  form: Buffer;
+  replacement: Buffer;
+}
+
+export const byteNeedles = (found: readonly Needle[]): ByteNeedle[] =>
+  found.map(({ form, replacement }) => ({ form: Buffer.from(form, 'utf8'), replacement: Buffer.from(replacement, 'utf8') }));
+
+function replaceAll(bytes: Buffer, { form, replacement }: ByteNeedle): Buffer {
+  let at = bytes.indexOf(form);
+  if (at < 0) return bytes;
+  const parts: Buffer[] = [];
+  let from = 0;
+  while (at >= 0) {
+    parts.push(bytes.subarray(from, at), replacement);
+    from = at + form.length;
+    at = bytes.indexOf(form, from);
+  }
+  parts.push(bytes.subarray(from));
+  return Buffer.concat(parts);
+}
+
+/** `without` on bytes: the answer's other bytes stay exactly as they came, whatever their encoding. */
+export function withoutBytes(bytes: Buffer, found: readonly ByteNeedle[], cutOff = false): Buffer {
+  let out = bytes;
+  for (const needle of found) out = replaceAll(out, needle);
+  if (cutOff) {
+    let longest = 0;
+    for (const { form } of found) {
+      for (let n = 4; n < form.length; n++) if (out.length >= n && out.subarray(out.length - n).equals(form.subarray(0, n))) longest = Math.max(longest, n);
+    }
+    if (longest) out = out.subarray(0, out.length - longest);
+  }
+  return out;
+}
+
 /** safe_client.redact with each secret's own replacement. */
 export function redact(text: string, secrets: readonly { value: string; replacement: string }[], cutOff = false): string {
   return without(text, needles(secrets), cutOff);
