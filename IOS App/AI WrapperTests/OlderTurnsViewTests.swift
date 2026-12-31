@@ -91,9 +91,8 @@ private final class HostedChat {
 
     var start: CGFloat { -scroll.adjustedContentInset.top }
 
-    func wait(_ done: () -> Bool) async {
-        let deadline = Date(timeIntervalSinceNow: 40)
-        while !done(), Date() < deadline { try? await Task.sleep(for: .milliseconds(10)) }
+    func wait(sourceLocation: SourceLocation = #_sourceLocation, _ done: () -> Bool) async {
+        await settle(sourceLocation: sourceLocation, done)
     }
 
     /// Every place the answer to `turn` had on the screen while `work` ran, and a moment after.
