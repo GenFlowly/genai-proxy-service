@@ -23,7 +23,7 @@ import { fakeCliEnv, hasWebBuild, identityOf, pageReady, rows, splashGone, syncS
 
 const USER = { id: '11111111-1111-4111-8111-111111111111', name: 'Neel K', email: 'n@example.com' };
 const TOKEN = 'e2e-instructions-sync-token';
-const ACCOUNT = `${APP_SCHEME_ORIGIN}/settings/mac-app/account`;
+const ACCOUNT = `${APP_SCHEME_ORIGIN}/settings/profile/account`;
 const AUTH = { Authorization: `Bearer ${HOST_TOKEN_MARKER}` };
 const LIBRARY_PART = 'PRT-5d6e7f80-9a1b-4c2d-8e3f-4a5b6c7d8e9f';
 
