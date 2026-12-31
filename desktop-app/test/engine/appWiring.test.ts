@@ -1,7 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { engineApp, type EngineAppDeps, PIN_FILE } from '../../src/engine/app';
+import { connectorCallRequest, engineApp, type EngineAppDeps, PIN_FILE } from '../../src/engine/app';
 import { CloudGateway } from '../../src/engine/cloud';
 import { LOG_MARK } from '../../src/engine/contract';
 import { VendorGateway } from '../../src/engine/gateway';
@@ -60,5 +60,16 @@ describe('how the app puts the engine together', () => {
   it('a release never takes a file or a vendor over http, whatever its environment says', () => {
     const http = { GENFLOWLY_TEST_GATEWAY_HTTP: '1' };
     expect([built(true, http).http, built(false, {}).http, built(false, http).http]).toEqual([[false, false], [false, false], [true, true]]);
+  });
+});
+
+describe("a coding run's connector call to the sidecar (UA-964, UA-996)", () => {
+  it('is signed as the other /engine/partitions routes are, without a partition, the partition and the ticket where the sidecar reads them', () => {
+    const request = connectorCallRequest('acct 1', 'wiki/x', 'echo', { text: 'hi' }, 'tkt');
+    expect(request).toEqual({
+      method: 'POST', path: '/engine/partitions/acct%201/connectors/wiki%2Fx/call',
+      headers: { 'content-type': 'application/json', 'x-engine-ticket': 'tkt' }, body: '{"tool":"echo","arguments":{"text":"hi"}}',
+    });
+    expect('partition' in request).toBe(false);
   });
 });

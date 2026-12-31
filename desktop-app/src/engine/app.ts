@@ -28,6 +28,7 @@ import { EnginePackages, EnginePin, readPin } from './package';
 import { AfterLoad, EngineItems, type ListedConnector } from './items';
 import { localCodingPort, localMcpPort, vaultKeysPort } from './ports';
 import { sandboxed } from './sandbox';
+import type { EngineRequest } from './unixHttp';
 import { EngineState, EngineSupervisor, PowerSave } from './supervisor';
 
 /** Where the app keeps the pin it was built with: resources/engine/engine.json, inside app.asar once packaged. */
@@ -139,6 +140,18 @@ export interface EngineConnectorAnswer {
   text: string;
   isError: boolean;
   code: string | null;
+}
+
+/**
+ * A coding run's connector call as the sidecar's api socket takes it: signed as every
+ * `/engine/partitions/{id}/…` route is, with no X-Engine-Partition (the socket takes one only beside a
+ * matching X-Identity); the partition is the path's.
+ */
+export function connectorCallRequest(partition: string, connectorId: string, tool: string, args: Record<string, unknown>, ticket: string): EngineRequest {
+  return {
+    method: 'POST', path: `/engine/partitions/${encodeURIComponent(partition)}/connectors/${encodeURIComponent(connectorId)}/call`,
+    headers: { 'content-type': 'application/json', [TICKET_HEADER]: ticket }, body: JSON.stringify({ tool, arguments: args }),
+  };
 }
 
 /** The facade's gate for a sidecar state: nothing while ready, ENGINE_FAILED once it can't run, else ENGINE_STARTING. */
@@ -362,10 +375,7 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
     connectorCall: async (partition, connectorId, tool, args, ticket, signal) => {
       const ended = supervisor.callStarted();
       try {
-        const reply = await supervisor.request({
-          method: 'POST', path: `/engine/partitions/${encodeURIComponent(partition)}/connectors/${encodeURIComponent(connectorId)}/call`, partition,
-          headers: { 'content-type': 'application/json', [TICKET_HEADER]: ticket }, body: JSON.stringify({ tool, arguments: args }), signal,
-        });
+        const reply = await supervisor.request({ ...connectorCallRequest(partition, connectorId, tool, args, ticket), signal });
         const body = JSON.parse(reply.body.toString('utf8') || 'null') as Partial<EngineConnectorAnswer> & { code?: unknown } | null;
         if (reply.status !== 200 || !body || typeof body.text !== 'string') return { text: '', isError: true, code: typeof body?.code === 'string' ? body.code : 'MCP_UNREACHABLE' };
         return { text: body.text, isError: body.isError === true, code: typeof body.code === 'string' ? body.code : null };
