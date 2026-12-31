@@ -1304,7 +1304,7 @@ A host names a version in its lock, or takes the library from the checkout. Whoe
 on what is listed here under every version in between. A change of the earlier API that a host can notice is added
 here, in the same commit.
 
-**After 0.1.55** (the first version with `core/` and `adapters/`)
+**0.2.0**, after 0.1.55 (the first version with `core/` and `adapters/`)
 
 | Where | What a host notices |
 | -- | -- |

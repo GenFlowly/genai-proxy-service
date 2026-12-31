@@ -1,11 +1,14 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=77.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "genflowly-encoding-library"
-version = "0.1.55"
+version = "0.2.0"
 description = "Chunking, embedding, text and vector indexing, and hybrid search, behind ports."
+readme = "PYPI.md"
+license = "AGPL-3.0-only"
+license-files = ["LICENSE"]
 # The core (encoding_library.core) needs only httpx and tiktoken. Every driver is
 # an extra, imported by its adapter when the adapter is used.
 dependencies = [
@@ -13,6 +16,9 @@ dependencies = [
     "tiktoken"
 ]
 requires-python = ">=3.11"
+
+[project.urls]
+Source = "https://github.com/GenFlowly/genai-proxy-service/tree/main/encoding-library"
 
 [project.optional-dependencies]
 # Vendors (plain HTTPS through core.net.safe_client: no SDK).

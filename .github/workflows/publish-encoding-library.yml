@@ -65,9 +65,22 @@ jobs:
           if [ ! -f tests/test_dummy.py ]; then echo "def test_dummy(): pass" > tests/test_dummy.py; fi
           pytest
 
+  version:
+    name: A changed library has a new version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # A version on PyPI is never replaced: source that changed under the same number would never be published.
+      - name: Compare the source with the published version
+        run: python3 encoding-library/tests/published_version.py
+
   publish:
     name: PyPI
-    needs: build
+    needs: [build, version]
     # No other branch publishes.
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/development')
     runs-on: ubuntu-latest

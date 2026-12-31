@@ -33,6 +33,13 @@ def table() -> dict[str, str]:
 
 
 class ExamplesTest(unittest.TestCase):
+    def test_the_page_on_the_package_index_runs_as_it_is(self):
+        self.addCleanup(metrics.set_sink, metrics.NullSink())
+        recursive.encoding()  # tiktoken may download it the first time
+        block, = _BLOCK.findall((LIBRARY / "PYPI.md").read_text(encoding="utf-8"))
+        with mock.patch.object(socket.socket, "connect", side_effect=AssertionError("the network")):
+            exec(compile(block, "PYPI.md", "exec"), {"__name__": "pypi"})
+
     def test_every_python_block_runs_and_none_uses_the_network(self):
         self.addCleanup(metrics.set_sink, metrics.NullSink())
         recursive.encoding()  # tiktoken may download it the first time
