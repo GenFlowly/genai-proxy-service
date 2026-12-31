@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Makes the files that set up a stage's search database (README.md):
+"""Makes the files that set up a stage's search database (the main README, "RAG Setup"):
 
   python3 make_setup.py development
 
@@ -49,7 +49,7 @@ def project_of(address: str) -> tuple:
     found = ADDRESS.fullmatch(address.strip().strip("\"'"))
     if not found:
         raise Refused("That is not the address of the transaction pooler. It starts with postgresql://postgres. and has"
-                      " .pooler.supabase.com in it (README.md, step 2).")
+                      " .pooler.supabase.com in it (the main README, RAG Setup, step 2).")
     return found.groups()
 
 

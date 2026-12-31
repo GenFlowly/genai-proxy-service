@@ -135,7 +135,7 @@ for (const stage of [STAGES.BETA, STAGES.PROD]) {
       assert.equal(fn.Environment.Variables.INDEX_POSTGRES_PARAMETER,
         ['heartbeat', 'status'].includes(name) ? undefined : names.postgresParameter);
     }
-    const guide = readFileSync(join(SERVER, 'postgres/README.md'), 'utf8');
+    const guide = readFileSync(join(__dirname, '../../README.md'), 'utf8');
     const key = /^\s*alias: (.*),$/m.exec(readFileSync(join(__dirname, '../../genai-proxy-server-cdk/lib/kms-stack.ts'), 'utf8'))![1];
     assert.match(key, /vendor-api-key-encryption-key/);
     const command = guide.split('\n').find((line) => line.startsWith('aws ssm put-parameter') && line.includes(stage))!;
