@@ -173,6 +173,11 @@
     resize: vertical;
 }
 
+// The choices below the popular tiles stack by the width they are given, not the window's
+.otherChoices {
+    container-type: inline-size;
+}
+
 .chooserOptions {
     display: flex;
     gap: 0.75rem;

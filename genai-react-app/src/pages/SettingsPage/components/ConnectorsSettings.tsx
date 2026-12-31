@@ -1069,7 +1069,7 @@ export function ConnectorsSettings(): React.ReactElement {
                         onPick={handlePickCatalogEntry}
                         onOpenConnected={handleOpenConnected}
                     />
-                    <section className={styles.section}>
+                    <section className={`${styles.section} ${styles.otherChoices}`}>
                         <h4 className={styles.sectionTitle}>{t('settingsPage.connectorsSettings.somethingElse')}</h4>
                         <div className={styles.chooserOptions}>
                             <button
