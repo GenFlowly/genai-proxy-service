@@ -2,11 +2,13 @@
 the partition it is made for (auth contract v2, auth.py).
 
 The only way out of the sidecar: vendor calls (/vendor/<v>/...), our API and
-the bucket (/cloud/...), the coding runner (/coding/...) and the MCP host
-(/mcp/...). The partition is the context's (ports.partition: the
-run's own account); a call without one is refused here rather than sent on
-someone's key.
+the bucket (/cloud/...), the coding runner (/coding/...), the MCP host
+(/mcp/...) and the connector gateway (/connector/..., /connector-draft/...).
+The partition is the context's (ports.partition: the run's own account); a
+call without one is refused here rather than sent on someone's key.
 """
+from dataclasses import dataclass, field
+
 import httpx
 
 from hosts.mac import auth
@@ -24,13 +26,29 @@ class NoPartition(RuntimeError):
     """A host call outside any account's context."""
 
 
+@dataclass(frozen=True)
+class Route:
+    """A client's requests to exactly `url` go to `target` on the host socket instead, with only those of their
+    headers that `headers` names (lower case) and `extra`. A request to anything else is refused before it is sent."""
+
+    url: str
+    target: str
+    headers: frozenset = frozenset()
+    extra: dict = field(default_factory=dict)
+
+
 class EngineAuth(httpx.Auth):
-    def __init__(self, token: bytes, partition: str | None = None, *, required: bool = True):
+    def __init__(self, token: bytes, partition: str | None = None, *, required: bool = True, route: Route | None = None):
         self._token = token
         self._partition = partition
         self._required = required
+        self._route = route
+        # A routed request is made anew, body and all.
+        self.requires_request_body = route is not None
 
     def auth_flow(self, request):
+        if self._route is not None:
+            request = self._routed(request)
         target = request.url.raw_path.decode("ascii")
         account = self._partition or engine_partition.current()
         if self._required and not account:
@@ -38,18 +56,27 @@ class EngineAuth(httpx.Auth):
         request.headers.update(auth.headers(self._token, request.method, target, account))
         yield request
 
+    def _routed(self, request):
+        from graph_tools.providers.safe_client import UnsafeRequestError
+
+        if request.url != type(request.url)(self._route.url):
+            raise UnsafeRequestError("UNSAFE_REQUEST_HOST_NOT_PUBLIC", host=request.url.host)
+        headers = {name: value for name, value in request.headers.items() if name.lower() in self._route.headers}
+        return type(request)(request.method, BASE_URL + self._route.target, headers={**headers, **self._route.extra},
+                             content=request.content, extensions=request.extensions)
+
 
 _auth_classes: dict = {httpx: EngineAuth}
 
 
-def _auth_for(module, token: bytes, partition: str | None = None):
+def _auth_for(module, token: bytes, partition: str | None = None, route: Route | None = None):
     """The token's auth for an httpx-shaped package (httpx, or httpx2 that the
-    Anthropic SDK requires)."""
+    Anthropic and MCP SDKs require)."""
     cls = _auth_classes.get(module)
     if cls is None:
         cls = type("EngineAuth", (EngineAuth, module.Auth), {})
         _auth_classes[module] = cls
-    return cls(token, partition)
+    return cls(token, partition, route=route)
 
 
 class HostSocket:
@@ -58,11 +85,18 @@ class HostSocket:
         self._token = token
         self._async: httpx.AsyncClient | None = None
 
-    def async_client(self, *, timeout: float | None = 60.0, base_url: str = BASE_URL, module=httpx,
-                     partition: str | None = None):
-        """Calls signed for `partition`, or for the context's when it is None."""
+    def async_client(self, *, timeout=60.0, base_url: str = BASE_URL, module=httpx,
+                     partition: str | None = None, route: Route | None = None):
+        """Calls signed for `partition`, or for the context's when it is None; with `route`, only those it allows."""
         return module.AsyncClient(transport=module.AsyncHTTPTransport(uds=self.socket_path), base_url=base_url,
-                                  auth=_auth_for(module, self._token, partition), timeout=timeout)
+                                  auth=_auth_for(module, self._token, partition, route), timeout=timeout)
+
+    def routed_client(self, route: Route, *, timeout, partition: str | None):
+        """The MCP SDK's client (httpx2) for one session to `route.url`, whose every request goes to `route.target`
+        on the host socket. It follows no redirect."""
+        import httpx2
+
+        return self.async_client(timeout=timeout, module=httpx2, partition=partition, route=route)
 
     def client(self, *, timeout: float | None = 60.0, base_url: str = BASE_URL, module=httpx,
                partition: str | None = None):

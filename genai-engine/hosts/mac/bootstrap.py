@@ -18,6 +18,7 @@ def prepare(launch, version: str):
     from hosts.mac import crash_reports, db, hostclient, storage
     from hosts.mac.blobs import FolderBlobs
     from hosts.mac.clock import CloudClock
+    from hosts.mac.connector_net import MacConnectorNet
     from hosts.mac.credentials import GatewayCredentials
     from hosts.mac.gateway import MacGateway
     from hosts.mac.mcp import HostMcp
@@ -65,6 +66,7 @@ def prepare(launch, version: str):
     ports.install("credentials", GatewayCredentials())
     ports.install("gateway", MacGateway(host))
     ports.install("mcp", HostMcp(host))
+    ports.install("connector_net", MacConnectorNet(host))
 
     import durable_runtime
     import runs  # noqa: F401  (registers the workflows before launch)

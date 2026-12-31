@@ -3,9 +3,6 @@
 The engine never spawns an MCP server; it calls the host's MCP port
 (ports/mcp.py) with the tool's name and arguments. Names are `<server>_<tool>`
 like McpTool's, from the manifest the host reports for the server.
-
-HostConnectorTool is the same for a remote connector, an MCP server's tool or
-an API's operation: such a host makes the call itself, with the key only it has.
 """
 import json
 import logging
@@ -56,18 +53,6 @@ class HostMcpTool(GraphTool):
 
     async def _call(self, host, args: dict, agent: str | None) -> dict:
         return await host.call(self.server_id, self.remote_name, args, timeout=self.timeout, agent=agent)
-
-
-class HostConnectorTool(HostMcpTool):
-    """A connector's tool, by what its own provider made of the record. It names the connector, the tool and the
-    arguments: the address, the headers and the key are the host's to add. Nothing asks first, as in the cloud."""
-
-    def __init__(self, tool: GraphTool, connector_id: str):
-        super().__init__(local_name=tool.name, remote_name=getattr(tool, "remote_name", tool.name), description=tool.description,
-                         parameters=tool.parameters, server_id=connector_id, asks_before_use=False)
-
-    async def _call(self, host, args: dict, agent: str | None) -> dict:
-        return await host.call_connector(self.server_id, self.remote_name, args, timeout=self.timeout, agent=agent)
 
 
 def _Block(raw) -> SimpleNamespace:

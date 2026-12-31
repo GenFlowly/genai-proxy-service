@@ -77,10 +77,48 @@ class ConnectorRoutesTest(ItemRoutes):
         rows = self.database.conn().execute("SELECT body FROM items").fetchall()
         self.assertFalse(any("tvly-x" in r[0] for r in rows))
 
-    def test_discovery_and_preview_are_the_apps(self):
+    def test_discovery_and_preview_need_the_apps_draft(self):
         for path in ("/connectors/mcp/discover", "/connectors/openapi/preview"):
-            response = self.call("POST", path, json={"serverUrl": "https://x.example"})
-            self.assertEqual((response.status_code, response.json()), (404, {"code": "ENGINE_ROUTE_UNKNOWN"}), path)
+            response = self.call("POST", path, json={"serverUrl": "https://x.example", "specUrl": "https://x.example"})
+            self.assertEqual((response.status_code, response.json()), (400, {"code": "CONNECTOR_DRAFT_MISSING"}), path)
+
+    def test_discovery_and_preview_are_the_clouds_own_for_the_draft_in_the_partition(self):
+        from unittest import mock
+
+        import connectors_discovery
+        from ports import partition
+        from ports.connector_net import Via
+
+        seen = []
+
+        async def discovered(*args, **kwargs):
+            seen.append((args, kwargs, partition.current()))
+            return connectors_discovery.McpDiscoverResponse(ok=True, server_name="Notes", tool_count=0)
+
+        async def previewed(*args, **kwargs):
+            seen.append((args, kwargs, partition.current()))
+            return connectors_discovery.OpenApiPreviewResponse(ok=False, code="CONNECTOR_PREVIEW_HTTP_STATUS", params={"status": "404"})
+
+        def post(path, body):
+            return self.client.request("POST", f"/api/v1{path}", json=body,
+                                       headers={"X-Identity": self.identity_local(), "x-connector-draft": "d-1"})
+
+        with mock.patch.object(connectors_discovery, "discover_mcp", discovered), \
+                mock.patch.object(connectors_discovery, "preview_openapi", previewed):
+            found = post("/connectors/mcp/discover", {"serverUrl": "https://notes.example/mcp", "credentialRef": "NOTES",
+                                                      "headers": {"Authorization": "Bearer {{credential.token}}"}})
+            spec = post("/connectors/openapi/preview", {"specUrl": "https://api.example/openapi.json"})
+            bad = [post("/connectors/mcp/discover", {"serverUrl": 1}),
+                   post("/connectors/mcp/discover", {"serverUrl": "https://x", "headers": []}),
+                   post("/connectors/openapi/preview", {"specUrl": ["x"]})]
+        self.assertEqual(found.json(), {"ok": True, "server_name": "Notes", "tool_count": 0, "tools": [], "error": None,
+                                        "code": None, "params": None, "detail": None})
+        self.assertEqual(spec.json()["code"], "CONNECTOR_PREVIEW_HTTP_STATUS")
+        self.assertEqual(seen, [
+            (("local", "https://notes.example/mcp", "NOTES", {"Authorization": "Bearer {{credential.token}}"}), {"via": Via(draft="d-1")}, "local"),
+            (("local", "https://api.example/openapi.json"), {"via": Via(draft="d-1")}, "local"),
+        ])
+        self.assertEqual([(r.status_code, r.json()) for r in bad], [(400, {"code": "INVALID_BODY"})] * 3)
 
     def identity_local(self):
         from hosts.mac.tests.test_items_routes import LOCAL

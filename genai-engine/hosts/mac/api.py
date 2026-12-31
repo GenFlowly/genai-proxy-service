@@ -169,6 +169,27 @@ def create_app(token: bytes, *, boot=None, shutdown=None, version: str) -> auth.
             return _starting()
         return {"connectorKeys": await asyncio.to_thread(settings.connector_keys, ports.installed("storage"), account_id)}
 
+    @app.post("/engine/partitions/{account_id}/connectors/{connector_id}/call")
+    async def partition_connector_call(account_id: str, connector_id: str, request: Request):
+        """A coding run's call of the account's connector (connector_calls.py); Electron's MCP bridge only."""
+        from hosts.mac import connector_calls
+
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        ticket = request.headers.get("x-engine-ticket")
+        if (not _partition_id(account_id) or not connector_id or not isinstance(body, dict)
+                or not isinstance(body.get("tool"), str) or not isinstance(body.get("arguments", {}), dict)
+                or (ticket is not None and not _ticket(ticket))):
+            return JSONResponse({"code": "INVALID_BODY"}, status_code=400)
+        if not _ready():
+            return _starting()
+        try:
+            return await connector_calls.call(account_id, connector_id, body["tool"], body.get("arguments") or {}, ticket)
+        except connector_calls.NotFound as e:
+            return JSONResponse({"code": e.code}, status_code=404)
+
     app.include_router(turns.router)
     from hosts.mac.sync import routes as sync_routes
 
@@ -191,6 +212,13 @@ def _partition_id(value) -> bool:
     import re
 
     return isinstance(value, str) and bool(re.match(r"^[A-Za-z0-9_-]{1,128}$", value))
+
+
+def _ticket(value: str) -> bool:
+    """A call ticket goes back on the gateway's requests as a header: printable ASCII, no space."""
+    import re
+
+    return bool(re.fullmatch(r"[!-~]{1,256}", value))
 
 
 def _starting() -> JSONResponse:

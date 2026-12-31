@@ -20,8 +20,9 @@ from typing import Optional
 
 from graph.bounded_cache import BoundedCache
 from graph_tools.providers import HttpTool, ToolDefinitionError, mcp_tools_from_record
-from graph_tools.providers.host_mcp_tool import HostConnectorTool, HostMcpTool, host_mcp_tools_from_record
+from graph_tools.providers.host_mcp_tool import host_mcp_tools_from_record
 import ports
+from ports.connector_net import Via
 from ports.cloud.lazy import boto3, Key
 
 logger = logging.getLogger(__name__)
@@ -125,7 +126,7 @@ def build_tools(record: dict) -> dict[str, object]:
         return {}
     try:
         built = builder(record)
-        return built if ports.installed("mcp") is None else _through_host(provider, record, built)
+        return built if ports.installed("connector_net") is None else _through_host(provider, record, built)
     except ToolDefinitionError as e:
         logger.warning("Tool '%s' is not a valid definition — dropped (%s)",
                        record.get("name"), e)
@@ -136,11 +137,16 @@ def build_tools(record: dict) -> dict[str, object]:
 
 
 def _through_host(provider: str, record: dict, built: dict) -> dict:
-    """On a host with an MCP port the engine has no network and no keys: every tool that would connect is the host's to call."""
+    """On a host with a connector net the engine has no network and no keys: a connector's tool is the cloud's own,
+    and its requests go to the host's gateway for the connector (and the operation) they are for."""
     from items.connectors import slug_for
 
+    if provider not in ("mcp", "http"):
+        return built
     connector_id = record["name"] if provider == "mcp" else slug_for(record.get("originRef") or record["name"])
-    return {name: tool if isinstance(tool, HostMcpTool) else HostConnectorTool(tool, connector_id) for name, tool in built.items()}
+    for tool in built.values():
+        tool.via = Via(connector_id=connector_id, operation=record["name"] if provider == "http" else None)
+    return built
 
 
 def build_tool(record: dict) -> Optional[object]:

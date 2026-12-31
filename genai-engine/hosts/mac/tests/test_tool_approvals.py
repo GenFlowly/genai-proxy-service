@@ -3,12 +3,14 @@ agent, on a real sidecar (UA-626, UA-831, UA-832). The sidecar has them from its
 no list, as the app doesn't. The LLM step's call parks the run on a
 `tool_approval` request unless the person turned that off, Approve runs it and
 records it in the activity, Reject ends the step with TOOL_CALL_DENIED and the
-server is never called. A remote connector's call is the app's to make: the
-sidecar says which tool, and never has an address or a key to say."""
+server is never called. A remote connector's call is the engine's own (UA-963), every
+request of it through the app's connector gateway: the sidecar names the connector and
+sends markers where the key goes, and never has an address to go to or a key to send."""
 import json
 import sqlite3
 import unittest
 
+from hosts.mac.tests.fake_gateway import REAL_KEY
 from hosts.mac.tests.harness import FILES_TOOLS, IDENTITY, add_files_server
 from hosts.mac.tests.test_durability import _Durable
 
@@ -135,32 +137,82 @@ class ConnectorToolsOnTheMacTest(_Durable):
             "name": "find_items", "description": "Finds items.", "parameters": schema,
             "request": {"method": "GET", "url": "https://api.example.com/v1/items", "query": {"q": "{{args.q}}"},
                         "headers": {"X-Key": "{{credential.token}}"}}}]})
-        self.kinds = {"notes_find_notes": (notes["connector"]["id"], "find-notes"), "find_items": (items["connector"]["id"], "find_items")}
+        self.kinds = {"notes_find_notes": (notes["connector"]["id"], "mcp"), "find_items": (items["connector"]["id"], "op")}
+        gateway = self.script.gateway
+        gateway.hold_key("local", "NOTES")
+        gateway.add_mcp("local", notes["connector"]["id"], NOTES_URL, {"Authorization": "Bearer {{credential.token}}"}, "NOTES")
+        gateway.add_operation("local", items["connector"]["id"], "find_items", "GET", "https://api.example.com/v1/items", "NOTES")
 
     def post(self, path: str, body: dict) -> dict:
         response = self.sidecar.post(path, json=body, headers={"X-Identity": IDENTITY})
         response.raise_for_status()
         return response.json()
 
-    def test_the_app_makes_the_call_and_the_sidecar_names_the_connector_the_tool_and_the_arguments_only(self):
-        for tool, (connector, remote) in self.kinds.items():
+    def test_the_call_goes_through_the_gateway_for_the_connector_with_markers_where_the_key_goes(self):
+        gateway = self.script.gateway
+        for tool, (connector, kind) in self.kinds.items():
             with self.subTest(tool):
                 graph_id = f"GR{tool}"
                 self.sidecar_graph(graph_id, tool)
                 self.script.tool_calls[f"USE {tool}"] = [{"id": "call_1", "type": "function", "function": {
                     "name": tool, "arguments": json.dumps(CONNECTOR_ARGS)}}]
                 self.script.answers[f"USE {tool}"] = "Two fences."
-                self.script.connector_calls.clear()
-                self.script.partitions.clear()
+                gateway.requests.clear()
+                gateway.upstream.clear()
                 end = self.done(self.turn(f"USE {tool}", graph=graph_id), timeout=60)
                 self.assertEqual((end["event"]["status"], end["event"]["generated_response"]), ("completed", "Two fences."), end)
-                [call] = self.script.connector_calls
-                self.assertEqual({k: v for k, v in call.items() if k != "arguments"},
-                                 {"connector": connector, "tool": remote, "agentName": "Files"})
-                self.assertEqual(call["arguments"]["q"], "fences")
-                self.assertIn("local", self.script.partitions)
+                sent = [r for r in gateway.requests if r["kind"] != "keys"]
+                self.assertTrue(sent)
+                self.assertTrue(all(r["target"].startswith(f"/connector/{connector}/") for r in sent), sent)
+                self.assertTrue(all(r["headers"]["x-engine-partition"] == "local" for r in sent))
+                self.assertTrue(all(r["headers"].get("x-engine-agent") == "Files" for r in sent))
+                self.assertFalse(any(REAL_KEY in json.dumps(r, default=str) for r in sent))
+                if kind == "mcp":
+                    self.assertEqual([r["kind"] for r in sent][:2], ["check", "mcp"])
+                    self.assertFalse(any("authorization" in r["headers"] for r in sent))
+                    self.assertEqual({u["headers"]["authorization"] for u in gateway.upstream}, {f"Bearer {REAL_KEY}"})
+                else:
+                    [op] = sent
+                    self.assertEqual(op["target"], f"/connector/{connector}/op/find_items/v1/items?q=fences")
+                    self.assertEqual(op["headers"]["x-key"], "gateway.key.token.")
+                    self.assertEqual([(u["url"], u["headers"]["x-key"]) for u in gateway.upstream],
+                                     [("https://api.example.com/v1/items?q=fences", REAL_KEY)])
                 read = [c for c in self.script.calls if c["prompt"].startswith(f"USE {tool}")][-1]
                 self.assertIn("found fences", json.dumps(read["messages"]))
+
+    def call(self, connector: str, tool: str, ticket: str | None = "ticket-1", account: str = "local"):
+        return self.sidecar.post(f"/engine/partitions/{account}/connectors/{connector}/call",
+                                 json={"tool": tool, "arguments": {"q": "fences"}},
+                                 headers={"x-engine-ticket": ticket} if ticket else {})
+
+    def test_a_coding_runs_call_is_the_engines_own_and_its_answer_comes_whole(self):
+        gateway = self.script.gateway
+        gateway.mcp.answer = lambda tool, args, headers: ("x" * 20000, False)
+        (notes, _), (items, _) = self.kinds["notes_find_notes"], self.kinds["find_items"]
+        gateway.requests.clear()
+        answered = self.call(notes, "find-notes")
+        self.assertEqual((answered.status_code, answered.json()), (200, {"text": "x" * 20000, "isError": False, "code": None}))
+        self.assertEqual(self.call(items, "find_items").json(), {"text": "found fences", "isError": False, "code": None})
+        sent = [r for r in gateway.requests if r["kind"] != "keys"]
+        self.assertTrue(sent)
+        self.assertEqual({r["headers"].get("x-engine-ticket") for r in sent}, {"ticket-1"})
+        self.assertFalse(any("x-engine-agent" in r["headers"] for r in sent))
+
+    def test_a_coding_runs_call_that_gets_no_answer_says_why(self):
+        gateway = self.script.gateway
+        notes, _ = self.kinds["notes_find_notes"]
+        gateway.refusals["check"] = (403, "CONNECTOR_ACCOUNT_NOT_IN_USE", {})
+        answered = self.call(notes, "find-notes", ticket=None).json()
+        self.assertEqual(answered, {"text": "'notes_find_notes' could not be called: The connector wasn't called: the app is no "
+                                            "longer signed in to the account it belongs to.", "isError": True, "code": "MCP_URL_REFUSED"})
+
+    def test_a_connector_or_a_tool_the_partition_hasnt_is_not_found(self):
+        notes, _ = self.kinds["notes_find_notes"]
+        self.assertEqual((self.call("nothing", "find-notes").status_code, self.call("nothing", "find-notes").json()),
+                         (404, {"code": "CONNECTOR_NOT_FOUND"}))
+        self.assertEqual(self.call(notes, "delete-everything").json(), {"code": "CONNECTOR_TOOL_NOT_FOUND"})
+        self.assertEqual(self.call(notes, "find-notes", account="cust-other").json(), {"code": "CONNECTOR_NOT_FOUND"})
+        self.assertEqual(self.call(notes, "find-notes", ticket="has space").json(), {"code": "INVALID_BODY"})
 
     def sidecar_graph(self, graph_id: str, tool: str) -> None:
         conn = sqlite3.connect(f"{self.sidecar.data_dir}/engine.sqlite", timeout=30)

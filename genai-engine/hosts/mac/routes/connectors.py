@@ -1,9 +1,11 @@
 """Connector, tool and tool-credential routes (ConnectorsService). The MCP
-discovery and the OpenAPI preview reach the network, so this host has no
-route for them: they answer ENGINE_ROUTE_UNKNOWN and the app serves them."""
+discovery and the OpenAPI preview are the cloud's own (engine/connectors_discovery.py),
+their requests through the connector gateway for the draft the app made of the
+page's request (`x-connector-draft`), which names the address and the key."""
 import asyncio
 
 from fastapi import APIRouter, Request, Response
+from fastapi.responses import JSONResponse
 
 from hosts.mac.routes import common
 
@@ -42,6 +44,55 @@ async def import_openapi(request: Request):
     ident = common.identity(request)
     return await common.answer(connectors.import_openapi, common.storage(), ident.partition, await common.body(request),
                                common.device(request))
+
+
+DRAFT_HEADER = "x-connector-draft"
+
+
+def _draft(request: Request):
+    """The app's draft of this request, or the refusal without one."""
+    draft = request.headers.get(DRAFT_HEADER)
+    if not draft:
+        return None, JSONResponse({"code": "CONNECTOR_DRAFT_MISSING"}, status_code=400)
+    return draft, None
+
+
+@router.post("/connectors/mcp/discover")
+async def discover_mcp(request: Request):
+    import connectors_discovery
+    from ports import partition
+    from ports.connector_net import Via
+
+    ident = common.identity(request)
+    draft, refused = _draft(request)
+    if refused is not None:
+        return refused
+    body = await common.body(request)
+    fields = (body.get("serverUrl", ""), body.get("credentialRef", ""), body.get("headers", {})) if isinstance(body, dict) else None
+    if fields is None or not all(isinstance(f, str) for f in fields[:2]) or not isinstance(fields[2], dict):
+        return JSONResponse({"code": "INVALID_BODY"}, status_code=400)
+    with partition.use(ident.partition):
+        found = await connectors_discovery.discover_mcp(ident.partition, *fields, via=Via(draft=draft))
+    return found.model_dump()
+
+
+@router.post("/connectors/openapi/preview")
+async def preview_openapi(request: Request):
+    import connectors_discovery
+    from ports import partition
+    from ports.connector_net import Via
+
+    ident = common.identity(request)
+    draft, refused = _draft(request)
+    if refused is not None:
+        return refused
+    body = await common.body(request)
+    spec_url = body.get("specUrl", "") if isinstance(body, dict) else None
+    if not isinstance(spec_url, str):
+        return JSONResponse({"code": "INVALID_BODY"}, status_code=400)
+    with partition.use(ident.partition):
+        previewed = await connectors_discovery.preview_openapi(ident.partition, spec_url, via=Via(draft=draft))
+    return previewed.model_dump()
 
 
 @router.get("/tools")
