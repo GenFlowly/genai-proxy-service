@@ -239,6 +239,7 @@ object Routes {
     // A connector is one thing the customer connects that yields many tools.
     // It has no table of its own: these routes group the CustomerTools rows.
     const val CONNECTORS = "$API_V1/connectors"
+    const val CONNECTOR_CATALOG = "$API_V1/connectors/catalog"
     const val CONNECTOR = "$API_V1/connectors/{id}"
     const val CONNECTOR_OPENAPI_PREVIEW = "$API_V1/connectors/openapi/preview"
     const val CONNECTOR_OPENAPI_IMPORT = "$API_V1/connectors/openapi/import"
