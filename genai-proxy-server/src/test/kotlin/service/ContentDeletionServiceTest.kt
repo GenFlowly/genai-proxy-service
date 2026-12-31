@@ -1,8 +1,9 @@
 package com.genflowly.service
 
 import com.genflowly.di.AppScope
+import com.genflowly.models.IndexEvent
+import com.genflowly.models.IndexEventType
 import com.genflowly.providers.CodingJobsClient
-import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.S3Provider
 import com.genflowly.repository.CodingAuditRepository
 import com.genflowly.repository.PurgeJob
@@ -12,7 +13,7 @@ import com.genflowly.repository.PurgeRepository
 import com.genflowly.service.ContentDeletionService.Companion.FINAL_SWEEP_DELAY
 import com.genflowly.service.ContentDeletionService.Companion.STAGE_CONTENT
 import com.genflowly.service.ContentDeletionService.Companion.STAGE_HIDDEN
-import com.genflowly.service.ContentDeletionService.Companion.STAGE_VECTORS
+import com.genflowly.service.ContentDeletionService.Companion.STAGE_CONTENT
 import io.mockk.MockKMatcherScope
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -40,15 +41,16 @@ class ContentDeletionServiceTest {
     private val jobs = mockk<PurgeJobRepository>(relaxed = true)
     private val purge = mockk<PurgeRepository>(relaxed = true)
     private val s3 = mockk<S3Provider>()
-    private val retrieval = mockk<RetrievalServerClient>(relaxed = true)
     private var now: Instant = Instant.parse("2026-11-05T12:00:00Z")
     private val runner = PurgeJobRunner(jobs) { now }
-    private val support = mockk<com.genflowly.providers.SnsNotifier>(relaxed = true)
-    private val escalation = PurgeEscalation(jobs, support, Duration.ofDays(7)) { now }
-    private val service = ContentDeletionService(jobs, runner, purge, s3, retrieval, AppScope(), escalation = escalation) { now }
+    private val index = mockk<IndexEvents>(relaxed = true) {
+        every { deletedConversation(any(), any()) } answers { IndexEvent.deletedConversation(firstArg(), secondArg(), now) }
+    }
+    private fun MockKMatcherScope.chatDeleted(): IndexEvent = match { it.type == IndexEventType.DELETE && it.customerId == "CU1" && it.parentKey == "C1" }
+    private val service = ContentDeletionService(jobs, runner, purge, s3, AppScope(), index = index) { now }
     private val audit = mockk<CodingAuditRepository>(relaxed = true)
     private val coding = mockk<CodingJobsClient>()
-    private val withCoding = ContentDeletionService(jobs, runner, purge, s3, retrieval, AppScope(), audit, coding) { now }
+    private val withCoding = ContentDeletionService(jobs, runner, purge, s3, AppScope(), audit, coding, index) { now }
 
     private val upload = "customers/CU1/attachments/up-1"
     private val generated = "customers/CU1/attachments/pdf-1"
@@ -89,7 +91,7 @@ class ContentDeletionServiceTest {
             purge.deleteConversationRow("CU1", "C1")
             jobs.recordStage(conversationJob(), STAGE_HIDDEN, any())
         }
-        coVerify(timeout = 5_000) { retrieval.deleteConversationVectors("CU1", "C1") }
+        coVerify(timeout = 5_000) { index.request(chatDeleted()) }
         coVerify(timeout = 5_000) { jobs.reschedule(conversationJob(), now.plus(FINAL_SWEEP_DELAY)) }
     }
 
@@ -102,7 +104,7 @@ class ContentDeletionServiceTest {
         assertFailsWith<IllegalStateException> { service.requestConversationDeletion("CU1", "C1", null) }
 
         coVerify { jobs.reschedule(conversationJob(), now) }
-        coVerify(exactly = 0) { retrieval.deleteConversationVectors(any(), any()) }
+        coVerify(exactly = 0) { index.request(any()) }
     }
 
     @Test
@@ -113,7 +115,7 @@ class ContentDeletionServiceTest {
     }
 
     @Test
-    fun `files go before the messages that name them, and both before the vectors`() = runTest {
+    fun `files go before the messages that name them, and the index is told after both`() = runTest {
         val outcome = service.run(conversation(stage = STAGE_HIDDEN))
 
         assertEquals(PurgeOutcome.WaitUntil(now.plus(FINAL_SWEEP_DELAY)), outcome)
@@ -126,9 +128,8 @@ class ContentDeletionServiceTest {
             purge.deleteMemoryUsageOfConversation("CU1", "C1")
             purge.deleteInstructionUsageSeen("CU1", "C1")
             purge.deleteCodingPreferenceOfConversation("CU1", "C1")
+            index.request(chatDeleted())
             jobs.recordStage(conversationJob(), STAGE_CONTENT, any())
-            retrieval.deleteConversationVectors("CU1", "C1")
-            jobs.recordStage(conversationJob(), STAGE_VECTORS, any())
         }
     }
 
@@ -138,7 +139,7 @@ class ContentDeletionServiceTest {
         coVerify(exactly = 1) { purge.scrubReportsOn("C1") }
 
         now = now.plus(FINAL_SWEEP_DELAY)
-        service.run(conversation(stage = STAGE_VECTORS, requestedAt = now.minus(FINAL_SWEEP_DELAY)))
+        service.run(conversation(stage = STAGE_CONTENT, requestedAt = now.minus(FINAL_SWEEP_DELAY)))
         coVerify(exactly = 2) { purge.scrubReportsOn("C1") }
     }
 
@@ -189,7 +190,7 @@ class ContentDeletionServiceTest {
 
         assertEquals(PurgeOutcome.WaitUntil(now.plus(FINAL_SWEEP_DELAY)), outcome)
         coVerify { purge.deleteMessages("C1") }
-        coVerify { retrieval.deleteConversationVectors("CU1", "C1") }
+        coVerify { index.request(chatDeleted()) }
     }
 
     @Test
@@ -224,15 +225,15 @@ class ContentDeletionServiceTest {
 
     @Test
     fun `a resumed job skips the stages it finished`() = runTest {
-        service.run(conversation(stage = STAGE_CONTENT))
+        assertEquals(PurgeOutcome.WaitUntil(now.plus(FINAL_SWEEP_DELAY)), service.run(conversation(stage = STAGE_CONTENT)))
 
         coVerify(exactly = 0) { purge.deleteMessages(any()) }
-        coVerify { retrieval.deleteConversationVectors("CU1", "C1") }
+        coVerify(exactly = 0) { index.request(any()) }
     }
 
     @Test
     fun `the final sweep repeats every stage, deletes kept files no fork uses any more, then finishes`() = runTest {
-        val sweep = conversation(stage = STAGE_VECTORS, requestedAt = now.minus(Duration.ofMinutes(16)), parentId = "C0")
+        val sweep = conversation(stage = STAGE_CONTENT, requestedAt = now.minus(Duration.ofMinutes(16)), parentId = "C0")
         coEvery { purge.messageFileKeys("C1") } returns emptySet()
         coEvery { jobs.get(PurgeJobType.CONVERSATION, "CU1", "C1") } returns sweep.copy(keptFileKeys = setOf(shared))
         coEvery { purge.conversationParents("CU1") } returns emptyMap()
@@ -245,7 +246,7 @@ class ContentDeletionServiceTest {
         coVerify { purge.deleteMessages("C1") }
         coVerify { s3.deleteObjects(listOf(shared)) }
         coVerify { jobs.forgetKeptFiles(conversationJob(), setOf(shared)) }
-        coVerify { retrieval.deleteConversationVectors("CU1", "C1") }
+        coVerify { index.request(chatDeleted()) }
     }
 
     @Test
@@ -258,45 +259,13 @@ class ContentDeletionServiceTest {
     }
 
     @Test
-    fun `an unreachable vector DB fails every attempt, however many, and the job never finishes without the vectors (F-25)`() = runTest {
-        coEvery { retrieval.deleteConversationVectors("CU1", "C1") } throws IllegalStateException("500")
-
-        for (attempts in listOf(1, 6, 60)) {
-            assertFailsWith<IllegalStateException> { service.run(conversation(stage = STAGE_CONTENT, attempts = attempts)) }
+    fun `a job that stood at its vectors, or was past them, goes on to its final sweep and ends (UA-992)`() = runTest {
+        for (stage in listOf(STAGE_CONTENT, 3)) {
+            val waited = conversation(stage = stage, requestedAt = now.minus(Duration.ofDays(1)), attempts = 40)
+            assertEquals(PurgeOutcome.Done, service.run(waited), "stage $stage")
         }
-        val late = conversation(stage = STAGE_VECTORS, requestedAt = now.minus(FINAL_SWEEP_DELAY), attempts = 60)
-        assertFailsWith<IllegalStateException> { service.run(late) }
-
-        coVerify(exactly = 0) { jobs.recordStage(conversationJob(), STAGE_VECTORS, any()) }
-        coVerify(exactly = 0) { jobs.complete(any(), any()) }
-        coVerify(exactly = 0) { jobs.addWarning(conversationJob(), match { it.startsWith("vectors") }) }
-        coVerify(exactly = 0) { support.notifySupport(any(), any()) }
-    }
-
-    @Test
-    fun `past the escalation period the job is flagged and support told once, by ids only, while it keeps retrying (F-25)`() = runTest {
-        coEvery { retrieval.deleteConversationVectors("CU1", "C1") } throws IllegalStateException("500")
-        coEvery { jobs.addWarningOnce(conversationJob(), PurgeEscalation.VECTORS_UNREACHABLE) } returnsMany listOf(true, false)
-        val stuck = conversation(stage = STAGE_CONTENT, requestedAt = now.minus(Duration.ofDays(7)), attempts = 40)
-
-        assertFailsWith<IllegalStateException> { service.run(stuck) }
-        assertFailsWith<IllegalStateException> { service.run(stuck) }
-
-        val message = io.mockk.slot<String>()
-        coVerify(exactly = 1) { support.notifySupport(any(), capture(message)) }
-        assertTrue("Job: CONVERSATION#CU1#C1" in message.captured && "Item: C1" in message.captured)
-        coVerify(exactly = 0) { jobs.recordStage(conversationJob(), STAGE_VECTORS, any()) }
-    }
-
-    @Test
-    fun `vectors an admin waived are skipped with a warning, and the job finishes (F-25)`() = runTest {
-        coEvery { retrieval.deleteConversationVectors("CU1", "C1") } throws IllegalStateException("cluster gone")
-        val waived = conversation(stage = STAGE_CONTENT, requestedAt = now.minus(FINAL_SWEEP_DELAY)).copy(vectorsWaived = true)
-
-        assertEquals(PurgeOutcome.Done, service.run(waived))
-
-        coVerify(exactly = 0) { retrieval.deleteConversationVectors(any(), any()) }
-        coVerify { jobs.addWarning(conversationJob(), AccountDeletionService.VECTORS_WAIVED) }
+        coVerify(exactly = 2) { purge.deleteMessages("C1") }
+        coVerify(exactly = 2) { index.request(chatDeleted()) }
     }
 
     @Test
@@ -307,8 +276,8 @@ class ContentDeletionServiceTest {
             purge.deleteMessages("C1")
             audit.deleteJobsOfConversation("C1")
             coding.deleteConversationJobs("CU1", listOf("C1"))
+            index.request(chatDeleted())
             jobs.recordStage(conversationJob(), STAGE_CONTENT, any())
-            retrieval.deleteConversationVectors("CU1", "C1")
         }
     }
 
@@ -319,13 +288,13 @@ class ContentDeletionServiceTest {
         assertFailsWith<IllegalStateException> { withCoding.run(conversation(stage = STAGE_HIDDEN)) }
 
         coVerify(exactly = 0) { jobs.recordStage(conversationJob(), STAGE_CONTENT, any()) }
-        coVerify(exactly = 0) { retrieval.deleteConversationVectors(any(), any()) }
+        coVerify(exactly = 0) { index.request(any()) }
     }
 
     @Test
     fun `the final sweep deletes the coding jobs again`() = runTest {
         coEvery { purge.messageFileKeys("C1") } returns emptySet()
-        val sweep = conversation(stage = STAGE_VECTORS, requestedAt = now.minus(Duration.ofMinutes(16)))
+        val sweep = conversation(stage = STAGE_CONTENT, requestedAt = now.minus(Duration.ofMinutes(16)))
 
         assertEquals(PurgeOutcome.Done, withCoding.run(sweep))
 
@@ -355,7 +324,7 @@ class ContentDeletionServiceTest {
             jobs.recordStage(testRunJob(), STAGE_CONTENT, any())
         }
         coVerify(exactly = 0) { purge.deleteMessages(any()) }
-        coVerify(exactly = 0) { retrieval.deleteConversationVectors(any(), any()) }
+        coVerify(exactly = 0) { index.request(any()) }
         coVerify(exactly = 0) { jobs.reschedule(any(), any()) }
     }
 

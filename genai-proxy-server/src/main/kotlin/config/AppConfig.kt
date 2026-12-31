@@ -105,8 +105,8 @@ data class AppConfig(
     /** CONTENT_REPORT_RETENTION_DAYS: how long a content report is kept after it was filed or last resolved. */
     val contentReportRetentionDays: Long = DEFAULT_CONTENT_REPORT_RETENTION_DAYS,
     /**
-     * VECTOR_PURGE_ESCALATION_DAYS: how long after a deletion was asked for a vector DB that still
-     * can't be reached flags the job vectors_unreachable and tells support; the job keeps retrying.
+     * VECTOR_PURGE_ESCALATION_DAYS: how long after an account's deletion was asked for an index that
+     * still isn't done flags the job index_not_done and tells support; the job keeps asking it.
      */
     val vectorPurgeEscalationDays: Long = DEFAULT_VECTOR_PURGE_ESCALATION_DAYS,
 

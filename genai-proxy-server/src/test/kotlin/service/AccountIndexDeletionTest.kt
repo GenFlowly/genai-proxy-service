@@ -8,7 +8,6 @@ import com.genflowly.models.IndexEvent
 import com.genflowly.models.IndexEventType
 import com.genflowly.providers.Auth0ManagementClient
 import com.genflowly.providers.CustomerDocumentsPurger
-import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.S3Provider
 import com.genflowly.providers.SnsNotifier
 import com.genflowly.repository.ConversationRepository
@@ -22,6 +21,7 @@ import com.genflowly.repository.PurgeRepository
 import com.genflowly.service.AccountDeletionService.Companion.FINAL_SWEEP_DELAY
 import com.genflowly.service.AccountDeletionService.Companion.STAGE_DISCONNECTED
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import java.time.Duration
@@ -42,7 +42,6 @@ class AccountIndexDeletionTest {
     private val done = mutableListOf<String>()
     private val asked = mutableListOf<IndexEvent>()
     private var row: IndexProgressRepository.Deletion? = null
-    private var vectorDbAway = false
     private var loginRefused = false
 
     private val jobs = mockk<PurgeJobRepository>(relaxed = true) {
@@ -64,7 +63,6 @@ class AccountIndexDeletionTest {
     private fun service(index: CustomerIndexDeletion?) = AccountDeletionService(
         jobs, PurgeJobRunner(jobs) { now }, purge, mockk<ConversationRepository>(), mockk<CustomerProfileRepository>(relaxed = true),
         mockk<S3Provider> { every { isConfigured } returns false }, mockk<CustomerDocumentsPurger> { every { isConfigured } returns false },
-        mockk<RetrievalServerClient> { coEvery { deleteCustomerVectors("CU1") } answers { if (vectorDbAway) error("away") else 1 } },
         mockk<Auth0ManagementClient> {
             every { isConfigured } returns true
             coEvery { deleteUser(any()) } answers { if (loginRefused) error("refused") else Auth0ManagementClient.DeleteResult.DELETED }
@@ -147,14 +145,12 @@ class AccountIndexDeletionTest {
     }
 
     @Test
-    fun `an unreachable vector database holds up neither the index nor the keys' end`() = runTest {
-        vectorDbAway = true
-        assertTrue(runCatching { attempt() }.isFailure)
-        assertEquals(1, asked.size)
-        assertTrue(runCatching { attempt(Duration.ofHours(18)) }.isFailure)
-        assertTrue("keys" in done)
-        assertFalse("vector db row" in done)
-        assertEquals(2, asked.size, "a new day")
+    fun `a job that stood at its vectors goes on, and ends with the index (UA-992)`() = runTest {
+        job = job.copy(stage = AccountDeletionService.STAGE_CONTENT, steps = setOf("files", "login", "credentials"), attempts = 40)
+        afterFinalSweep()
+        finished()
+        assertEquals(PurgeOutcome.Done, attempt(Duration.ofHours(1)))
+        assertEquals(listOf("keys", "vector db row"), done.takeLast(2))
     }
 
     @Test
@@ -183,6 +179,7 @@ class AccountIndexDeletionTest {
         attempt()
         attempt(Duration.ofDays(1))
         assertEquals(1, done.count { it == "connection" })
+        coVerify { jobs.addWarning(any(), AccountDeletionService.VECTORS_WAIVED) }
         assertEquals("asked", done.last())
         assertFalse("vector db row" in done)
     }
@@ -191,7 +188,7 @@ class AccountIndexDeletionTest {
     fun `where there is no index the keys go at once and nothing waits`() = runTest {
         val service = service(index = null)
         service.run(job)
-        assertEquals(listOf("content", "keys", "keys", "vector db row"), done)
+        assertEquals(listOf("content", "keys", "vector db row"), done)
         now = now.plus(FINAL_SWEEP_DELAY)
         assertEquals(PurgeOutcome.Done, service.run(job))
         assertEquals(emptyList(), asked)

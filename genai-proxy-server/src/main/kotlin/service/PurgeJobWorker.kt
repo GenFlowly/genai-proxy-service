@@ -38,7 +38,7 @@ class PurgeJobRunner(
         try {
             when (val outcome = handler.run(job)) {
                 PurgeOutcome.Done -> {
-                    if (!purgeJobs.complete(job, clock())) return
+                    purgeJobs.complete(job, clock())
                     Metrics.count("purge_job_total", 1.0, "type" to type, "status" to "done")
                     if (job.type != PurgeJobType.INDEX_EVENT) logger.info("Deletion job {} finished", job.jobKey)
                 }

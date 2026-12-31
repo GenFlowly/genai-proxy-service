@@ -3,15 +3,12 @@ package com.genflowly.service
 import com.genflowly.di.AppScope
 import com.genflowly.models.IndexEvent
 import com.genflowly.models.IndexKind
-import com.genflowly.observability.Metrics
-import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.repository.MemoryHistory
 import com.genflowly.repository.MemoryRepository
 import com.genflowly.repository.PurgeJob
 import com.genflowly.repository.PurgeJobRepository
 import com.genflowly.repository.PurgeJobType
 import com.genflowly.repository.PurgeRepository
-import java.time.Duration
 import java.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -28,9 +25,6 @@ import org.slf4j.LoggerFactory
  * its step ran, so all of it is done once more, [ContentDeletionService.FINAL_SWEEP_DELAY] after the request;
  * the job keeps the ids of the chats and runs for it.
  *
- * Vectors that can't be deleted are left to the account's one [PurgeJobType.MEMORY_VECTORS] job: it tries
- * them again, and support hears of it once, however many memories they are of.
- *
  * A Mac may make a memory again under the same id. Nothing of one that is there is deleted, and a new
  * deletion's job isn't touched by what an attempt at the old one still does ([PurgeJobRepository]).
  */
@@ -40,11 +34,8 @@ class MemoryCleanup(
     private val memories: MemoryRepository,
     private val conversations: ConversationService,
     private val purge: PurgeRepository,
-    private val engine: RetrievalServerClient,
     private val appScope: AppScope,
-    /** What an unreachable vector DB leads to; without it the job just keeps retrying. */
-    private val escalation: PurgeEscalation? = null,
-    /** Has the index drop the memory. */
+    /** Has the index drop the memory, its vectors included. */
     private val index: IndexEvents? = null,
     private val clock: () -> Instant = Instant::now,
 ) : PurgeJobHandler {
@@ -97,7 +88,7 @@ class MemoryCleanup(
             act()
             purgeJobs.recordStep(job, name)
         }
-        // One that can't be done now doesn't hold up another: a chat can't keep the vectors, nor they the text.
+        // One that can't be done now doesn't hold up another.
         allOf(
             {
                 step(STEP_SHOWN) {
@@ -109,7 +100,6 @@ class MemoryCleanup(
                 step(STEP_HISTORY) { deleteHistory(customerId, memoryId) }
             },
             { step(STEP_INDEX) { tellIndex(customerId, memoryId) } },
-            { step(STEP_VECTORS) { deleteVectors(customerId, memoryId) } },
         )
 
         finalSweepOf(job)?.let { return it }
@@ -117,7 +107,6 @@ class MemoryCleanup(
             { forgetIn(places, customerId, memoryId) },
             { deleteHistory(customerId, memoryId) },
             { tellIndex(customerId, memoryId) },
-            { deleteVectors(customerId, memoryId) },
         )
         return PurgeOutcome.Done
     }
@@ -163,55 +152,9 @@ class MemoryCleanup(
         if (!memories.exists(customerId, memoryId)) memories.deleteVersions(memoryId)
     }
 
-    /** Deletes the memory's vectors, or leaves them to the account's job: at once while that has others left. */
-    private suspend fun deleteVectors(customerId: String, memoryId: String) {
-        val waiting = purgeJobs.get(PurgeJobType.MEMORY_VECTORS, customerId)?.dueAt != null
-        if (!waiting) {
-            try {
-                return deleteVectorsOf(customerId, memoryId)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                logger.warn("The vectors of memory {} are left to the account's job: {}", memoryId, e.message)
-            }
-        }
-        check(purgeJobs.leaveVectors(customerId, memoryId, clock())) { "The account's job has as many vectors left as it takes" }
-    }
-
-    /** Deletes the vectors of a memory that isn't there; one made again while that ran is indexed again. */
-    private suspend fun deleteVectorsOf(customerId: String, memoryId: String) {
-        if (memories.exists(customerId, memoryId)) return
-        try {
-            check(engine.deleteMemoryVectors(customerId, memoryId)) { "Vector delete failed" }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Metrics.count("memory_vector_failure_total", 1.0, "operation" to "delete")
-            throw e
-        }
-        if (memories.exists(customerId, memoryId)) index?.run { request(IndexEvent.saved(customerId, IndexKind.MEMORY, memoryId, now())) }
-    }
-
-    /** The first that fails ends the attempt: the vector DB is the same for them all. */
+    /** A job stored before the index deleted the vectors: the index is told of its memories. */
     private suspend fun deleteLeftVectors(job: PurgeJob): PurgeOutcome {
-        if (job.vectorsWaived) {
-            purgeJobs.addWarning(job, AccountDeletionService.VECTORS_WAIVED)
-            purgeJobs.vectorsGone(job, job.memoryIds)
-            return PurgeOutcome.Done
-        }
-        val until = clock().plus(VECTORS_SHARE)
-        for (some in job.memoryIds.chunked(VECTORS_AT_ONCE)) {
-            if (clock().isAfter(until)) return PurgeOutcome.WaitUntil(clock())
-            try {
-                some.forEach { deleteVectorsOf(job.customerId, it) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                escalation?.failed(job, e)
-                throw e
-            }
-            purgeJobs.vectorsGone(job, some)
-        }
+        job.memoryIds.filterNot { memories.exists(job.customerId, it) }.forEach { tellIndex(job.customerId, it) }
         return PurgeOutcome.Done
     }
 
@@ -233,10 +176,6 @@ class MemoryCleanup(
     companion object {
         const val STEP_SHOWN = "shown"
         const val STEP_HISTORY = "history"
-        const val STEP_VECTORS = "vectors"
         const val STEP_INDEX = "index"
-        private const val VECTORS_AT_ONCE = 10
-        /** How long one attempt goes on before it lets other accounts' jobs run. */
-        private val VECTORS_SHARE: Duration = Duration.ofMinutes(1)
     }
 }

@@ -867,10 +867,10 @@ class InstructionService(
 
     /**
      * Removes [creator]'s instruction [instructionId] by [delete], then what it leaves: its versions, its
-     * parts' followers, its embeddings and its shares, last of the rows: they say who is to be told of it. All of it stays when [delete] answers false.
+     * parts' followers and its shares, last of the rows: they say who is to be told of it. All of it stays when [delete] answers false.
      */
     private suspend fun removing(creator: String, instructionId: String, delete: suspend () -> Boolean) {
-        val gone = index.deleting(creator, IndexKind.INSTRUCTION, instructionId) { readers.removing(instructionId, creator) {
+        index.deleting(creator, IndexKind.INSTRUCTION, instructionId) { readers.removing(instructionId, creator) {
             delete().also { gone ->
                 if (gone) {
                     versions?.deleteItem(VersionedType.INSTRUCTION, instructionId)
@@ -879,17 +879,6 @@ class InstructionService(
                 }
             }
         } }
-        if (!gone) return
-        // Hard-delete its embeddings asynchronously (same fire-and-forget
-        // convention as notes); a failure leaves orphaned vectors but
-        // never blocks or fails the delete itself.
-        appScope.launch {
-            try {
-                retrievalServerClient.deleteInstructionVectors(creator, instructionId)
-            } catch (e: Exception) {
-                logger.error(e) { "Error deleting vectors for instruction $instructionId" }
-            }
-        }
     }
 
     /**

@@ -4,7 +4,6 @@ import com.genflowly.models.IndexKind
 import com.genflowly.DynamoDBConstants
 import com.genflowly.config.ConversationReads
 import com.genflowly.config.ItemLimits
-import com.genflowly.di.AppScope
 import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.ListRefusedException
 import com.genflowly.messages.ModerationMessage
@@ -46,7 +45,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.takeWhile
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlin.coroutines.coroutineContext
 import kotlinx.serialization.json.Json
@@ -82,7 +80,6 @@ class PartService(
     private val sharedUsers: SharedUsersResolver? = null,
     private val retrieval: RetrievalServerClient? = null,
     private val entitlements: CustomerEntitlementService? = null,
-    private val appScope: AppScope? = null,
     private val syncChanges: com.genflowly.repository.SyncChangeRepository? = null,
     private val purge: com.genflowly.repository.PurgeRepository? = null,
     private val reads: ConversationReads = ConversationReads(),
@@ -412,21 +409,6 @@ class PartService(
             true
         } }
         logger.info { "Deleted part $partId for $creator" }
-        deleteVectorsAsync(creator, partId)
-    }
-
-    /** Hard-deletes [partId]'s chunks, kept under its creator [creator]; a failure leaves them orphaned, never fails the delete. */
-    private fun deleteVectorsAsync(creator: String, partId: String) {
-        val retrieval = retrieval ?: return
-        appScope?.launch {
-            try {
-                retrieval.deletePartVectors(creator, partId)
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                logger.error(e) { "Error deleting vectors for part $partId" }
-            }
-        }
     }
 
     /**
