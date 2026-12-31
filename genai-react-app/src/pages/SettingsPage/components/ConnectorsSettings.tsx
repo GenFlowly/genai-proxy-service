@@ -15,6 +15,7 @@ import {
 } from '../../../services/customerToolsService'
 import { isKeyChangedMeanwhile, keyChangeErrorText } from '../../../services/keyChanges'
 import {
+    CatalogEntry,
     Connector,
     ConnectorKind,
     DEFAULT_SPEC_CREDENTIAL_KEY,
@@ -41,6 +42,7 @@ import { MacAgentDenial, MacConnectorAddressApproval, MacDevice, MacLocalServerA
 import { commandLine } from '../../../utils/commandLine'
 import { shownAddress } from '../../../utils/keyAddress'
 import { useSettingsShell } from '../SettingsShellContext'
+import { ConnectorCatalogTiles } from './ConnectorCatalogTiles'
 
 /** Credentials stored from this page are plain secret values, not OAuth. */
 const AUTH_TYPE = 'api_key'
@@ -334,6 +336,20 @@ export function ConnectorsSettings(): React.ReactElement {
         resetFlow()
         setChooserOpen(false)
         setFlow(kind)
+    }
+
+    // The address and name go through the page's own prefill, as a link from another page would
+    const handlePickCatalogEntry = (entry: CatalogEntry) => {
+        setSearchParams({ [PREFILL_URL_PARAM]: entry.address, [PREFILL_NAME_PARAM]: entry.name }, { replace: true })
+    }
+
+    const handleOpenConnected = (connector: Connector) => {
+        resetFlow()
+        setChooserOpen(false)
+        setFlow(null)
+        Array.from(document.querySelectorAll<HTMLElement>('[data-testid]'))
+            .find(element => element.dataset.testid === `connector-row-${connector.id}`)
+            ?.scrollIntoView({ block: 'center' })
     }
 
     const handleCloseFlow = () => {
@@ -1048,47 +1064,55 @@ export function ConnectorsSettings(): React.ReactElement {
             {chooserOpen && (
                 <div className={styles.form} data-testid="connector-chooser">
                     <h3 className={styles.formTitle}>{t('settingsPage.connectorsSettings.chooseTitle')}</h3>
-                    <div className={styles.chooserOptions}>
-                        <button
-                            type="button"
-                            className={styles.chooserOption}
-                            onClick={() => handleChooseFlow('openapi')}
-                            data-testid="choose-api-spec"
-                        >
-                            <span className={styles.chooserOptionTitle}>
-                                {t('settingsPage.connectorsSettings.chooseSpec')}
-                            </span>
-                            <span className={styles.chooserOptionHelp}>
-                                {t('settingsPage.connectorsSettings.chooseSpecHelp')}
-                            </span>
-                        </button>
-                        <button
-                            type="button"
-                            className={styles.chooserOption}
-                            onClick={() => handleChooseFlow('mcp')}
-                            data-testid="choose-mcp-server"
-                        >
-                            <span className={styles.chooserOptionTitle}>
-                                {t('settingsPage.connectorsSettings.chooseMcp')}
-                            </span>
-                            <span className={styles.chooserOptionHelp}>
-                                {t('settingsPage.connectorsSettings.chooseMcpHelp')}
-                            </span>
-                        </button>
-                        <button
-                            type="button"
-                            className={styles.chooserOption}
-                            onClick={() => handleChooseFlow('local')}
-                            data-testid="choose-local-server"
-                        >
-                            <span className={styles.chooserOptionTitle}>
-                                {t('settingsPage.connectorsSettings.chooseLocal')}
-                            </span>
-                            <span className={styles.chooserOptionHelp}>
-                                {t('settingsPage.connectorsSettings.chooseLocalHelp')}
-                            </span>
-                        </button>
-                    </div>
+                    <ConnectorCatalogTiles
+                        connectors={connectors}
+                        onPick={handlePickCatalogEntry}
+                        onOpenConnected={handleOpenConnected}
+                    />
+                    <section className={styles.section}>
+                        <h4 className={styles.sectionTitle}>{t('settingsPage.connectorsSettings.somethingElse')}</h4>
+                        <div className={styles.chooserOptions}>
+                            <button
+                                type="button"
+                                className={styles.chooserOption}
+                                onClick={() => handleChooseFlow('openapi')}
+                                data-testid="choose-api-spec"
+                            >
+                                <span className={styles.chooserOptionTitle}>
+                                    {t('settingsPage.connectorsSettings.chooseSpec')}
+                                </span>
+                                <span className={styles.chooserOptionHelp}>
+                                    {t('settingsPage.connectorsSettings.chooseSpecHelp')}
+                                </span>
+                            </button>
+                            <button
+                                type="button"
+                                className={styles.chooserOption}
+                                onClick={() => handleChooseFlow('mcp')}
+                                data-testid="choose-mcp-server"
+                            >
+                                <span className={styles.chooserOptionTitle}>
+                                    {t('settingsPage.connectorsSettings.chooseMcp')}
+                                </span>
+                                <span className={styles.chooserOptionHelp}>
+                                    {t('settingsPage.connectorsSettings.chooseMcpHelp')}
+                                </span>
+                            </button>
+                            <button
+                                type="button"
+                                className={styles.chooserOption}
+                                onClick={() => handleChooseFlow('local')}
+                                data-testid="choose-local-server"
+                            >
+                                <span className={styles.chooserOptionTitle}>
+                                    {t('settingsPage.connectorsSettings.chooseLocal')}
+                                </span>
+                                <span className={styles.chooserOptionHelp}>
+                                    {t('settingsPage.connectorsSettings.chooseLocalHelp')}
+                                </span>
+                            </button>
+                        </div>
+                    </section>
                     <div className={styles.formFooter}>
                         <PillButton
                             onClick={handleCloseFlow}

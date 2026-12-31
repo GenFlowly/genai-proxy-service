@@ -15,6 +15,7 @@ import {
     connectMcpConnector,
     disconnectConnector,
     discoverMcpConnector,
+    getConnectorCatalog,
     importSpecConnector,
     listConnectors,
     previewSpecConnector,
@@ -33,6 +34,7 @@ jest.mock('../../../services/customerToolsService', () => ({
 jest.mock('../../../services/connectorsService', () => ({
     ...jest.requireActual('../../../services/connectorsService'),
     listConnectors: jest.fn(),
+    getConnectorCatalog: jest.fn(),
     previewSpecConnector: jest.fn(),
     importSpecConnector: jest.fn(),
     discoverMcpConnector: jest.fn(),
@@ -79,6 +81,9 @@ jest.mock('@genflowly/component-library', () => ({
         </div>
     ),
     Modal: ({ isOpen, title, children }: any) => (isOpen ? <div role="dialog" aria-label={title}>{children}</div> : null),
+    Grid: ({ children, 'data-testid': testId }: any) => <div data-testid={testId}>{children}</div>,
+    GridCol: ({ children }: any) => <div>{children}</div>,
+    Icon: ({ src, 'data-testid': testId }: any) => <img alt="" src={src} data-testid={testId} />,
     ToggleRow: ({ label, checked, onChange, disabled, 'data-testid': testId }: any) => (
         <button role="switch" aria-checked={checked} onClick={() => onChange(!checked)} disabled={disabled} data-testid={testId}>
             {label}
@@ -89,6 +94,7 @@ jest.mock('@genflowly/component-library', () => ({
 const mockUseAuth = useAuth as jest.Mock
 const mockUseToast = useToast as jest.Mock
 const mockList = listConnectors as jest.Mock
+const mockCatalog = getConnectorCatalog as jest.Mock
 const mockPreview = previewSpecConnector as jest.Mock
 const mockImport = importSpecConnector as jest.Mock
 const mockDiscover = discoverMcpConnector as jest.Mock
@@ -111,6 +117,26 @@ const render = (ui: React.ReactElement, path = CONNECTORS_PATH) => renderInDom(
 
 const SPEC_URL = 'https://api.example.com/openapi.json'
 const SERVER_URL = 'https://mcp.notion.com/mcp'
+
+const DEEPWIKI_ENTRY = {
+    id: 'deepwiki',
+    name: 'DeepWiki',
+    descriptionKey: 'connectorCatalog.deepwiki',
+    logo: 'deepwiki',
+    address: 'https://mcp.deepwiki.com/mcp',
+    connects: 'none',
+}
+
+const GITHUB_ENTRY = {
+    id: 'github',
+    name: 'GitHub',
+    descriptionKey: 'connectorCatalog.github',
+    logo: 'github',
+    address: 'https://api.githubcopilot.com/mcp/',
+    connects: 'key',
+}
+
+const CATALOG = [GITHUB_ENTRY, DEEPWIKI_ENTRY]
 
 const EXAMPLE_CONNECTOR = {
     id: 'api-example-com-openapi-json',
@@ -261,6 +287,7 @@ describe('ConnectorsSettings', () => {
             getAccessTokenSilently: mockGetAccessTokenSilently,
         })
         mockList.mockResolvedValue({ connectors: [] })
+        mockCatalog.mockResolvedValue({ entries: CATALOG })
         mockStoreCredentials.mockResolvedValue({})
         mockCredentialStatuses.mockResolvedValue({ toolCredentialStatuses: [] })
         mockListTools.mockResolvedValue({ tools: [] })
@@ -589,6 +616,109 @@ describe('ConnectorsSettings', () => {
             headers: {},
         })
         expect(screen.getByLabelText('What to call this connection')).toHaveValue('Docs')
+    })
+
+    describe('popular connectors', () => {
+        const cleanups: (() => void)[] = []
+        const afterTest = (cleanup: () => void) => cleanups.push(cleanup)
+        afterEach(() => cleanups.splice(0).forEach(cleanup => cleanup()))
+
+        const openChooser = async () => {
+            render(<ConnectorsSettings />)
+            await waitFor(() => expect(screen.getByTestId('add-connector')).toBeInTheDocument())
+            await userEvent.click(screen.getByTestId('add-connector'))
+        }
+
+        test('the chooser shows a tile per catalog entry, then the three other ways under Something else', async () => {
+            await openChooser()
+
+            const github = within(await screen.findByTestId('catalog-tile-github'))
+            expect(github.getByText('GitHub')).toBeInTheDocument()
+            expect(github.getByText('Repositories, issues and pull requests.')).toBeInTheDocument()
+            expect(github.getByTestId('catalog-connects-github')).toHaveTextContent('Key')
+            expect(github.getByTestId('catalog-logo-github').getAttribute('src')).toMatch(/^data:image\/svg\+xml/)
+
+            const deepWiki = within(screen.getByTestId('catalog-tile-deepwiki'))
+            expect(deepWiki.getByTestId('catalog-connects-deepwiki')).toHaveTextContent('No key needed')
+            expect(mockCatalog).toHaveBeenCalledWith('test-token')
+
+            expect(screen.getByText('Something else')).toBeInTheDocument()
+            for (const choice of ['choose-api-spec', 'choose-mcp-server', 'choose-local-server']) {
+                expect(screen.getByTestId(choice)).toBeInTheDocument()
+            }
+        })
+
+        test('a brand without a logo shows its first letter', async () => {
+            await openChooser()
+
+            expect(await screen.findByTestId('catalog-letter-deepwiki')).toHaveTextContent('D')
+            expect(screen.queryByTestId('catalog-logo-deepwiki')).not.toBeInTheDocument()
+        })
+
+        test('a tile opens the server form with its address and name filled in, and saves nothing', async () => {
+            mockDiscover.mockResolvedValue({ ...DISCOVERY, server_name: 'DeepWiki' })
+            await openChooser()
+
+            await userEvent.click(await screen.findByTestId('catalog-tile-deepwiki'))
+
+            expect(await screen.findByTestId('mcp-connector-form')).toBeInTheDocument()
+            expect(screen.queryByTestId('connector-chooser')).not.toBeInTheDocument()
+            expect(screen.getByPlaceholderText('https://mcp.example.com/mcp')).toHaveValue('https://mcp.deepwiki.com/mcp')
+            expect(screen.getByTestId('connector-key')).toHaveValue('')
+            expect(mockConnect).not.toHaveBeenCalled()
+            expect(mockStoreCredentials).not.toHaveBeenCalled()
+
+            await userEvent.click(screen.getByTestId('discover-mcp'))
+            expect(await screen.findByTestId('mcp-approval')).toBeInTheDocument()
+            expect(mockDiscover).toHaveBeenCalledWith('test-token', {
+                serverUrl: 'https://mcp.deepwiki.com/mcp',
+                credentialRef: '',
+                headers: {},
+            })
+            expect(screen.getByLabelText('What to call this connection')).toHaveValue('DeepWiki')
+        })
+
+        test('an entry already connected shows as connected and opens its connection', async () => {
+            const scrollIntoView = jest.spyOn(HTMLElement.prototype, 'scrollIntoView')
+            afterTest(() => scrollIntoView.mockRestore())
+            mockList.mockResolvedValue({
+                connectors: [{ ...NOTION_CONNECTOR, id: 'deepwiki', label: 'DeepWiki', ref: 'https://MCP.deepwiki.com/mcp/', credentialRef: '' }],
+            })
+            await openChooser()
+
+            expect(await screen.findByTestId('catalog-connected-deepwiki')).toHaveTextContent('Connected')
+            expect(screen.queryByTestId('catalog-connects-deepwiki')).not.toBeInTheDocument()
+            expect(screen.getByTestId('catalog-connects-github')).toHaveTextContent('Key')
+
+            await userEvent.click(screen.getByTestId('catalog-tile-deepwiki'))
+
+            expect(screen.queryByTestId('connector-chooser')).not.toBeInTheDocument()
+            expect(screen.queryByTestId('mcp-connector-form')).not.toBeInTheDocument()
+            expect(scrollIntoView).toHaveBeenCalledTimes(1)
+            expect(scrollIntoView.mock.instances[0]).toBe(screen.getByTestId('connector-row-deepwiki'))
+        })
+
+        test('when the list cannot be read, the page says so and the other ways still work', async () => {
+            mockCatalog.mockRejectedValue(new Error('offline'))
+            await openChooser()
+
+            expect(await screen.findByTestId('connector-catalog-failed'))
+                .toHaveTextContent('The popular connectors could not be loaded. You can still add one below.')
+            expect(screen.queryByTestId('connector-catalog')).not.toBeInTheDocument()
+            expect(mockShowToast).not.toHaveBeenCalled()
+
+            await userEvent.click(screen.getByTestId('choose-mcp-server'))
+            expect(screen.getByTestId('mcp-connector-form')).toBeInTheDocument()
+        })
+
+        test('Cancel closes the chooser', async () => {
+            await openChooser()
+            expect(await screen.findByTestId('catalog-tile-github')).toBeInTheDocument()
+
+            await userEvent.click(screen.getByTestId('cancel-connector-form'))
+
+            expect(screen.queryByTestId('connector-chooser')).not.toBeInTheDocument()
+        })
     })
 
     test('shows the error a server reports instead of an approval list', async () => {
