@@ -51,6 +51,7 @@ COPY genai-engine/hosts/cloud/service_auth.py .
 COPY genai-engine/hosts/cloud/storable.py .
 COPY genai-engine/hosts/cloud/turn_store.py .
 COPY genai-engine/hosts/cloud/routes/ ./routes/
+COPY genai-engine/engine/connectors_discovery.py .
 COPY genai-engine/engine/content_logging.py .
 COPY genai-engine/engine/models.py .
 COPY genai-engine/engine/price_map.py .

@@ -545,16 +545,26 @@ async def request(
     form_body: dict | None = None,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     max_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
+    via=None,
 ) -> HttpResponse:
     """Perform one validated request. Raises UnsafeRequestError before any
     network activity when the destination is not allowed. `customer_id` is who
-    chose the address; None for one of ours."""
+    chose the address; None for one of ours. On a host with a connector net
+    (ports/connector_net.py) the request is the net's to make, for `via`."""
     import httpx
+
+    import ports
 
     upper = (method or "").upper()
     if upper not in ALLOWED_METHODS:
         raise UnsafeRequestError("UNSAFE_REQUEST_METHOD_NOT_ALLOWED", method=method)
     url = with_params(url, params)
+
+    if (net := ports.installed("connector_net")) is not None:
+        return await net.request(
+            via, upper, url, headers=sanitize_headers(headers or {}), json_body=json_body,
+            form_body=form_body, timeout=timeout, max_bytes=max_bytes,
+        )
 
     destination = await beside_the_loop(validated_destination, url, customer_id=customer_id)
     safe_headers = sanitize_headers(headers or {})

@@ -25,6 +25,7 @@ structurally impossible for a prompt-injected argument to point this somewhere
 else — the strongest property this tier has, so it is enforced in two places
 rather than one.
 """
+import dataclasses
 import json
 import logging
 from urllib.parse import urlsplit, urlunsplit
@@ -35,6 +36,7 @@ from graph_tools.base import GraphTool, ToolContext, ToolResult
 from graph_tools.providers.keys import KeyRefusedError, render_headers, secret_values
 from graph_tools.providers import safe_client, template
 from graph_tools.providers.template import TemplateError
+from ports.connector_net import Via, passing
 
 logger = logging.getLogger(__name__)
 
@@ -193,6 +195,8 @@ class HttpTool(GraphTool):
         self.max_chars = max(100, min(self.max_chars, MAX_MAX_CHARS))
 
         self._verify_argument_references()
+        # What a host with a connector net (ports/connector_net.py) sends the call for; None in the cloud.
+        self.via: Via | None = None
 
     def _verify_argument_references(self) -> None:
         """Every {{args.x}} must name a declared parameter, so a definition
@@ -301,6 +305,12 @@ class HttpTool(GraphTool):
             + (f"\n\n{REDACTED_NOTE}" if _shows_a_marker(text, answer) else "")
         )
 
+    def via_for(self, context: ToolContext) -> Via | None:
+        """`via` with the name of the agent that calls, None where there is none."""
+        if self.via is None:
+            return None
+        return dataclasses.replace(self.via, agent=(context.runtime or {}).get("agent_name") or None)
+
     async def run(self, args: dict, context: ToolContext) -> ToolResult:
         try:
             credentials = context.secrets(self.credential_ref, self.origin, self.templates) if self.credential_ref else {}
@@ -333,6 +343,7 @@ class HttpTool(GraphTool):
                 params=prepared["query"] or None,
                 json_body=prepared["body"] if self.body_type == "json" else None,
                 form_body=prepared["body"] if self.body_type == "form" else None,
+                **passing(self.via_for(context)),
             )
         except safe_client.UnsafeRequestError as e:
             logger.warning("HttpTool %s: refused — %s", self.name, e)
