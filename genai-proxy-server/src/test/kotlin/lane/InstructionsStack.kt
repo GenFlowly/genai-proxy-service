@@ -94,7 +94,7 @@ class InstructionsStack(
                 cascade.freeze(customerId, instructionId, partId)
         },
         cacheVersions = cacheVersions, sharedUsers = sharedUsers, retrieval = retrieval,
-        entitlements = entitlements, appScope = scope, syncChanges = feed, index = index,
+        entitlements = entitlements, syncChanges = feed, index = index,
     )
 
     val instructions: InstructionService = InstructionService(

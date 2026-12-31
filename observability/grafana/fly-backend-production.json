@@ -2283,7 +2283,7 @@
             "type": "prometheus",
             "uid": "${DS_PROM}"
           },
-          "expr": "(sum(increase(memory_vector_failure_total{app=~\".*-production\"}[24h])) or vector(0)) + (sum(increase(memory_learned_facts_write_failure_total{app=~\".*-production\"}[24h])) or vector(0))",
+          "expr": "sum(increase(memory_learned_facts_write_failure_total{app=~\".*-production\"}[24h])) or vector(0)",
           "refId": "A"
         }
       ]

@@ -142,7 +142,7 @@ class CustomerAccountAdminService(
     /**
      * Waives the vectors of [customerId]'s open deletion job of [type] (with
      * [itemId] for one conversation) on [adminCustomerId]'s word:
-     * their vector DB is gone for good. Only a job flagged vectors_unreachable
+     * their vector DB is gone for good. Only a job flagged index_not_done
      * qualifies; it then finishes its other stages without them, and keeps
      * who waived them, when and [reason].
      */
