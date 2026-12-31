@@ -10,7 +10,6 @@ import { fixturePath } from '../fake-cli/fakeCli';
 import { clickMenuItem, FAKE_CLAUDE_CODE_ENV, launchApp, LaunchedApp, LIVE, LIVE_PROFILE_DIR, menuLabels, pressRun, runnerState, screenshotOnFailure, sentBearer, windowTitled } from './app';
 
 const WEB = APP_ORIGINS.local[0];
-/** The Open items of the page menus, in their order (UA-562). */
 /**
  * Where the local web app calls our API (its REACT_APP_BACKEND_URL). The app is launched with the same origin, as the
  * runner signs in from the window's calls there.
