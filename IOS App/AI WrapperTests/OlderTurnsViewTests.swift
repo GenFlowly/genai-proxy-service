@@ -377,6 +377,8 @@ struct OlderTurnsViewTests {
         let top = try #require(page.top(of: 110))
         #expect(top > 0 && top < 400, "\(top)")
         #expect(page.chat.store.revealMessageId == nil)
+        // The turns still to be laid out above would move the page away from the start again.
+        await page.waitForTurn(101)
         try await page.scroll(to: 200)
         await page.wait { page.chat.server.olderAsked.count == 4 }
         try await Task.sleep(for: .milliseconds(900))
