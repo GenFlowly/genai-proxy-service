@@ -16,10 +16,10 @@ export function VectorDBSettings(): React.ReactElement {
     const { t } = useTranslation()
     const { vectorDBConfigStatusList } = useAuth()
     const { narrow } = useSettingsShell()
-    const connected = vectorDBConfigStatusList.some(
+    const connected = vectorDBConfigStatusList?.some(
         status => status.vendor?.toLowerCase() === 'zilliz' && status.status === VectorDBConfigStatusValue.PRESENT
     )
-    const statusText = connected ? t('settingsPage.vectorDb.connected') : t('settingsPage.vectorDb.notConnected')
+    const statusText = connected === undefined ? undefined : t(connected ? 'settingsPage.vectorDb.connected' : 'settingsPage.vectorDb.notConnected')
     const knowledge = [
         { title: t('settingsPage.vectorDb.storesTitle'), text: t('settingsPage.vectorDb.storesText') },
         { title: t('settingsPage.vectorDb.needTitle'), text: t('settingsPage.vectorDb.needText') },
@@ -31,7 +31,7 @@ export function VectorDBSettings(): React.ReactElement {
             page="byok-vector-db"
             knowledge={knowledge}
             statusText={statusText}
-            status={<StatusPill kind={connected ? 'ok' : 'unset'}>{statusText}</StatusPill>}
+            status={statusText && <StatusPill kind={connected ? 'ok' : 'unset'}>{statusText}</StatusPill>}
         >
             {connected && (
                 <SettingsCard

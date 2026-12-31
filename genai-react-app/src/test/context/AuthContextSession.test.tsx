@@ -45,7 +45,7 @@ const TestComponent = () => {
             <button data-testid="get-token" onClick={() => { auth.getAccessTokenSilently().catch(() => {}) }}>Token</button>
             <button data-testid="refresh-inst" onClick={() => auth.refreshInstructions()}>Refresh</button>
             <div data-testid="vendor-count">{auth.aiVendorAPIKeyStatusList.length}</div>
-            <div data-testid="vdb-count">{auth.vectorDBConfigStatusList.length}</div>
+            <div data-testid="vdb-count">{auth.vectorDBConfigStatusList?.length ?? 0}</div>
             <button data-testid="upd-inst-new" onClick={() => auth.updateInstruction({ id: 'i1', version: 1, name: 'v1' } as any)}>Add Inst</button>
             <button data-testid="upd-inst-same" onClick={() => auth.updateInstruction({ id: 'i1', version: 1, name: 'v1-updated' } as any)}>Update Inst</button>
             <button data-testid="upd-vendor-new" onClick={() => auth.updateVendorApiKeyStatus({ aiVendor: 'OPENAI', isAPIKeyValid: true } as any)}>Add Vendor</button>

@@ -22,7 +22,7 @@ export function StepZillizConfig({ onBack, onNext, isLastStep, finishing }: Onbo
     const [message, setMessage] = useState<string | null>(null)
     const [messageKind, setMessageKind] = useState<'success' | 'error' | null>(null)
 
-    const alreadyConfigured = vectorDBConfigStatusList.some(
+    const alreadyConfigured = vectorDBConfigStatusList?.some(
         s => s.vendor === 'Zilliz' && s.status === VectorDBConfigStatusValue.PRESENT
     )
 

@@ -13,6 +13,8 @@ export const CustomerVectorDBConfigStatus: React.FC<CustomerVectorDBConfigStatus
     const { t } = useTranslation()
     const { vectorDBConfigStatusList } = useAuth()
 
+    if (!vectorDBConfigStatusList) return null
+
     const getStatus = (): VectorDBConfigStatusValue => {
         const vendorStatus = vectorDBConfigStatusList.find(s => s.vendor.toLowerCase() === vendor.toLowerCase())
 

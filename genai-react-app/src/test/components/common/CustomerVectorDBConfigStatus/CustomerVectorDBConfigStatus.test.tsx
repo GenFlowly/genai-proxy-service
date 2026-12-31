@@ -27,6 +27,14 @@ describe('CustomerVectorDBConfigStatus', () => {
         expect(screen.queryByTestId('test-status-present')).not.toBeInTheDocument();
     });
 
+    test('says nothing while nobody knows whether there is a connection', () => {
+        mockUseAuth.mockReturnValue({ vectorDBConfigStatusList: null });
+
+        render(<CustomerVectorDBConfigStatus {...props} />);
+
+        expect(screen.queryByTestId('test-status')).not.toBeInTheDocument();
+    });
+
     test('says "Connected" for a saved connection, matching the vendor in any case', () => {
         mockUseAuth.mockReturnValue({
             vectorDBConfigStatusList: [{ vendor: 'zilliz', status: VectorDBConfigStatusValue.PRESENT, isConfigValid: true }],

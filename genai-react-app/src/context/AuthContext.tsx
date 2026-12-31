@@ -173,7 +173,8 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
         localStorage.getItem('customerId')
     )
     const [aiVendorAPIKeyStatusList, setAiVendorAPIKeyStatusList] = useState<AIVendorAPIKeyStatus[]>([])
-    const [vectorDBConfigStatusList, setVectorDBConfigStatusList] = useState<any[]>([]);
+    // null until the server has said which there are: it leaves them out when it can't read them.
+    const [vectorDBConfigStatusList, setVectorDBConfigStatusList] = useState<any[] | null>(null);
     // null until the first /onboard sync resolves; false drives the first-time
     // setup wizard gate in AppContent — distinct from isOnboarding below, which
     // means "the /onboard sync call itself is in flight"
@@ -552,6 +553,12 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
         setOnboardAttempt(attempt => attempt + 1)
     }, [])
 
+    // What was known of the vector database says nothing any more, also when the next sync can't tell.
+    const keysWereRemoved = useCallback(() => {
+        setVectorDBConfigStatusList(null)
+        resyncAccount()
+    }, [resyncAccount])
+
     // Without the sync's isOnboarding, which takes the setup wizard and its half-typed fields off the page
     const reloadKeys = useCallback(async (): Promise<void> => {
         if (!auth0User) return
@@ -637,15 +644,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
     }, [getAccessTokenSilently])
 
     const updateVectorDBConfigStatus = (status: StoreCustomerVectorDBConfigResponse['configStatus']) => {
-        setVectorDBConfigStatusList(prev => {
-            const index = prev.findIndex(s => s.vendor === status.vendor)
-            if (index !== -1) {
-                const updated = [...prev]
-                updated[index] = status
-                return updated
-            }
-            return [...prev, status]
-        })
+        setVectorDBConfigStatusList(prev => [...(prev ?? []).filter(s => s.vendor !== status.vendor), status])
     }
 
     // Strict Authentication: Considered authenticated ONLY if Auth0 says so AND we have a customerId (onboard success).
@@ -694,6 +693,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
         customerInstructions,
         refreshInstructions,
         resyncAccount,
+        keysWereRemoved,
         reloadKeys,
         updateInstruction,
         customerName,

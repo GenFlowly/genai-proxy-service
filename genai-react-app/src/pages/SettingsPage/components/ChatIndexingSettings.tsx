@@ -61,7 +61,7 @@ export function ChatIndexingSettings(): React.ReactElement {
         }
     }
 
-    const databaseReady = vectorDBConfigStatusList.some(status => status.status === VectorDBConfigStatusValue.PRESENT)
+    const databaseReady = vectorDBConfigStatusList?.some(status => status.status === VectorDBConfigStatusValue.PRESENT)
     const searchKeyReady = keyStatuses == null
         ? null
         : [EmbeddingVendor.OPENAI, EmbeddingVendor.VOYAGE].some(vendor => keyReady(keyStatuses.find(s => s.vendor === vendor)))
@@ -71,7 +71,7 @@ export function ChatIndexingSettings(): React.ReactElement {
         { title: t('settingsPage.searchIndex.doesTitle'), text: t('settingsPage.searchIndex.doesText') },
         ...(hasOwnKeys ? [{ title: t('settingsPage.searchIndex.needsTitle'), text: t('settingsPage.searchIndex.needsText') }] : []),
     ]
-    const setupPath = !databaseReady ? '/settings/byok/vector-db' : '/settings/byok/embedding-keys'
+    const setupPath = databaseReady === false ? '/settings/byok/vector-db' : '/settings/byok/embedding-keys'
 
     return (
         <SettingsFrame
@@ -95,15 +95,17 @@ export function ChatIndexingSettings(): React.ReactElement {
                         stackOnNarrow={false}
                         data-testid="search-index-requirements"
                         action={
-                            (!databaseReady || searchKeyReady === false) && (
+                            (databaseReady === false || searchKeyReady === false) && (
                                 <Link to={setupPath} className={styles.link}>{t('settingsPage.searchIndex.setUp')}</Link>
                             )
                         }
                     >
                         <span className={styles.pills}>
-                            <StatusPill kind={databaseReady ? 'ok' : 'unset'}>
-                                {databaseReady ? t('settingsPage.searchIndex.databaseReady') : t('settingsPage.searchIndex.databaseNotSet')}
-                            </StatusPill>
+                            {databaseReady !== undefined && (
+                                <StatusPill kind={databaseReady ? 'ok' : 'unset'}>
+                                    {databaseReady ? t('settingsPage.searchIndex.databaseReady') : t('settingsPage.searchIndex.databaseNotSet')}
+                                </StatusPill>
+                            )}
                             {searchKeyReady != null && (
                                 <StatusPill kind={searchKeyReady ? 'ok' : 'unset'}>
                                     {searchKeyReady ? t('settingsPage.searchIndex.keyReady') : t('settingsPage.searchIndex.keyNotSet')}
