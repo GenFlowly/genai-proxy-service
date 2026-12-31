@@ -8,9 +8,10 @@ struct MarkdownView: View {
     var onSelectionChange: ((String?) -> Void)?
 
     @State private var width: CGFloat = 0
+    @ObservedObject private var katex = KaTeXRenderer.shared
 
     var body: some View {
-        let segments = MarkdownParser.segments(for: text, options: options)
+        let segments = MarkdownParser.segments(for: text, options: options, mathRevision: katex.revision)
         let typography = MarkdownParser.Typography(options)
         VStack(alignment: .leading, spacing: 0) {
             ForEach(segments) { segment in

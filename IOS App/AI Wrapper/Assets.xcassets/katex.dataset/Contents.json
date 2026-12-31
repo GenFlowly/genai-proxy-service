@@ -1,0 +1,12 @@
+{
+  "data" : [
+    {
+      "idiom" : "universal",
+      "filename" : "katex.html"
+    }
+  ],
+  "info" : {
+    "author" : "xcode",
+    "version" : 1
+  }
+}

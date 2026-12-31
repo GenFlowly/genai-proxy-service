@@ -92,6 +92,87 @@ enum DebugFixtures {
     static let sharedOwner = SharedItemOwner(ownerCustomerId: "mock-owner", ownerUsername: "ada", ownerName: "Ada Lovelace", canBlock: true, canRemove: true, alreadyReported: false)
     static let sharedSender = MessageSender(customerId: "mock-owner", name: "Ada Lovelace", picture: nil)
 
+    /// `--mock-math-conversation`: one answer full of the LaTeX models write, including
+    /// commands and Unicode symbols SwiftMath can't draw.
+    static var mathConversation: [ConversationBlock] {
+        [
+            ConversationBlock(
+                conversationBlockId: "mock-math",
+                prompt: "explain knowledge distillation with the math behind it",
+                responseMessages: [
+                    Message(
+                        aiVendor: .openai,
+                        text: #"""
+                        ## The loss
+
+                        The student learns from the teacher's softened distribution and from the true labels:
+
+                        $$
+                        \mathcal{L} = \alpha \cdot T^{2} \cdot \mathrm{KL}\big(p_{\text{teacher}}^{(T)} \,\|\, p_{\text{student}}^{(T)}\big) + (1-\alpha)\cdot \mathrm{CE}(y, p_{\text{student}})
+                        $$
+
+                        Each probability is a temperature-scaled softmax, $$p_i^{(T)} = \dfrac{\exp(z_i / T)}{\sum_j \exp(z_j / T)}$$, so a temperature $$T > 1$$ flattens it, and $$p = \operatorname{softmax}(z / T)$$ for short.
+
+                        ## The gradient
+
+                        $$
+                        \begin{aligned}
+                        \frac{\partial \mathcal{L}_{\mathrm{KD}}}{\partial z_i} &= \frac{1}{T}\left(p_i^{(T)} - q_i^{(T)}\right) \\
+                        &\approx \frac{1}{N T^{2}}\left(z_i - v_i\right) \qquad \text{for large } T
+                        \end{aligned}
+                        $$
+
+                        ## Attention over the cache
+
+                        $$
+                        \text{out}_i = \text{softmax}\!\left(\frac{q_i [k_1 \dots k_i]^\top}{\sqrt{d_k}}\right)[v_1 \dots v_i]
+                        $$
+
+                        ## A temperature schedule
+
+                        $$
+                        T(t) = \begin{cases}
+                        T_{\max} & t < t_0 \\
+                        T_{\max} - (T_{\max} - 1)\dfrac{t - t_0}{t_1 - t_0} & t_0 \le t \le t_1 \\
+                        1 & \text{otherwise}
+                        \end{cases}
+                        $$
+
+                        ## Why rivals copy, or don't
+
+                        $$
+                        \underbrace{\text{Revenue lost} + \text{Customers angered}}_{\text{Cost to copy}} \;>\; \underbrace{\text{Value of your market}}_{\text{Benefit of copying}}
+                        $$
+
+                        ## A few more
+
+                        $$
+                        \boxed{\;\mathbb{E}_{x \sim \mathcal{D}}\!\left[\lVert f_\theta(x) - g_\phi(x) \rVert_2^2\right] \xrightarrow{\;\theta \to \theta^*\;} 0\;}
+                        $$
+
+                        $$
+                        R(\theta) = \begin{bmatrix} \cos\theta & -\sin\theta \\ \sin\theta & \cos\theta \end{bmatrix}, \qquad \det R(\theta) = 1
+                        $$
+
+                        $$
+                        \int_{-\infty}^{\infty} e^{-x^{2}}\,dx = \sqrt{\pi}, \qquad \sum_{n=1}^{\infty} \frac{1}{n^{2}} = \frac{\pi^{2}}{6}
+                        $$
+
+                        Models sometimes type symbols directly, as in $$x ≤ y → α·β$$, or cancel terms: $$\frac{\cancel{2}x}{\cancel{2}} = x$$.
+                        """#,
+                        messageId: "mock-math-1",
+                        inputTokens: 812, outputTokens: 604, totalTokens: 1416,
+                        model: "gpt-5.4-nano",
+                        learnedFacts: .known([])
+                    )
+                ],
+                isLoading: false,
+                status: .resolved,
+                sentAt: Date(timeIntervalSince1970: 1793500000)
+            )
+        ]
+    }
+
     /// `--mock-short-conversation`: one turn whose only response is a line long.
     static var shortConversation: [ConversationBlock] {
         conversation.map { block in
