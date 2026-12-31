@@ -48,7 +48,6 @@ jest.mock('./components/macApp/CodingPermissionsSettings', () => ({ CodingPermis
 jest.mock('./components/macApp/MacFoldersSettings', () => ({ MacFoldersSettings: () => <div data-testid="page-folders" /> }));
 jest.mock('./components/macApp/AgentDataSettings', () => ({ AgentDataSettings: () => <div data-testid="page-agent-data" /> }));
 jest.mock('./components/macApp/ImportedConversationsSettings', () => ({ ImportedConversationsSettings: () => <div data-testid="page-conversations" /> }));
-jest.mock('./components/macApp/MacAccountSettings', () => ({ MacAccountSettings: () => <div data-testid="page-mac-account" /> }));
 jest.mock('./components/macApp/MacSearchSettings', () => ({ MacSearchSettings: () => <div data-testid="page-mac-search" /> }));
 jest.mock('./components/macApp/AttachLocalDataDialog', () => ({ AttachLocalDataDialog: () => null }));
 
@@ -172,7 +171,6 @@ describe('SettingsPage', () => {
             ['/settings/mac-app/agent-data', 'page-agent-data'],
             ['/settings/mac-app/conversations', 'page-conversations'],
             ['/settings/mac-app/search', 'page-mac-search'],
-            ['/settings/mac-app/account', 'page-mac-account'],
         ])('in the Mac app %s opens, under Mac app in the menu', (path, page) => {
             installMacBridge();
             renderAt(path);

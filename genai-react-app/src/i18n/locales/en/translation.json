@@ -2249,7 +2249,6 @@
             "macAgentData": "Agent data",
             "macConversations": "Imported conversations",
             "macSearch": "Search",
-            "macAccount": "Account",
             "support": "Support",
             "privacyPolicy": "Privacy policy",
             "logout": "Logout"
@@ -2662,7 +2661,6 @@
             "whoText": "This Mac, before any sign-in, or the account you signed in to. Build conversations, agents and runs are kept on this Mac either way.",
             "syncTitle": "What syncs",
             "syncText": "With an account, Build conversations, agents and run records sync to it and show on every device signed in to it. Imports and notes in the agent data folder stay on this Mac.",
-            "update": "Update Unbiase Code to see your account here.",
             "loading": "Loading…",
             "loadError": "Couldn't read the account on this Mac.",
             "retry": "Try again",
@@ -2745,10 +2743,7 @@
                 "attach": "Sync",
                 "attaching": "Syncing…",
                 "keepApart": "Not now"
-            },
-            "diagnosticsCard": "Diagnostics",
-            "diagnosticsText": "The app's recent logs in one zip file, with keys taken out, saved where you choose. Send it to support when something goes wrong.",
-            "diagnosticsFailed": "The diagnostics couldn't be saved. Try again."
+            }
         },
         "macVendors": {
             "claude-code": "Claude Code",

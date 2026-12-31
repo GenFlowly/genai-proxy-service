@@ -11,7 +11,7 @@ import { getBlockedUsers } from '../../../../services/moderationService';
 import { listDevices } from '../../../../services/devicesService';
 import { APIKeyStatus } from '../../../../models/storeCustomerVendorAPIKeys.models';
 import { withQueryClient } from '../../../../test/utils/queryWrapper';
-import { installMacBridge, removeMacBridge, renderSettingsPage } from '../../settingsTestUtils';
+import { installIdentityBridge, installMacBridge, removeMacBridge, renderSettingsPage } from '../../settingsTestUtils';
 
 jest.mock('../../../../context/AuthContext');
 jest.mock('../../../../context/ToastContext');
@@ -66,6 +66,23 @@ describe('Profile pages', () => {
             expect(screen.getByTestId('username-input')).toHaveValue('nkrt');
             expect(screen.getByTestId('update-username')).toBeDisabled();
             expect(screen.getByText('Where this comes from')).toBeInTheDocument();
+        });
+
+        test('in the Mac app, the Mac account takes the personal details\' place: sign-in, sync and the accounts on this Mac', async () => {
+            installIdentityBridge({ mode: 'signedIn', user: { id: 'cust-1', name: 'Steven Tester', email: 's@example.com' } }, { ...installMacBridge(), version: 3 } as never);
+            try {
+                renderSettingsPage(withQueryClient(<AccountSettings />));
+
+                expect(await screen.findByTestId('mac-account-identity')).toHaveTextContent('Steven Tester');
+                expect(screen.getByTestId('mac-account-sign-out')).toBeInTheDocument();
+                expect(screen.getByTestId('mac-account-partitions')).toBeInTheDocument();
+                expect(await screen.findByTestId('username-input')).toHaveValue('nkrt');
+                expect(screen.queryByText('Personal details')).not.toBeInTheDocument();
+                expect(screen.getByText('Who you are on this Mac')).toBeInTheDocument();
+                expect(screen.queryByTestId('mac-account-export-diagnostics')).not.toBeInTheDocument();
+            } finally {
+                removeMacBridge();
+            }
         });
 
         test('updates the username and says so', async () => {

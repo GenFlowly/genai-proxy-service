@@ -9,11 +9,9 @@ import {
     MacPartition,
     MacSyncBridge,
     MacSyncStatus,
-    diagnosticsBridge,
     hostIdentityBridge,
     syncBridge,
 } from '../../../../utils/macBridge'
-import { SettingsFrame } from '../SettingsFrame'
 import { attachItems } from './AttachLocalDataDialog'
 import { useSettingsShell } from '../../SettingsShellContext'
 import styles from './MacAppPages.module.scss'
@@ -32,32 +30,22 @@ export function refusalText(error: unknown, fallback: string): string {
     return known ? syncErrorText(code) : fallback
 }
 
+/** Whether the Mac app announces who it is: Profile › Account then shows these cards in place of the personal details. */
+export function hasMacAccount(): boolean {
+    return hostIdentityBridge() !== null
+}
+
 /**
- * Mac app › Account (UA-461): who you are on this Mac, sign in and out, what on this Mac is not
- * attached to an account yet, where the sync stands with Sync now, and the accounts with data on
- * this Mac, each removable. Everything comes through the Mac app's bridge.
+ * Profile › Account in the Mac app (UA-461): who you are on this Mac, sign in and out, what on this
+ * Mac is not attached to an account yet, where the sync stands with Sync now, and the accounts with
+ * data on this Mac, each removable. Everything comes through the Mac app's bridge.
  */
-export function MacAccountSettings(): React.ReactElement {
+export function MacAccountCards(): React.ReactElement | null {
     const { t } = useTranslation()
     const { showToast } = useToast()
     const { narrow } = useSettingsShell()
     const identityBridge = hostIdentityBridge()
     const bridge = syncBridge()
-    const diagnostics = diagnosticsBridge()
-    const [exporting, setExporting] = useState(false)
-
-    const exportDiagnostics = async () => {
-        if (!diagnostics) return
-        setExporting(true)
-        try {
-            if (await diagnostics.exportDiagnostics()) showToast(t('macApp.engine.diagnosticsSaved'), { duration: 6000 })
-        } catch {
-            showToast(t('settingsPage.macAccount.diagnosticsFailed'))
-        } finally {
-            setExporting(false)
-        }
-    }
-
     const [identity, setIdentity] = useState<HostIdentity | null>(null)
     const [status, setStatus] = useState<MacSyncStatus | null>(null)
     const [partitions, setPartitions] = useState<MacPartition[]>([])
@@ -148,12 +136,6 @@ export function MacAccountSettings(): React.ReactElement {
     const local = status?.local ?? { conversations: 0, agents: 0, jobs: 0, instructions: 0, parts: 0, connectors: 0 }
     const localTotal = local.conversations + local.agents + local.jobs + (local.instructions ?? 0) + (local.parts ?? 0) + (local.connectors ?? 0)
     const size = narrow ? 'lg' : 'md'
-    const ready = !loading && !failed
-    const knowledge = [
-        { title: t('settingsPage.macAccount.whoTitle'), text: t('settingsPage.macAccount.whoText') },
-        { title: t('settingsPage.macAccount.syncTitle'), text: t('settingsPage.macAccount.syncText') },
-    ]
-    const statusText = ready && identity ? (cached || offline ? t('settingsPage.macAccount.offline') : accountName) : undefined
 
     const identityPills = identity && hasAccount ? (
         <span className={styles.pills}>
@@ -163,21 +145,14 @@ export function MacAccountSettings(): React.ReactElement {
         </span>
     ) : null
 
+    if (!identityBridge) return null
+
     return (
-        <SettingsFrame
-            page="mac-account"
-            knowledge={knowledge}
-            statusText={statusText}
-            status={statusText ? <StatusPill kind={cached || offline ? 'warn' : 'neutral'}>{statusText}</StatusPill> : undefined}
-        >
+        <>
             {loading ? (
                 <p className={styles.empty}>{t('settingsPage.macAccount.loading')}</p>
-            ) : !identityBridge ? (
-                <SettingsCard aria-label={t('settingsPage.nav.macAccount')} data-testid="mac-account-update">
-                    <p className={styles.empty}>{t('settingsPage.macAccount.update')}</p>
-                </SettingsCard>
             ) : failed || !identity ? (
-                <SettingsCard aria-label={t('settingsPage.nav.macAccount')} data-testid="mac-account-error">
+                <SettingsCard aria-label={t('settingsPage.macAccount.identityCard')} data-testid="mac-account-error">
                     <p className={styles.empty}>{t('settingsPage.macAccount.loadError')}</p>
                     <div>
                         <PillButton label={t('settingsPage.macAccount.retry')} variant="secondary" size={size} onClick={() => void load()} data-testid="mac-account-retry" />
@@ -302,25 +277,6 @@ export function MacAccountSettings(): React.ReactElement {
                         ))}
                     </SettingsCard>
 
-                    {diagnostics && (
-                        <SettingsCard title={t('settingsPage.macAccount.diagnosticsCard')} data-testid="mac-account-diagnostics">
-                            <SettingsRow
-                                label={t('macApp.engine.exportDiagnostics')}
-                                description={t('settingsPage.macAccount.diagnosticsText')}
-                                action={(
-                                    <PillButton
-                                        label={t('macApp.engine.exportDiagnostics')}
-                                        variant="secondary"
-                                        size="sm"
-                                        disabled={exporting}
-                                        onClick={() => void exportDiagnostics()}
-                                        data-testid="mac-account-export-diagnostics"
-                                    />
-                                )}
-                            />
-                        </SettingsCard>
-                    )}
-
                     <Modal
                         isOpen={removing != null}
                         onClose={() => busy === null && setRemoving(null)}
@@ -348,6 +304,6 @@ export function MacAccountSettings(): React.ReactElement {
                     </Modal>
                 </>
             )}
-        </SettingsFrame>
+        </>
     )
 }
