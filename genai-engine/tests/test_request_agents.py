@@ -19,11 +19,6 @@ Pinned here:
     thread_id=run_id and never passes request credentials into state
   * request-level thinking_level overrides node config on response generators
     only; pipeline nodes keep their node-level setting
-  * /encode-memory embeds, creates the collection on first use (schema
-    mirroring MemoryProcessor), and deletes-then-inserts so re-encodes never
-    strand stale rows, without a flush
-  * every routes.vector_deletions route is a plain def, so its blocking vector-DB calls
-    run in FastAPI's threadpool instead of on the event loop
 """
 import json
 import unittest
@@ -33,7 +28,6 @@ from fastapi import HTTPException
 from langchain_core.messages import AIMessage
 
 import graph.nodes.llm_node as llm_node_module
-import routes.vector_deletions as deletions
 import routes.retrieve as retrieve_module
 import runs as runs_module
 import streaming
@@ -373,22 +367,6 @@ class RequestThinkingLevelTests(unittest.IsolatedAsyncioTestCase):
             "RESPONSE_GENERATOR", self._state(configs, request_thinking_level="turbo")
         )
         self.assertIsNone(sent)
-
-
-class NotesRoutesOffTheEventLoopTests(unittest.TestCase):
-    def test_every_deletion_route_is_a_plain_def(self):
-        # The vector routes make blocking Milvus and DynamoDB calls; as
-        # `async def` they ran on the event loop and froze the server (/health
-        # timed out). A plain `def` is run in FastAPI's threadpool.
-        import inspect
-
-        endpoints = [r.endpoint for r in deletions.router.routes]
-        self.assertTrue(endpoints)
-        for endpoint in endpoints:
-            self.assertFalse(
-                inspect.iscoroutinefunction(endpoint),
-                f"{endpoint.__name__} must be a plain def so it runs off the event loop",
-            )
 
 
 if __name__ == "__main__":

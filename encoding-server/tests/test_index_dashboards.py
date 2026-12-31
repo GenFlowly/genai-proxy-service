@@ -184,7 +184,7 @@ class IndexDashboardsTest(unittest.TestCase):
         script = self.script("generate_api_dashboards")
         found = script.discovered()
         self.assertIn("/api/v1/search", found["proxy"])
-        self.assertLessEqual({"/search", "/turns/generate-text", "/delete-customer-vectors"}, set(found["retrieval"]))
+        self.assertLessEqual({"/search", "/turns/generate-text"}, set(found["retrieval"]))
         gone = {"retrieval": {**script.SERVICES["retrieval"], "discover": lambda: []}}
         with mock.patch.dict(script.SERVICES, gone), mock.patch.object(Path, "write_text") as written:
             self.assertRaises(SystemExit, script.main)

@@ -73,11 +73,6 @@ RETRIEVAL_GROUP_ALIASES = {
     "embedding-providers": "models & providers",
     "probe-embedding-models": "models & providers",
     "vector-db": "vector databases",
-    "delete-memory-vectors": "vector deletes",
-    "delete-instruction-vectors": "vector deletes",
-    "delete-part-vectors": "vector deletes",
-    "delete-conversation-vectors": "vector deletes",
-    "delete-customer-vectors": "vector deletes",
 }
 
 
