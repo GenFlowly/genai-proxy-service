@@ -1,6 +1,6 @@
 # Set up the search database
 
-**The steps are in the main README:** [RAG Setup](../../README.md#10-rag-setup-the-search-database), with one list for
+**The steps are in the main README:** [RAG Setup](../../README.MD#10-rag-setup-the-search-database), with one list for
 development and one for production. This page says what they set up, and what to look at when the search is off.
 
 ## What this is

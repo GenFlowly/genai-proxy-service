@@ -56,7 +56,7 @@ class MakeSetupTest(unittest.TestCase):
         self.assertIn(PROJECT, self.run_it()[1])
 
     def test_each_stages_list_in_the_guide_is_whole_and_names_no_other_stage(self):
-        guide = (POSTGRES.parents[1] / "README.md").read_text()
+        guide = (POSTGRES.parents[1] / "README.MD").read_text()
         development, production = guide.index("\n#### RAG setup: development\n"), guide.index("\n#### RAG setup: production\n")
         for stage, other, part in (("development", "production", guide[development:production]),
                                    ("production", "development", guide[production:guide.index("\n#### If a step fails")])):
