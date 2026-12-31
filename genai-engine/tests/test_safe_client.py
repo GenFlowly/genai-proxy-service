@@ -420,6 +420,32 @@ class MethodTests(unittest.IsolatedAsyncioTestCase):
             await safe_client.request("GET", "https://169.254.169.254/latest/", customer_id="cust-1")
 
 
+class QueryTests(unittest.IsolatedAsyncioTestCase):
+    """A tool's URL may have a query of its own (`?api_key={{credential.token}}`) beside its query
+    templates. httpx's `params=` replaces the URL's query, so both have to reach the server."""
+
+    async def test_the_urls_own_query_and_the_params_both_reach_the_server(self):
+        import httpx
+
+        seen = []
+
+        def answer(request):
+            seen.append(str(request.url))
+            return httpx.Response(200, text="ok")
+
+        with _resolves_to("93.184.216.34"), \
+                patch.object(safe_client, "pinned_transport", return_value=httpx.MockTransport(answer)):
+            response = await safe_client.request("GET", "https://api.example.com/v1/items?api_key=k-1&mode=a",
+                                                 customer_id="cust-1", params={"q": "a b"})
+        self.assertEqual(response.text, "ok")
+        self.assertEqual(seen, ["https://api.example.com/v1/items?api_key=k-1&mode=a&q=a+b"])
+
+    def test_a_url_without_params_is_left_as_it_is(self):
+        url = "https://api.example.com/v1/x%2Fy?q=%7E"
+        self.assertEqual(safe_client.with_params(url, None), url)
+        self.assertEqual(safe_client.with_params(url, {}), url)
+
+
 class ConfigurationTests(unittest.TestCase):
     def test_allowed_methods_are_the_expected_set(self):
         self.assertEqual(

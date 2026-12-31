@@ -58,7 +58,7 @@ import weakref
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Callable
-from urllib.parse import quote, quote_plus, urlsplit
+from urllib.parse import quote, quote_plus, urlsplit, urlunsplit
 
 from graph_tools.messages import CodedMessage
 
@@ -522,6 +522,18 @@ def sanitize_headers(headers: dict) -> dict:
     return clean
 
 
+def with_params(url: str, params: dict | None) -> str:
+    """`url` with `params` after the query it already has. httpx's own `params=` replaces that
+    query, which would drop a template's literal one (`?api_key={{credential.token}}`)."""
+    if not params:
+        return url
+    import httpx
+
+    parts = urlsplit(url)
+    query = httpx.URL(url).copy_merge_params(params).query.decode("ascii")
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, query, parts.fragment))
+
+
 async def request(
     method: str,
     url: str,
@@ -542,6 +554,7 @@ async def request(
     upper = (method or "").upper()
     if upper not in ALLOWED_METHODS:
         raise UnsafeRequestError("UNSAFE_REQUEST_METHOD_NOT_ALLOWED", method=method)
+    url = with_params(url, params)
 
     destination = await beside_the_loop(validated_destination, url, customer_id=customer_id)
     safe_headers = sanitize_headers(headers or {})
@@ -559,9 +572,7 @@ async def request(
         trust_env=False,
         transport=pinned_transport(httpx, destination),
     ) as client:
-        async with client.stream(
-            upper, url, headers=safe_headers, params=params or None, **kwargs
-        ) as response:
+        async with client.stream(upper, url, headers=safe_headers, **kwargs) as response:
             chunks: list[bytes] = []
             total = 0
             truncated = False
