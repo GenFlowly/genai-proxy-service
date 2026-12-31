@@ -29,8 +29,7 @@ const { startFakeMcpHttp } = require('../fake-mcp/http-server.js') as {
  * The connector gateway (UA-962): the sidecar's side of every call is played here by requests on the
  * host socket, MCP sessions by the SDK's own client over it. Behind it: a fake MCP server on the
  * loopback, one "on a private network" (privateServer.ts) and a fake API over TLS whose name the
- * tests' DNS gives a public address. The cases of the TypeScript caller it replaces
- * (connectorCalls.test.ts, privateServers.test.ts, safety.test.ts) are carried over here.
+ * tests' DNS gives a public address.
  */
 
 const KEY = `ck-connector-${'c'.repeat(20)}`;
@@ -552,6 +551,21 @@ describe('the connector gateway on the host socket (UA-962)', () => {
         operation({ url });
         expect([url, (await op('/v1/items/7')).code]).toEqual([url, 'CONNECTOR_NOT_FOUND']);
       }
+      expect(api.seen).toEqual([]);
+    });
+
+    it('checks the host it connects to, a name in another script included, and fills in only credentials the key has', async () => {
+      const asked: string[] = [];
+      remote = { ...remote, lookup: async (name) => { asked.push(name); return [PUBLIC_ADDRESS]; } };
+      operation({ url: `https://b\u00fccher.example:${api.port}/v1/items/{{args.id}}` });
+      await keys.set('local', 'KEY', { token: KEY }, [`https://xn--bcher-kva.example:${api.port}`]);
+      // The certificate is api.example.com's: the connection went to the checked address, for the name that was checked.
+      expect(await op('/v1/items/7')).toMatchObject({ status: 502, code: 'CONNECTOR_TLS' });
+      expect(asked).toEqual(['xn--bcher-kva.example']);
+      operation();
+      expect(await op('/v1/items/7', { headers: { 'x-key': marker('other') } })).toMatchObject({ status: 403, code: 'TOOL_KEY_PLACE_NOT_ALLOWED' });
+      operation({ headers: { 'X-Key': '{{credential.other}}' } });
+      expect(await op('/v1/items/7', { headers: { 'x-key': marker('other') } })).toMatchObject({ status: 400, code: 'TEMPLATE_CREDENTIAL_MISSING', params: { name: 'credential.other' } });
       expect(api.seen).toEqual([]);
     });
 

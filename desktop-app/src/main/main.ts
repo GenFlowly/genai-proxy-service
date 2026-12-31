@@ -636,7 +636,9 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   // What a connector's server reads in its log: the app and its version, nothing of the person or this Mac.
   const userAgent = `UnbiaseCode/${app.getVersion()}`;
   // An unpackaged app under test may reach a fake MCP server over http on this Mac's loopback; anything else is https only.
-  const remote: RemoteOptions = { userAgent, allowLoopbackHttp: !app.isPackaged && process.env.GENFLOWLY_TEST_MCP_HTTP === '1' };
+  // An unpackaged app under test may also trust its fake servers' certificate authority (a file), in place of the system's.
+  const testCa = !app.isPackaged ? process.env.GENFLOWLY_TEST_CONNECTOR_CA : undefined;
+  const remote: RemoteOptions = { userAgent, allowLoopbackHttp: !app.isPackaged && process.env.GENFLOWLY_TEST_MCP_HTTP === '1', ...(testCa && { ca: fs.readFileSync(testCa, 'utf8') }) };
   // The discoveries and previews the page starts, and the connector calls coding runs make, as the connector gateway knows them (UA-962, UA-964).
   const connectorDrafts = new ConnectorDrafts();
   const connectorTickets = new ConnectorTickets();

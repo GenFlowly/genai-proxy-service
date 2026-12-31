@@ -263,7 +263,7 @@ describe('the vendor gateway (UA-607)', () => {
     expect(gateway.keysSeen()).toContain(KEY);
   });
 
-  it('a connector is no vendor: its key is added to a call of one of its tools only (connectorCalls.ts), never to a request the sidecar put together', async () => {
+  it('a connector is no vendor: its key is added by the connector gateway only (connectorGateway.ts), never to a request the sidecar put together', async () => {
     const reply = await call('POST', '/vendor/connector:notion/tools?key={{credential.token}}', '{}', { authorization: 'Bearer {{credential.token}}' });
     expect([reply.status, JSON.parse(reply.body.toString()).code]).toEqual([404, 'VENDOR_UNKNOWN']);
     expect(seen).toEqual([]);

@@ -7,16 +7,16 @@ import { hostToken } from '../../src/facade/types';
 import { APP_SCHEME_ORIGIN } from '../../src/main/config';
 import { connectorAddressTitle } from '../../src/main/jobDialogs';
 import { plant, scan } from '../helpers/secretScan';
-import { closeApp, DIALOG_MS, launchApp, LaunchedApp, LIVE, localServerDialog, pressRun, readToEnd, refuse, screenshot, screenshotOnFailure, screenshotsDir, secretDialog, windowTitled } from './app';
-import { bundledAgent, conversationIdOf, fakeCliEnv, hasWebBuild, logLines, pageReady, recordFrames, rows, runDialogTitle, splashGone, startTurn, turnFrames, UNREACHABLE_API, WEB_BUILD, WEB_BUILD_HELP } from './webBuild';
-
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const { startFakeMcpHttp } = require('../fake-mcp/http-server.js') as { startFakeMcpHttp(options?: { token?: string }): Promise<{ url: string; calls: { tool: string; arguments: unknown }[]; headers: Record<string, string>[]; close(): Promise<void> }> };
+import { closeApp, DIALOG_MS, launchApp, LaunchedApp, LIVE, localServerDialog, pressRun, readToEnd, realEngineEnv, refuse, screenshot, screenshotOnFailure, screenshotsDir, secretDialog, windowTitled } from './app';
+import { loopbackCertificate, startTlsFakeMcp } from './tlsFakes';
+import { bundledAgent, conversationIdOf, fakeCliEnv, hasWebBuild, logLines, pageReady, pastFirstRun, recordFrames, rows, runDialogTitle, splashGone, startTurn, turnFrames, UNREACHABLE_API, WEB_BUILD, WEB_BUILD_HELP } from './webBuild';
 
 /*
  * Connectors without an account (P-UA-41: UA-568, UA-570), CI mode: the real Mac web build as This
- * Mac, our API unreachable, a fake MCP server over Streamable HTTP on the loopback standing in for a
- * remote connector, the coding CLI the fake one. Hidden throughout.
+ * Mac, our API unreachable, a fake MCP server over Streamable HTTP and TLS on the loopback standing in
+ * for a remote connector, the coding CLI the fake one. A remote connector is discovered, connected
+ * and called by the real engine in its sandbox, through the app's connector gateway (UA-962..965).
+ * Hidden throughout.
  */
 
 const TURN_MS = 90_000;
@@ -54,13 +54,15 @@ test.describe('Connectors without an account (P-UA-41), CI mode', () => {
   test.skip(!hasWebBuild(), WEB_BUILD_HELP);
 
   const decoys = plant('connector key');
-  let remote: Awaited<ReturnType<typeof startFakeMcpHttp>>;
+  const engine = realEngineEnv();
+  const tls = loopbackCertificate();
+  let remote: Awaited<ReturnType<typeof startTlsFakeMcp>>;
   let repo: string;
   let record: string;
   let launched: LaunchedApp | undefined;
 
   test.beforeEach(async () => {
-    remote = await startFakeMcpHttp({ token: decoys.token });
+    remote = await startTlsFakeMcp(tls, decoys.token);
     repo = gitRepo();
     record = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'unbiase-record-')), 'input.jsonl');
   });
@@ -74,12 +76,18 @@ test.describe('Connectors without an account (P-UA-41), CI mode', () => {
     fs.rmSync(path.dirname(record), { recursive: true, force: true });
   });
 
-  async function launch(): Promise<LaunchedApp> {
+  /** The app, with the real engine for a remote connector (`withEngine`). */
+  async function launch(withEngine = false): Promise<LaunchedApp> {
     launched = await launchApp({ env: {
-      GENFLOWLY_WEB_BUILD_DIR: WEB_BUILD, GENFLOWLY_API_ORIGIN: UNREACHABLE_API, GENFLOWLY_TEST_FOLDER: repo, GENFLOWLY_TEST_MCP_HTTP: '1',
-      ...fakeCliEnv('claude-code', 'connector'), FAKE_CLI_RECORD_INPUT: record,
+      ...(withEngine && engine), GENFLOWLY_WEB_BUILD_DIR: WEB_BUILD, GENFLOWLY_API_ORIGIN: UNREACHABLE_API, GENFLOWLY_TEST_FOLDER: repo, GENFLOWLY_TEST_MCP_HTTP: '1',
+      GENFLOWLY_TEST_CONNECTOR_CA: tls.file, ...fakeCliEnv('claude-code', 'connector'), FAKE_CLI_RECORD_INPUT: record,
     } });
+    if (withEngine) {
+      const { app } = launched;
+      await expect.poll(() => app.evaluate(() => (globalThis as unknown as { __unbiaseRunner?: { engine(): { state: { kind: string } } | null } }).__unbiaseRunner!.engine()?.state.kind), { timeout: 120_000 }).toBe('ready');
+    }
     await pageReady(launched.window);
+    if (withEngine) await pastFirstRun(launched.app, launched.window, true);
     // Chat is the home as This Mac too (I-9 rule 39); the turns here run in Build.
     await launched.window.goto(`${APP_SCHEME_ORIGIN}/build`);
     await pageReady(launched.window);
@@ -148,9 +156,10 @@ test.describe('Connectors without an account (P-UA-41), CI mode', () => {
     await closeApp(app);
   });
 
-  test("an MCP server by its address is connected with its key in the vault, and a Claude Code run calls it from the app, never through the CLI's config (UA-570)", async () => {
-    test.setTimeout(TURN_MS + 60_000);
-    const { app, window, userDataDir } = await launch();
+  test("an MCP server by its address is connected with its key in the vault, and a Claude Code run calls it through the engine and the gateway, never through the CLI's config (UA-570, UA-964)", async () => {
+    test.skip(!engine, 'needs the Mac venv');
+    test.setTimeout(TURN_MS + 180_000);
+    const { app, window, userDataDir } = await launch(true);
     expect((await api(window, 'GET', '/v1/tool-credentials/sealing-key')).body).toEqual({ local: true });
     expect((await api(window, 'POST', '/v1/tool-credentials', { toolType: 'FAKE', authType: 'api_key', credentials: { token: decoys.token }, addresses: [remote.url] })).status).toBe(200);
     const discovered = await api(window, 'POST', '/v1/connectors/mcp/discover', { serverUrl: remote.url, credentialRef: 'FAKE', headers: MCP_AUTH });
@@ -199,8 +208,9 @@ test.describe('Connectors without an account (P-UA-41), CI mode', () => {
   });
 
   test("a key that was never allowed to go to a connector's address is asked about at its first use: Deny sends nothing, Always allow is kept (UA-663)", async () => {
-    test.setTimeout(2 * TURN_MS + 60_000);
-    const { app, window } = await launch();
+    test.skip(!engine, 'needs the Mac venv');
+    test.setTimeout(2 * TURN_MS + 180_000);
+    const { app, window } = await launch(true);
     // As after a sync: the key is on this Mac, and nobody typed it for this address.
     expect((await api(window, 'POST', '/v1/tool-credentials', { toolType: 'FAKE', authType: 'api_key', credentials: { token: decoys.token } })).status).toBe(200);
     expect((await api(window, 'POST', '/v1/connectors/mcp/connect', { serverUrl: remote.url, label: 'Fake remote', credentialRef: 'FAKE', headers: MCP_AUTH, tools: [{ name: 'echo', description: 'Echoes.' }] })).status).toBe(200);
