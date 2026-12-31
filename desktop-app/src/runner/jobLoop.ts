@@ -1,7 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { Adapter, AgentEvent, AgentRun, CheckResult, McpStdioServer, PERMISSION_LEVELS, PermissionLevel, RunResult } from '../adapters/types';
+import { Adapter, AgentConnectionsForRun, AgentEvent, AgentRun, CheckResult, McpStdioServer, PERMISSION_LEVELS, PermissionLevel, RunResult } from '../adapters/types';
 import { ApiReply, RunnerApi, Unreachable } from './api';
 import { EventSender, inFolder, JobEnded } from './events';
 import { GitSnapshot, outcome, snapshot } from './git';
@@ -225,6 +225,8 @@ export interface JobLoopOptions {
   skillsFor?: (folder: string) => { name: string; source: string }[];
   sleep?: (ms: number) => Promise<void>;
   waitSec?: number;
+  /** What a run in a folder takes from the person's own coding agent (P-UA-57); nothing of theirs when absent. */
+  agentConnections?: (agent: string, folder: string) => AgentConnectionsForRun | undefined;
 }
 
 type Ending = 'server' | 'quit' | null;
@@ -490,6 +492,7 @@ export class JobLoop {
       if (context?.description) push({ type: 'message', text: context.description });
       if (skills) push({ type: 'message', text: `Skills from the agent data folder: ${skills.names.join(', ')}.` });
       const instructions = this.instructionsInto(job, runDir);
+      const connections = this.options.agentConnections?.(adapter.id, folder);
       const run = await adapter.start({
         prompt: job.prompt, folder, model: settings.model ?? undefined, level,
         ...(mcp && { mcp: { dir: mcp.dir, servers: mcp.servers } }),
@@ -498,6 +501,7 @@ export class JobLoop {
         ...(context && { context: { dir: context.dir, file: context.file, text: context.text } }),
         ...(learnedDir && { learnedDir }),
         ...(skills && { skills }),
+        ...(connections && { agentConnections: connections }),
       });
       current.run = run;
       if (current.ending) await run.stop();

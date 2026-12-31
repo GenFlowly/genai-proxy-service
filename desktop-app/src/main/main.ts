@@ -25,6 +25,7 @@ import { TerminalSwitch } from '../agent-data/terminalSwitch';
 import { AgentDataWatcher } from '../agent-data/watcher';
 import type { FromWorker, ToWorker } from '../agent-data/workerProtocol';
 import { createClaudeCodeAdapter } from '../adapters/claude-code';
+import { claudeCodeConnections, claudeJsonPath } from '../adapters/claude-code/connections';
 import { createFacade } from '../facade/facade';
 import { EngineApp, engineApp } from '../engine/app';
 import { EngineSync } from '../engine/sync';
@@ -757,6 +758,10 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     local: localJobs,
     log: (event, fields) => log.write(event, fields ?? {}),
   });
+  // An unpackaged app under test reads the fixture home's Claude Code config, as the agent data import does.
+  const testHome = !app.isPackaged ? process.env.GENFLOWLY_AGENT_SOURCES_HOME : undefined;
+  const claudeJson = testHome ? path.join(testHome, '.claude.json') : claudeJsonPath();
+  const turnedOff: string[] = !app.isPackaged && process.env.GENFLOWLY_TEST_CONNECTIONS_OFF ? JSON.parse(process.env.GENFLOWLY_TEST_CONNECTIONS_OFF) : [];
   const jobs = new JobLoop({
     api: source,
     runnerId,
@@ -777,6 +782,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       if (!running) updates.workEnded();
     },
     serverOptions: async () => serverOptions(...(await Promise.all([lists.listConnectors(), lists.listLocalServers()]))),
+    agentConnections: (agent, folder) => (agent === 'claude-code' ? claudeCodeConnections(folder, turnedOff, claudeJson) : undefined),
     recall: (folder) => agentDataStore.recallOn(folder),
     contextPack: async (folder, budget, prompt, recallOn) => {
       const pack = await buildRankedContextPack(agentDataStore, agentDataStore.workspace(folder), budget, prompt, (p, workspaceIds) => search.rankNotes(p, workspaceIds), { recallOn });

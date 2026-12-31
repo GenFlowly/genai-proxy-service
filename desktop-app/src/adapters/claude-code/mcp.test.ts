@@ -21,9 +21,9 @@ describe('Claude Code: the job\'s MCP servers', () => {
     expect(mcpConfig(servers())).toEqual(JSON.parse(fs.readFileSync(GOLDEN, 'utf8')));
   });
 
-  it('points Claude Code at the setup, keeps its own MCP list off, and lets the servers\' tools run without asking', () => {
+  it('points Claude Code at the setup, adds it to the person\'s own servers, and lets the job\'s servers\' tools run without asking', () => {
     const args = adapter.args({ prompt: 'p', folder: '/tmp', level: 'edit_and_run', mcp: { dir: '/run', servers: servers('/run') } });
-    expect(args).toContain('--strict-mcp-config');
+    expect(args).not.toContain('--strict-mcp-config');
     expect(args.slice(args.indexOf('--mcp-config'), args.indexOf('--mcp-config') + 2)).toEqual(['--mcp-config', `/run/${MCP_CONFIG_FILE}`]);
     expect(args.slice(args.indexOf('--allowedTools'), args.indexOf('--allowedTools') + 2)).toEqual(['--allowedTools', 'Bash,mcp__github,mcp__fake-local']);
     const read = adapter.args({ prompt: 'p', folder: '/tmp', level: 'read', mcp: { dir: '/run', servers: servers('/run') } });
@@ -31,11 +31,11 @@ describe('Claude Code: the job\'s MCP servers', () => {
     expect(read).toEqual(expect.arrayContaining(LEVEL_FLAGS.read));
   });
 
-  it('with no servers, adds no setup and no MCP tools, and its own list stays off', () => {
+  it('with no servers, adds no setup and no MCP tools, and the person\'s own list stays on', () => {
     const args = adapter.args({ prompt: 'p', folder: '/tmp', level: 'edit', mcp: { dir: '/run', servers: [] } });
     expect(args).not.toContain('--mcp-config');
     expect(args).not.toContain('--allowedTools');
-    expect(args).toContain('--strict-mcp-config');
+    expect(args).not.toContain('--strict-mcp-config');
   });
 
   // It replays 6 s of recorded output: the 30 s the conformance tests give their replays, for a busy Mac.
