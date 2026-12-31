@@ -571,11 +571,55 @@ def http_cases():
     return out
 
 
-def main():
+# ── safe_client.redact ────────────────────────────────────────────────────────
+
+REDACTION_SECRETS = [
+    ["sk-live-abcdef0123456789"],
+    ["Bearer sk-live-abcdef0123456789xyz"],
+    ["a/b+c=d&e<f>g\"h'i`j"],
+    ["café-日本-😀-key"],
+    ["tab\tand\nnewline-key"],
+    ["  padded-secret==  "],
+    ["short", "12345"],
+    ["123456789"],
+    ["user:pa ss/word?#[]@!$&'()*+,;="],
+    ["one-secret-value", "another-secret-value-that-is-longer"],
+    ["\x1cspaced\x1fby-python-whitespace-only\x85"],
+]
+
+
+def redaction_cases():
+    from graph_tools.providers.safe_client import _base64_cores, _spellings, redact
+
+    out = []
+    for secrets in REDACTION_SECRETS:
+        forms = set()
+        for secret in secrets:
+            for part in (secret.strip().rstrip("="), *_base64_cores(secret.strip().rstrip("="))):
+                forms |= _spellings(part)
+        prefix = base64.b64encode(("user:" + secrets[0]).encode("utf-8", "replace")).decode()
+        texts = [
+            " | ".join(sorted(forms)),
+            f"invalid token {secrets[0]} for this request",
+            f'{{"echo": {json.dumps(secrets[0])}, "auth": "Basic {prefix}"}}',
+            f"cut here {secrets[0][:max(4, len(secrets[0]) - 2)]}",
+            "nothing to take out",
+        ]
+        for text in texts:
+            out.append({"secrets": secrets, "text": text, "cutOff": False, "redacted": redact(text, secrets)})
+            out.append({"secrets": secrets, "text": text, "cutOff": True, "redacted": redact(text, secrets, cut_off=True)})
+    return out
+
+
+def main(only=None):
+    if only == ["redaction"]:
+        write("redaction.json", redaction_cases())
+        return
     write("yaml.json", yaml_cases())
     write("json.json", json_cases())
     write("addresses.json", address_cases())
     write("names.json", name_cases())
+    write("redaction.json", redaction_cases())
     install_fakes()
     write("preview.json", preview_cases())
     write("http.json", http_cases())
@@ -583,4 +627,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1:] or None)
