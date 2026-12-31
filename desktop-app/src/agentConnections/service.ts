@@ -25,6 +25,7 @@ interface CachedStatus {
   at: number;
   key: string;
   status: Promise<HarnessStatus>;
+  settled: boolean;
 }
 
 /**
@@ -57,12 +58,17 @@ export class AgentConnections {
   private status(reader: HarnessReader, file: string, searchPath: string, files: HarnessFiles, refresh: boolean): Promise<HarnessStatus> {
     const key = files.connections.map((c) => c.id).join('\n');
     const hit = this.cached.get(reader.harness);
-    if (hit && !refresh && hit.key === key && this.now - hit.at < (this.deps.cacheMs ?? STATUS_CACHE_MS)) return hit.status;
+    // A run still under way answers a refresh too: asking again starts every server the agent checks once more.
+    if (hit && hit.key === key && (!hit.settled || (!refresh && this.now - hit.at < (this.deps.cacheMs ?? STATUS_CACHE_MS)))) return hit.status;
     const env = this.deps.env(reader, searchPath);
     const limitMs = this.deps.statusLimitMs ?? STATUS_LIMIT_MS;
     const status = reader.status(files, (args, cwd) => runStatusCommand(file, args, { cwd, env, limitMs }))
       .catch((): HarnessStatus => ({ statuses: new Map(), error: 'AGENT_CONNECTIONS_STATUS_FAILED' }));
-    this.cached.set(reader.harness, { at: this.now, key, status });
+    const entry: CachedStatus = { at: this.now, key, status, settled: false };
+    void status.then(() => {
+      entry.settled = true;
+    });
+    this.cached.set(reader.harness, entry);
     return status;
   }
 

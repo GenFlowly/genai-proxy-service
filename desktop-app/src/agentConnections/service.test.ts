@@ -171,6 +171,14 @@ describe('the connections of every coding agent on this Mac (UA-943)', () => {
     expect(calls().length).toBe(first * 3);
   });
 
+  it('answers lists asked while a status run is under way from that run, refreshed or not', async () => {
+    seedClaude(`sleep 1\necho "grafana: docker run - ✔ Connected"`);
+    const connections = service({ cacheMs: 0 });
+    const lists = await Promise.all([connections.list('local'), connections.list('local', { refresh: true }), connections.list('local', { refresh: true })]);
+    expect(lists.map((l) => l[0].connections[0].status)).toEqual(['connected', 'connected', 'connected']);
+    expect(calls().length).toBe(2);
+  });
+
   it('turns a connection off for this partition only, keeps only that change, and on again leaves nothing', async () => {
     seedClaude();
     const connections = service();
