@@ -77,6 +77,53 @@ function appEnv(env) {
   return { ...env };
 }
 
+/** The web app, beside this one in the repository. */
+const WEB_APP = path.join(ROOT, '..', 'genai-react-app');
+/** The Mac web build each target shows: prod-local shows production's. */
+const WEB_TARGET = { development: 'development', production: 'production', 'prod-local': 'production' };
+
+/** The newest change under `dir`, in ms. */
+function newest(dir) {
+  let latest = 0;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    latest = Math.max(latest, entry.isDirectory() ? newest(full) : fs.statSync(full).mtimeMs);
+  }
+  return latest;
+}
+
+/**
+ * The web build a target other than local shows: the Mac web build a release bundles, not the live site. On the live site
+ * the site's own sign-in lives only in the page's memory (no token may be kept in browser storage), so a reload or a new
+ * launch signs the person out; with the bundled page the app signs in itself and keeps it in the Keychain, as a release
+ * does. Built again when it is missing, was made for another target, or the web app's source is newer.
+ * GENFLOWLY_WEB_BUILD_DIR, when set, is used as it is.
+ */
+function releaseWebBuild({ target, env, webApp = WEB_APP, stampFile = path.join(ROOT, '.dev-app', 'web-build.json'), build }) {
+  const webTarget = WEB_TARGET[target];
+  if (!webTarget || env.GENFLOWLY_WEB_BUILD_DIR) return env.GENFLOWLY_WEB_BUILD_DIR ?? null;
+  const dir = path.join(webApp, 'build-mac');
+  let stamp;
+  try {
+    stamp = JSON.parse(fs.readFileSync(stampFile, 'utf8'));
+  } catch {
+    stamp = null;
+  }
+  const sourceChanged = newest(path.join(webApp, 'src'));
+  const built = fs.existsSync(path.join(dir, 'index.html')) && stamp?.target === webTarget && stamp.builtAt >= sourceChanged;
+  if (!built) {
+    build(webTarget, webApp);
+    fs.mkdirSync(path.dirname(stampFile), { recursive: true });
+    fs.writeFileSync(stampFile, JSON.stringify({ target: webTarget, builtAt: Date.now() }));
+  }
+  return dir;
+}
+
+function buildWeb(webTarget, webApp) {
+  console.log(`Building the Mac web build for ${webTarget} (genai-react-app build:mac:${webTarget})...`);
+  execFileSync('npm', ['run', `build:mac:${webTarget}`], { cwd: webApp, stdio: 'inherit' });
+}
+
 function electronAppPath() {
   // The electron package exports the path of its binary: <...>/Electron.app/Contents/MacOS/Electron.
   return path.resolve(require('electron'), '..', '..', '..');
@@ -92,10 +139,12 @@ function main() {
     icon: targetIcon(TARGET),
     devDir: path.join(ROOT, '.dev-app'),
   });
-  const child = spawn(executable, ['.', ...process.argv.slice(2)], { cwd: ROOT, stdio: 'inherit', env: appEnv(process.env) });
+  const webBuildDir = releaseWebBuild({ target: TARGET, env: process.env, build: buildWeb });
+  const env = { ...appEnv(process.env), ...(webBuildDir && { GENFLOWLY_WEB_BUILD_DIR: webBuildDir }) };
+  const child = spawn(executable, ['.', ...process.argv.slice(2)], { cwd: ROOT, stdio: 'inherit', env });
   child.on('exit', (code, signal) => process.exit(signal ? 1 : code ?? 0));
 }
 
-module.exports = { prepareDevApp, appEnv, BUNDLE_ID };
+module.exports = { prepareDevApp, appEnv, releaseWebBuild, BUNDLE_ID };
 
 if (require.main === module) main();
