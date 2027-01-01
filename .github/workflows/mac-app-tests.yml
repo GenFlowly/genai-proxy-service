@@ -1,6 +1,6 @@
 name: Mac App Tests
 
-# The Mac app's own checks, on every push to development that touches desktop-app: lint, types, unit
+# The Mac app's own checks, on every push to development that touches desktop-app or the web app: lint, types, unit
 # tests, the hidden end-to-end suite against the web app's Mac build, the coding agents' sandbox probe,
 # and an unsigned Apple silicon release build with its checks. main isn't tested again: it only gets
 # development's tree, through the development → main PR (UA-662). The engine has its own workflow,
@@ -10,6 +10,10 @@ on:
     branches: [development]
     paths:
       - 'desktop-app/**'
+      # The app shows the web app's Mac build, and the end-to-end suite runs against it.
+      - 'genai-react-app/**'
+      - '!genai-react-app/src/test/**'
+      - '!genai-react-app/**/*.md'
       # desktop-app/test/connectors/addresses.golden.test.ts holds the Mac's refused networks equal to this file's.
       - 'genai-engine/engine/graph_tools/providers/safe_client.py'
       - '.github/workflows/mac-app-tests.yml'
