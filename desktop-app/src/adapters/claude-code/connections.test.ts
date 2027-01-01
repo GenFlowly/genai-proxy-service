@@ -3,7 +3,6 @@ import os from 'os';
 import path from 'path';
 import { FAKE_CLI_ENV, FAKE_CLI_PATH, fixturePath, runFakeCli } from '../../../test/fake-cli/fakeCli';
 import type { AgentConnectionsForRun, AgentEvent, McpStdioServer, PermissionLevel, StartOptions } from '../types';
-import { claudeCodeConnections, claudeJsonPath, folderTrusted } from './connections';
 import { APPROVAL_TOOL_BLOCKED, createClaudeCodeAdapter, guardedPathRules, LEVEL_FLAGS, LEVEL_NOTES, MCP_CONFIG_FILE, mcpConfig, protectedFileRules } from './index';
 
 /** A Mac whose Claude Code has a list entry, a folder's entry, a checked-in `.mcp.json` server, a plugin's server and an account connector. */
@@ -25,49 +24,6 @@ describe("Claude Code: what a run takes from the person's own Claude Code (P-UA-
     tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cc-conn-')));
   });
   afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }));
-
-  describe("reading Claude Code's config", () => {
-    const write = (value: unknown) => {
-      const file = path.join(tmp, '.claude.json');
-      fs.writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value));
-      return file;
-    };
-
-    it('finds .claude.json in CLAUDE_CONFIG_DIR when that is absolute, else in the home folder', () => {
-      expect(claudeJsonPath({ CLAUDE_CONFIG_DIR: '/Users/a/work/claude' }, '/Users/a')).toBe('/Users/a/work/claude/.claude.json');
-      expect(claudeJsonPath({ CLAUDE_CONFIG_DIR: 'claude' }, '/Users/a')).toBe('/Users/a/.claude.json');
-      expect(claudeJsonPath({}, '/Users/a')).toBe('/Users/a/.claude.json');
-    });
-
-    it('turns Claude in Chrome on only when the person has it on', () => {
-      expect(claudeCodeConnections(tmp, [], write({ claudeInChromeDefaultEnabled: true })).chrome).toBe(true);
-      expect(claudeCodeConnections(tmp, [], write({ claudeInChromeDefaultEnabled: false, cachedChromeExtensionInstalled: true })).chrome).toBe(false);
-      expect(claudeCodeConnections(tmp, [], write({ claudeInChromeDefaultEnabled: 'true' })).chrome).toBe(false);
-      expect(claudeCodeConnections(tmp, [], write({})).chrome).toBe(false);
-    });
-
-    it('trusts a folder only when Claude Code trusts it or a folder above it, by its path or its real path', () => {
-      const repo = path.join(tmp, 'code', 'repo');
-      fs.mkdirSync(repo, { recursive: true });
-      const link = path.join(tmp, 'link');
-      fs.symlinkSync(repo, link);
-      expect(folderTrusted({ projects: { [repo]: { hasTrustDialogAccepted: true } } }, repo)).toBe(true);
-      expect(folderTrusted({ projects: { [path.join(tmp, 'code')]: { hasTrustDialogAccepted: true } } }, repo)).toBe(true);
-      expect(folderTrusted({ projects: { [repo]: { hasTrustDialogAccepted: true } } }, link)).toBe(true);
-      expect(folderTrusted({ projects: { [repo]: { hasTrustDialogAccepted: false } } }, repo)).toBe(false);
-      expect(folderTrusted({ projects: { [path.join(repo, 'sub')]: { hasTrustDialogAccepted: true } } }, repo)).toBe(false);
-      expect(folderTrusted({ projects: { [`${repo}-other`]: { hasTrustDialogAccepted: true } } }, repo)).toBe(false);
-      expect(folderTrusted({ projects: { [repo]: { hasTrustDialogAccepted: 'yes' } } }, repo)).toBe(false);
-      expect(folderTrusted({}, repo)).toBe(false);
-    });
-
-    it('takes nothing from a config that is missing, not JSON or not an object, and keeps each turned-off name once', () => {
-      for (const file of [path.join(tmp, 'missing.json'), write('{not json'), write('[1]'), tmp]) {
-        expect(claudeCodeConnections(tmp, [], file)).toEqual({ deniedServerNames: [], chrome: false, folderTrusted: false });
-      }
-      expect(claudeCodeConnections(tmp, ['grafana', 'grafana', '', 'claude.ai Gmail'], write({})).deniedServerNames).toEqual(['grafana', 'claude.ai Gmail']);
-    });
-  });
 
   describe('the command line', () => {
     const adapter = createClaudeCodeAdapter({ isPackaged: true });

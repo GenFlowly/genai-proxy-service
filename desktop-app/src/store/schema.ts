@@ -389,6 +389,22 @@ export const MIGRATIONS: Migration[] = [
     version: 6,
     statements: [`alter table build_local_mcp_servers add column ask_before_agent_use integer`],
   },
+  {
+    // What the person changed about a coding agent's own connection for Unbiase runs (P-UA-57,
+    // UA-943): turned off, and per-tool permissions. A connection nobody changed has no row: the
+    // agent's connections are on by default. Never synced: the connection ids are this Mac's.
+    version: 7,
+    statements: [
+      `create table build_agent_connection_changes (
+        account_id text not null,
+        connection_id text not null,
+        off integer not null default 0,
+        permissions_json text not null default '{}',
+        updated_at text not null,
+        primary key (account_id, connection_id)
+      )`,
+    ],
+  },
 ];
 
 export const BUILD_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;
@@ -436,4 +452,5 @@ export const PARTITIONED_TABLES = [
   'build_part_followers',
   'build_instruction_usage',
   'build_sync_state',
+  'build_agent_connection_changes',
 ] as const;

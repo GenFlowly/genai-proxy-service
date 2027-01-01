@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { agentHomes } from '../agentHomes';
 
 /**
  * The models each coding CLI lists, read from what the CLI keeps on this Mac: the list its own model
@@ -68,8 +69,7 @@ export function olderThan(a: string, b: string): boolean {
 
 /** Where Claude Code keeps its model catalogs, one per account: `<account>-<org>-cc.json`. */
 export function claudeCodeCatalogDir(home: string, env: NodeJS.ProcessEnv = process.env): string {
-  const configDir = env.CLAUDE_CONFIG_DIR && path.isAbsolute(env.CLAUDE_CONFIG_DIR) ? env.CLAUDE_CONFIG_DIR : path.join(home, '.claude');
-  return path.join(configDir, 'cache', 'model-catalog');
+  return path.join(agentHomes(env, home).claudeCode, 'cache', 'model-catalog');
 }
 
 /**
@@ -127,8 +127,7 @@ export function readClaudeCodeModels(dir: string, version?: string): CliModels |
 
 /** Where Codex keeps its list of models. */
 export function codexModelsFile(home: string, env: NodeJS.ProcessEnv = process.env): string {
-  const codexHome = env.CODEX_HOME && path.isAbsolute(env.CODEX_HOME) ? env.CODEX_HOME : path.join(home, '.codex');
-  return path.join(codexHome, 'models_cache.json');
+  return path.join(agentHomes(env, home).codex, 'models_cache.json');
 }
 
 /** "GPT-6.3-Astra" as Codex's picker words it elsewhere: "GPT-6.3 Astra". */

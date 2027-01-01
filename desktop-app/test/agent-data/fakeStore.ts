@@ -3,7 +3,7 @@ import os from 'os';
 import path from 'path';
 import type { ImportContext } from '../../src/agent-data/importers/types';
 import type { ImportProgress } from '../../src/agent-data/model';
-import { vendorHomes } from '../../src/agent-data/paths';
+import { agentHomes } from '../../src/agentHomes';
 import { AgentDataStore } from '../../src/agent-data/store';
 import type { FakeHome } from './fakeHomes';
 
@@ -16,7 +16,7 @@ export function fakeContext(home: FakeHome, overrides: Partial<ImportContext> = 
   let cancelled = false;
   const context: ImportContext = {
     store,
-    homes: vendorHomes({}, home.root, home.root),
+    homes: agentHomes({}, home.root, true),
     progress: (p) => progress.push(p as ImportProgress),
     cancelled: () => cancelled,
     log: (event, fields) => logs.push({ event, fields }),

@@ -1,6 +1,6 @@
 import type { LogFields } from '../runner/log';
 import { ImportProgress, ImportSummary, Vendor } from './model';
-import type { VendorHomes } from './paths';
+import type { AgentHomes } from '../agentHomes';
 import type { AgentDataStore } from './store';
 import type { FromWorker, ToWorker } from './workerProtocol';
 
@@ -14,7 +14,7 @@ export interface WorkerHandle {
 
 export interface ImportJobOptions {
   store: AgentDataStore;
-  homes: () => VendorHomes;
+  homes: () => AgentHomes;
   /** Starts a worker process for one vendor. */
   spawn: (vendor: Vendor) => WorkerHandle;
   log: (event: string, fields?: LogFields) => void;
@@ -107,7 +107,7 @@ export class ImportJob {
     return Promise.all(started).then(() => undefined);
   }
 
-  private startOne(vendor: Vendor, homes: VendorHomes): Promise<void> {
+  private startOne(vendor: Vendor, homes: AgentHomes): Promise<void> {
     const worker = this.options.spawn(vendor);
     const startedAt = this.now().toISOString();
     const entry: Running = { vendor, worker, progress: { vendor, phase: 'starting', done: 0, total: 0, bytes: 0 }, summary: null, done: Promise.resolve() };
