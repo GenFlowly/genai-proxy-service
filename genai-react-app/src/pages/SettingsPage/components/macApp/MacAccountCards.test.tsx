@@ -105,6 +105,28 @@ describe('MacAccountCards', () => {
         await waitFor(() => expect(showToast).toHaveBeenCalledWith('Synced.'))
     })
 
+    test('in sync, it says how much is only on this Mac, and asks again once a later sync has ended', async () => {
+        const { sync, pushStatus } = install(SIGNED_IN, IDLE, [{ ...PARTITION, unsynced: 2 }, { ...OTHER, unsynced: 9 }])
+        renderSettingsPage(<MacAccountCards />)
+
+        expect(await screen.findByTestId('mac-account-only-here')).toHaveTextContent(/^Only on this Mac.*2$/)
+
+        act(() => pushStatus({ ...IDLE, pendingCount: 3 }))
+        expect(screen.queryByTestId('mac-account-only-here')).not.toBeInTheDocument()
+
+        ;(sync.partitions as jest.Mock).mockResolvedValue([{ ...PARTITION, unsynced: 1 }])
+        act(() => pushStatus(IDLE))
+        await waitFor(() => expect(screen.getByTestId('mac-account-only-here')).toHaveTextContent(/1$/))
+    })
+
+    test.each([0, null, undefined])('with %s things only on this Mac it says nothing of them', async unsynced => {
+        install(SIGNED_IN, IDLE, [{ ...PARTITION, unsynced }])
+        renderSettingsPage(<MacAccountCards />)
+
+        expect(await screen.findByTestId('mac-account-pending')).toBeInTheDocument()
+        expect(screen.queryByTestId('mac-account-only-here')).not.toBeInTheDocument()
+    })
+
     test('a sync status the Mac app sends later replaces the shown one, with the error as the app’s wording', async () => {
         const { pushStatus } = install(SIGNED_IN)
         renderSettingsPage(<MacAccountCards />)
@@ -123,17 +145,22 @@ describe('MacAccountCards', () => {
     })
 
     test('a sync that ends while the page is still being read is shown as ended, and Sync now can be pressed', async () => {
-        let answer: (partitions: MacPartition[]) => void = () => undefined
-        const partitions = jest.fn(() => new Promise<MacPartition[]>(resolve => { answer = resolve }))
+        const answers: ((partitions: MacPartition[]) => void)[] = []
+        const partitions = jest.fn(() => new Promise<MacPartition[]>(resolve => { answers.push(resolve) }))
         const { pushStatus } = install(SIGNED_IN, { ...IDLE, phase: 'syncing' }, [], { partitions })
         renderSettingsPage(<MacAccountCards />)
         await waitFor(() => expect(partitions).toHaveBeenCalled())
 
         act(() => pushStatus(IDLE))
-        await act(async () => answer([PARTITION]))
+        expect(answers).toHaveLength(2)
+        await act(async () => {
+            answers[1]([{ ...PARTITION, unsynced: 1 }])
+            answers[0]([{ ...PARTITION, unsynced: 7 }])
+        })
 
         expect(await screen.findByTestId('mac-account-phase')).toHaveTextContent('Up to date')
         expect(screen.getByTestId('mac-account-sync-now')).toBeEnabled()
+        expect(screen.getByTestId('mac-account-only-here')).toHaveTextContent(/1$/)
     })
 
     test('Sign out says which keys left this Mac when the Mac app reports some, and nothing otherwise (UA-636)', async () => {

@@ -130,6 +130,19 @@ describe('ChatIndexingSettings', () => {
         expect(within(row).getByRole('link', { name: 'Set up' })).toHaveAttribute('href', '/settings/byok/vector-db');
     });
 
+    test('while nobody knows whether there is a database, it says nothing of one and sends nobody to set it up', async () => {
+        auth({ aiVendorAPIKeyStatusList: OWN_KEY, vectorDBConfigStatusList: null });
+        mockGetEmbeddingKeys.mockResolvedValue({
+            statuses: [{ vendor: 'OPENAI', isAPIKeyValid: true, status: APIKeyStatus.VALID }],
+        });
+        renderSettingsPage(<ChatIndexingSettings />);
+
+        const row = screen.getByTestId('search-index-requirements');
+        expect(await within(row).findByText(/^Search key/)).toBeInTheDocument();
+        expect(within(row).queryByText(/database/i)).not.toBeInTheDocument();
+        expect(within(row).queryByRole('link')).not.toBeInTheDocument();
+    });
+
     test('with everything ready there is no Set up link', async () => {
         auth({
             aiVendorAPIKeyStatusList: OWN_KEY,

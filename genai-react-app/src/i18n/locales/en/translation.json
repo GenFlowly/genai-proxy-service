@@ -2117,6 +2117,12 @@
             "chooseSpec": "An API you have the description for",
             "chooseSpecHelp": "Give us the address of its OpenAPI or Swagger description, then pick the operations you want as tools.",
             "chooseTitle": "What are you connecting?",
+            "catalogConnected": "Connected",
+            "catalogFailed": "The popular connectors could not be loaded. You can still add one below.",
+            "catalogKey": "Key",
+            "catalogLoading": "Loading popular connectors…",
+            "catalogNoKey": "No key needed",
+            "somethingElse": "Something else",
             "connectErrorToast": "Error saving the connection.",
             "connectedToast_one": "Connected. 1 tool approved.",
             "connectedToast_other": "Connected. {{count}} tools approved.",
@@ -2718,6 +2724,8 @@
             "lastSync": "Last sync",
             "never": "Never",
             "pending": "Pending changes",
+            "onlyHere": "Only on this Mac",
+            "onlyHereText": "Drafts, and items the cloud can't take. They are safe here but not on your other devices.",
             "lastError": "Last error",
             "noError": "None",
             "syncNow": "Sync now",
@@ -3582,6 +3590,7 @@
         "CODING_AGENT_WORKSPACE_REFUSED": "The folder for the workspace '{{workspace}}' holds the app's own data or saved credentials, so no coding agent runs there. Choose the project's own folder in Settings.",
         "CODING_AGENT_FAILED": "The coding agent stopped with an error.",
         "CODING_AGENT_STOPPED": "The coding agent was stopped on the Mac.",
+        "CODING_AGENT_APPROVAL_TOOL_BLOCKED": "{{agent}}'s settings or a policy blocked Unbiase Code's own MCP server, so the run was stopped before it could act without asking you. Allow the unbiase server in {{agent}}, then try again.",
         "CODING_AGENT_ONE_MODEL": "This message's Coding agent step is already running for another model. A coding agent runs on one model at a time.",
         "CODING_AGENT_DISCONNECTED": "The Mac app stopped responding while the coding agent worked.",
         "CODING_AGENT_TIME_LIMIT": "The coding agent didn't finish within its {{minutes}}-minute time limit.",
@@ -4117,6 +4126,16 @@
         "RUN_PAUSED_FOR_SLEEP": "Paused while this Mac slept",
         "RUN_RESUMED_AFTER_SLEEP": "Picking up where it left off.",
         "MEMORY_NEEDS_KEY": "Memory needs an API key on this Mac to learn from your chats. Add one in Settings."
+    },
+    "connectorCatalog": {
+        "cloudflareDocs": "Search Cloudflare's documentation.",
+        "context7": "Up-to-date docs for code libraries.",
+        "deepwiki": "Ask about any public GitHub repository.",
+        "github": "Repositories, issues and pull requests.",
+        "huggingface": "Models, datasets and Spaces on the Hub.",
+        "linear": "Issues, projects and cycles.",
+        "stripe": "Payments, customers and subscriptions.",
+        "supabase": "Projects, databases and edge functions."
     },
     "connectivity": {
         "noInternet": "No internet. Nothing works until you're back online."

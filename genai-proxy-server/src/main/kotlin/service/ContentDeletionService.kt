@@ -3,7 +3,6 @@ package com.genflowly.service
 import com.genflowly.di.AppScope
 import com.genflowly.observability.Metrics
 import com.genflowly.providers.CodingJobsClient
-import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.S3Provider
 import com.genflowly.repository.ActivityDetailRepository
 import com.genflowly.repository.PurgeJob
@@ -30,19 +29,15 @@ import software.amazon.awssdk.services.s3.model.S3Exception
  * - Conversation: the files its messages reference and its replies' step
  *   texts, then the messages and the rows about it (vector-DB queue,
  *   memory-extraction bookkeeping, instruction usage, the coding jobs its
- *   runs made, whoever ran them, the excerpt and title of reports on it),
- *   then its vectors.
+ *   runs made, whoever ran them, the excerpt and title of reports on it).
  * - Test run: [AgentTestRunRepository] has deleted its row and record; the
  *   job deletes its coding jobs' audit records and the retrieval server's
  *   copies of them.
  *
  * The index is told of a conversation once its messages are gone, and again
  * after the final sweep: that message is a job of its own ([IndexEvents]).
- *
- * The vectors live in the customer's vector DB, which may be unreachable: the
- * job then stays open and retries until they are gone, and
- * [PurgeEscalation] tells support once it has taken too long; an admin can
- * waive the vectors of a vector DB that is gone for good ([PurgeJob.vectorsWaived]).
+ * The index deletes the words and the vectors, and tries again while the
+ * customer's vector DB can't be reached; this job doesn't wait for it.
  *
  * A deleted conversation takes no message, but an encoding run still in
  * flight can write after a stage ran, so [FINAL_SWEEP_DELAY] after the
@@ -68,14 +63,11 @@ class ContentDeletionService(
     private val runner: PurgeJobRunner,
     private val purge: PurgeRepository,
     private val s3Provider: S3Provider,
-    private val retrievalServerClient: RetrievalServerClient,
     private val appScope: AppScope,
     /** The coding jobs' audit records, deleted with the conversation or test run whose runs made them. */
     private val codingAudit: com.genflowly.repository.CodingAuditRepository? = null,
     /** The retrieval server's copies of the coding jobs (prompt and result, diff included), deleted with them. */
     private val codingJobs: CodingJobsClient? = null,
-    /** What an unreachable vector DB leads to; without it the job just keeps retrying. */
-    private val escalation: PurgeEscalation? = null,
     /** Has the index drop a conversation once its messages are gone. */
     private val index: IndexEvents? = null,
     private val clock: () -> Instant = Instant::now
@@ -130,9 +122,8 @@ class ContentDeletionService(
 
         if (stage < STAGE_HIDDEN) { hide(job); completed(STAGE_HIDDEN) }
         if (stage < STAGE_CONTENT) { deleteContent(job); tellIndex(job); completed(STAGE_CONTENT) }
-        // A test run is listed only once it ended: no reply can add to it, and it has no vectors.
+        // A test run is listed only once it ended: no reply can add to it.
         if (job.type == PurgeJobType.TEST_RUN) return PurgeOutcome.Done
-        if (stage < STAGE_VECTORS) { deleteVectors(job); completed(STAGE_VECTORS) }
 
         val finalSweepAt = job.requestedAt.plus(FINAL_SWEEP_DELAY)
         if (clock().isBefore(finalSweepAt)) return PurgeOutcome.WaitUntil(finalSweepAt)
@@ -140,11 +131,9 @@ class ContentDeletionService(
         deleteContent(job)
         tellIndex(job)
         deleteKeptFilesNoLongerUsed(job)
-        deleteVectors(job)
         return PurgeOutcome.Done
     }
 
-    /** Before the vectors: their vector DB being away doesn't keep the words. */
     private suspend fun tellIndex(job: PurgeJob) {
         if (job.type == PurgeJobType.CONVERSATION) index?.run { request(deletedConversation(job.customerId, job.itemId ?: return)) }
     }
@@ -264,30 +253,10 @@ class ContentDeletionService(
         return others.flatMapTo(mutableSetOf()) { purge.messageFileKeys(it) }
     }
 
-    private suspend fun deleteVectors(job: PurgeJob) {
-        val itemId = job.itemId ?: return
-        if (job.vectorsWaived) {
-            logger.warn("Deletion job {}: an admin waived its vectors", job.jobKey)
-            return purgeJobs.addWarning(job, AccountDeletionService.VECTORS_WAIVED)
-        }
-        try {
-            when (job.type) {
-                PurgeJobType.CONVERSATION -> retrievalServerClient.deleteConversationVectors(job.customerId, itemId)
-                else -> Unit
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            // Never finished without the vectors: the job retries until they
-            // are gone, and support is told once it has taken too long.
-            escalation?.failed(job, e) ?: throw e
-        }
-    }
-
     companion object {
         const val STAGE_HIDDEN = 1
+        /** A stored job may say 3, a stage there is no more: it comes after this one. */
         const val STAGE_CONTENT = 2
-        const val STAGE_VECTORS = 3
 
         val FINAL_SWEEP_DELAY: Duration = Duration.ofMinutes(15)
 

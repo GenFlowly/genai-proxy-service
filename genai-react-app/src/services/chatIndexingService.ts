@@ -6,9 +6,9 @@ import { serverMessageErrorFrom } from '../utils/serverMessage'
 
 /**
  * Delete every chat the user's vector DB holds for search. Search results
- * cached before the delete are dropped with it. Returns how many vectors went.
+ * cached before the delete are dropped with it.
  */
-export async function deleteIndexedChats(token: string): Promise<number> {
+export async function deleteIndexedChats(token: string): Promise<void> {
     const response = await fetchWithRetry(endpoints.indexedChats, {
         method: HttpMethod.DELETE,
         headers: { Authorization: `Bearer ${token}` },
@@ -17,6 +17,4 @@ export async function deleteIndexedChats(token: string): Promise<number> {
         throw await serverMessageErrorFrom(response, 'Failed to delete indexed chats')
     }
     queryClient.removeQueries({ queryKey: ['content-search'] })
-    const data = await response.json()
-    return typeof data?.deleted === 'number' ? data.deleted : 0
 }

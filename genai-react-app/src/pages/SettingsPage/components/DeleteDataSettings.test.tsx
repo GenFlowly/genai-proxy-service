@@ -32,13 +32,13 @@ const OWN_KEY = [{ aiVendor: 'OPENAI', isAPIKeyValid: true, status: APIKeyStatus
 describe('DeleteDataSettings', () => {
     const getAccessTokenSilently = jest.fn();
     const logout = jest.fn();
-    const resyncAccount = jest.fn();
+    const keysWereRemoved = jest.fn();
     const showToast = jest.fn();
     const auth = (overrides: Record<string, unknown> = {}) => mockUseAuth.mockReturnValue({
         isAuthenticated: true,
         getAccessTokenSilently,
         logout,
-        resyncAccount,
+        keysWereRemoved,
         aiVendorAPIKeyStatusList: OWN_KEY,
         ...overrides,
     });
@@ -119,8 +119,19 @@ describe('DeleteDataSettings', () => {
             await userEvent.click(screen.getByTestId('delete-keys-confirm'));
 
             await waitFor(() => expect(mockDeleteAllCredentials).toHaveBeenCalledWith('tok'));
-            expect(resyncAccount).toHaveBeenCalled();
+            expect(keysWereRemoved).toHaveBeenCalled();
             await waitFor(() => expect(showToast).toHaveBeenCalledWith('Deleted 3 keys.'));
+        });
+
+        test('forgets what it knew also when the call fails: some may be gone', async () => {
+            jest.spyOn(console, 'error').mockImplementation(() => {});
+            mockDeleteAllCredentials.mockRejectedValue(new Error('down'));
+            renderSettingsPage(<DeleteDataSettings />);
+
+            await userEvent.click(screen.getByTestId('delete-keys-button'));
+            await userEvent.click(screen.getByTestId('delete-keys-confirm'));
+
+            await waitFor(() => expect(keysWereRemoved).toHaveBeenCalled());
         });
 
         test('says so when there was nothing to delete', async () => {

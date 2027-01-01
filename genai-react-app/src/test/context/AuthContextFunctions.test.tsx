@@ -38,7 +38,7 @@ const TestComponent = () => {
         <div>
             <div data-testid="cust-id">{auth.customerId || 'NONE'}</div>
             <div data-testid="inst-count">{auth.customerInstructions.length}</div>
-            <div data-testid="vdb-count">{auth.vectorDBConfigStatusList.length}</div>
+            <div data-testid="vdb-count">{auth.vectorDBConfigStatusList?.length ?? 'unknown'}</div>
             <div data-testid="vendor-count">{auth.aiVendorAPIKeyStatusList.length}</div>
             <div data-testid="preferred-models">{JSON.stringify(auth.aiConfigPreferences?.preferredModels ?? [])}</div>
 
@@ -56,6 +56,7 @@ const TestComponent = () => {
             <div data-testid="syncing">{String(auth.isOnboarding)}</div>
             <button onClick={() => void auth.reloadKeys()} data-testid="reload-keys">Reload keys</button>
             <button onClick={() => auth.resyncAccount()} data-testid="resync">Resync</button>
+            <button onClick={() => auth.keysWereRemoved()} data-testid="keys-removed">Keys removed</button>
         </div>
     );
 };
@@ -180,6 +181,29 @@ describe('AuthContext Functions', () => {
 
         await waitFor(() => expect((onboardCustomer as jest.Mock).mock.calls.length).toBe(callsBefore + 1));
         await waitFor(() => expect(screen.getByTestId('vendor-count')).toHaveTextContent('1'));
+    }, 15000);
+
+    test('a vector database is unknown until the server has said, and again after every key was removed', async () => {
+        const account = { customerId: 'c1', customerInstructions: [], aiVendorAPIKeyStatusList: [] };
+        (onboardCustomer as jest.Mock).mockResolvedValue({ ...account, vectorDBConfigStatusList: [{ vendor: 'Zilliz', status: 'PRESENT' }] });
+        render(
+            <MemoryRouter>
+                <LayoutProvider>
+                    <AuthProvider>
+                        <TestComponent />
+                    </AuthProvider>
+                </LayoutProvider>
+            </MemoryRouter>
+        );
+        expect(screen.getByTestId('vdb-count')).toHaveTextContent('unknown');
+        await waitFor(() => expect(screen.getByTestId('vdb-count')).toHaveTextContent('1'), { timeout: 5000 });
+
+        const callsBefore = (onboardCustomer as jest.Mock).mock.calls.length;
+        (onboardCustomer as jest.Mock).mockResolvedValue(account);
+        act(() => { screen.getByTestId('keys-removed').click(); });
+        await waitFor(() => expect((onboardCustomer as jest.Mock).mock.calls.length).toBe(callsBefore + 1));
+        await waitFor(() => expect(screen.getByTestId('syncing')).toHaveTextContent('false'));
+        expect(screen.getByTestId('vdb-count')).toHaveTextContent('unknown');
     }, 15000);
 
     test('reloadKeys shows the keys that are stored now, without a sync the page can see, and a failure changes nothing', async () => {

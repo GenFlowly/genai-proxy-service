@@ -27,7 +27,7 @@ class PurgeJobWarningsContractTest {
     private val ddb = DynamoDbLocal.client
     private val jobs = PurgeJobRepository(ddb)
     private val job = PurgeJob(PurgeJobType.ACCOUNT, "CU1", requestedAt = Instant.now())
-    private val unreachable = "vectors_unreachable: test"
+    private val unreachable = "index_not_done: test"
 
     @BeforeTest
     fun setUp() {
@@ -98,7 +98,8 @@ class PurgeJobWarningsContractTest {
             assertEquals(emptySet(), warnings(old))
 
             jobs.recordStep(asked, "shown")
-            assertTrue(jobs.complete(asked, at))
+            jobs.complete(asked, at)
+            assertEquals(null, jobs.get(old.type, old.customerId, old.itemId)!!.dueAt)
         }
     }
 

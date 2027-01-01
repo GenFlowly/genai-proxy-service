@@ -324,7 +324,7 @@ class ConversationOwnerContractTest {
         }
         val accounts = AccountDeletionService(
             mockk(relaxed = true), mockk(relaxed = true), partial, conversations, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
-            mockk(relaxed = true), mockk(relaxed = true), AppScope(), codingAudit = audit,
+            mockk(relaxed = true), AppScope(), codingAudit = audit,
         )
         suspend fun deleted(customerId: String) {
             val job = PurgeJob(PurgeJobType.ACCOUNT, customerId, requestedAt = Instant.now(), stage = AccountDeletionService.STAGE_DISCONNECTED)

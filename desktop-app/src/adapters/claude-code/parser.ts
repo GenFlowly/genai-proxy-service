@@ -71,6 +71,8 @@ export class ClaudeCodeParser {
 
   version?: string;
   model?: string;
+  /** The MCP servers Claude Code lists when it starts, with their status (connected, pending, failed…); set once the init event is in. */
+  mcpServers?: { name: string; status: string }[];
   finalAnswer?: string;
   isError = false;
   usage?: Usage;
@@ -92,6 +94,9 @@ export class ClaudeCodeParser {
         if (event.subtype === 'init') {
           this.version = typeof event.claude_code_version === 'string' ? event.claude_code_version : undefined;
           this.model = typeof event.model === 'string' ? event.model : undefined;
+          this.mcpServers = Array.isArray(event.mcp_servers)
+            ? (event.mcp_servers as Block[]).filter((s) => typeof s?.name === 'string').map((s) => ({ name: String(s.name), status: typeof s.status === 'string' ? s.status : '' }))
+            : [];
         }
         return [];
       case 'assistant':

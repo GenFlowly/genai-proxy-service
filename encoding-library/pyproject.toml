@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "genflowly-encoding-library"
-version = "0.2.0"
+version = "0.2.1"
 description = "Chunking, embedding, text and vector indexing, and hybrid search, behind ports."
 readme = "PYPI.md"
 license = "AGPL-3.0-only"

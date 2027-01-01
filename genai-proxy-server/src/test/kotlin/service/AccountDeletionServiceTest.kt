@@ -7,7 +7,6 @@ import com.genflowly.DynamoDBConstants
 import com.genflowly.di.AppScope
 import com.genflowly.providers.Auth0ManagementClient
 import com.genflowly.providers.CustomerDocumentsPurger
-import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.S3Provider
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.PurgeRepository
@@ -22,12 +21,10 @@ import com.genflowly.service.AccountDeletionService.Companion.STAGE_DISCONNECTED
 import com.genflowly.service.AccountDeletionService.Companion.STAGE_FILES
 import com.genflowly.service.AccountDeletionService.Companion.STAGE_LOGIN
 import com.genflowly.service.AccountDeletionService.Companion.STAGE_CREDENTIALS
-import com.genflowly.service.AccountDeletionService.Companion.STAGE_VECTORS
 import com.genflowly.service.AccountDeletionService.Companion.STEP_CREDENTIALS
 import com.genflowly.service.AccountDeletionService.Companion.STEP_FILES
 import com.genflowly.service.AccountDeletionService.Companion.STEP_LOGIN
 import com.genflowly.service.PurgeEscalation.Companion.LOGIN_NOT_DELETED
-import com.genflowly.service.PurgeEscalation.Companion.VECTORS_UNREACHABLE
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.MockKMatcherScope
@@ -62,7 +59,6 @@ class AccountDeletionServiceTest {
     private val profiles = mockk<CustomerProfileRepository>()
     private val s3 = mockk<S3Provider>()
     private val documents = mockk<CustomerDocumentsPurger>()
-    private val retrieval = mockk<RetrievalServerClient>()
     private val auth0 = mockk<Auth0ManagementClient>()
     private var now: Instant = Instant.parse("2026-11-05T12:00:00Z")
     private val runner = PurgeJobRunner(jobs) { now }
@@ -70,7 +66,7 @@ class AccountDeletionServiceTest {
     private val support = mockk<com.genflowly.providers.SnsNotifier>(relaxed = true)
     private val escalation = PurgeEscalation(jobs, support, Duration.ofDays(7)) { now }
     private val service = AccountDeletionService(
-        jobs, runner, purge, conversations, profiles, s3, documents, retrieval, auth0, AppScope(), versions, escalation = escalation,
+        jobs, runner, purge, conversations, profiles, s3, documents, auth0, AppScope(), versions, escalation = escalation,
     ) { now }
     private val worker = PurgeJobWorker(jobs, runner, mapOf(PurgeJobType.ACCOUNT to service), AppScope()) { now }
 
@@ -82,7 +78,6 @@ class AccountDeletionServiceTest {
         coEvery { purge.ownedNodeIds("CU1") } returns setOf("N1")
         coEvery { purge.systemNodeConfigs() } returns emptyList()
         coEvery { purge.customerIdsForSub("auth0|u1") } returns emptyList()
-        coEvery { retrieval.deleteCustomerVectors("CU1") } returns 12
         every { s3.isConfigured } returns true
         coEvery { s3.listKeys("customers/CU1/") } returns listOf("customers/CU1/a.png")
         coEvery { s3.deleteObjects(any()) } returns emptyList()
@@ -137,7 +132,6 @@ class AccountDeletionServiceTest {
 
         coVerify { purge.deleteProfile("auth0|u1", "REACT_APP", "CU1") }
         coVerify { jobs.recordStage(account(), STAGE_CONTENT, any()) }
-        coVerify(exactly = 0) { retrieval.deleteCustomerVectors(any()) }
     }
 
     @Test
@@ -171,7 +165,7 @@ class AccountDeletionServiceTest {
     }
 
     @Test
-    fun `content, files, the login and every other credential go before the vectors, and the vector DB's own row after them`() = runTest {
+    fun `content, files, the login and every other credential go before the vector DB's own row`() = runTest {
         val outcome = service.run(job(stage = STAGE_DISCONNECTED))
 
         assertEquals(PurgeOutcome.WaitUntil(now.plus(FINAL_SWEEP_DELAY)), outcome)
@@ -198,8 +192,6 @@ class AccountDeletionServiceTest {
             purge.deleteCustomerPartition("CU1", DynamoDBConstants.CUSTOMER_TOOL_CREDENTIALS_TABLE, DynamoDBConstants.TOOL_TYPE_KEY)
             purge.deleteCustomerPartition("CU1", DynamoDBConstants.CUSTOMER_EMBEDDING_MODELS_TABLE, DynamoDBConstants.VENDOR_KEY)
             jobs.recordStep(account(), STEP_CREDENTIALS)
-            retrieval.deleteCustomerVectors("CU1")
-            jobs.recordStage(account(), STAGE_VECTORS, any())
             purge.deleteCustomerPartition("CU1", DynamoDBConstants.CUSTOMER_VECTOR_DB_CONFIG_TABLE, null)
             jobs.recordStage(account(), STAGE_CREDENTIALS, any())
             jobs.recordStage(account(), STAGE_FILES, any())
@@ -210,32 +202,16 @@ class AccountDeletionServiceTest {
     }
 
     @Test
-    fun `until the vectors are gone the recorded stage stays at content, so older code resuming the job still deletes them`() = runTest {
-        coEvery { retrieval.deleteCustomerVectors("CU1") } throws IllegalStateException("Vector purge failed: 500")
-
-        assertFailsWith<IllegalStateException> { service.run(job(stage = STAGE_DISCONNECTED)) }
-
-        coVerify { jobs.recordStage(account(), STAGE_CONTENT, any()) }
-        for (stage in listOf(STAGE_VECTORS, STAGE_CREDENTIALS, STAGE_FILES, STAGE_LOGIN)) {
-            coVerify(exactly = 0) { jobs.recordStage(account(), stage, any()) }
-        }
-        coVerify { jobs.recordStep(account(), STEP_FILES) }
-        coVerify { jobs.recordStep(account(), STEP_CREDENTIALS) }
-    }
-
-    @Test
-    fun `a PAYGO customer's platform cluster gets the customer back after the vectors, before the row goes`() = runTest {
+    fun `a PAYGO customer's platform cluster gets the customer back before the row goes`() = runTest {
         val assignments = mockk<com.genflowly.repository.PlatformVectorDbAssignmentRepository>()
         coEvery { assignments.release("CU1") } returns "SAKcluster000001"
         val withAssignments = AccountDeletionService(
-            jobs, runner, purge, conversations, profiles, s3, documents, retrieval, auth0, AppScope(), versions, vectorDbAssignments = assignments,
+            jobs, runner, purge, conversations, profiles, s3, documents, auth0, AppScope(), versions, vectorDbAssignments = assignments,
         ) { now }
 
         withAssignments.run(job(stage = STAGE_DISCONNECTED))
 
         coVerifyOrder {
-            retrieval.deleteCustomerVectors("CU1")
-            jobs.recordStage(account(), STAGE_VECTORS, any())
             assignments.release("CU1")
             purge.deleteCustomerPartition("CU1", DynamoDBConstants.CUSTOMER_VECTOR_DB_CONFIG_TABLE, null)
         }
@@ -249,29 +225,25 @@ class AccountDeletionServiceTest {
         coVerify(exactly = 0) { s3.deleteObjects(any()) }
         coVerify(exactly = 0) { auth0.deleteUser(any()) }
         coVerify { purge.deleteCustomerPartition("CU1", DynamoDBConstants.CUSTOMER_API_KEY_TABLE, DynamoDBConstants.AI_VENDOR_KEY) }
-        coVerify { retrieval.deleteCustomerVectors("CU1") }
         coVerify { jobs.recordStage(account(), STAGE_LOGIN, any()) }
     }
 
     @Test
-    fun `a job recorded before the files moved ahead of the vectors, or by the build in between, resumes where it has done no less`() = runTest {
-        service.run(job(stage = STAGE_VECTORS))
+    fun `a job an earlier build recorded, before or after its vectors, resumes where it has done no less`() = runTest {
+        service.run(job(stage = 3))
         coVerify(exactly = 0) { purge.deleteConversation(any(), any()) }
-        coVerify(exactly = 0) { retrieval.deleteCustomerVectors(any()) }
         coVerify(exactly = 1) { s3.deleteObjects(any()) }
         coVerify(exactly = 1) { auth0.deleteUser("auth0|u1") }
 
         service.run(job(stage = 9))
         coVerify(exactly = 1) { s3.deleteObjects(any()) }
         coVerify(exactly = 1) { auth0.deleteUser("auth0|u1") }
-        coVerify(exactly = 1) { retrieval.deleteCustomerVectors("CU1") }
 
         val outcome = service.run(job(stage = 11))
         assertEquals(PurgeOutcome.WaitUntil(now.plus(FINAL_SWEEP_DELAY)), outcome)
-        coVerify(exactly = 1) { retrieval.deleteCustomerVectors("CU1") }
 
         assertEquals(STAGE_CONTENT to setOf(STEP_FILES), AccountDeletionService.resume(job(stage = 7)))
-        assertEquals(STAGE_VECTORS to allSteps, AccountDeletionService.resume(job(stage = 10)))
+        assertEquals(STAGE_CONTENT to allSteps, AccountDeletionService.resume(job(stage = 10)))
     }
 
     @Test
@@ -283,59 +255,7 @@ class AccountDeletionServiceTest {
         coVerify { purge.deleteCustomerPartition("CU1", DynamoDBConstants.CUSTOMER_TOOL_CREDENTIALS_TABLE, DynamoDBConstants.TOOL_TYPE_KEY) }
         coVerify { purge.deleteCustomerPartition("CU1", DynamoDBConstants.CUSTOMER_VECTOR_DB_CONFIG_TABLE, null) }
         coVerify { s3.deleteObjects(listOf("customers/CU1/a.png")) }
-        coVerify(exactly = 0) { retrieval.deleteCustomerVectors(any()) }
         coVerify(exactly = 0) { auth0.deleteUser(any()) }
-    }
-
-    @Test
-    fun `an unreachable vector DB holds back only its own row, and files, the login and every other credential still go (F-25)`() = runTest {
-        coEvery { retrieval.deleteCustomerVectors("CU1") } throws IllegalStateException("Vector purge failed: 500")
-
-        assertFailsWith<IllegalStateException> { service.run(job(stage = STAGE_DISCONNECTED)) }
-
-        coVerify { s3.deleteObjects(listOf("customers/CU1/a.png")) }
-        coVerify { s3.deleteAllVersions("customers/CU1/", any()) }
-        coVerify { documents.purgeCustomer("CU1") }
-        coVerify { auth0.deleteUser("auth0|u1") }
-        coVerify { purge.deleteCustomerPartition("CU1", DynamoDBConstants.CUSTOMER_API_KEY_TABLE, DynamoDBConstants.AI_VENDOR_KEY) }
-        coVerify { purge.deleteCustomerPartition("CU1", DynamoDBConstants.CUSTOMER_TOOL_CREDENTIALS_TABLE, DynamoDBConstants.TOOL_TYPE_KEY) }
-        coVerify(exactly = 0) { purge.deleteCustomerPartition("CU1", DynamoDBConstants.CUSTOMER_VECTOR_DB_CONFIG_TABLE, null) }
-        coVerify(exactly = 0) { jobs.recordStage(account(), STAGE_VECTORS, any()) }
-        coVerify(exactly = 0) { jobs.addWarningOnce(any(), any()) }
-        coVerify(exactly = 0) { support.notifySupport(any(), any()) }
-    }
-
-    @Test
-    fun `a vector DB still unreachable after the escalation period flags the job and tells support once, by ids only (F-25)`() = runTest {
-        coEvery { retrieval.deleteCustomerVectors("CU1") } throws IllegalStateException("Vector purge failed: 500 at https://in03-secret.example")
-        coEvery { jobs.addWarningOnce(account(), VECTORS_UNREACHABLE) } returnsMany listOf(true, false)
-        val stuck = job(stage = STAGE_CONTENT, requestedAt = now.minus(Duration.ofDays(7)), steps = allSteps)
-
-        assertFailsWith<IllegalStateException> { service.run(stuck) }
-        assertFailsWith<IllegalStateException> { service.run(stuck) }
-
-        val message = io.mockk.slot<String>()
-        coVerify(exactly = 1) { support.notifySupport(any(), capture(message)) }
-        assertTrue("Customer: CU1" in message.captured && "Job: ACCOUNT#CU1" in message.captured)
-        assertFalse("in03-secret" in message.captured || "alex-abc123" in message.captured || "auth0|u1" in message.captured)
-        assertFalse("already gone" in message.captured)
-        coVerify(exactly = 0) { purge.deleteCustomerPartition("CU1", DynamoDBConstants.CUSTOMER_VECTOR_DB_CONFIG_TABLE, null) }
-
-        coEvery { retrieval.deleteCustomerVectors("CU1") } returns 3
-        service.run(stuck)
-        coVerify { purge.deleteCustomerPartition("CU1", DynamoDBConstants.CUSTOMER_VECTOR_DB_CONFIG_TABLE, null) }
-        coVerify { jobs.recordStage(account(), STAGE_LOGIN, any()) }
-    }
-
-    @Test
-    fun `when support can't be told, the flag comes off so the next attempt tries again (F-25)`() = runTest {
-        coEvery { retrieval.deleteCustomerVectors("CU1") } throws IllegalStateException("Vector purge failed: 500")
-        coEvery { jobs.addWarningOnce(account(), VECTORS_UNREACHABLE) } returns true
-        coEvery { support.notifySupport(any(), any()) } throws IllegalStateException("SNS throttled")
-
-        assertFailsWith<IllegalStateException> { service.run(job(stage = STAGE_CONTENT, requestedAt = now.minus(Duration.ofDays(8)), steps = allSteps)) }
-
-        coVerify { jobs.removeWarning(account(), VECTORS_UNREACHABLE) }
     }
 
     @Test
@@ -346,7 +266,6 @@ class AccountDeletionServiceTest {
 
         assertTrue("429" in e.message.orEmpty())
         coVerify { purge.deleteCustomerPartition("CU1", DynamoDBConstants.CUSTOMER_API_KEY_TABLE, DynamoDBConstants.AI_VENDOR_KEY) }
-        coVerify { retrieval.deleteCustomerVectors("CU1") }
         coVerify { purge.deleteCustomerPartition("CU1", DynamoDBConstants.CUSTOMER_VECTOR_DB_CONFIG_TABLE, null) }
         coVerify { jobs.recordStage(account(), STAGE_FILES, any()) }
         coVerify(exactly = 0) { jobs.recordStep(account(), STEP_LOGIN) }
@@ -375,15 +294,14 @@ class AccountDeletionServiceTest {
     }
 
     @Test
-    fun `vectors an admin waived are skipped with a warning, and the job finishes the rest (F-25)`() = runTest {
-        coEvery { retrieval.deleteCustomerVectors("CU1") } throws IllegalStateException("cluster gone")
+    fun `when support can't be told, the flag comes off so the next attempt tries again (F-25)`() = runTest {
+        coEvery { auth0.deleteUser("auth0|u1") } throws IllegalStateException("401")
+        coEvery { jobs.addWarningOnce(account(), LOGIN_NOT_DELETED) } returns true
+        coEvery { support.notifySupport(any(), any()) } throws IllegalStateException("SNS throttled")
 
-        service.run(job(stage = STAGE_CONTENT, steps = allSteps, waived = true))
+        assertFailsWith<IllegalStateException> { service.run(job(stage = STAGE_CONTENT, requestedAt = now.minus(Duration.ofDays(8)), steps = setOf(STEP_FILES))) }
 
-        coVerify(exactly = 0) { retrieval.deleteCustomerVectors(any()) }
-        coVerify { jobs.addWarning(account(), AccountDeletionService.VECTORS_WAIVED) }
-        coVerify { purge.deleteCustomerPartition("CU1", DynamoDBConstants.CUSTOMER_VECTOR_DB_CONFIG_TABLE, null) }
-        coVerify { jobs.recordStage(account(), STAGE_LOGIN, any()) }
+        coVerify { jobs.removeWarning(account(), LOGIN_NOT_DELETED) }
     }
 
     @Test
@@ -556,7 +474,7 @@ class AccountDeletionServiceTest {
         coEvery { coding.deleteConversationJobs("CU1", listOf("C1", "C2")) } returns 3
         coEvery { coding.deleteCustomer("CU1") } returns com.genflowly.providers.CodingDeletion(jobs = 4, runners = 1)
         val withCoding = AccountDeletionService(
-            jobs, runner, purge, conversations, profiles, s3, documents, retrieval, auth0, AppScope(), versions, audit, coding,
+            jobs, runner, purge, conversations, profiles, s3, documents, auth0, AppScope(), versions, audit, coding,
         ) { now }
 
         withCoding.run(job(stage = STAGE_DISCONNECTED))
@@ -579,7 +497,7 @@ class AccountDeletionServiceTest {
         val audit = mockk<com.genflowly.repository.CodingAuditRepository>(relaxed = true)
         val coding = mockk<com.genflowly.providers.CodingJobsClient>(relaxed = true)
         val withCoding = AccountDeletionService(
-            jobs, runner, purge, conversations, profiles, s3, documents, retrieval, auth0, AppScope(), versions, audit, coding,
+            jobs, runner, purge, conversations, profiles, s3, documents, auth0, AppScope(), versions, audit, coding,
         ) { now }
 
         withCoding.run(job(stage = STAGE_DISCONNECTED))
@@ -598,13 +516,12 @@ class AccountDeletionServiceTest {
         coEvery { coding.deleteConversationJobs(any(), any()) } returns 0
         coEvery { coding.deleteCustomer("CU1") } throws IllegalStateException("Coding job delete failed: 503 Service Unavailable")
         val withCoding = AccountDeletionService(
-            jobs, runner, purge, conversations, profiles, s3, documents, retrieval, auth0, AppScope(), versions, null, coding,
+            jobs, runner, purge, conversations, profiles, s3, documents, auth0, AppScope(), versions, null, coding,
         ) { now }
 
         assertFailsWith<IllegalStateException> { withCoding.run(job(stage = STAGE_DISCONNECTED)) }
 
         coVerify(exactly = 0) { jobs.recordStage(account(), STAGE_CONTENT, any()) }
-        coVerify(exactly = 0) { retrieval.deleteCustomerVectors(any()) }
     }
 
     @Test
@@ -613,7 +530,7 @@ class AccountDeletionServiceTest {
         coEvery { coding.deleteConversationJobs(any(), any()) } returns 0
         coEvery { coding.deleteCustomer("CU1") } returns com.genflowly.providers.CodingDeletion(jobs = 0, runners = 0)
         val withCoding = AccountDeletionService(
-            jobs, runner, purge, conversations, profiles, s3, documents, retrieval, auth0, AppScope(), versions, null, coding,
+            jobs, runner, purge, conversations, profiles, s3, documents, auth0, AppScope(), versions, null, coding,
         ) { now }
 
         assertEquals(PurgeOutcome.Done, withCoding.run(job(stage = STAGE_LOGIN, requestedAt = now.minus(Duration.ofMinutes(16)))))
@@ -637,7 +554,7 @@ class AccountDeletionServiceTest {
         coEvery { purge.instructionIdsByCreator("CU1") } returns setOf("INS-1")
         coEvery { purge.partIdsByCreator("CU1") } returns setOf("PRT-1")
         val telling = AccountDeletionService(
-            jobs, runner, purge, conversations, profiles, s3, documents, retrieval, auth0, AppScope(), versions, readers = ItemReaders(shares, null, feed),
+            jobs, runner, purge, conversations, profiles, s3, documents, auth0, AppScope(), versions, readers = ItemReaders(shares, null, feed),
         ) { now }
 
         telling.run(job(stage = STAGE_DISCONNECTED))

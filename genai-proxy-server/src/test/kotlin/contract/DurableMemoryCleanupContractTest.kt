@@ -16,8 +16,6 @@ import com.genflowly.models.api.MemoryPlacement
 import com.genflowly.models.api.MemoryRun
 import com.genflowly.models.api.MemoryRunOperation
 import com.genflowly.models.api.MemorySourceType
-import com.genflowly.providers.RetrievalServerClient
-import com.genflowly.providers.SnsNotifier
 import com.genflowly.repository.BuildSyncSequenceRepository
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.EntityVersionRepository
@@ -60,7 +58,7 @@ import software.amazon.awssdk.services.dynamodb.model.QueryRequest
 import software.amazon.awssdk.services.dynamodb.paginators.QueryIterable
 
 /**
- * A deleted memory leaves the replies that list it, the runs that learned it, its logs, versions and vectors,
+ * A deleted memory leaves the replies that list it, the runs that learned it, its logs, versions and the index,
  * wherever the server stopped on the way.
  */
 @Tag("contract")
@@ -69,15 +67,13 @@ class DurableMemoryCleanupContractTest {
     private val ada = "CU-ada"
     private val vectors = mutableSetOf<String>()
 
-    /** One run of the server, whose clock reads [now], which stops for good before its step number [stopsAt]: a write, or a deletion of vectors. */
+    /** One run of the server, whose clock reads [now], which stops for good before its step number [stopsAt]: a write, or an event to the index. */
     private inner class Server(private val now: Instant = Instant.now(), private val stopsAt: Int = Int.MAX_VALUE) {
         @Volatile private var steps = 0
-        @Volatile var engineDown = false
-        /** Called once, before the first write whose request names the text, or as vectors are deleted. */
+        @Volatile var queueDown = false
+        /** Called once, before the first write whose request names the text, or as the index is told. */
         @Volatile var beforeWriteOf: Pair<String, suspend () -> Unit>? = null
-        @Volatile var asVectorsGo: (suspend () -> Unit)? = null
-        var vectorCalls = 0
-        val told = mutableListOf<String>()
+        @Volatile var asIndexHears: (suspend () -> Unit)? = null
         val stopped get() = steps >= stopsAt
         private val scope = AppScope()
 
@@ -93,22 +89,18 @@ class DurableMemoryCleanupContractTest {
             beforeWriteOf?.let { (text, act) -> if (method.name in WRITES && text in args!!.first().toString()) { beforeWriteOf = null; runBlocking { act() } } }
             try { method.invoke(DynamoDbLocal.client, *args.orEmpty()) } catch (e: InvocationTargetException) { throw e.targetException }
         } as DynamoDbClient
-        private val engine = mockk<RetrievalServerClient> {
-            coEvery { deleteMemoryVectors(any(), any()) } answers {
-                step()
-                vectorCalls++
-                asVectorsGo?.let { asVectorsGo = null; runBlocking { it() } }
-                if (!engineDown) synchronized(vectors) { vectors -= secondArg<String>() }
-                !engineDown
-            }
-        }
         val indexed = mutableListOf<IndexEvent>()
         private val index = mockk<IndexEvents> {
             every { now() } returns now
             every { deleted(any(), any(), any()) } answers { IndexEvent.deleted(firstArg(), secondArg(), thirdArg(), now) }
-            coEvery { request(any()) } answers { indexed += firstArg<IndexEvent>() }
+            coEvery { request(any()) } answers {
+                step()
+                asIndexHears?.let { asIndexHears = null; runBlocking { it() } }
+                if (queueDown) error("not stored")
+                val event = firstArg<IndexEvent>()
+                synchronized(vectors) { indexed += event; if (!runBlocking { Server().memories.exists(ada, event.itemKey!!) }) vectors -= event.itemKey!! }
+            }
         }
-        private val support = mockk<SnsNotifier> { coEvery { notifySupport(any(), any()) } answers { told += secondArg<String>() } }
         val jobs = PurgeJobRepository(ddb)
         private val runner = PurgeJobRunner(jobs) { now }
         val memories = MemoryRepository(ddb, logger, EntityVersionRepository(ddb, logger), MemoryOpLog(ddb, BuildSyncSequenceRepository(ddb, logger)))
@@ -116,8 +108,7 @@ class DurableMemoryCleanupContractTest {
             ConversationRepository(ddb, logger, mockk(relaxed = true), reads = ConversationReads()), mockk(), mockk(), mockk(), mockk(), mockk(), mockk(),
         )
         val cleanup = MemoryCleanup(
-            jobs, runner, memories, conversations, PurgeRepository(ddb, logger), engine, scope,
-            PurgeEscalation(jobs, support) { now }, index,
+            jobs, runner, memories, conversations, PurgeRepository(ddb, logger), scope, index,
         ) { now }
         val service = MemoryService(memories, mockk(), cleanup, mockk(), conversations, scope)
         private val worker = PurgeJobWorker(jobs, runner, listOf(PurgeJobType.MEMORY, PurgeJobType.MEMORY_RUNS, PurgeJobType.MEMORY_VECTORS).associateWith { cleanup }, scope) { now }
@@ -275,10 +266,10 @@ class DurableMemoryCleanupContractTest {
     }
 
     @Test
-    fun `vectors that can't be deleted now keep neither the replies nor the text, and are tried again`() = runBlocking<Unit> {
+    fun `an index that can't be told now keeps neither the replies nor the text, and is told later`() = runBlocking<Unit> {
         learned("MEM#1", "Eats no meat.")
         named("MEM#1" to "Eats no meat.")
-        val server = Server().also { it.engineDown = true }
+        val server = Server().also { it.queueDown = true }
 
         server.service.deleteMemory(ada, "MEM#1")
         server.backgroundWorkDone()
@@ -313,8 +304,8 @@ class DurableMemoryCleanupContractTest {
         learned("MEM#1", "Eats no meat.")
         assertTrue(Server().memories.deleteMemory(ada, "MEM#1"))
         val last = Server(Instant.now().plusSeconds(3_600))
-        last.asVectorsGo = {
-            last.asVectorsGo = {
+        last.asIndexHears = {
+            last.asIndexHears = {
                 learned("MEM#1", "Eats fish.")
                 named("MEM#1" to "Eats fish.")
                 assertTrue(Server().memories.deleteMemory(ada, "MEM#1"))
@@ -346,7 +337,6 @@ class DurableMemoryCleanupContractTest {
         assertTrue(Server().memories.exists(ada, "MEM#1"))
         assertEquals(2, Server().memories.versionsOf("MEM#1").size)
         assertTrue(rows(CUSTOMER_MEMORY_TABLE).any { it.getValue("memoryId").s() == "MEMUSE#1#t" })
-        assertEquals(0, server.vectorCalls)
         assertEquals(setOf("MEM#1"), vectors)
     }
 
@@ -365,18 +355,6 @@ class DurableMemoryCleanupContractTest {
 
         assertEquals(4, shown())
         assertTrue(rows(PURGE_JOBS_TABLE).none { "pendingShard" in it })
-    }
-
-    @Test
-    fun `a memory made again just as its vectors go is indexed again`() = runBlocking<Unit> {
-        learned("MEM#1", "Eats no meat.")
-        assertTrue(Server().memories.deleteMemory(ada, "MEM#1"))
-        val now = Instant.now().plusSeconds(1)
-        val server = Server(now).also { it.asVectorsGo = { learned("MEM#1", "Eats fish.") } }
-
-        server.sweep()
-
-        assertEquals(IndexEvent.saved(ada, IndexKind.MEMORY, "MEM#1", now), server.indexed.last())
     }
 
     @Test
@@ -406,51 +384,19 @@ class DurableMemoryCleanupContractTest {
     }
 
     @Test
-    fun `an unreachable vector DB is tried once a sweep for all of an account's memories, and support hears once`() = runBlocking<Unit> {
-        val ids = (1..30).map { "MEM#$it" }
-        ids.forEach { learned(it, "Secret of $it.") }
-        val server = Server().also { it.engineDown = true }
-        server.service.deleteAllMemories(ada)
-        server.backgroundWorkDone()
-        assertEquals(1, server.vectorCalls)
-        assertEquals(emptyList(), holding("Secret of"))
-
-        val told = mutableListOf<String>()
-        for (days in listOf(1L, 40L, 41L, 42L)) {
-            val later = Server(Instant.now().plusSeconds(days * 86_400)).also { it.engineDown = true }
-            later.sweep()
-            assertTrue(later.vectorCalls <= 2, "${later.vectorCalls} calls on day $days")
-            told += later.told
-        }
-        assertEquals(1, told.size, "$told")
-        assertTrue("MEMORY_VECTORS#$ada" in told.single() && ids.none { "$it\n" in told.single() })
-        assertEquals(ids.toSet(), vectors)
-
-        Server(Instant.now().plusSeconds(50 * 86_400)).sweep()
-        assertEquals(emptySet(), vectors)
-        assertTrue(rows(PURGE_JOBS_TABLE).none { "pendingShard" in it })
-    }
-
-    @Test
-    fun `vectors left while the account's job ends are deleted by it, and waived ones end it`() = runBlocking<Unit> {
-        val now = Instant.now()
-        val server = Server(now.plusSeconds(1))
+    fun `an account's job for the vectors its memories left has the index delete them, and ends (UA-992)`() = runBlocking<Unit> {
+        learned("MEM#3", "Rides a bike.")
         vectors += setOf("MEM#1", "MEM#2")
-        assertTrue(server.jobs.leaveVectors(ada, "MEM#1", now))
-        server.asVectorsGo = { server.jobs.leaveVectors(ada, "MEM#2", now) }
-        server.sweep()
-        assertEquals(setOf("MEM#2"), server.jobs.get(PurgeJobType.MEMORY_VECTORS, ada)!!.memoryIds)
-        Server(now.plusSeconds(2)).sweep()
-        assertEquals(emptySet(), vectors)
-        assertTrue(rows(PURGE_JOBS_TABLE).none { "pendingShard" in it })
+        put(
+            PURGE_JOBS_TABLE, "jobKey" to s("MEMORY_VECTORS#$ada"), "type" to s("MEMORY_VECTORS"), "customerId" to s(ada),
+            "attempts" to AttributeValue.fromN("40"), "requestedAt" to s("2026-12-30T00:00:00Z"), "pendingShard" to s("PENDING"),
+            "dueAt" to s("2026-12-31T00:00:00Z"), "memoryIds" to AttributeValue.fromSs(listOf("MEM#1", "MEM#2", "MEM#3")),
+        )
 
-        assertTrue(server.jobs.leaveVectors(ada, "MEM#3", now))
-        val job = server.jobs.get(PurgeJobType.MEMORY_VECTORS, ada)!!
-        server.jobs.addWarningOnce(job, PurgeEscalation.VECTORS_UNREACHABLE)
-        assertTrue(server.jobs.waiveVectors(job.jobKey, PurgeEscalation.WAIVABLE, "ADMIN-1", "cluster deleted", now))
-        val waived = Server(now.plusSeconds(3)).also { it.sweep() }
-        assertEquals(0, waived.vectorCalls)
-        assertTrue(rows(PURGE_JOBS_TABLE).none { "pendingShard" in it })
+        Server().sweep()
+
+        assertEquals(setOf("MEM#3"), vectors)
+        assertEquals("DONE", rows(PURGE_JOBS_TABLE).single { it.getValue("jobKey").s() == "MEMORY_VECTORS#$ada" }["state"]?.s())
     }
 
     private fun s(value: String) = AttributeValue.fromS(value)

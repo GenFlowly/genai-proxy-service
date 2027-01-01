@@ -21,6 +21,7 @@ export const TURN_MESSAGES: Record<string, string> = {
   CODING_AGENT_MODEL_UNKNOWN: "{agent} doesn't know the model '{model}'. Choose another model in the step.",
   CODING_AGENT_UNSUPPORTED_VERSION: "This version of {agent} isn't supported yet. Update Unbiase Code, or use a version it supports.",
   CODING_AGENT_STOPPED: 'The coding agent was stopped on the Mac.',
+  CODING_AGENT_APPROVAL_TOOL_BLOCKED: "{agent}'s settings or a policy blocked Unbiase Code's own MCP server, so the run was stopped before it could act without asking you. Allow the unbiase server in {agent}, then try again.",
   CODING_AGENT_ONE_MODEL: "This message's Coding agent step is already running for another model. A coding agent runs on one model at a time.",
   CODING_AGENT_DISCONNECTED: 'The Mac app stopped responding while the coding agent worked.',
   CODING_AGENT_TIME_LIMIT: "The coding agent didn't finish within its {minutes}-minute time limit.",
@@ -34,6 +35,7 @@ export const TURN_MESSAGES: Record<string, string> = {
 export const RUNNER_CODES = new Set([
   'CODING_AGENT_CLI_MISSING', 'CODING_AGENT_CLI_SIGNED_OUT', 'CODING_AGENT_NOT_APPROVED', 'CODING_AGENT_APPROVAL_NEEDED', 'CODING_AGENT_PROMPT_TOO_LONG', 'CODING_AGENT_WORKSPACE_MISSING', 'CODING_AGENT_WORKSPACE_REFUSED',
   'CODING_AGENT_DISCONNECTED', 'CODING_AGENT_FAILED', 'CODING_AGENT_MODEL_UNKNOWN', 'CODING_AGENT_UNSUPPORTED_VERSION', 'CODING_AGENT_STOPPED',
+  'CODING_AGENT_APPROVAL_TOOL_BLOCKED',
 ]);
 
 /** A failure as the stream carries it: the English with its params filled in, the code and the params. */

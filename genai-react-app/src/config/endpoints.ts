@@ -119,6 +119,7 @@ export const endpoints = {
     toolCredentialSealingKey: `${BASE}${API_PREFIX}/tool-credentials/sealing-key`,
     toolCredential: (toolType: string, known: KnownKey = {}) => `${BASE}${API_PREFIX}/tool-credentials/${encodeURIComponent(toolType)}${queryOf(known)}`,
     connectors: `${BASE}${API_PREFIX}/connectors`,
+    connectorCatalog: `${BASE}${API_PREFIX}/connectors/catalog`,
     connector: (id: string) => `${BASE}${API_PREFIX}/connectors/${encodeURIComponent(id)}`,
     connectorOpenApiPreview: `${BASE}${API_PREFIX}/connectors/openapi/preview`,
     connectorOpenApiImport: `${BASE}${API_PREFIX}/connectors/openapi/import`,

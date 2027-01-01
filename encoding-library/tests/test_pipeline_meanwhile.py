@@ -11,6 +11,7 @@ from encoding_library.adapters.memory import hash_vectors
 from encoding_library.core.config import MODE_BATCH, MODE_SYNC
 from encoding_library.core.embed.protocol import BatchLimits, Limits
 from encoding_library.core.pipeline.ids import made_from
+from encoding_library.core.pipeline.ingest import OlderUnknown
 from encoding_library.core.types import Doc, EmbedTarget
 
 TEXT = "alpha beta\n\ngamma delta"
@@ -242,8 +243,9 @@ class NewModelTest(MeanwhileCase):
         self.assertTrue(self.look_at("n2", another_text(self)).embedded, "one without any vectors gets them")
         self.assertTrue(self.look_at("n2", another_text(self)).unchanged)
 
-        with mock.patch.object(self.vectors, "models", side_effect=RuntimeError):
-            self.assertTrue(self.look_at("n1").older, "nothing is bought on a guess")
+        with mock.patch.object(self.vectors, "models", side_effect=ConnectionError), self.assertRaises(OlderUnknown):
+            self.look_at("n1")
+        self.assertEqual((self.times_paid("alpha beta"), self.queue()), (1, {}), "nothing is bought on a guess")
         self.targets["A"] = EmbedTarget("nobody/knows", "key-a", older_stay=True)
         self.assertTrue(self.look_at("n1").older)
 
@@ -284,8 +286,10 @@ class NewModelTest(MeanwhileCase):
             listed.clear()
             self.assertTrue(self.look_at("n3", "iota kappa", 2).embedded, "its vectors of version 1 are the later ones")
             self.assertEqual(listed, [])
-        with mock.patch.object(self.vectors, "keys", side_effect=RuntimeError):
-            self.assertTrue(self.look_at("n4", "lambda mu").older, "nothing is bought on a guess")
+        with mock.patch.object(self.vectors, "keys", side_effect=ConnectionError), self.assertRaises(OlderUnknown):
+            self.look_at("n4", "lambda mu")
+        self.assertEqual((self.times_paid("lambda mu"), self.queue()), (0, {}), "nothing is bought on a guess")
+        self.assertTrue(self.look_at("n4", "lambda mu").embedded, "looked at again, it is no older item")
 
     def test_the_cutoff_and_an_item_no_job_holds_too(self):
         def cutoff():

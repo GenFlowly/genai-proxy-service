@@ -5,8 +5,10 @@ import com.genflowly.messages.ConnectorMessage
 import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.respondError
 import com.genflowly.messages.respondMessage
+import com.genflowly.models.ConnectorCatalog
 import com.genflowly.models.api.ConnectMcpConnectorRequest
 import com.genflowly.models.api.ConnectMcpConnectorResponse
+import com.genflowly.models.api.ConnectorCatalogResponse
 import com.genflowly.models.api.DeleteConnectorResponse
 import com.genflowly.models.api.DiscoverMcpConnectorRequest
 import com.genflowly.models.api.DiscoverMcpConnectorResponse
@@ -35,7 +37,26 @@ fun Route.registerConnectorsRoutes(
     connectorsService: ConnectorsService,
     customerProfileService: CustomerProfileService
 ) {
+    val catalog = ConnectorCatalog.response
+
     authenticate("auth0") {
+
+        get(Routes.CONNECTOR_CATALOG, {
+            tags("Connectors")
+            summary = "The popular connectors the apps offer"
+            description = "The reviewed list in connectors/catalog.json, the same for every customer. " +
+                    "Each entry is an MCP server's https address with how it connects (a key the " +
+                    "person types, or none); the description is an i18n key the apps translate."
+            response {
+                code(HttpStatusCode.OK) {
+                    description = "The catalog"
+                    body<ConnectorCatalogResponse>()
+                }
+            }
+        }) {
+            call.requireAuthenticatedCustomerId(customerProfileService)
+            call.respond(catalog)
+        }
 
         get(Routes.CONNECTORS, {
             tags("Connectors")

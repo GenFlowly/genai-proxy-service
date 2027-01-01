@@ -215,15 +215,19 @@ class PurgeRepository(
         }
     }
 
-    suspend fun deleteMessages(conversationId: String): Int =
-        deleteKeys(
-            DynamoDBConstants.MESSAGE_TABLE,
-            keys(
-                DynamoDBConstants.MESSAGE_TABLE,
-                DynamoDBConstants.CONVERSATION_ID_KEY, conversationId,
-                listOf(DynamoDBConstants.CONVERSATION_ID_KEY, DynamoDBConstants.MESSAGE_ID_SORT_KEY)
-            )
-        )
+    /**
+     * The message the server received first goes last, in a write of its own: it names the conversation's
+     * owner while two accounts have a row of it (ConversationRepository.ownersRow).
+     */
+    suspend fun deleteMessages(conversationId: String): Int {
+        val keyNames = listOf(DynamoDBConstants.CONVERSATION_ID_KEY, DynamoDBConstants.MESSAGE_ID_SORT_KEY)
+        val messages = query(DynamoDBConstants.MESSAGE_TABLE, DynamoDBConstants.CONVERSATION_ID_KEY, conversationId, keyNames + "updatedAt", indexName = null)
+        val first = messages.minByOrNull { it["updatedAt"]?.s().orEmpty() } ?: return 0
+        val (last, others) = messages.partition { it === first }
+        return listOf(others, last).sumOf { part ->
+            deleteKeys(DynamoDBConstants.MESSAGE_TABLE, part.map { message -> keyNames.associateWith(message::getValue) })
+        }
+    }
 
     /** Deletes the conversation's context snapshots and queued folds, every branch's. */
     suspend fun deleteContextSnapshots(conversationId: String): Int =

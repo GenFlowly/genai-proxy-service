@@ -23,7 +23,7 @@ enum class PurgeJobType {
     MEMORY,
     /** The rest of "forget everything", asked for at the time its itemId is: the runs up to then. */
     MEMORY_RUNS,
-    /** The vectors of all of an account's deleted memories ([PurgeJob.memoryIds]) whose vector DB couldn't be reached: one job for them all. */
+    /** Vectors of deleted memories ([PurgeJob.memoryIds]), from before the index deleted them. None is made any more; one that is stored still has to end. */
     MEMORY_VECTORS,
     /**
      * People still to be told that an instruction or a part changed ([com.genflowly.service.ItemReaders]). Its
@@ -221,44 +221,6 @@ class PurgeJobRepository(private val dynamoDbClient: DynamoDbClient) {
     }
 
     /**
-     * Leaves the vectors of [memoryId] to [customerId]'s one [PurgeJobType.MEMORY_VECTORS] job, due at [now].
-     * False when that has [MAX_MEMORY_IDS] already.
-     */
-    suspend fun leaveVectors(customerId: String, memoryId: String, now: Instant): Boolean = withContext(Dispatchers.IO) {
-        val job = PurgeJob(PurgeJobType.MEMORY_VECTORS, customerId, requestedAt = now)
-        val id = AttributeValue.fromSs(listOf(memoryId))
-        repeat(LEAVE_ATTEMPTS) {
-            try {
-                dynamoDbClient.updateItem(
-                    UpdateItemRequest.builder()
-                        .tableName(TABLE)
-                        .key(mapOf(JOB_KEY to s(job.jobKey)))
-                        .updateExpression("ADD $MEMORY_IDS :id SET $DUE_AT = :now")
-                        .conditionExpression("attribute_exists($PENDING_SHARD) AND (attribute_not_exists($MEMORY_IDS) OR size($MEMORY_IDS) < :max)")
-                        .expressionAttributeValues(mapOf(":id" to id, ":now" to s(now.toString()), ":max" to n(MAX_MEMORY_IDS)))
-                        .build()
-                )
-                return@withContext true
-            } catch (_: ConditionalCheckFailedException) {
-            }
-            try {
-                dynamoDbClient.putItem(
-                    PutItemRequest.builder().tableName(TABLE).item(newRow(job, now) + (MEMORY_IDS to id))
-                        .conditionExpression("attribute_not_exists($PENDING_SHARD)").build()
-                )
-                return@withContext true
-            } catch (_: ConditionalCheckFailedException) {
-            }
-        }
-        false
-    }
-
-    /** Takes [memoryIds], whose vectors are gone, off a [PurgeJobType.MEMORY_VECTORS] job. */
-    suspend fun vectorsGone(job: PurgeJob, memoryIds: Collection<String>) {
-        if (memoryIds.isNotEmpty()) update(job, "DELETE $MEMORY_IDS :ids", mapOf(":ids" to AttributeValue.fromSs(memoryIds.toList())))
-    }
-
-    /**
      * Waives the vectors of the open job [jobKey] on [adminCustomerId]'s word,
      * with [reason]: only a job flagged with one of [flags] (its vector DB
      * unreachable past the escalation period), and once. Makes it due at [at], so it finishes
@@ -328,26 +290,14 @@ class PurgeJobRepository(private val dynamoDbClient: DynamoDbClient) {
     /**
      * Marks the job done: it leaves the pending index, and the login and
      * username it no longer needs are removed from the row. `state` and `sub`
-     * are DynamoDB reserved words, so both go through aliases. False, with the
-     * job due again at [at], when more was left to it meanwhile ([leaveVectors]).
+     * are DynamoDB reserved words, so both go through aliases.
      */
-    suspend fun complete(job: PurgeJob, at: Instant): Boolean {
-        try {
-            markDone(job, at)
-            return true
-        } catch (e: PurgeJobReplacedException) {
-            reschedule(job, at)
-            return false
-        }
-    }
-
-    private suspend fun markDone(job: PurgeJob, at: Instant) =
+    suspend fun complete(job: PurgeJob, at: Instant) =
         if (job.type == PurgeJobType.INDEX_EVENT) remove(job) else update(
             job,
             "SET #state = :done, $COMPLETED_AT = :at REMOVE $PENDING_SHARD, $DUE_AT, #sub, $CLIENT, $USERNAME, $LAST_ERROR",
             mapOf(":done" to s(STATE_DONE), ":at" to s(at.toString())),
             mapOf("#state" to STATE, "#sub" to SUB),
-            condition = " AND attribute_not_exists($MEMORY_IDS)",
         )
 
     /** Deletes the row of [job], while it is still that request's. */
@@ -479,8 +429,6 @@ class PurgeJobRepository(private val dynamoDbClient: DynamoDbClient) {
         private const val RUN_IDS = "runIds"
         private const val MEMORY_IDS = "memoryIds"
         /** Ids of about 40 bytes: well within the 400 KB a row may have. */
-        private const val MAX_MEMORY_IDS = 2_000
-        private const val LEAVE_ATTEMPTS = 3
         private const val VECTORS_WAIVED_AT = "vectorsWaivedAt"
         private const val VECTORS_WAIVED_BY = "vectorsWaivedBy"
         private const val VECTORS_WAIVED_REASON = "vectorsWaivedReason"

@@ -305,7 +305,7 @@ fun appModule(): Module = module {
                 override suspend fun freeze(customerId: String, instructionId: String, partId: String) =
                     get<com.genflowly.service.PartRenderCascade>().freeze(customerId, instructionId, partId)
             },
-            retrieval = get(), entitlements = get(), appScope = get(),
+            retrieval = get(), entitlements = get(),
             reads = get(), limits = get<AppConfig>().serving.items,
         )
     }
@@ -386,7 +386,7 @@ fun appModule(): Module = module {
     }
     single { com.genflowly.service.MemorySyncService(get(), get(), get()) }
     single { GenerationRequestValidator(get()) }
-    single { com.genflowly.service.MemoryCleanup(get(), get(), get(), get(), get(), get(), get(), escalation = get(), index = get()) }
+    single { com.genflowly.service.MemoryCleanup(get(), get(), get(), get(), get(), get(), index = get()) }
     single { com.genflowly.service.MemoryService(get(), get(), get(), get(), get(), get(), reads = get()) }
     single {
         com.genflowly.service.MemoryExtractionService(
@@ -400,20 +400,20 @@ fun appModule(): Module = module {
             logContent = !get<AppConfig>().isProduction
         )
     }
-    single { com.genflowly.service.IndexedChats(get(), get()) }
+    single { com.genflowly.service.IndexedChats(get()) }
     single { com.genflowly.providers.CustomerDocumentsPurger(get(), get<AppConfig>().customerDocumentsBucket) }
     single { com.genflowly.providers.Auth0ManagementClient(get(), get<AppConfig>().auth0Management) }
     single { com.genflowly.service.PurgeJobRunner(get()) }
     single {
         com.genflowly.service.AccountDeletionService(
-            get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), entityVersions = get(), codingAudit = get(), codingJobs = get(),
+            get(), get(), get(), get(), get(), get(), get(), get(), get(), entityVersions = get(), codingAudit = get(), codingJobs = get(),
             authCache = get(), vectorDbAssignments = get(), escalation = get(), readers = get(),
             index = get<AppConfig>().index?.let { com.genflowly.service.CustomerIndexDeletion(get(), com.genflowly.repository.IndexProgressRepository(get(), it.progressTable), get(), get()) },
         )
     }
     single {
         com.genflowly.service.ContentDeletionService(
-            get(), get(), get(), get(), get(), get(), codingAudit = get(), codingJobs = get(), escalation = get(), index = get(),
+            get(), get(), get(), get(), get(), codingAudit = get(), codingJobs = get(), index = get(),
         )
     }
     single {

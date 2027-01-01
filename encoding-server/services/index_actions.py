@@ -12,10 +12,11 @@ import time
 from dataclasses import replace
 from typing import Callable
 
-from encoding_library.core.pipeline.ingest import DocumentTooLarge
+from encoding_library.core.pipeline.ingest import DocumentTooLarge, OlderUnknown
 from encoding_library.core.rag import Rag
 
 from services import index_customers, index_deletes, index_rag, index_reindex
+from services.index_codes import code_of
 from services.index_events import (
     DELETE, DELETE_CUSTOMER, DELETE_VECTORS, FIRST_PASS, KINDS, QUEUE_MISSING, REINDEX, SECOND_PASS, UPSERT, IndexEvent,
 )
@@ -50,6 +51,11 @@ def upsert(rag: Rag, event: IndexEvent, send: Send, deadline: float) -> None:
     except DocumentTooLarge as e:
         # No other try would end differently, and the item's earlier version is still found.
         logger.warning("index_item_refused code=%s", e.code)
+    except OlderUnknown as unknown:
+        # Its words are written. The store says it another time, unless what connects to it is broken for good.
+        if not index_customers.is_broken(unknown.__cause__):
+            raise unknown.__cause__ from None
+        logger.warning("index_item_left_as_it_is code=%s", code_of(unknown.__cause__))
 
 
 def queue_missing(rag: Rag, event: IndexEvent, send: Send, deadline: float) -> None:

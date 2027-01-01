@@ -4,9 +4,10 @@ import os from 'os';
 import path from 'path';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { prepareDevApp, appEnv, BUNDLE_ID } = require('../scripts/devApp.js') as {
+const { prepareDevApp, appEnv, releaseWebBuild, BUNDLE_ID } = require('../scripts/devApp.js') as {
   prepareDevApp(options: { electronApp: string; icon: string; devDir: string; name?: string; sign?: boolean }): string;
   appEnv(env: Record<string, string | undefined>): Record<string, string | undefined>;
+  releaseWebBuild(options: { target: string; env: Record<string, string | undefined>; webApp: string; stampFile: string; build: (target: string, webApp: string) => void }): string | null;
   BUNDLE_ID: string;
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -92,5 +93,57 @@ describe('the app name', () => {
   it('is the same in package.json, which names the packaged app, and in the app', () => {
     expect(productName).toBe('Unbiase Code');
     expect(APP_NAME).toBe(productName);
+  });
+});
+
+/**
+ * A dev launch for the development or production site shows the bundled Mac web build, as a release does: on the live
+ * site the sign-in lives only in the page's memory, so a reload or a new launch signed the person out.
+ */
+describe('the web build a dev launch shows', () => {
+  let dir: string;
+  let webApp: string;
+  let stampFile: string;
+  let builds: string[];
+  const build = (target: string, app: string) => {
+    builds.push(target);
+    fs.mkdirSync(path.join(app, 'build-mac'), { recursive: true });
+    fs.writeFileSync(path.join(app, 'build-mac', 'index.html'), target);
+  };
+  const shown = (target: string, env: Record<string, string | undefined> = {}) => releaseWebBuild({ target, env, webApp, stampFile, build });
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-web-'));
+    webApp = path.join(dir, 'genai-react-app');
+    fs.mkdirSync(path.join(webApp, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(webApp, 'src', 'App.tsx'), 'x');
+    const old = new Date(Date.now() - 60_000);
+    fs.utimesSync(path.join(webApp, 'src', 'App.tsx'), old, old);
+    stampFile = path.join(dir, '.dev-app', 'web-build.json');
+    builds = [];
+  });
+
+  afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  it('is the bundled build for development and production, never the live site', () => {
+    expect(shown('development')).toBe(path.join(webApp, 'build-mac'));
+    expect(shown('prod-local')).toBe(path.join(webApp, 'build-mac'));
+    expect(builds).toEqual(['development', 'production']);
+  });
+
+  it('is built once, and again for another target or a newer change to the web app', () => {
+    shown('development');
+    shown('development');
+    expect(builds).toEqual(['development']);
+    fs.writeFileSync(path.join(webApp, 'src', 'App.tsx'), 'changed');
+    fs.utimesSync(path.join(webApp, 'src', 'App.tsx'), new Date(Date.now() + 60_000), new Date(Date.now() + 60_000));
+    shown('development');
+    expect(builds).toEqual(['development', 'development']);
+  });
+
+  it('is left to the person when they name one, and is the local web app for the local target', () => {
+    expect(shown('development', { GENFLOWLY_WEB_BUILD_DIR: '/their/build' })).toBe('/their/build');
+    expect(shown('local')).toBeNull();
+    expect(builds).toEqual([]);
   });
 });

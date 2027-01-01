@@ -377,6 +377,20 @@ class UndecidedTest(CopyCase, ReindexCase):
         self.assertEqual([], self.deliver(*upserts))
         self.assertEqual({"MEM#002", *(entry.key for entry in entries)}, {key for _, key, _ in self.queued(ann)})
 
+    def test_an_item_is_no_older_one_because_its_store_was_away(self):
+        customer = self.customer()
+        self.older(customer, 1)
+        self.store(*self.stored(customer, 2)[1:])
+        self.assertEqual([], self.deliver(self.event("reindex", customer)))
+        upserts = [message for message, _ in self.sent if message["event"] == "upsert"]
+        self.undecided(customer)
+        self.away = {self.host_of(customer)}
+        self.assertEqual(["m0", "m1"], self.deliver(*upserts))
+        self.assertEqual(([], []), (self.openai(customer), self.queued(customer)), "nothing is bought on a guess")
+        self.away = set()
+        self.assertEqual([], self.deliver(*upserts, tries=2))
+        self.assertEqual([("memory", "MEM#001", "pending")], self.queued(customer))
+
     def test_a_late_deletion_of_a_conversation_that_is_there(self):
         from conformance import library
 

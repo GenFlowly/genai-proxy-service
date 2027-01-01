@@ -24,7 +24,7 @@ type Dialog = 'facts' | 'index' | 'keys' | 'account' | 'accountNotices' | null
  */
 export function DeleteDataSettings(): React.ReactElement {
     const { t } = useTranslation()
-    const { isAuthenticated, getAccessTokenSilently, logout, resyncAccount } = useAuth()
+    const { isAuthenticated, getAccessTokenSilently, logout, keysWereRemoved } = useAuth()
     const { showToast } = useToast()
     const { narrow } = useSettingsShell()
     const hasOwnKeys = useHasOwnKeys()
@@ -74,8 +74,8 @@ export function DeleteDataSettings(): React.ReactElement {
     }, 'settingsPage.chatIndexing.deleteErrorToast')
 
     const deleteKeys = () => run(async token => {
-        const count = await deleteAllCredentials(token)
-        resyncAccount()
+        // Some may be gone even when the call fails.
+        const count = await deleteAllCredentials(token).finally(keysWereRemoved)
         return count > 0
             ? t('settingsPage.profileSettings.deleteData.keysDeleted', { count })
             : t('settingsPage.profileSettings.deleteData.keysDeletedNone')

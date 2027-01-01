@@ -22,6 +22,8 @@ const BINARY = 'claude';
 /**
  * What each permission level lets Claude Code do (UA-116). --tools decides which tools exist at
  * all, so a level can't be talked past; never bypassPermissions or --dangerously-skip-permissions.
+ * Every run names its mode on the command line, which wins over a `permissions.defaultMode` in the
+ * person's settings: that one could otherwise refuse or allow without asking through the prompt tool.
  */
 export const LEVEL_FLAGS: Record<PermissionLevel, string[]> = {
   read: ['--tools', 'Read,Glob,Grep', '--permission-mode', 'dontAsk'],
@@ -129,10 +131,31 @@ export const LEVEL_DETAILS: Partial<Record<PermissionLevel, string>> = {
 export const SERVER_SECRETS_READABLE_AT: PermissionLevel[] = ['edit_and_run'];
 
 /**
- * None of the person's own Claude Code settings or MCP servers: our app decides what it may do.
- * --strict-mcp-config keeps every MCP server but the job's out, even with none.
+ * The person's own Claude Code loads as when it runs on its own (P-UA-57): their settings, permission
+ * rules, hooks, list entries, plugin servers and account connectors, and Claude in Chrome when they
+ * have it on (`claude -p` doesn't follow their setting for it). The folder's own settings, CLAUDE.md
+ * and `.mcp.json` load only when Claude Code trusts the folder: `claude -p` never asks, and would
+ * run an untrusted folder's hooks. The job's servers (--mcp-config) are added to the person's.
+ * A review pass (UA-404) takes nothing of theirs: their allow rules would let it edit beyond its
+ * notes folder, and it needs no connection.
  */
-const ISOLATED = ['--setting-sources', '', '--strict-mcp-config', '--no-session-persistence'];
+export function ownArgs(start: StartOptions): string[] {
+  if (start.review) return ['--setting-sources', '', '--strict-mcp-config', '--no-session-persistence'];
+  const connections = start.agentConnections;
+  return [...(connections?.folderTrusted ? [] : ['--setting-sources', 'user']), '--no-session-persistence', ...(connections?.chrome ? ['--chrome'] : [])];
+}
+
+/**
+ * The person's connections turned off for Unbiase runs, as Claude Code's deniedMcpServers: one
+ * `serverName` key per entry (Claude Code ignores a plain string or an entry with more keys). The
+ * list also filters --mcp-config servers, so a name the job's own servers use is never denied:
+ * the job's definition wins that name anyway.
+ */
+export function deniedServers(start: StartOptions): { serverName: string }[] {
+  if (start.review) return [];
+  const job = new Set((start.mcp?.servers ?? []).map((s) => s.name));
+  return (start.agentConnections?.deniedServerNames ?? []).filter((name) => !job.has(name)).map((serverName) => ({ serverName }));
+}
 
 /** An absolute path as Claude Code's rule pattern (`//` is the file system's root): its glob characters escaped, as written and in any case. */
 function absolutePatterns(literal: string): string[] {
@@ -172,11 +195,11 @@ export function guardedPathRules(home: string, appDirs: readonly string[] = [], 
 }
 
 /**
- * The run's settings, as one --settings object (UA-392): the command sandbox at the run-commands
- * level, the deny rules for the folder's protected files at every level that edits (UA-689), and
- * Claude Code's own auto memory pointed at the run's learned notes folder, or switched off when
- * there is none, so no run of ours writes under ~/.claude/projects. --setting-sources "" leaves auto
- * memory on, and its default folder is the person's.
+ * The run's settings, as one --settings object (UA-392), which wins over the person's own: the
+ * command sandbox at the run-commands level, the deny rules for the folder's protected files at
+ * every level that edits (UA-689), the connections turned off for Unbiase runs, and Claude Code's
+ * own auto memory pointed at the run's learned notes folder, or switched off when there is none, so
+ * no run of ours writes under ~/.claude/projects (its default folder is the person's).
  */
 export function runSettings(
   start: StartOptions, home = os.homedir(), env: NodeJS.ProcessEnv = process.env, domains: readonly string[] = COMMAND_DOMAINS, appDirs: readonly string[] = [],
@@ -185,12 +208,13 @@ export function runSettings(
   const edits = start.level !== 'read' || start.review ? protectedFileRules(start.folder) : [];
   const denied = { permissions: { deny: [...guardedPathRules(home, appDirs, env), ...edits] } };
   const memory = writesLearned(start) ? { autoMemoryDirectory: start.learnedDir } : { autoMemoryEnabled: false };
-  return { ...sandbox, ...denied, ...memory };
+  const off = deniedServers(start);
+  return { ...sandbox, ...denied, ...(off.length && { deniedMcpServers: off }), ...memory };
 }
 
 /**
- * --setting-sources "" also drops the folder's own CLAUDE.md; --add-dir with this variable brings
- * it back (and .claude/rules), without the folder's settings or skills.
+ * --setting-sources user (a folder Claude Code doesn't trust) drops the folder's own CLAUDE.md;
+ * --add-dir with this variable brings it back (and .claude/rules), without the folder's settings or skills.
  */
 export const FOLDER_CLAUDE_MD_ENV = { CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1' };
 
@@ -198,9 +222,8 @@ export const FOLDER_CLAUDE_MD_ENV = { CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_
 export const SKILLS_PLUGIN = 'unbiase';
 
 /**
- * The run's skills as a plugin (UA-393): --setting-sources "" drops every other skill source, a
- * plugin folder is the one that survives it, and the Skill tool is only offered when there is
- * something to use it on.
+ * The run's skills as a plugin (UA-393), so they show as unbiase:<skill> beside the person's own;
+ * the Skill tool is only offered when the run has skills of its own.
  */
 export function skillArgs(start: StartOptions): { tools: string; args: string[] } {
   const base = flagsFor(start)[1];
@@ -211,11 +234,18 @@ export function skillArgs(start: StartOptions): { tools: string; args: string[] 
   return { tools: `${base},Skill`, args: ['--plugin-dir', plugin] };
 }
 
+/** Shown when the person's Claude Code settings or a policy leave our own server out of the run. */
+export const APPROVAL_TOOL_BLOCKED = `${NAME}'s settings or a policy blocked Unbiase Code's own MCP server, so the run was stopped before it could act without asking you. Allow the unbiase server in ${NAME}, then try again.`;
+
+/** Our server's status in the init event that lets the run go on: a pending server that never connects fails each call closed. */
+const SERVER_UP = new Set(['connected', 'pending']);
+
 const MESSAGES: Record<AdapterErrorCode, (params: Record<string, string>) => string> = {
   CODING_AGENT_CLI_MISSING: () => `${NAME} isn't installed on this Mac. Install it (claude.com/claude-code), then try again.`,
   CODING_AGENT_CLI_SIGNED_OUT: () => `${NAME} isn't signed in on this Mac. Run "claude" in Terminal and sign in, then try again.`,
   CODING_AGENT_MODEL_UNKNOWN: (p) => `${NAME} doesn't know the model "${p.model}". Choose another model in the step.`,
   CODING_AGENT_UNSUPPORTED_VERSION: (p) => `This version of ${NAME}${p.version ? ` (${p.version})` : ''} isn't supported yet. Update Unbiase Code.`,
+  CODING_AGENT_APPROVAL_TOOL_BLOCKED: () => APPROVAL_TOOL_BLOCKED,
   CODING_AGENT_FAILED: () => `${NAME} stopped with an error.`,
 };
 
@@ -282,7 +312,7 @@ export function createClaudeCodeAdapter(options: { isPackaged: boolean; passEnv?
     return [
     '-p', start.prompt,
     '--output-format', 'stream-json', '--verbose',
-    ...ISOLATED,
+    ...ownArgs(start),
     '--tools', ask ? `${skills.tools},${ASK_TOOL_NAME}` : skills.tools, '--permission-mode', mode,
     ...(ask ? ['--permission-prompt-tool', `mcp__${ask.server}__${ask.tool}`] : []),
     ...skills.args,
@@ -331,6 +361,7 @@ export function createClaudeCodeAdapter(options: { isPackaged: boolean; passEnv?
       const parser = new ClaudeCodeParser(start.mcp?.servers ?? []);
       const queue = new EventQueue<AgentEvent>();
       let unsupported = false;
+      let blocked = false;
 
       const result = (async (): Promise<RunResult> => {
         try {
@@ -354,12 +385,19 @@ export function createClaudeCodeAdapter(options: { isPackaged: boolean; passEnv?
             break;
           }
           for (const event of events) queue.push(event);
+          if (start.ask && parser.mcpServers && !blocked && !parser.mcpServers.some((s) => s.name === start.ask!.server && SERVER_UP.has(s.status))) {
+            blocked = true;
+            queue.push({ type: 'error', code: 'CODING_AGENT_APPROVAL_TOOL_BLOCKED', text: APPROVAL_TOOL_BLOCKED });
+            await cli.stop();
+            break;
+          }
         }
         const exit = await cli.exited;
         const base = { exitCode: exit.code, ...(parser.finalAnswer !== undefined && { finalAnswer: parser.finalAnswer }), ...(parser.usage && { usage: parser.usage }) };
         if (unsupported) {
           return { ...base, status: 'failed', error: { code: 'CODING_AGENT_UNSUPPORTED_VERSION', params: { agent: NAME, ...(parser.version && { version: parser.version }) } } };
         }
+        if (blocked) return { ...base, status: 'failed', error: { code: 'CODING_AGENT_APPROVAL_TOOL_BLOCKED', params: { agent: NAME, server: start.ask!.server } } };
         if (cli.stopping) return { ...base, status: 'stopped' };
         if (parser.error) {
           const params: Record<string, string> = { agent: NAME, ...(parser.error.code === 'CODING_AGENT_MODEL_UNKNOWN' && start.model && { model: start.model }) };
