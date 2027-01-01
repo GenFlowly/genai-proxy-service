@@ -877,7 +877,8 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                         }
                         reattachOne(targetId, data.pendingRunId, !existing)
                     }
-                } else {
+                } else if (loadedSpace === 'chat') {
+                    // A Build turn runs on the Mac, whose record already says how it ended.
                     void awaitStart(data.conversationId, data.blocks)
                 }
             }

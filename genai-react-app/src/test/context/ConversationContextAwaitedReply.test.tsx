@@ -31,7 +31,7 @@ const turn = (n: number, responseMessages: object[], sentAt: number) => ({
     isLoading: false, status: 'resolved', sentAt,
 })
 const answer = (n: number) => ({ messageId: `r${n}`, previousMessageId: `p${n}`, text: `Answer ${n}`, aiVendor: 'GROK', model: 'grok-4.3' })
-const chat = (last: object[], { age = 1000, ...more }: { age?: number; pendingRuns?: object[] } = {}) => ({
+const chat = (last: object[], { age = 1000, ...more }: { age?: number; pendingRuns?: object[]; space?: string } = {}) => ({
     conversationId: 'a', blocks: [turn(1, [answer(1)], Date.now() - 600_000), turn(2, last, Date.now() - age)],
     older: null, title: 'Title', instructionId: null, role: 'OWNER', pendingRuns: [], space: 'chat', ...more,
 })
@@ -108,6 +108,14 @@ describe('a chat opened before the reply to its newest message has started (UA-1
         const { last } = await open()
         await pass(10_000)
         expect(last()).toMatchObject({ isLoading: false, responseMessages: [] })
+        expect(mockGet).toHaveBeenCalledTimes(1)
+    })
+
+    test('a Build turn is not waited for: its run was cut off on the Mac', async () => {
+        mockGet.mockImplementation(async () => chat([], { space: 'build' }))
+        const { last } = await open()
+        expect(last()).toMatchObject({ isLoading: false, responseMessages: [] })
+        await pass(10_000)
         expect(mockGet).toHaveBeenCalledTimes(1)
     })
 
