@@ -22,7 +22,7 @@ from graph.credentials import (
     resolve_credentials,
     stored_vendor_key,
 )
-from graph import approvals, output_contract, parallel
+from graph import approvals, context_fit, output_contract, parallel
 from graph.ask_user_tool import ASK_USER_INSTRUCTION, ASK_USER_TOOL
 from graph.llm_factory import THINKING_LEVELS, get_llm, thinking_level_for_asking
 from graph.messages import CodedMessage
@@ -137,7 +137,7 @@ _LLM_STEP_RATE_LIMIT_MAX_WAIT_SEC = float(os.getenv("LLM_STEP_RATE_LIMIT_MAX_WAI
 _LLM_NONRETRIABLE_MARKERS = (
     "authentication", "unauthorized", "invalid api key", "api key not valid",
     "invalid_api_key", "401", "403", "permission denied",
-    "context length", "context_length", "maximum context", "prompt is too long", "input is too long",
+    *context_fit.TOO_LONG_MARKERS,
     "model_not_found", "does not exist", "not found", "404",
     "insufficient balance", "exceeded_current_quota", "billing", "suspended",
 )
@@ -1509,8 +1509,6 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
         # automatically for prefixes >=1024 tokens.
         cache_anthropic = (provider == "anthropic")
 
-        messages: list[Any] = [_make_system(system_prompt, cache_anthropic)]
-
         rendered_input = _render_template(input_template, state)
 
         # Only the response generator sees images — retrieval/ranking/classification
@@ -1525,11 +1523,12 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
             query_file_blocks = await _file_blocks(
                 state.get("query_files", []), provider, effective_model, image_plan,
             )
-        def _current_content(record: str):
+        def _current_content(record: str, lead: str):
             """The current message: recalled memories, then the record of the
             reply before it, then the person's text and attachments."""
             text = with_reply_record(rendered_input, record) if rendered_input.strip() or record else rendered_input
             text = with_recalled_memories(text, recalled_memories) if text.strip() else text
+            text = f"{lead}\n\n{text}" if lead else text
             return _user_content(text, query_image_blocks + query_file_blocks)
 
         # Tool results for the current turn — must directly follow the assistant
@@ -1541,63 +1540,71 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
         # empty user message in that case.
         has_current_text = bool(rendered_input.strip()) or bool(query_image_blocks) or bool(query_file_blocks)
 
-        def _append_current_turn(record: str = ""):
-            messages.extend(current_tool_messages)
-            if has_current_text or not current_tool_messages:
-                messages.append(HumanMessage(content=_current_content(record)))
+        async def _conversation(turns: list[dict], lead: str) -> list:
+            """The prompt up to the current message: the earlier [turns], with [lead] before the first
+            prompt that is sent, for the turns that are left out."""
+            messages: list[Any] = [_make_system(system_prompt, cache_anthropic)]
 
-        if include_history:
-            history = state.get("conversation_history", [])
-            turns = history[:-1] if history else []
+            def _append_current_turn(record: str = "", lead: str = ""):
+                messages.extend(current_tool_messages)
+                if has_current_text or not current_tool_messages:
+                    messages.append(HumanMessage(content=_current_content(record, lead)))
 
             if not turns:
-                _append_current_turn()
-            elif is_response_node:
-                # For response generation, pass as actual chat turns. The
-                # record of what a reply cited, made and ran leads the user
-                # turn after it, so its [n] markers keep their meaning; it
-                # never ends the reply itself, which a model would copy as
-                # its own (UA-664).
-                last_idx = len(turns) - 1
-                pending_record = ""
-                for i, turn in enumerate(turns):
-                    role = turn.get("role", "user")
-                    content = turn.get("content", "")
-                    is_last = (i == last_idx)
-                    cache_this = cache_anthropic and is_last
-                    if role == "user":
-                        # Replayed tool results precede the turn's own text
-                        messages.extend(await _tool_messages(turn.get("tool_results"), provider, image_limits))
-                        turn_blocks = await _image_blocks(
-                            turn.get("images", []), strict=False, limits=image_limits, omitted=image_plan.omitted,
-                        )
-                        # Documents attached on a past turn: a note, not a re-send.
-                        file_note = _history_file_note(turn.get("files"))
-                        if file_note:
-                            turn_blocks = turn_blocks + [{"type": "text", "text": file_note}]
-                        if content or turn_blocks:
-                            content = with_reply_record(content, pending_record)
-                            pending_record = ""
-                            messages.append(_make_human(_user_content(content, turn_blocks), cache_this))
-                    else:
-                        record = render_reply_footer(turn)
-                        if record:
-                            pending_record = f"{pending_record}\n\n{record}" if pending_record else record
-                        turn_tool_calls = turn.get("tool_calls") or []
-                        if turn_tool_calls:
-                            messages.append(_history_ai_message(content, turn_tool_calls, cache_this))
-                        elif content:
-                            # A reply stopped before any text has nothing to
-                            # replay, and vendors reject an empty assistant turn.
-                            messages.append(_make_ai(content, cache_this))
-                _append_current_turn(pending_record)
-            else:
+                _append_current_turn(lead=lead)
+                return messages
+            if not is_response_node:
                 # For extraction/classification, Anthropic expects context in XML tags
                 history_text = "\n".join(f"{t.get('role', 'user').capitalize()}: {t.get('content', '')}" for t in turns)
+                if lead:
+                    history_text = f"{lead}\n{history_text}"
                 combined = f"<conversation_context>\n{history_text}\n</conversation_context>\n\n{rendered_input}"
                 messages.append(HumanMessage(content=combined))
-        else:
-            _append_current_turn()
+                return messages
+            # For response generation, pass as actual chat turns. The
+            # record of what a reply cited, made and ran leads the user
+            # turn after it, so its [n] markers keep their meaning; it
+            # never ends the reply itself, which a model would copy as
+            # its own (UA-664).
+            last_idx = len(turns) - 1
+            pending_record = ""
+            for i, turn in enumerate(turns):
+                role = turn.get("role", "user")
+                content = turn.get("content", "")
+                is_last = (i == last_idx)
+                cache_this = cache_anthropic and is_last
+                if role == "user":
+                    # Replayed tool results precede the turn's own text
+                    messages.extend(await _tool_messages(turn.get("tool_results"), provider, image_limits))
+                    turn_blocks = await _image_blocks(
+                        turn.get("images", []), strict=False, limits=image_limits, omitted=image_plan.omitted,
+                    )
+                    # Documents attached on a past turn: a note, not a re-send.
+                    file_note = _history_file_note(turn.get("files"))
+                    if file_note:
+                        turn_blocks = turn_blocks + [{"type": "text", "text": file_note}]
+                    if content or turn_blocks:
+                        content = with_reply_record(content, pending_record)
+                        if i == 0 and lead:
+                            content = f"{lead}\n\n{content}"
+                        pending_record = ""
+                        messages.append(_make_human(_user_content(content, turn_blocks), cache_this))
+                else:
+                    record = render_reply_footer(turn)
+                    if record:
+                        pending_record = f"{pending_record}\n\n{record}" if pending_record else record
+                    turn_tool_calls = turn.get("tool_calls") or []
+                    if turn_tool_calls:
+                        messages.append(_history_ai_message(content, turn_tool_calls, cache_this))
+                    elif content:
+                        # A reply stopped before any text has nothing to
+                        # replay, and vendors reject an empty assistant turn.
+                        messages.append(_make_ai(content, cache_this))
+            _append_current_turn(pending_record)
+            return messages
+
+        history = (state.get("conversation_history") or []) if include_history else []
+        earlier_turns = history[:-1]
 
         # In-graph agent loop (TOOL_EXECUTOR): replay this request's built-in
         # tool exchanges after the current user turn, so on re-entry the model
@@ -1608,6 +1615,7 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
         compaction_scratch: dict = {}
         compaction_usage: dict | None = None
         replay_msgs: list = []
+        after_prompt: list = []
         if is_response_node or step_tool_names:
             # This step's own tool exchanges only; untagged ones predate
             # per-step histories and belong to the answering step.
@@ -1624,11 +1632,11 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
                 replay_msgs = loop_msgs
             for lm in replay_msgs:
                 if lm.get("role") == "assistant":
-                    messages.append(
+                    after_prompt.append(
                         _history_ai_message(lm.get("content", ""), lm.get("tool_calls") or [], False)
                     )
                 else:
-                    messages.append(
+                    after_prompt.append(
                         ToolMessage(content=lm.get("content", ""), tool_call_id=lm.get("tool_call_id", ""))
                     )
 
@@ -1637,18 +1645,26 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
         # its own draft rather than starting over.
         feedback = (state.get("scratch") or {}).get(approvals.feedback_key(round_key))
         if isinstance(feedback, dict) and feedback.get("note"):
-            messages.append(AIMessage(content=feedback.get("response") or ""))
-            messages.append(HumanMessage(content=approvals.changes_message(feedback["note"])))
-
-        if cache_anthropic:
-            _mark_newest(messages)
+            after_prompt.append(AIMessage(content=feedback.get("response") or ""))
+            after_prompt.append(HumanMessage(content=approvals.changes_message(feedback["note"])))
 
         # Where the loop stands goes last, after the replayed tool exchange: the
         # system prompt stays the same in every round, so rounds 2..N read the
         # prompt cache round 1 wrote.
         round_msg = round_message(provider, round_no, rounds_cap) if round_no is not None else None
-        if round_msg is not None:
-            messages.append(round_msg)
+
+        async def _prompt(turns: list[dict], lead: str) -> list:
+            prompt = [*await _conversation(turns, lead), *after_prompt]
+            if cache_anthropic:
+                _mark_newest(prompt)
+            return prompt if round_msg is None else [*prompt, round_msg]
+
+        # A later round of a conversation that was refused starts with what fit.
+        cuts_key = f"history_cuts:{round_key}"
+        cuts = int((state.get("scratch") or {}).get(cuts_key) or 0)
+        may_be_empty = not current_tool_messages
+        sent_turns, lead = context_fit.latest_turns(earlier_turns, cuts, may_be_empty)
+        messages = await _prompt(sent_turns, lead)
 
         logger.info(
             "Node %s: calling LLM, format=%s model=%s caching=%s query_images=%d",
@@ -1657,6 +1673,9 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
         if LOG_USER_CONTENT:
             for idx, m in enumerate(messages):
                 logger.info("Node %s - Message %d [%s]:\n%s\n---", agent_type, idx, type(m).__name__, _content_summary(m.content))
+
+        # Whether a Parallel step reserved this call's step id: it reserves none for a call after it.
+        is_reserved = False
 
         async def _call(call_messages, schema=response_schema, bind=tools_bound):
             specs, choice = (tool_specs, tool_choice) if bind else ([], None)
@@ -1668,6 +1687,8 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
                           "temperature": temperature, "platform_key_id": state.get("platform_key_id")}
                 reserved = parallel.take_reserved_step(
                     f"{state['branch_key']}/{round_key}" if state.get("branch_key") else round_key)
+                nonlocal is_reserved
+                is_reserved = is_reserved or reserved is not None
                 out = await (reserved.run_async(_LLM_STEP_OPTIONS, _llm_invoke_step, *args, **kwargs)
                              if reserved else _durable_llm_invoke(*args, **kwargs))
                 if out.get("model"):
@@ -1693,7 +1714,24 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
         parsing_error = None
         llm_start = time.perf_counter()
         try:
-            response, parsed, parsing_error = await _call(messages)
+            while True:
+                try:
+                    response, parsed, parsing_error = await _call(messages)
+                    break
+                except Exception as e:
+                    if is_reserved or not context_fit.is_too_long(e):
+                        raise
+                    shorter = sent_turns
+                    while cuts < context_fit.MOST_CUTS and len(shorter) == len(sent_turns):
+                        cuts += 1
+                        shorter, lead = context_fit.latest_turns(earlier_turns, cuts, may_be_empty)
+                    if len(shorter) == len(sent_turns):
+                        raise
+                    logger.info("Node %s: %s refused the conversation as too long; sent again with the latest %d of %d earlier turns",
+                                agent_type, provider, len(shorter), len(earlier_turns))
+                    count("llm_context_retry_total", vendor=provider, model=effective_model)
+                    sent_turns = shorter
+                    messages = await _prompt(sent_turns, lead)
             effective_model = ran_on.get("model") or effective_model
             if response_schema:
                 logger.info("Node %s - Received structured response: parsed=%s error=%s", agent_type, parsed is not None, parsing_error)
@@ -1752,6 +1790,8 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
                     if round_no is not None:
                         result["rounds"] = {round_key: round_no}
                         result["trace"][0].update(round=round_no, max_rounds=rounds_cap)
+                    if cuts:
+                        result["scratch"] = {cuts_key: cuts}
                     return result
                 # Done with its tools: one more call, tools off, gives back the fields.
                 messages = messages + [
@@ -1851,6 +1891,8 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
             # Pin the fold (summary + high-water mark) so later iterations
             # reuse it instead of re-summarizing every round.
             result["scratch"] = {**result.get("scratch", {}), **compaction_scratch}
+        if cuts:
+            result["scratch"] = {**result.get("scratch", {}), cuts_key: cuts}
         if tools_bound:
             raw_tool_calls = getattr(response, "tool_calls", None) or []
             if raw_tool_calls:
