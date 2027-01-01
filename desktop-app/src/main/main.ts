@@ -67,7 +67,7 @@ import { localServers, serverOptions } from '../runner/mcpServers';
 import { after, keychainOnly, LegacyKeychainSecrets, mcpSecretNames, mcpSecrets, MemorySecrets, moveLegacySecrets, SecretNames, Secrets, SECRETS_FILE, SecretStore, SecretVault, vendorKeysOf } from '../runner/secrets';
 import { cliEnv } from '../adapters/cliProcess';
 import { loginShellPath, resolveCli } from '../adapters/shellPath';
-import { AgentConnections, claudeCodeReader, codexReader, isHarness, openCodeReader } from '../agentConnections';
+import { AGENT_TOOLS_FILE, AgentConnections, claudeCodeReader, codexReader, isHarness, type LearnedTools, openCodeReader } from '../agentConnections';
 import { agentHomes } from '../agentHomes';
 import { describeError, LogFields, RunnerLog } from '../runner/log';
 import { Runner, RunnerState, stateLabel } from '../runner/runner';
@@ -678,6 +678,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     env: (reader, searchPath) => ({ ...cliEnv(searchPath, [...reader.ownEnv, ...statusPassEnv]), ...(agentHome && { HOME: agentHome }) }),
     folders: () => workspaces.list().map((w) => w.folder),
     changes: store,
+    learned: new JsonFile<LearnedTools>(path.join(app.getPath('userData'), AGENT_TOOLS_FILE), () => ({})),
   });
   const partitionNow = () => partitionOf(identityService.state) ?? LOCAL_PARTITION;
   const dialogs = new ElectronJobDialogs(presence, !app.isPackaged ? process.env.GENFLOWLY_TEST_FOLDER : undefined);
@@ -800,6 +801,9 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     },
     serverOptions: async () => serverOptions(...(await Promise.all([lists.listConnectors(), lists.listLocalServers()]))),
     agentConnections: (agent, folder, jobId) => (isHarness(agent) ? agentConnections.forRun(jobPartition(jobId), agent, folder) : undefined),
+    agentTools: (agent, tools) => {
+      if (isHarness(agent)) agentConnections.learnTools(agent, tools);
+    },
     recall: (folder) => agentDataStore.recallOn(folder),
     contextPack: async (folder, budget, prompt, recallOn) => {
       const pack = await buildRankedContextPack(agentDataStore, agentDataStore.workspace(folder), budget, prompt, (p, workspaceIds) => search.rankNotes(p, workspaceIds), { recallOn });

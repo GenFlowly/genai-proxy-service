@@ -9,7 +9,7 @@ import { agentHomes } from '../agentHomes';
 import { openCodeReader } from './opencode';
 import { AgentConnections } from './service';
 import { runStatusCommand } from './statusCommand';
-import type { HarnessReader } from './types';
+import type { HarnessReader, LearnedTools } from './types';
 
 const ALIVE = (pid: number) => {
   try {
@@ -84,6 +84,12 @@ describe('the connections of every coding agent on this Mac (UA-943)', () => {
     home.cleanup();
   });
 
+  let learned: LearnedTools = {};
+  const learnedFile = { read: () => learned, write: (value: LearnedTools) => { learned = value; } };
+  beforeEach(() => {
+    learned = {};
+  });
+
   function service(options: { limitMs?: number; cacheMs?: number; now?: () => number } = {}) {
     const homes = agentHomes({}, home.root);
     const readers: HarnessReader[] = [claudeCodeReader(homes, path.join(home.root, 'managed')), codexReader(homes), openCodeReader(homes)];
@@ -93,6 +99,7 @@ describe('the connections of every coding agent on this Mac (UA-943)', () => {
       env: (reader, searchPath) => ({ PATH: searchPath, HOME: home.root }),
       folders: () => [repo],
       changes: store,
+      learned: learnedFile,
       statusLimitMs: options.limitMs ?? 10_000,
       ...(options.cacheMs !== undefined && { cacheMs: options.cacheMs }),
       ...(options.now && { now: options.now }),
@@ -207,11 +214,42 @@ describe('the connections of every coding agent on this Mac (UA-943)', () => {
     const gmail = claude.connections.find((c) => c.kind === 'account')!;
     await connections.setOn('cus_a', grafana.id, false);
     await connections.setOn('cus_a', gmail.id, false);
-    expect(connections.forRun('cus_a', 'claude-code', home.root)).toEqual({ deniedServerNames: ['grafana', 'claude.ai Gmail'], chrome: false, folderTrusted: false });
-    expect(connections.forRun('cus_b', 'claude-code', home.root)).toEqual({ deniedServerNames: [], chrome: false, folderTrusted: false });
+    expect(connections.forRun('cus_a', 'claude-code', home.root)).toEqual({ deniedServerNames: ['grafana', 'claude.ai Gmail'], chrome: false, folderTrusted: false, allowedTools: [], disallowedTools: [] });
+    expect(connections.forRun('cus_b', 'claude-code', home.root)).toEqual({ deniedServerNames: [], chrome: false, folderTrusted: false, allowedTools: [], disallowedTools: [] });
     await connections.setOn('cus_a', grafana.id, true);
     expect(connections.forRun('cus_a', 'claude-code', home.root)!.deniedServerNames).toEqual(['claude.ai Gmail']);
     expect(connections.forRun('cus_a', 'codex', home.root)).toBeUndefined();
+  });
+
+  it("starts a run with the Allow and Off of the run's own partition; another account's never reach it (UA-957)", async () => {
+    seedClaude();
+    const connections = service();
+    const grafana = (await connections.list('cus_a'))[0].connections.find((c) => c.name === 'grafana')!;
+    await connections.setPermission('cus_a', grafana.id, 'search_dashboards', 'allow');
+    await connections.setPermission('cus_a', grafana.id, 'update_dashboard', 'off');
+    expect(connections.forRun('cus_a', 'claude-code', home.root)).toMatchObject({ allowedTools: ['mcp__grafana__search_dashboards'], disallowedTools: ['mcp__grafana__update_dashboard'] });
+    expect(connections.forRun('cus_b', 'claude-code', home.root)).toMatchObject({ allowedTools: [], disallowedTools: [] });
+    await connections.setOn('cus_a', grafana.id, false);
+    expect(connections.forRun('cus_a', 'claude-code', home.root)).toMatchObject({ deniedServerNames: ['grafana'], allowedTools: [], disallowedTools: [] });
+  });
+
+  it("shows each connection the tools a run loaded for it, by Claude Code's names, and keeps no other names (P-UA-57)", async () => {
+    seedClaude();
+    const connections = service();
+    connections.learnTools('claude-code', [
+      'mcp__grafana__search_dashboards', 'mcp__grafana__update_dashboard', 'mcp__claude_ai_Gmail__send_email',
+      'mcp__unbiase__approval_prompt', 'Bash', 'mcp__bad__a,b', 'mcp__x__', `mcp__grafana__${'t'.repeat(200)}`,
+    ]);
+    connections.learnTools('codex', ['mcp__grafana__nope']);
+    const [claude] = await connections.list('local');
+    expect(claude.connections.find((c) => c.name === 'grafana')!.tools).toEqual([{ name: 'search_dashboards' }, { name: 'update_dashboard' }]);
+    expect(claude.connections.find((c) => c.kind === 'account')!.tools).toEqual([{ name: 'send_email' }]);
+    expect(JSON.stringify(learned)).not.toMatch(/Bash|a,b|nope|t{129}/);
+    // A run without the server leaves its list as it was; one with it replaces the list.
+    connections.learnTools('claude-code', ['mcp__claude_ai_Gmail__list_messages']);
+    const [again] = await connections.list('local');
+    expect(again.connections.find((c) => c.name === 'grafana')!.tools).toHaveLength(2);
+    expect(again.connections.find((c) => c.kind === 'account')!.tools).toEqual([{ name: 'list_messages' }]);
   });
 
   it('refuses an id no agent holds, and anything but on or off, keeping nothing', async () => {

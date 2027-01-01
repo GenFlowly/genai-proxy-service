@@ -92,6 +92,12 @@ export function AgentConnectionView({ harness, connection, onBack, onSetOn, onSe
                 />
             </SettingsCard>
 
+            {tools.length === 0 && harness.harness === 'claude-code' && connection.kind !== 'chrome' && (
+                <p className={styles.note} data-testid="agent-view-tools-later">
+                    {t('settingsPage.connectorsSettings.toolsAfterRun', { agent })}
+                </p>
+            )}
+
             {tools.length > 0 && (
                 <SettingsCard
                     title={t('settingsPage.connectorsSettings.toolsCard')}

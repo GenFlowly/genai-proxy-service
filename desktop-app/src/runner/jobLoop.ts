@@ -227,6 +227,8 @@ export interface JobLoopOptions {
   waitSec?: number;
   /** What a run in a folder takes from the person's own coding agent (P-UA-57); nothing of theirs when absent. */
   agentConnections?: (agent: string, folder: string, jobId: string) => AgentConnectionsForRun | undefined;
+  /** The MCP tools a run's agent loaded (P-UA-57), for the Connectors page: names only. */
+  agentTools?: (agent: string, tools: string[]) => void;
 }
 
 type Ending = 'server' | 'quit' | null;
@@ -504,6 +506,7 @@ export class JobLoop {
         ...(learnedDir && { learnedDir }),
         ...(skills && { skills }),
         ...(connections && { agentConnections: connections }),
+        ...(this.options.agentTools && { onAgentTools: (tools: string[]) => this.options.agentTools!(adapter.id, tools) }),
       });
       current.run = run;
       if (current.ending) await run.stop();

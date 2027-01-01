@@ -2267,6 +2267,7 @@
             "testFound_one": "Found 1 tool: {{tools}}",
             "testFound_other": "Found {{count}} tools: {{tools}}",
             "testingLabel": "Testing...",
+            "toolsAfterRun": "Its tools show here after a {{agent}} run uses it, with Allow, Ask or Off for each.",
             "toolCount_one": "1 tool",
             "toolCount_other": "{{count}} tools",
             "yourConnectors": "What you have connected"

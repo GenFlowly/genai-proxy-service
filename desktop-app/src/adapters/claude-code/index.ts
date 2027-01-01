@@ -157,6 +157,18 @@ export function deniedServers(start: StartOptions): { serverName: string }[] {
   return (start.agentConnections?.deniedServerNames ?? []).filter((name) => !job.has(name)).map((serverName) => ({ serverName }));
 }
 
+/**
+ * The person's Allow and Off for their own connections' tools (P-UA-57), as Claude Code's tool names. A
+ * review pass takes none, and a tool of a server named like one of the job's own is never touched:
+ * the job's definition wins that name.
+ */
+export function personTools(start: StartOptions): { allowed: string[]; disallowed: string[] } {
+  if (start.review || !start.agentConnections) return { allowed: [], disallowed: [] };
+  const job = (start.mcp?.servers ?? []).map((s) => `mcp__${s.name}__`);
+  const theirs = (tool: string) => !job.some((prefix) => tool.startsWith(prefix));
+  return { allowed: start.agentConnections.allowedTools.filter(theirs), disallowed: start.agentConnections.disallowedTools.filter(theirs) };
+}
+
 /** An absolute path as Claude Code's rule pattern (`//` is the file system's root): its glob characters escaped, as written and in any case. */
 function absolutePatterns(literal: string): string[] {
   const trimmed = literal.replace(/^\/+/, '').replace(/\/+$/, '');
@@ -305,7 +317,8 @@ export function createClaudeCodeAdapter(options: { isPackaged: boolean; passEnv?
   const args = (start: StartOptions): string[] => {
     const servers = start.mcp?.servers ?? [];
     // The job's servers were chosen in our app, so their tools run without asking, at any level.
-    const allowed = [...LEVEL_ALLOWED[start.level], ...reviewAllowed(start), ...servers.map((s) => `mcp__${s.name}`)];
+    const person = personTools(start);
+    const allowed = [...LEVEL_ALLOWED[start.level], ...reviewAllowed(start), ...servers.map((s) => `mcp__${s.name}`), ...person.allowed];
     const skills = skillArgs(start);
     const ask = start.ask && !start.review ? start.ask : undefined;
     const mode = (ask && ASKING_MODE[start.level]) ?? flagsFor(start)[3];
@@ -317,6 +330,7 @@ export function createClaudeCodeAdapter(options: { isPackaged: boolean; passEnv?
     ...(ask ? ['--permission-prompt-tool', `mcp__${ask.server}__${ask.tool}`] : []),
     ...skills.args,
     ...(allowed.length ? ['--allowedTools', allowed.join(',')] : []),
+    ...(person.disallowed.length ? ['--disallowedTools', person.disallowed.join(',')] : []),
     ...(start.mcp && servers.length ? ['--mcp-config', path.join(start.mcp.dir, MCP_CONFIG_FILE)] : []),
     '--settings', JSON.stringify(runSettings(start, os.homedir(), process.env, options.commandDomains ?? COMMAND_DOMAINS, options.appDirs ?? [])),
     '--add-dir', start.folder, ...(writesLearned(start) ? [start.learnedDir!] : []),
@@ -371,6 +385,7 @@ export function createClaudeCodeAdapter(options: { isPackaged: boolean; passEnv?
         }
       })();
 
+      let toldTools = false;
       async function pump(): Promise<RunResult> {
         for await (const line of cli.lines) {
           let events: AgentEvent[];
@@ -385,6 +400,14 @@ export function createClaudeCodeAdapter(options: { isPackaged: boolean; passEnv?
             break;
           }
           for (const event of events) queue.push(event);
+          if (parser.mcpTools && !toldTools) {
+            toldTools = true;
+            try {
+              start.onAgentTools?.(parser.mcpTools);
+            } catch {
+              // What the Mac learns of the tools never stops the run.
+            }
+          }
           if (start.ask && parser.mcpServers && !blocked && !parser.mcpServers.some((s) => s.name === start.ask!.server && SERVER_UP.has(s.status))) {
             blocked = true;
             queue.push({ type: 'error', code: 'CODING_AGENT_APPROVAL_TOOL_BLOCKED', text: APPROVAL_TOOL_BLOCKED });
