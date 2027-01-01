@@ -27,6 +27,14 @@ fun ConversationRepository.stores(conversationId: String, messages: List<Message
     coEvery { repository.getMessageHeads(conversationId, any(), any()) } answers { heads.filter { it.messageId in secondArg<List<String>>() } }
     coEvery { repository.getMessage(conversationId, any()) } answers { messages.firstOrNull { it.messageId == secondArg<String>() } }
     coEvery { repository.getThreadMessage(conversationId, any()) } answers { messages.firstOrNull { it.messageId == secondArg<String>() }?.forThread() }
+    coEvery { repository.getThreadIdsBefore(conversationId, any()) } answers {
+        val child = secondArg<Message>()
+        val near = heads.filter { it.sequence < (child.sequence ?: 0) }.takeLast(NEWEST_MESSAGES).associateBy { it.messageId }
+        generateSequence(near[child.previousMessageId]) { near[it.previousMessageId] }.take(near.size).map { it.messageId }.toList()
+    }
+    coEvery { repository.getThreadMessages(conversationId, any()) } answers {
+        messages.filter { it.messageId in secondArg<List<String>>() }.map { it.forThread() }
+    }
     coEvery { repository.getThreadMessageBefore(conversationId, any()) } answers {
         val before = ChatParents(heads).before(MessageHead.of(secondArg<Message>(), usageOf = ""))
         messages.firstOrNull { it.messageId == before?.messageId }?.forThread()

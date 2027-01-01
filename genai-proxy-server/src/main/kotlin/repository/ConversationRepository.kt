@@ -1334,6 +1334,21 @@ class ConversationRepository(
     suspend fun getThreadMessage(conversationId: String, messageId: String): Message? =
         (readMessage(conversationId, messageId, THREAD_ATTRIBUTES) ?: readMessage(conversationId, messageId, THREAD_ATTRIBUTES, consistent = true))?.forThread()
 
+    /**
+     * The ids of the messages that lead to [child], newest first, as far as they are among the [NEWEST_MESSAGES] before it in the message
+     * index. None while the index isn't filled: it would be read through the table then.
+     */
+    suspend fun getThreadIdsBefore(conversationId: String, child: Message): List<String> {
+        val before = child.sequence?.takeIf { it > 0 && sequenceIndex.isFilled() } ?: return emptyList()
+        val heads = sequenceIndex.newest(conversationId, NEWEST_MESSAGES, before = before).associateBy { it.messageId }
+        return generateSequence(child.previousMessageId?.let(heads::get)) { it.previousMessageId?.let(heads::get) }
+            .take(heads.size).map { it.messageId }.toList()
+    }
+
+    /** Messages as [getThreadMessage] reads them, in no order; one that isn't stored is absent. The caller asks for as many as it has room for at 400 KB each. */
+    suspend fun getThreadMessages(conversationId: String, messageIds: List<String>): List<Message> =
+        rowsById(conversationId, messageIds, THREAD_ATTRIBUTES).rows.mapNotNull { itemToMessage(it + NO_SYSTEM_PROMPT)?.forThread() }
+
     /** The message [child] follows when the one it names isn't stored ([MissingParent]), as a thread sends it. */
     suspend fun getThreadMessageBefore(conversationId: String, child: Message): Message? {
         val head = MessageHead.of(child, usageOf = "")
