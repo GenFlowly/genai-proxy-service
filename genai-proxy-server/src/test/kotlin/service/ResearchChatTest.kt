@@ -162,6 +162,19 @@ class ResearchChatTest {
     }
 
     @Test
+    fun `a long thread read in batches is the one read message by message`() = runBlocking<Unit> {
+        val instance = Instance()
+        val ids = instance.chat("research", 60, ActivityFixtures.activity("completed_six_searches", 4))
+        val last = ids.last()
+
+        val batched = instance.service.getThread("research", last, current = null, ThreadRoom.UNKNOWN).messages
+
+        assertEquals(ids, batched.map { it.messageId })
+        assertEquals(ids.map { instance.conversations.getThreadMessage("research", it) }, batched)
+        coVerify(atLeast = 11) { instance.conversations.getThreadMessages("research", any()) }
+    }
+
+    @Test
     fun `one request for four models answers with all four`() = runBlocking<Unit> {
         val instance = Instance()
         val ids = instance.chat("research", 30, ActivityFixtures.activity("completed_six_searches", 4))
@@ -256,6 +269,7 @@ class ResearchChatTest {
             val instance = Instance(ConversationLimits(threadBudgetBytes = 200_000, wait = 50.milliseconds), snapshots = snapshots)
             val read = CopyOnWriteArrayList<String>()
             coEvery { instance.conversations.getThreadMessage("long", capture(read)) } coAnswers { plain.getThreadMessage("long", secondArg()) }
+            coEvery { instance.conversations.getThreadMessages("long", any()) } coAnswers { secondArg<List<String>>().let { read += it; plain.getThreadMessages("long", it) } }
 
             assertEquals(listOf("ok"), instance.turn("long", ids.last(), vendors.take(1)))
 

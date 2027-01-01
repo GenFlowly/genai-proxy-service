@@ -17,8 +17,14 @@ export interface EngineRequest {
   partition?: string | null;
   timeoutMs?: number;
   signal?: AbortSignal;
-  /** On a connection of its own: a kept one can turn out closed only once the request was written to it. */
-  fresh?: boolean;
+}
+
+/**
+ * A request that changes something goes on a connection of its own: a kept one the sidecar has just closed fails only once
+ * the request is written to it (EPIPE), and a change is never sent twice. A read may take a kept one.
+ */
+export function needsOwnConnection(method: string): boolean {
+  return method !== 'GET' && method !== 'HEAD';
 }
 
 export interface EngineReply {
@@ -48,6 +54,7 @@ export function engineRequest(socketPath: string, token: string, request: Engine
  * streams. The caller writes the body (or pipes into it) and ends it.
  */
 export function openRequest(socketPath: string, token: string, request: EngineRequest, onResponse: (res: http.IncomingMessage) => void): http.ClientRequest {
+  const own = needsOwnConnection(request.method) ? new http.Agent({ keepAlive: true, maxSockets: 1 }) : undefined;
   const req = http.request({
     socketPath,
     method: request.method,
@@ -55,8 +62,11 @@ export function openRequest(socketPath: string, token: string, request: EngineRe
     headers: { ...request.headers, ...authHeaders(token, request.method, request.path, request.partition ?? null), host: 'engine' },
     ...(request.timeoutMs && { timeout: request.timeoutMs }),
     ...(request.signal && { signal: request.signal }),
-    ...(request.fresh && { agent: false }),
+    ...(own && { agent: own }),
   }, onResponse);
+  // Its own keep-alive agent, not `agent: false`: that asks the sidecar to close once it answers, and an answer that comes
+  // before the whole body (a refusal) would then make the rest of the body fail to write (EPIPE) instead of arriving.
+  if (own) req.once('close', () => own.destroy());
   if (request.timeoutMs) req.on('timeout', () => req.destroy(new Error('the engine socket timed out')));
   return req;
 }

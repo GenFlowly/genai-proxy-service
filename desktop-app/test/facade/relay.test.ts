@@ -5,7 +5,7 @@ import os from 'os';
 import path from 'path';
 import { ConnectorKeys } from '../../src/connectors/keys';
 import { newToken } from '../../src/engine/auth';
-import { authedServer, closeServer, listenOn, openRequest, requestPartition } from '../../src/engine/unixHttp';
+import { authedServer, closeServer, listenOn, openRequest, requestPartition, needsOwnConnection } from '../../src/engine/unixHttp';
 import { emptyHandlers } from '../../src/facade/empties';
 import { createFacade, EngineGate, FacadeOptions } from '../../src/facade/facade';
 import { HandlerRegistry } from '../../src/facade/registry';
@@ -656,11 +656,11 @@ describe('the relay to the engine sidecar (UA-610)', () => {
     });
 
     it('a change goes on a connection of its own, so one the sidecar just closed is no change lost', async () => {
-      const agents: (boolean | undefined)[] = [];
-      const recording: EngineLink = { ...link(), open: (request, onResponse) => { agents.push(request.fresh); return link().open(request, onResponse); } };
+      const own: boolean[] = [];
+      const recording: EngineLink = { ...link(), open: (request, onResponse) => { own.push(needsOwnConnection(request.method)); return link().open(request, onResponse); } };
       await ask(recording, 'GET', '/v1/conversations?space=build');
       await ask(recording, 'POST', '/v1/projects');
-      expect(agents).toEqual([undefined, true]);
+      expect(own).toEqual([false, true]);
     });
   });
 

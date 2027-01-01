@@ -86,7 +86,7 @@ class ChatParentsTest {
                 assertEquals(thread, heads.reversed().map { it.messageId }, case.name)
                 val last = messages.first { it.messageId == thread.last() }
                 val window = ContextWindowBuilder(
-                    loadMessage = { conversations.getThreadMessage(chat, it) }, loadBefore = { conversations.getThreadMessageBefore(chat, it) },
+                    loadMessage = ThreadReader(conversations, chat)::message, loadBefore = { conversations.getThreadMessageBefore(chat, it) },
                 ).build(last.previousMessageId, last, ContextSettings(enabled = false), ThreadRoom(null, null))
                 assertEquals(thread, window.messages.map { it.messageId }, case.name)
             }

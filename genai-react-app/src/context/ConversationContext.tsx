@@ -68,6 +68,11 @@ function openFailureOf(error: unknown, isOnScreen: boolean): Omit<OpenFailure, '
     return null
 }
 
+/** How long after it was sent a message without a reply may have one on the way that the server doesn't list yet. */
+const REPLY_STARTS_WITHIN_MS = 30_000
+/** How long the page waits before each look for it. */
+const LOOK_AGAIN_MS = 2000
+
 /** The refusals of a turn that may be saved, and its reply on the way: the page looks for it once. */
 const LOST_TURN_CODES = ['ANSWER_LOST', 'ENGINE_STOPPED']
 
@@ -639,6 +644,55 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
 
     const loadConversation = useCallback(async (id: string) => {
         const changes = chatChangesRef.current
+
+        // The server lists a reply only once its run has started. A chat opened before that gets a card
+        // that waits for it, and opens again when it is there. Stop waits too: only then is there a run to cancel.
+        const awaitStart = async (openedId: string, turns: readonly ConversationBlock[]) => {
+            const last = turns[turns.length - 1]
+            const promptId = last && promptIdOf(last)
+            const age = Date.now() - (last?.sentAt ?? -Infinity)
+            if (!promptId || last.responseMessages.length > 0 || age >= REPLY_STARTS_WITHIN_MS) return
+            const blockId = last.conversationBlockId
+            const opened = chatChangesRef.current
+            const isOnScreen = () => onPageRef.current && conversationIdRef.current === openedId && chatChangesRef.current === opened
+            const before = turns.flatMap(b => b.responseMessages).reverse().find(m => m.aiVendor)
+            const card: Message = {
+                aiVendor: before?.aiVendor ?? '', model: before?.model ?? null, text: '', messageId: `awaited-${promptId}`, previousMessageId: promptId, isLoading: true,
+            }
+            const show = (responseMessages: Message[]) => setConversationBlockList(prev => prev.map(b =>
+                b.conversationBlockId === blockId ? { ...b, isLoading: responseMessages.length > 0, responseMessages } : b))
+            show([card])
+            const key = `${blockId}-${card.aiVendor || card.messageId}`
+            const controller = new AbortController()
+            abortControllers.current.set(key, controller)
+            headersReceived.current.add(key)
+            stopRequested.current.delete(key)
+
+            const end = Date.now() + REPLY_STARTS_WITHIN_MS - Math.max(age, 0)
+            let found = false
+            while (!found && Date.now() < end) {
+                await sleep(LOOK_AGAIN_MS)
+                if (!controller.signal.aborted && !isOnScreen()) break
+                try {
+                    const token = await readToken(openedId)
+                    const turn = (await getConversation(token, openedId))?.blocks.find(b => promptIdOf(b) === promptId)
+                    found = !!turn && turn.responseMessages.length > 0
+                    if (found && controller.signal.aborted) {
+                        await Promise.all(turn!.responseMessages.filter(m => m.isLoading).map(m => cancelGeneration(token, m.messageId)))
+                    }
+                } catch (e) {
+                    console.warn('Looking for the reply failed', e)
+                }
+            }
+            if (abortControllers.current.get(key) === controller) {
+                abortControllers.current.delete(key)
+                headersReceived.current.delete(key)
+            }
+            if (!isOnScreen()) return
+            if (found) await loadConversation(openedId)
+            else show([])
+        }
+
         const askedAt = pathnameRef.current
         // The user went elsewhere before the answer came, maybe back to the chat on screen
         const isGivenUp = () => ![askedAt, spacePath('chat', id), spacePath('build', id)].includes(pathnameRef.current)
@@ -823,6 +877,8 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                         }
                         reattachOne(targetId, data.pendingRunId, !existing)
                     }
+                } else {
+                    void awaitStart(data.conversationId, data.blocks)
                 }
             }
         } catch (err: any) {
