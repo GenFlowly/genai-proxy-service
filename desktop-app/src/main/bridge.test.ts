@@ -5,7 +5,7 @@ import type { LocalServer } from '../runner/mcpServers';
 import { mcpSecretNames, mcpSecrets, MemoryVault } from '../runner/secrets';
 import { Workspaces } from '../runner/workspaces';
 import { AgentConnections } from '../agentConnections/service';
-import type { HarnessReader } from '../agentConnections/types';
+import type { HarnessReader, ToolPermission } from '../agentConnections/types';
 import { announcedIdentity, APP_ORIGINS_SWITCH, BRIDGE_CHANNELS, BRIDGE_VERSION, BridgeEvent, bridgeCallAllowed, fromSettingsPage, IDENTITY_EVENT, mainWindowPreferences, MODEL_DOWNLOAD_EVENT, NOTICE_EVENT, NOTICE_LISTENING_CHANNEL, NoticeListening, registerNoticeListening, registerSettingsBridge, sendIdentity, sendModelDownload, sendNotice, sendUpdate, settingsBridge, SettingsBridgeDeps, UPDATE_EVENT, UpdateTarget } from './bridge';
 import type { HostIdentity } from '../facade/types';
 import type { SearchStatus } from '../engine/search';
@@ -506,21 +506,31 @@ describe("the coding agents' own connections through the bridge (P-UA-57, UA-943
   };
 
   function withConnections() {
-    const changes = new Map<string, Map<string, boolean>>();
+    type Kept = { off: boolean; permissions: Record<string, ToolPermission> };
+    const changes = new Map<string, Map<string, Kept>>();
+    const save = (partition: string, id: string, edit: (kept: Kept) => Kept) => {
+      const kept = changes.get(partition) ?? new Map<string, Kept>();
+      const next = edit(kept.get(id) ?? { off: false, permissions: {} });
+      if (!next.off && !Object.keys(next.permissions).length) kept.delete(id);
+      else kept.set(id, next);
+      if (kept.size) changes.set(partition, kept);
+      else changes.delete(partition);
+      return null;
+    };
     const service = new AgentConnections({
       readers: [reader],
       locate: async () => ({ file: '/fake/claude', searchPath: '' }),
       env: () => ({}),
       folders: () => [],
       changes: {
-        agentConnectionChanges: (partition) => [...(changes.get(partition) ?? new Map())].map(([connectionId, off]) => ({ connectionId, off, permissions: {}, updatedAt: 'now' })),
-        setAgentConnectionOff: (partition, id, off) => {
-          const kept = changes.get(partition) ?? new Map<string, boolean>();
-          if (off) kept.set(id, true);
-          else kept.delete(id);
-          changes.set(partition, kept);
-          return null;
-        },
+        agentConnectionChanges: (partition) => [...(changes.get(partition) ?? new Map<string, Kept>())].map(([connectionId, kept]) => ({ connectionId, ...kept, updatedAt: 'now' })),
+        setAgentConnectionOff: (partition, id, off) => save(partition, id, (kept) => ({ ...kept, off })),
+        setAgentConnectionPermission: (partition, id, tool, permission) => save(partition, id, (kept) => {
+          const permissions = { ...kept.permissions };
+          if (permission) permissions[tool] = permission;
+          else delete permissions[tool];
+          return { ...kept, permissions };
+        }),
       },
     });
     let partition = 'local';
@@ -529,6 +539,7 @@ describe("the coding agents' own connections through the bridge (P-UA-57, UA-943
         list: (refresh) => service.list(partition, { refresh }),
         unbiase: async () => ({ connectors: [{ id: 'mcp_1', label: 'Linear' }] }),
         setOn: (id, on) => service.setOn(partition, id, on),
+        setPermission: (id, tool, permission) => service.setPermission(partition, id, tool, permission),
       },
     });
     return { ...made, switchTo: (to: string) => (partition = to), changes };
@@ -580,18 +591,53 @@ describe("the coding agents' own connections through the bridge (P-UA-57, UA-943
     }
   });
 
+  it("keeps one tool's permission in the partition of whoever the app is, and takes it back with null", async () => {
+    type Listed = { harnesses: { connections: { permissions: Record<string, string> }[] }[] };
+    const { bridge, cleanup, switchTo, log } = withConnections();
+    try {
+      expect(await bridge.setAgentConnectionPermission('claude-code:user:grafana', 'search_dashboards', 'off'))
+        .toEqual({ id: 'claude-code:user:grafana', tool: 'search_dashboards', permission: 'off' });
+      expect(log).toHaveBeenCalledWith('agent connection tool set', { connection: 'claude-code:user:grafana', tool: 'search_dashboards', permission: 'off' });
+      expect((await bridge.agentConnections() as Listed).harnesses[0].connections[0].permissions).toEqual({ search_dashboards: 'off' });
+      switchTo('cus_other');
+      expect((await bridge.agentConnections() as Listed).harnesses[0].connections[0].permissions).toEqual({});
+      switchTo('local');
+      await bridge.setAgentConnectionPermission('claude-code:user:grafana', 'search_dashboards', null);
+      expect((await bridge.agentConnections() as Listed).harnesses[0].connections[0].permissions).toEqual({});
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('refuses a permission for a connection the agents do not hold, a tool name MCP does not allow, and any other permission', async () => {
+    const { bridge, cleanup, changes } = withConnections();
+    try {
+      await expect(bridge.setAgentConnectionPermission('claude-code:user:other', 'search', 'allow')).rejects.toThrow('Not a connection of a coding agent on this Mac.');
+      for (const tool of ['', 'rm -rf /', '../../etc/passwd', 'a'.repeat(129), 7, undefined]) {
+        await expect(bridge.setAgentConnectionPermission('claude-code:user:grafana', tool, 'allow')).rejects.toThrow('Not a tool name.');
+      }
+      for (const permission of ['always', 'ALLOW', true, undefined, 1]) {
+        await expect(bridge.setAgentConnectionPermission('claude-code:user:grafana', 'search', permission)).rejects.toThrow('Say allow, ask or off.');
+      }
+      expect(changes.size).toBe(0);
+    } finally {
+      cleanup();
+    }
+  });
+
   it('answers nothing without the readers wired, and refuses a change', async () => {
     const { bridge, cleanup } = setup();
     try {
       expect(await bridge.agentConnections()).toEqual({ unbiase: { connectors: [] }, harnesses: [] });
       await expect(bridge.setAgentConnectionOn('claude-code:user:grafana', false)).rejects.toThrow('Not a connection');
+      await expect(bridge.setAgentConnectionPermission('claude-code:user:grafana', 'search', 'ask')).rejects.toThrow('Not a connection');
     } finally {
       cleanup();
     }
   });
 
   it("is answered on the Settings pages of our own origin only: another origin, another page of ours, a frame or another window is refused", () => {
-    for (const call of ['agentConnections', 'setAgentConnectionOn'] as const) {
+    for (const call of ['agentConnections', 'setAgentConnectionOn', 'setAgentConnectionPermission'] as const) {
       expect(bridgeCallAllowed(at('unbiase-app://app/settings/connectors/connectors'), call, main, origins)).toBe(true);
       expect(bridgeCallAllowed(at('https://evil.example/settings/connectors/connectors'), call, main, origins)).toBe(false);
       expect(bridgeCallAllowed(at('unbiase-app://app/chat/123'), call, main, origins)).toBe(false);
@@ -608,5 +654,8 @@ describe("the coding agents' own connections through the bridge (P-UA-57, UA-943
     expect(() => set(at('https://evil.example/settings'), 'claude-code:user:grafana', false)).toThrow('Refused');
     await expect(set(at('unbiase-app://app/settings/connectors/connectors'), 'claude-code:user:grafana', false)).resolves.toBe('ran');
     expect((handlers as Record<string, jest.Mock>).setAgentConnectionOn).toHaveBeenCalledTimes(1);
+    const permission = listeners.get(BRIDGE_CHANNELS.setAgentConnectionPermission)!;
+    expect(() => permission(at('https://evil.example/settings'), 'claude-code:user:grafana', 'search', 'allow')).toThrow('Refused');
+    expect((handlers as Record<string, jest.Mock>).setAgentConnectionPermission).not.toHaveBeenCalled();
   });
 });

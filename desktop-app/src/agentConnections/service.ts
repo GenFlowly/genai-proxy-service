@@ -2,8 +2,13 @@ import type { AgentConnectionsForRun } from '../adapters/types';
 import { runStatusCommand, STATUS_LIMIT_MS } from './statusCommand';
 import {
   type AgentConnection, type ConnectionChanges, type Harness, HARNESS_NAMES, type HarnessFiles, type HarnessListing, type HarnessReader, type HarnessStatus,
-  type ListedConnection, UnknownConnection,
+  type ListedConnection, type ToolPermission, UnknownConnection,
 } from './types';
+
+/** A tool's name as the MCP specification allows one: 1 to 128 letters, digits, `_`, `-` and `.`. */
+const TOOL_NAME = /^[A-Za-z0-9_.-]{1,128}$/;
+
+const TOOL_PERMISSIONS: readonly ToolPermission[] = ['allow', 'ask', 'off'];
 
 /** How long a status run's answer is used before the agents are asked again: each run starts every server the agent checks. */
 export const STATUS_CACHE_MS = 60_000;
@@ -130,5 +135,17 @@ export class AgentConnections {
     const connection = await this.resolve(connectionId);
     this.deps.changes.setAgentConnectionOff(partition, connection.id, !on);
     return { id: connection.id, on };
+  }
+
+  /**
+   * One tool's Allow, Ask or Off for Unbiase runs in this partition; null takes the edit back. Only
+   * stored here: a run applies it (UA-957). The tool is a name as MCP spells one, never a path or a command.
+   */
+  async setPermission(partition: string, connectionId: unknown, tool: unknown, permission: unknown): Promise<{ id: string; tool: string; permission: ToolPermission | null }> {
+    if (typeof tool !== 'string' || !TOOL_NAME.test(tool)) throw new Error('Not a tool name.');
+    if (permission !== null && !TOOL_PERMISSIONS.includes(permission as ToolPermission)) throw new Error('Say allow, ask or off.');
+    const connection = await this.resolve(connectionId);
+    this.deps.changes.setAgentConnectionPermission(partition, connection.id, tool, permission as ToolPermission | null);
+    return { id: connection.id, tool, permission: permission as ToolPermission | null };
   }
 }

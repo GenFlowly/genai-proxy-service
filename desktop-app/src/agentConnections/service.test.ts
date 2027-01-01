@@ -225,6 +225,34 @@ describe('the connections of every coding agent on this Mac (UA-943)', () => {
     expect(store.agentConnectionChanges('local')).toEqual([]);
   });
 
+  it("keeps one tool's permission for this partition only, beside the switch, and null takes it back", async () => {
+    seedClaude();
+    const connections = service();
+    const grafana = (await connections.list('local'))[0].connections.find((c) => c.name === 'grafana')!;
+    expect(await connections.setPermission('local', grafana.id, 'search_dashboards', 'off')).toEqual({ id: grafana.id, tool: 'search_dashboards', permission: 'off' });
+    await connections.setOn('local', grafana.id, false);
+    expect(store.agentConnectionChanges('local')).toEqual([{ connectionId: grafana.id, off: true, permissions: { search_dashboards: 'off' }, updatedAt: expect.any(String) }]);
+    expect((await connections.list('local'))[0].connections.find((c) => c.id === grafana.id)!.permissions).toEqual({ search_dashboards: 'off' });
+    expect((await connections.list('cus_other'))[0].connections.find((c) => c.id === grafana.id)!.permissions).toEqual({});
+    await connections.setOn('local', grafana.id, true);
+    await connections.setPermission('local', grafana.id, 'search_dashboards', null);
+    expect(store.agentConnectionChanges('local')).toEqual([]);
+  });
+
+  it('refuses a permission for an id no agent holds, a tool name MCP does not allow, or any other permission, keeping nothing', async () => {
+    seedClaude();
+    const connections = service();
+    await connections.list('local');
+    await expect(connections.setPermission('local', 'claude-code:user:not-there', 'search', 'ask')).rejects.toMatchObject({ code: 'AGENT_CONNECTION_NOT_FOUND' });
+    for (const tool of ['', 'two words', '/etc/passwd', 'x'.repeat(129), 42, null]) {
+      await expect(connections.setPermission('local', 'claude-code:user:grafana', tool, 'ask')).rejects.toThrow('Not a tool name.');
+    }
+    for (const permission of ['always', 'Allow', false, undefined]) {
+      await expect(connections.setPermission('local', 'claude-code:user:grafana', 'search', permission)).rejects.toThrow('Say allow, ask or off.');
+    }
+    expect(store.agentConnectionChanges('local')).toEqual([]);
+  });
+
   it("refuses a connection of an agent that isn't installed", async () => {
     home.file('.codex/config.toml', '[mcp_servers.c]\nurl = "https://c.example"\n');
     await expect(service().setOn('local', 'codex:user:c', false)).rejects.toMatchObject({ code: 'AGENT_CONNECTION_NOT_FOUND' });

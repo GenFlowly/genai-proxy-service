@@ -1183,6 +1183,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
         return { error: typeof body?.code === 'string' ? body.code : 'CONNECTORS_UNAVAILABLE' };
       },
       setOn: (connectionId, on) => agentConnections.setOn(partitionNow(), connectionId, on),
+      setPermission: (connectionId, tool, permission) => agentConnections.setPermission(partitionNow(), connectionId, tool, permission),
     },
     diagnostics: { export: exportDiagnosticsFile },
     crashReports: {

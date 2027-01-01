@@ -113,6 +113,7 @@ export interface ConnectionChange {
 export interface ConnectionChanges {
   agentConnectionChanges(partition: string): ConnectionChange[];
   setAgentConnectionOff(partition: string, connectionId: string, off: boolean): ConnectionChange | null;
+  setAgentConnectionPermission(partition: string, connectionId: string, tool: string, permission: ToolPermission | null): ConnectionChange | null;
 }
 
 /** A connection as the page lists it: who holds the sign-in, and whether Unbiase runs use it. */
