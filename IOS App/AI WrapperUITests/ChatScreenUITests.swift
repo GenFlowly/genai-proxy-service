@@ -22,6 +22,14 @@ final class ChatScreenUITests: XCTestCase {
         query.matching(NSPredicate(format: "label == %@", text)).firstMatch
     }
 
+    /// A tap of the screen where the editor is, so it counts only when nothing covers the editor.
+    private func tapEditor(_ app: XCUIApplication) {
+        let editor = element(app.textViews, labelled: "Generate")
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        let frame = editor.frame
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: frame.minX + min(60, frame.width / 2), dy: frame.midY)).tap()
+    }
+
     @MainActor
     func testTheTitleOpensTheOutlineAndPickingATurnClosesIt() throws {
         let app = launchMockConversation()
@@ -67,7 +75,7 @@ final class ChatScreenUITests: XCTestCase {
         XCTAssertTrue(prompt.waitForExistence(timeout: 5))
         let promptTop = prompt.frame.minY
 
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.87)).tap()
+        tapEditor(app)
         app.typeText("Make it shorter")
 
         let keyboard = app.keyboards.firstMatch
@@ -95,7 +103,7 @@ final class ChatScreenUITests: XCTestCase {
         resting.lifetime = .keepAlways
         add(resting)
 
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.87)).tap()
+        tapEditor(app)
         app.typeText("Make it shorter")
 
         let keyboard = app.keyboards.firstMatch
@@ -149,7 +157,7 @@ final class ChatScreenUITests: XCTestCase {
 
         let editor = element(app.textViews, labelled: "Generate")
         XCTAssertTrue(editor.waitForExistence(timeout: 5))
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.87)).tap()
+        tapEditor(app)
         app.typeText("Next question")
         XCTAssertEqual(editor.value as? String, "Next question")
         XCTAssertFalse(element(app.buttons, labelled: "Generate").isEnabled)

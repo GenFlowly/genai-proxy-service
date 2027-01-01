@@ -30,6 +30,8 @@ struct ChatView: View {
     /// The load (`openLoad`) that has gone to its place. Until then the page is at the top, which
     /// must not count as asking for older turns.
     @State private var settledLoad: UUID?
+    /// The load whose place is on the screen. Turns go in above it only then.
+    @State private var landedLoad: UUID?
     /// Where the finger's drag of the conversation started; read while scrolling, so not @State.
     @State private var drag = ConversationDrag()
     /// The page's scrolling for the turns inside it; read while scrolling, so not @State.
@@ -258,7 +260,7 @@ struct ChatView: View {
                 }
             }
             .onChange(of: conversation.openLoad, initial: true) { _, _ in
-                readingPlace.isHeld = conversation.older != nil
+                readingPlace.isHeld = conversation.older != nil || turnRows.isWaiting
             }
             .onChange(of: conversation.blocks.map(\.conversationBlockId)) { _, ids in
                 let turns = Set(ids)
@@ -297,8 +299,11 @@ struct ChatView: View {
             .onAppear {
                 turnRows.reading = { [readingPlace] in readingPlace.markedTurn }
                 // A turn that goes in on the way moves the one the page is going to.
-                turnRows.isPaused = { [readingPlace] in readingPlace.isJumping }
-                turnRows.onWaiting = { hasWaitingTurns = $0 }
+                turnRows.isPaused = { [readingPlace] in readingPlace.isJumping || landedLoad != conversation.openLoad }
+                turnRows.onWaiting = {
+                    hasWaitingTurns = $0
+                    readingPlace.isHeld = $0 || conversation.older != nil
+                }
                 // Turning the device gives the page its new size before the turns have their new places.
                 readingPlace.onSettled = {
                     guard let offset = readingPlace.scrollView?.contentOffset.y else { return }
@@ -336,21 +341,34 @@ struct ChatView: View {
                 scrolledBlocks.formUnion(now.ids)
                 guard let target = fresh.last else {
                     settledLoad = now.load
+                    landedLoad = now.load
                     return
                 }
                 let isGenerating = latestTurn?.isLoading == true
                 if isGenerating { heldTurnId = target }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                whenPageIsFilled(for: now.load) {
                     if isGenerating {
                         go(to: Self.turnAnchor(target), proxy)
                     } else {
                         proxy.scrollTo(ConversationBlockView.responseAnchor(target), anchor: .top)
                     }
+                    // Once the scrolling is on the screen.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { landedLoad = now.load }
                     // After the scrolling, a cited reply's too: counted from here and not from the
                     // opening, because a long chat can take that long to lay out.
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { settledLoad = now.load }
                 }
             }
+        }
+    }
+
+    /// Runs `land` after the next layout, once the turns laid out fill the page or there are no more.
+    private func whenPageIsFilled(for load: UUID, _ land: @escaping () -> Void) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+            guard load == conversation.openLoad else { return }
+            guard turnRows.isWaiting, !readingPlace.fillsPage else { return land() }
+            turnRows.layOutMore()
+            whenPageIsFilled(for: load, land)
         }
     }
 
