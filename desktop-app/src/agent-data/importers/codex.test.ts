@@ -5,7 +5,8 @@ import { titleFrom } from './types';
 import { CODEX_THREADS, layCodexHome } from '../../../test/agent-data/fakeCodexHome';
 import { FakeHome } from '../../../test/agent-data/fakeHomes';
 import { fakeContext } from '../../../test/agent-data/fakeStore';
-import { folderId, vendorHomes } from '../paths';
+import { folderId } from '../paths';
+import { agentHomes } from '../../agentHomes';
 
 const FIXTURE = path.resolve(__dirname, '../../../test/fixtures/agent-data/codex/0.177.4');
 
@@ -29,7 +30,7 @@ describe('the Codex importer', () => {
     const other = new FakeHome();
     try {
       layCodexHome(other, { stateVersion: 6 });
-      const pinned = await createCodexImporter().detect(vendorHomes({}, other.root, other.root));
+      const pinned = await createCodexImporter().detect(agentHomes({}, other.root, true));
       expect(pinned.counts.conversations).toBe(4);
       expect(pinned.note).toContain('state_6.sqlite');
     } finally {
@@ -187,7 +188,7 @@ describe('the Codex importer', () => {
   });
 
   it('imports the recorded codex-cli 0.177.4 home', async () => {
-    const context = { ...t.context, homes: vendorHomes({}, FIXTURE, FIXTURE) };
+    const context = { ...t.context, homes: agentHomes({}, FIXTURE, true) };
     const info = await createCodexImporter().detect(context.homes);
     expect(info.counts).toEqual({ conversations: 3, notes: 0, instructions: 0, skills: 0, mcpServers: 1 });
     const summary = await createCodexImporter().run(context);

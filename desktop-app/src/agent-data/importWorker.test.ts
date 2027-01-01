@@ -2,7 +2,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { runWorker } from './importWorker';
-import { vendorHomes } from './paths';
+import { agentHomes } from '../agentHomes';
 import { AgentDataStore } from './store';
 import type { FromWorker, ToWorker, WorkerPort } from './workerProtocol';
 import { FakeHome, layClaudeCodeHome } from '../../test/agent-data/fakeHomes';
@@ -37,7 +37,7 @@ describe('the import worker', () => {
     const { port, out, deliver } = fakePort();
     const exit = jest.fn();
     await runWorker(port, exit);
-    deliver({ type: 'start', vendor: 'claude-code', storeRoot: path.join(root, 'agent-data'), homes: vendorHomes({}, home.root, home.root) });
+    deliver({ type: 'start', vendor: 'claude-code', storeRoot: path.join(root, 'agent-data'), homes: agentHomes({}, home.root, true) });
     while (!out.some((m) => m.type === 'done' || m.type === 'failed')) await new Promise((r) => setTimeout(r, 20));
     const done = out.find((m) => m.type === 'done');
     expect(done).toMatchObject({ type: 'done', summary: { vendor: 'claude-code', counts: { conversations: 3, notes: 2 } } });
@@ -53,7 +53,7 @@ describe('the import worker', () => {
     const { port, out, deliver } = fakePort();
     await runWorker(port, jest.fn());
     deliver({ type: 'cancel' });
-    deliver({ type: 'start', vendor: 'claude-code', storeRoot: path.join(root, 'agent-data'), homes: vendorHomes({}, home.root, home.root) });
+    deliver({ type: 'start', vendor: 'claude-code', storeRoot: path.join(root, 'agent-data'), homes: agentHomes({}, home.root, true) });
     while (!out.some((m) => m.type === 'done')) await new Promise((r) => setTimeout(r, 20));
     expect(out.find((m) => m.type === 'done')).toMatchObject({ summary: { cancelled: true, counts: { conversations: 0 } } });
   });
@@ -62,7 +62,7 @@ describe('the import worker', () => {
     const { port, out, deliver } = fakePort();
     const exit = jest.fn();
     await runWorker(port, exit);
-    deliver({ type: 'start', vendor: 'cursor', storeRoot: path.join(root, 'agent-data'), homes: vendorHomes({}, home.root, home.root) });
+    deliver({ type: 'start', vendor: 'cursor', storeRoot: path.join(root, 'agent-data'), homes: agentHomes({}, home.root, true) });
     await new Promise((r) => setTimeout(r, 20));
     expect(out).toEqual([{ type: 'failed', message: 'No importer for cursor.', error: 'NO_IMPORTER' }]);
     expect(exit).toHaveBeenCalledWith(2);

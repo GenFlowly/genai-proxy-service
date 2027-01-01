@@ -3,7 +3,7 @@ import path from 'path';
 import { forEachJsonl } from '../jsonl';
 import { emptyCounts, McpProposal, SourceInfo } from '../model';
 import { guardedFs } from '../neverRead';
-import type { VendorHomes } from '../paths';
+import type { AgentHomes } from '../../agentHomes';
 import type { WorkspaceRecord } from '../store';
 import { ClaudeTranscript } from './claudeTranscript';
 import { ImportContext, Importer, ImportTally } from './types';
@@ -56,7 +56,7 @@ export function createClaudeCodeImporter(): Importer {
   return {
     vendor: VENDOR,
 
-    async detect(homes: VendorHomes): Promise<SourceInfo> {
+    async detect(homes: AgentHomes): Promise<SourceInfo> {
       const home = homes.claudeCode;
       const counts = emptyCounts();
       const found = fs.existsSync(home) && fs.statSync(home).isDirectory();

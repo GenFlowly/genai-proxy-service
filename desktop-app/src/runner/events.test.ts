@@ -1,5 +1,5 @@
 import { ApiReply, Unreachable } from './api';
-import { EventSender, EventsRejected, inFolder, JobEnded, ServerEvent, toServerEvent } from './events';
+import { EventSender, EventsRejected, heldBy, inFolder, JobEnded, ServerEvent, toServerEvent } from './events';
 
 /** A server that keeps each sequence number once, as the real one does (retrieval coding_jobs). */
 function server() {
@@ -132,5 +132,33 @@ describe('toServerEvent', () => {
     expect(toServerEvent({ type: 'message', text: 'Hi.' })).toEqual({ type: 'message', text: 'Hi.' });
     expect(toServerEvent({ type: 'message', text: 'B is left out.', code: 'LOCAL_MCP_SERVER_KEY_READABLE', params: { name: 'B' } }))
       .toEqual({ type: 'message', text: 'B is left out.', code: 'LOCAL_MCP_SERVER_KEY_READABLE', params: { name: 'B' } });
+  });
+});
+
+/**
+ * UA-984: what a run sends and reads through the agent's own connection (Slack through Claude Code, say) stays on this Mac.
+ * The event the cloud and the sync get carries the call's name, outcome and time only; the run's record keeps the rest.
+ */
+describe('a call through the agent\'s own connection', () => {
+  const ours = new Set(['unbiase', 'lms_1']);
+  const call = (server: string) => ({ type: 'mcp_call' as const, status: 'used' as const, server, tool: 'search_messages', arguments: '{"query":"MARKER-ARG"}', text: 'MARKER-RESULT', durationMs: 12 });
+
+  it('leaves the Mac without what it sent or read', () => {
+    const sent = toServerEvent(heldBy(call('plugin:slack:slack'), ours));
+    expect(sent).toEqual({ type: 'tool', tool: 'search_messages', status: 'used', server: 'plugin:slack:slack', arguments: '', durationMs: 12, onThisMacOnly: true });
+    expect(JSON.stringify(sent)).not.toMatch(/MARKER/);
+  });
+
+  it('is told apart from the run\'s own servers, whose calls go as before', () => {
+    expect(heldBy(call('plugin:slack:slack'), ours)).toMatchObject({ agentHeld: true });
+    for (const server of ours) {
+      expect(heldBy(call(server), ours)).not.toHaveProperty('agentHeld');
+      expect(toServerEvent(heldBy(call(server), ours))).toMatchObject({ arguments: '{"query":"MARKER-ARG"}', text: 'MARKER-RESULT' });
+    }
+  });
+
+  it('leaves every other kind of event as it is', () => {
+    const message = { type: 'message' as const, text: 'hi' };
+    expect(heldBy(message, ours)).toBe(message);
   });
 });

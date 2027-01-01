@@ -143,7 +143,8 @@ export type AgentEvent =
   /** Any other tool (a search, a fetch), or a tool the CLI refused. */
   | { type: 'tool'; status: 'used' | 'refused' | 'failed'; tool: string; text?: string }
   /** A call to a local MCP server's tool: tool is mcp__<server>__<tool>. */
-  | { type: 'mcp_call'; status: 'used' | 'refused' | 'failed'; server: string; tool: string; arguments: string; text?: string; durationMs?: number }
+  /** `agentHeld`: the server is one of the agent's own connections, not one of the run's (UA-984): what it sent and read stays on this Mac. */
+  | { type: 'mcp_call'; status: 'used' | 'refused' | 'failed'; server: string; tool: string; arguments: string; text?: string; durationMs?: number; agentHeld?: true }
   /** A question to the person (UA-480): asked when the CLI calls for it, answered once the reply is in. */
   | { type: 'question'; status: 'asked' | 'answered'; text: string; answer?: string }
   | { type: 'error'; code: AdapterErrorCode; text: string }

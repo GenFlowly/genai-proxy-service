@@ -3,7 +3,7 @@ import os from 'os';
 import path from 'path';
 import { FakeHome, layClaudeCodeHome } from '../../test/agent-data/fakeHomes';
 import { layCodexHome } from '../../test/agent-data/fakeCodexHome';
-import { vendorHomes } from './paths';
+import { agentHomes } from '../agentHomes';
 import { AgentDataStore } from './store';
 import { SHELL_BLOCK_END, SHELL_BLOCK_START, SwitchBusy, TerminalSwitch } from './terminalSwitch';
 
@@ -18,7 +18,7 @@ describe('the Terminal switch', () => {
   let importRunning: boolean;
   let toggle: TerminalSwitch;
 
-  const make = () => new TerminalSwitch({ store, homes: () => vendorHomes({}, home.root, home.root), shellFile, importRunning: () => importRunning, log, now: () => NOW });
+  const make = () => new TerminalSwitch({ store, homes: () => agentHomes({}, home.root, true), shellFile, importRunning: () => importRunning, log, now: () => NOW });
 
   beforeEach(() => {
     home = new FakeHome();
@@ -94,6 +94,26 @@ describe('the Terminal switch', () => {
     expect(state.on).toBe(true);
   });
 
+  it("gives the copy Claude Code's .claude.json, which it reads inside CLAUDE_CONFIG_DIR, and keeps the copy's own (UA-991)", async () => {
+    layClaudeCodeHome(home);
+    home.file('.claude.json', JSON.stringify({ mcpServers: { grafana: { command: 'docker' } }, projects: {} }));
+    const first = await toggle.turnOn();
+    const copied = path.join(first.claudeCopy, '.claude.json');
+    expect(JSON.parse(fs.readFileSync(copied, 'utf8'))).toEqual({ mcpServers: { grafana: { command: 'docker' } }, projects: {} });
+    expect(fs.statSync(copied).mode & 0o777).toBe(0o600);
+    expect(log).toHaveBeenCalledWith('vendor config copied', { vendor: 'claude-code', from: path.join(home.root, '.claude.json'), to: first.claudeCopy });
+
+    fs.writeFileSync(copied, '{"edited": "in Terminal"}');
+    await toggle.turnOff();
+    await toggle.turnOn();
+    expect(fs.readFileSync(copied, 'utf8')).toBe('{"edited": "in Terminal"}');
+
+    fs.rmSync(copied);
+    await toggle.turnOff();
+    await toggle.turnOn();
+    expect(fs.existsSync(copied)).toBe(true);
+  });
+
   it('turning off keeps the copies and the date they were made; turning on again copies nothing', async () => {
     layClaudeCodeHome(home);
     layCodexHome(home);
@@ -102,7 +122,7 @@ describe('the Terminal switch', () => {
     expect(off).toMatchObject({ on: false, copiedAt: NOW.toISOString() });
     expect(fs.existsSync(path.join(off.claudeCopy, 'CLAUDE.md'))).toBe(true);
     fs.writeFileSync(path.join(home.root, '.claude', 'CLAUDE.md'), 'changed after the copy');
-    const later = new TerminalSwitch({ store, homes: () => vendorHomes({}, home.root, home.root), shellFile, log, now: () => new Date('2027-01-01T00:00:00.000Z') });
+    const later = new TerminalSwitch({ store, homes: () => agentHomes({}, home.root, true), shellFile, log, now: () => new Date('2027-01-01T00:00:00.000Z') });
     const on = await later.turnOn();
     expect(on.copiedAt).toBe(NOW.toISOString());
     expect(fs.readFileSync(path.join(on.claudeCopy, 'CLAUDE.md'), 'utf8')).toBe('# Global rules\n\nAlways run the tests.\n');
@@ -112,7 +132,7 @@ describe('the Terminal switch', () => {
     layClaudeCodeHome(home);
     await toggle.turnOn();
     expect(JSON.parse(fs.readFileSync(store.paths.storeFile, 'utf8')).terminalSwitch).toEqual({ on: true, copiedAt: NOW.toISOString() });
-    const reopened = new TerminalSwitch({ store: new AgentDataStore(path.join(root, 'agent-data')), homes: () => vendorHomes({}, home.root, home.root), shellFile, log });
+    const reopened = new TerminalSwitch({ store: new AgentDataStore(path.join(root, 'agent-data')), homes: () => agentHomes({}, home.root, true), shellFile, log });
     expect(reopened.state()).toMatchObject({ on: true, copiedAt: NOW.toISOString() });
   });
 
@@ -156,7 +176,7 @@ describe('the Terminal switch', () => {
     toggle.addToShell();
     expect(fs.readFileSync(shellFile, 'utf8')).toBe(`export A=1\n${SHELL_BLOCK_START}\n${toggle.state().lines.join('\n')}\n${SHELL_BLOCK_END}\n`);
 
-    const elsewhere = new TerminalSwitch({ store: new AgentDataStore(path.join(root, 'moved')), homes: () => vendorHomes({}, home.root, home.root), shellFile, log });
+    const elsewhere = new TerminalSwitch({ store: new AgentDataStore(path.join(root, 'moved')), homes: () => agentHomes({}, home.root, true), shellFile, log });
     fs.appendFileSync(shellFile, 'export B=2\n');
     elsewhere.addToShell();
     expect(fs.readFileSync(shellFile, 'utf8')).toBe(`export A=1\n${SHELL_BLOCK_START}\n${elsewhere.state().lines.join('\n')}\n${SHELL_BLOCK_END}\nexport B=2\n`);
@@ -165,11 +185,10 @@ describe('the Terminal switch', () => {
 
   it('homes() swaps the two folders for the copies only while the switch is on', async () => {
     layClaudeCodeHome(home);
-    const real = vendorHomes({}, home.root, home.root);
+    const real = agentHomes({}, home.root, true);
     expect(toggle.homes()).toEqual(real);
     await toggle.turnOn();
-    expect(toggle.homes()).toEqual({ ...real, claudeCode: store.paths.vendorCopy('claude-code'), codex: store.paths.vendorCopy('codex') });
-    expect(toggle.homes().claudeJson).toBe(path.join(home.root, '.claude.json'));
+    expect(toggle.homes()).toEqual({ ...real, claudeCode: store.paths.vendorCopy('claude-code'), claudeJson: path.join(store.paths.vendorCopy('claude-code'), '.claude.json'), codex: store.paths.vendorCopy('codex') });
     await toggle.turnOff();
     expect(toggle.homes()).toEqual(real);
   });

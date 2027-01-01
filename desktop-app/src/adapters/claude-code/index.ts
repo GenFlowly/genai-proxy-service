@@ -2,6 +2,7 @@ import { execFile } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { AGENT_HOME_ENV, agentHomes } from '../../agentHomes';
 import { startCli, cliEnv } from '../cliProcess';
 import {
   APP_PROFILE_GUARDED, appProfilesPrefix, COMMAND_DOMAINS, commandCacheEnv, commandCacheFolder, credentialPaths, folderPaths, globAnyCase, globEscape, HISTORY_GLOB, personalPaths,
@@ -96,8 +97,7 @@ export function commandSandbox(
  * this one folder in it is read again: without it, commands still run but lose those functions.
  */
 export function shellSnapshots(home: string, env: NodeJS.ProcessEnv = process.env): string {
-  const configDir = env.CLAUDE_CONFIG_DIR && path.isAbsolute(env.CLAUDE_CONFIG_DIR) ? env.CLAUDE_CONFIG_DIR : path.join(home, '.claude');
-  return path.join(configDir, 'shell-snapshots');
+  return path.join(agentHomes(env, home).claudeCode, 'shell-snapshots');
 }
 
 /** The job's MCP setup, in Claude Code's --mcp-config format. */
@@ -279,7 +279,7 @@ function failedRun(code: AdapterErrorCode, params: Record<string, string>): Agen
 }
 
 /** Claude Code's own variables, which a person may set for it: their key, their config folder. */
-const OWN_ENV = ['ANTHROPIC_API_KEY', 'CLAUDE_CONFIG_DIR'];
+const OWN_ENV = ['ANTHROPIC_API_KEY', ...AGENT_HOME_ENV['claude-code']];
 
 /** The file the level note, the run's instructions and the context pack go in together, as one appended system prompt. */
 export const SYSTEM_PROMPT_FILE = 'claude-code.system.md';

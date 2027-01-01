@@ -3,7 +3,7 @@ import os from 'os';
 import path from 'path';
 import type { LogFields } from '../runner/log';
 import type { Vendor } from './model';
-import type { VendorHomes } from './paths';
+import { agentHomes, type AgentHomes } from '../agentHomes';
 import type { AgentDataStore } from './store';
 
 export const SHELL_BLOCK_START = '# >>> Unbiase Code agent data >>>';
@@ -23,7 +23,7 @@ export interface TerminalSwitchState {
 
 export interface TerminalSwitchDeps {
   store: AgentDataStore;
-  homes: () => VendorHomes;
+  homes: () => AgentHomes;
   /** The shell file the block goes into; ~/.zshrc unless told otherwise. */
   shellFile?: string;
   /** Whether an import runs right now; the switch refuses to turn on during one. */
@@ -38,7 +38,7 @@ export class SwitchBusy extends Error {
   }
 }
 
-const COPIED: { vendor: Vendor; home: keyof Pick<VendorHomes, 'claudeCode' | 'codex'> }[] = [
+const COPIED: { vendor: Vendor; home: keyof Pick<AgentHomes, 'claudeCode' | 'codex'> }[] = [
   { vendor: 'claude-code', home: 'claudeCode' },
   { vendor: 'codex', home: 'codex' },
 ];
@@ -67,6 +67,18 @@ async function copyFolder(source: string, destination: string): Promise<number> 
   };
   await walk(await fs.promises.realpath(source), destination);
   return files;
+}
+
+/**
+ * Claude Code reads `.claude.json` (its servers, projects and trust) inside CLAUDE_CONFIG_DIR once
+ * that is set, so the copy gets one; one already there is the copy's own and stays. Whether it was copied.
+ */
+async function copyClaudeJson(source: string, copyDir: string): Promise<boolean> {
+  const target = agentHomes({ CLAUDE_CONFIG_DIR: copyDir }).claudeJson;
+  if (fs.existsSync(target) || !fs.existsSync(source)) return false;
+  await fs.promises.copyFile(source, target);
+  await fs.promises.chmod(target, 0o600);
+  return true;
 }
 
 /**
@@ -142,15 +154,18 @@ export class TerminalSwitch {
         const destination = this.copy(vendor);
         if (fs.existsSync(destination)) {
           this.deps.log('vendor copy kept', { vendor, path: destination });
-          continue;
-        }
-        if (!fs.existsSync(source)) {
+        } else if (!fs.existsSync(source)) {
           this.deps.log('vendor folder missing, not copied', { vendor, path: source });
           continue;
+        } else {
+          const files = await copyFolder(source, destination);
+          copied = true;
+          this.deps.log('vendor folder copied', { vendor, from: source, to: destination, files });
         }
-        const files = await copyFolder(source, destination);
-        copied = true;
-        this.deps.log('vendor folder copied', { vendor, from: source, to: destination, files });
+        if (vendor === 'claude-code' && await copyClaudeJson(homes.claudeJson, destination)) {
+          copied = true;
+          this.deps.log('vendor config copied', { vendor, from: homes.claudeJson, to: destination });
+        }
       }
       const at = this.now().toISOString();
       this.deps.store.update((store) => ({ ...store, terminalSwitch: { on: true, copiedAt: copied ? at : (store.terminalSwitch?.copiedAt ?? at) } }));
@@ -195,9 +210,10 @@ export class TerminalSwitch {
   }
 
   /** The sources the importers read: the copies while the switch is on, the vendor folders otherwise. */
-  homes(): VendorHomes {
+  homes(): AgentHomes {
     const homes = this.deps.homes();
     if (!this.state().on) return homes;
-    return { ...homes, claudeCode: this.copy('claude-code'), codex: this.copy('codex') };
+    const copies = agentHomes({ CLAUDE_CONFIG_DIR: this.copy('claude-code'), CODEX_HOME: this.copy('codex') }, homes.home);
+    return { ...homes, claudeCode: copies.claudeCode, claudeJson: copies.claudeJson, codex: copies.codex };
   }
 }

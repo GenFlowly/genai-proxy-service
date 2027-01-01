@@ -9,6 +9,7 @@ import {
 } from '../commandRules';
 import { codexModelsFile, readCodexModels } from '../models';
 import { EventQueue } from '../queue';
+import { AGENT_HOME_ENV } from '../../agentHomes';
 import { resolveCli } from '../shellPath';
 import { Adapter, AdapterErrorCode, AgentEvent, AgentRun, CheckResult, McpStdioServer, PermissionLevel, RunResult, StartOptions, askUserNote } from '../types';
 import { CodexParser, UnsupportedOutput } from './parser';
@@ -491,7 +492,7 @@ function failedRun(code: AdapterErrorCode, params: Record<string, string>): Agen
  * Codex's own variables, which a person may set for it: where it keeps its settings and sign-in,
  * and the API key `codex exec` reads instead of a saved sign-in.
  */
-const OWN_ENV = ['CODEX_HOME', 'CODEX_API_KEY'];
+const OWN_ENV = [...AGENT_HOME_ENV.codex, 'CODEX_API_KEY'];
 
 /** `passEnv`: more variables the CLI gets, for tests (the fake CLI's fixture); `commandDomains`: where commands may connect, COMMAND_DOMAINS by default. */
 export function createCodexAdapter(options: { isPackaged: boolean; passEnv?: readonly string[]; commandDomains?: readonly string[]; appDirs?: readonly string[] }): Adapter {

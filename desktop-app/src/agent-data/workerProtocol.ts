@@ -1,10 +1,10 @@
 import type { LogFields } from '../runner/log';
 import type { ImportProgress, ImportSummary, Vendor } from './model';
-import type { VendorHomes } from './paths';
+import type { AgentHomes } from '../agentHomes';
 
 /** What the main process sends an import worker. */
 export type ToWorker =
-  | { type: 'start'; vendor: Vendor; storeRoot: string; homes: VendorHomes }
+  | { type: 'start'; vendor: Vendor; storeRoot: string; homes: AgentHomes }
   | { type: 'cancel' };
 
 /** What an import worker sends back. */

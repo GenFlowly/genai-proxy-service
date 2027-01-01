@@ -1,12 +1,12 @@
 import { describeError, LogFields } from '../../runner/log';
 import type { Counts, ImportProgress, ImportSummary, SourceInfo, Vendor } from '../model';
-import type { VendorHomes } from '../paths';
+import type { AgentHomes } from '../../agentHomes';
 import type { AgentDataStore } from '../store';
 
 /** What an importer gets to work with. */
 export interface ImportContext {
   store: AgentDataStore;
-  homes: VendorHomes;
+  homes: AgentHomes;
   /** Where the import stands; every call is the whole state for this vendor. */
   progress(progress: Partial<ImportProgress>): void;
   /** True once the person cancelled: the importer stops at the next file. */
@@ -19,7 +19,7 @@ export interface ImportContext {
 export interface Importer {
   vendor: Vendor;
   /** What this vendor keeps on the Mac, counted cheaply, before any import. */
-  detect(homes: VendorHomes): Promise<SourceInfo>;
+  detect(homes: AgentHomes): Promise<SourceInfo>;
   run(context: ImportContext): Promise<ImportSummary>;
 }
 

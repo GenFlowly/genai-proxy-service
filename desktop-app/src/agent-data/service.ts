@@ -5,7 +5,7 @@ import type { ImportJob, ImportStatus } from './importJob';
 import type { Importer } from './importers/types';
 import { addCounts, Counts, emptyCounts, ImportedConversation, IndexedEvent, isVendor, McpProposalView, NoteInfo, proposalView, SourceInfo, Turn, Vendor, VENDOR_NAMES, VENDORS, WorkspaceSummary } from './model';
 import { ConversationPage, ConversationQuery, MAX_PAGE, MAX_WINDOW } from './historyIndex';
-import type { VendorHomes } from './paths';
+import type { AgentHomes } from '../agentHomes';
 import { planRemoveOriginals, RemovalPlan, RemovalResult, removeOriginals, StalePlan } from './removeOriginals';
 import type { AgentDataStore, RecallSetting } from './store';
 import type { TerminalSwitch, TerminalSwitchState } from './terminalSwitch';
@@ -56,7 +56,7 @@ export interface AgentDataServiceDeps {
   store: AgentDataStore;
   job: ImportJob;
   importers: Partial<Record<Vendor, Importer>>;
-  homes: () => VendorHomes;
+  homes: () => AgentHomes;
   /** Shows the folder in Finder. */
   reveal: (folder: string) => void;
   /** Moves a file or folder to the Trash. */
@@ -116,7 +116,7 @@ export class AgentDataService {
     return out;
   }
 
-  private pathOf(vendor: Vendor, homes: VendorHomes): string {
+  private pathOf(vendor: Vendor, homes: AgentHomes): string {
     return { 'claude-code': homes.claudeCode, codex: homes.codex, opencode: homes.opencodeData, cursor: homes.cursor }[vendor];
   }
 
