@@ -3,9 +3,10 @@ import UIKit
 
 // MARK: - Laying out
 
-/// Which loaded turns are laid out. Only the main thread can lay a turn out, and a page of older
-/// ones brings dozens: all at once they'd keep the phone from answering for a second or more. So
-/// they go in one after the other, the nearest to the reader first, with frames in between.
+/// Which loaded turns are laid out. Only the main thread can lay a turn out, and a page of them
+/// brings dozens: all at once they'd keep the phone from answering for a second or more. So they go
+/// in one after the other, the nearest to the reader first, with frames in between. A chat that
+/// opens starts with its newest turns.
 @MainActor
 final class TurnRows {
     @Observable
@@ -28,12 +29,15 @@ final class TurnRows {
 
     var isWaiting: Bool { rows.values.contains { !$0.isLaidOut } }
 
+    /// How many of the newest turns a chat opens with. `layOutMore` adds to them where they don't fill the page.
+    static let openingTurns = 3
+
     /// The chat's turns are `ids` now. Those that came in before the ones already here wait, and are
     /// laid out from here: `onChange` leaves out a second change within a frame, and turns nobody
     /// lays out stay off the page.
     func update(_ ids: [String]) {
         guard ids != order else { return }
-        let known = ids.firstIndex { rows[$0] != nil } ?? 0
+        let known = ids.firstIndex { rows[$0] != nil } ?? max(0, ids.count - Self.openingTurns)
         rows = Dictionary(ids.enumerated().map { index, id in (id, rows[id] ?? Row(isLaidOut: index >= known)) }, uniquingKeysWith: { first, _ in first })
         order = ids
         layOutWaiting()
@@ -63,6 +67,11 @@ final class TurnRows {
         guard let index = order.firstIndex(of: id) else { return }
         for id in order[index...].prefix(3) { rows[id]?.isLaidOut = true }
         goal = isWaiting ? id : nil
+    }
+
+    /// The newest of the waiting turns are laid out now.
+    func layOutMore() {
+        for id in order.filter({ rows[$0]?.isLaidOut == false }).suffix(Self.openingTurns) { rows[id]?.isLaidOut = true }
     }
 
     private func next(to id: String?) -> String? {
@@ -96,7 +105,7 @@ final class ReadingPlace {
             }
         }
     }
-    /// Off until the chat has older pages: a chat loaded whole scrolls as it always has.
+    /// On while turns can come in above: older pages, or the rest of a chat that has just opened.
     var isHeld = false
     /// Called after a new layout, once every mark has its place in it.
     var onSettled: (() -> Void)?
@@ -208,6 +217,13 @@ final class ReadingPlace {
     func isNearStart(within distance: CGFloat) -> Bool {
         guard let scrollView else { return true }
         return scrollView.contentOffset.y + due + scrollView.adjustedContentInset.top < distance
+    }
+
+    /// The content is as tall as the page, so a turn can be brought to its top or its end to the bottom.
+    var fillsPage: Bool {
+        guard let scrollView else { return true }
+        let inset = scrollView.adjustedContentInset
+        return scrollView.contentSize.height + inset.top + inset.bottom >= scrollView.bounds.height
     }
 
     /// The marks of the turns still in the chat.

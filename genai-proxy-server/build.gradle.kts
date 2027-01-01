@@ -1,3 +1,5 @@
+import org.gradle.api.tasks.testing.logging.TestExceptionFormat
+import org.gradle.api.tasks.testing.logging.TestLogEvent
 
 plugins {
     kotlin("jvm") version "2.0.21"
@@ -130,6 +132,18 @@ tasks.test {
     // One JVM runs every class, and MockK keeps what its mocks were called with: 512 MB, the default, is about full.
     maxHeapSize = "1g"
     useJUnitPlatform { excludeTags(*onRequestTags.keys.toTypedArray()) }
+    // A CI run keeps only its log, so the log names each failed test and says why.
+    testLogging {
+        events(TestLogEvent.FAILED)
+        exceptionFormat = TestExceptionFormat.FULL
+    }
+    // Gradle fails the task without a word when a suite fails and none of its tests did.
+    afterSuite(KotlinClosure2<TestDescriptor, TestResult, Unit>({ suite, result ->
+        if (result.resultType == TestResult.ResultType.FAILURE && result.failedTestCount == 0L) {
+            logger.error("${suite.className ?: suite.name} FAILED, though none of its ${result.testCount} tests did")
+            result.exceptions.forEach { logger.error(it.stackTraceToString()) }
+        }
+    }))
     environment(testEnvironment)
     providers.gradleProperty("heapServerOptions").orNull?.let { systemProperty("heapServerOptions", it) }
 }
