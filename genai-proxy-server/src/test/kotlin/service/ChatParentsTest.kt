@@ -82,7 +82,8 @@ class ChatParentsTest {
             val messages = case.messages(chat, ada)
             val conversations = mockk<ConversationRepository>().also { it.stores(chat, messages.shuffled(java.util.Random(1))) }
             for (thread in case.threads) {
-                val heads = conversations.reads.gather(ada, tooLarge = ConversationRefusedException::tooLarge) { room -> threadHeads(conversations, chat, thread.last(), room) }
+                val heads = mutableListOf<MessageHead>()
+                conversations.reads.gather(ada, tooLarge = ConversationRefusedException::tooLarge) { room -> walkThread(conversations, chat, thread.last(), room) { heads += it } }
                 assertEquals(thread, heads.reversed().map { it.messageId }, case.name)
                 val last = messages.first { it.messageId == thread.last() }
                 val window = ContextWindowBuilder(

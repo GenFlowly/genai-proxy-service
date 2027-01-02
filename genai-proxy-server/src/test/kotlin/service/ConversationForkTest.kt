@@ -9,11 +9,12 @@ import com.genflowly.models.Space
 import com.genflowly.repository.ConversationAttributes
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.MessageHead
+import com.genflowly.repository.MessageSequenceIndex
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
-import kotlinx.coroutines.flow.asFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -159,7 +160,7 @@ class ConversationForkTest {
 
         assertEquals(listOf("u1", "a1", "u2", "a2"), copies.map { it.forkedFromMessageId })
         val newIds = messages.map { it.messageId }.zip(copies.map { it.messageId }).toMap()
-        coVerify(exactly = 1) { contextSnapshots.copyForFork(conv, response.conversationId, owner, newIds, listOf("a1")) }
+        coVerify(exactly = 1) { contextSnapshots.copyForFork(conv, response.conversationId, owner, match { newIdOf -> (newIds.keys + "other").all { newIdOf(it) == newIds[it] } }, listOf("a1")) }
         assertEquals(listOf(false, true, false, false), copies.map { it.contextSnapshot })
     }
 
@@ -200,7 +201,8 @@ class ConversationForkTest {
         stub(role = ShareRole.VIEW, caller = other)
         // The index lists the newest two late; the row names them.
         coEvery { conversationRepo.getConversationHead(owner, conv) } returns ConversationRepository.ConversationHead(null, emptyList(), listOf("u2", "a2"))
-        every { conversationRepo.messageHeads(conv, any(), any()) } returns messages.take(2).map { MessageHead.of(it, usageOf = "") }.asFlow()
+        every { conversationRepo.messageHeadPages(conv, any(), any()) } returns
+            flowOf(MessageSequenceIndex.Page(messages.take(2).map { MessageHead.of(it, usageOf = "") }, isInOrder = true, hasMore = false))
         val copies = captureCopies()
 
         service.forkConversation(conv, "a2", other)

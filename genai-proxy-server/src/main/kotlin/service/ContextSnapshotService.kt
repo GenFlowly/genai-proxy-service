@@ -13,6 +13,7 @@ import com.genflowly.repository.ContextSnapshot
 import com.genflowly.repository.ContextSnapshotRepository
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.CustomerProfileRepository
+import com.genflowly.repository.MessageHead
 import com.genflowly.repository.TurnIds
 import com.genflowly.utils.SourceRedaction
 import java.time.Instant
@@ -312,14 +313,20 @@ class ContextSnapshotService(
 
     private suspend fun countedTurns(conversationId: String, replyId: String, customerId: String): CountedTurns =
         conversations.reads.gather(customerId, tooLarge = ConversationRefusedException::tooLarge) { room ->
-            val turns = turnsOf(threadHeads(conversations, conversationId, replyId, room).asReversed().map { head ->
+            // A turn ends at its reply, the first of it that the walk meets.
+            var count = 0
+            val newest = mutableListOf<MessageHead>()
+            walkThread(conversations, conversationId, replyId, room) { head ->
+                if (head.role == MessageHead.ASSISTANT) count++
+                if (count <= MOST_TURNS_NAMED) newest += head
+            }
+            val named = turnsOf(newest.asReversed().map { head ->
                 Message(
                     messageId = head.messageId, conversationId = conversationId, role = head.role, customerId = head.author,
                     previousMessageId = head.previousMessageId, text = "", client = "", systemPrompt = "", aiConfig = emptyList(),
                 )
-            })
-            val named = turns.takeLast(MOST_TURNS_NAMED)
-            CountedTurns(turns.size, idsOf(named), named.flatMapTo(mutableSetOf()) { turn -> turn.messages.map { it.customerId } })
+            }, firstTurn = (count - MOST_TURNS_NAMED).coerceAtLeast(0) + 1)
+            CountedTurns(count, idsOf(named), named.flatMapTo(mutableSetOf()) { turn -> turn.messages.map { it.customerId } })
         }
 
     private fun idsOf(turns: List<BranchTurn>): Map<Int, TurnIds> = turns.associate { it.number to TurnIds(it.userMessageId, it.reply.messageId) }
@@ -330,14 +337,14 @@ class ContextSnapshotService(
      * the fork's next turns pin and fold from them instead of rebuilding.
      */
     suspend fun copyForFork(
-        sourceConversationId: String, forkConversationId: String, forkOwnerId: String, newIdByOldId: Map<String, String>, replyIds: List<String>,
+        sourceConversationId: String, forkConversationId: String, forkOwnerId: String, newIdOf: (String) -> String?, replyIds: List<String>,
     ): Int {
         var copied = 0
         for (sourceReplyId in replyIds) {
-            val replyId = newIdByOldId[sourceReplyId] ?: continue
+            val replyId = newIdOf(sourceReplyId) ?: continue
             val snapshot = snapshots.get(sourceConversationId, sourceReplyId) ?: continue
             val turns = snapshot.turns.mapValues { (_, ids) ->
-                TurnIds(newIdByOldId[ids.user] ?: return@mapValues null, newIdByOldId[ids.reply] ?: return@mapValues null)
+                TurnIds(newIdOf(ids.user) ?: return@mapValues null, newIdOf(ids.reply) ?: return@mapValues null)
             }
             if (turns.values.any { it == null }) continue
             snapshots.put(
@@ -345,8 +352,8 @@ class ContextSnapshotService(
                     conversationId = forkConversationId,
                     customerId = forkOwnerId,
                     replyId = replyId,
-                    userMessageId = newIdByOldId[snapshot.userMessageId] ?: snapshot.userMessageId,
-                    basedOn = snapshot.basedOn?.let { newIdByOldId[it] },
+                    userMessageId = newIdOf(snapshot.userMessageId) ?: snapshot.userMessageId,
+                    basedOn = snapshot.basedOn?.let(newIdOf),
                     turns = turns.mapValues { it.value!! },
                     updatedAt = Instant.now().toString(),
                 )

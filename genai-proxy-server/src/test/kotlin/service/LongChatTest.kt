@@ -388,6 +388,20 @@ class LongChatTest {
     }
 
     @Test
+    fun `a chat of more messages than one read may list is forked whole, and its thread is counted back to its start`() = runBlocking<Unit> {
+        counted("long", 3_000)
+        val instance = Instance(limits = ConversationLimits(readHeapBytes = 2_500_000))
+        val tail = instance.service.getThreadTail("long", "long-r2999", ada, keep = 2, maxChars = 100)
+        assertEquals(6_000 to listOf("Ask 2999", "Say 2999"), tail.size to tail.messages.map { it.text })
+
+        val fork = instance.management.forkConversation("long", "long-r2999", ada)
+        val copies = Instance().conversations.storedMessages(fork.conversationId)
+        assertEquals((0 until 3_000).flatMap { listOf("long-p$it", "long-r$it") }, copies.sortedBy { it.sequence }.map { it.forkedFromMessageId })
+        val page = Instance(limits = partOfIt).service.getConversationPage(fork.conversationId, ada)
+        assertEquals("Ask 2999" to 2_975, page.promptAndResponseList.last().prompt.prompt to page.older!!.turns)
+    }
+
+    @Test
     fun `an old reply that is generated again is counted once`() = runBlocking<Unit> {
         counted("long", 3_000)
         val instance = Instance(limits = partOfIt)

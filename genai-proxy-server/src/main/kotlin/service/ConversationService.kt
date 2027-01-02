@@ -380,7 +380,7 @@ class ConversationService(
         // Before the messages: a reply saved by then is named in it, and one saved later still has its run in it.
         val head = conversationRepository.getConversationHead(reader.conversation.customerId, reader.conversationId)
         return conversationRepository.reads.gather(reader.customerId, tooLarge = ConversationRefusedException::tooLarge) { room ->
-            val map = ChatPart(conversationRepository, reader.conversation, reader.customerId).read(head.recentMessageIds, before, room)
+            val map = ChatPart(conversationRepository, reader.conversation, reader.customerId).read(head, before, room)
             val end = if (before == null) map.turns.size else map.turns.indexOfFirst { it.prompt.messageId == before }
             if (end < 0) invalidInput(ConversationMessage.CONVERSATION_CURSOR_INVALID)
             val messages = mutableMapOf<String, Message>()
@@ -425,7 +425,7 @@ class ConversationService(
         val before = ChatCursor.read(cursor, conversationId)
         val head = conversationRepository.getConversationHead(reader.conversation.customerId, conversationId)
         return conversationRepository.reads.gather(customerId, tooLarge = ConversationRefusedException::tooLarge) { room ->
-            val map = ChatPart(conversationRepository, reader.conversation, customerId).read(head.recentMessageIds, before, room)
+            val map = ChatPart(conversationRepository, reader.conversation, customerId).read(head, before, room)
             val end = if (before == null) map.turns.size else map.turns.indexOfFirst { it.prompt.messageId == before }
             if (end < 0) invalidInput(ConversationMessage.CONVERSATION_CURSOR_INVALID)
             val from = (end - limit.coerceIn(1, OUTLINE_PAGE_TURNS)).coerceAtLeast(0)
@@ -968,12 +968,13 @@ class ConversationService(
      */
     suspend fun getThreadTail(conversationId: String, messageId: String, customerId: String, keep: Int, maxChars: Int): ThreadTail =
         conversationRepository.reads.gather(customerId, tooLarge = ConversationRefusedException::tooLarge) { room ->
-            val thread = threadHeads(conversationRepository, conversationId, messageId, room)
-            val last = thread.take(keep).map { it.messageId }
+            var size = 0
+            val last = mutableListOf<String>()
+            walkThread(conversationRepository, conversationId, messageId, room) { head -> if (size++ < keep) last += head.messageId }
             val kept = last.chunked(READ_BATCH).flatMap { batch ->
                 conversationRepository.getMessagesToLearn(conversationId, batch).map { it.copy(text = it.text.take(maxChars)) }
             }.associateBy { it.messageId }
-            ThreadTail(thread.size, last.asReversed().mapNotNull { kept[it] })
+            ThreadTail(size, last.asReversed().mapNotNull { kept[it] })
         }
 
     /**

@@ -722,9 +722,11 @@ class ConversationRepository(
 
     /**
      * What the conversation's row says to someone who opens it or adds to it: [recentMessageIds] are its newest messages, which the message
-     * index may not list yet.
+     * index may not list yet, and [youngMessageIds] those of them saved within the time it takes to list one.
      */
-    class ConversationHead(val title: String?, val pendingRuns: List<PendingRun>, val recentMessageIds: List<String>)
+    class ConversationHead(
+        val title: String?, val pendingRuns: List<PendingRun>, val recentMessageIds: List<String>, val youngMessageIds: List<String> = recentMessageIds,
+    )
 
     /** The [ConversationHead] of [customerId]'s conversation, read consistently (GetItem on the table key). */
     suspend fun getConversationHead(customerId: String, conversationId: String): ConversationHead = withContext(Dispatchers.IO) {
@@ -737,10 +739,12 @@ class ConversationRepository(
                 .consistentRead(true)
                 .build()
         ).item().orEmpty()
+        val recent = row[RECENT_MESSAGES_KEY]?.ss().orEmpty().mapNotNull(RecentMessage::decode).distinctBy { it.messageId }
         ConversationHead(
             title = row["title"]?.s(),
             pendingRuns = row[PENDING_RUNS_KEY]?.ss().orEmpty().mapNotNull(PendingRun::decode),
-            recentMessageIds = row[RECENT_MESSAGES_KEY]?.ss().orEmpty().mapNotNull { RecentMessage.decode(it)?.messageId }.distinct(),
+            recentMessageIds = recent.map { it.messageId },
+            youngMessageIds = recent.filter { it.savedAtMs > System.currentTimeMillis() - RecentMessage.YOUNG_MS }.map { it.messageId },
         )
     }
 
@@ -1350,11 +1354,17 @@ class ConversationRepository(
         rowsById(conversationId, messageIds, THREAD_ATTRIBUTES).rows.mapNotNull { itemToMessage(it + NO_SYSTEM_PROMPT)?.forThread() }
 
     /** The message [child] follows when the one it names isn't stored ([MissingParent]), as a thread sends it. */
-    suspend fun getThreadMessageBefore(conversationId: String, child: Message): Message? {
-        val head = MessageHead.of(child, usageOf = "")
-        val near = if (head.sequence > 0) sequenceIndex.newest(conversationId, NEWEST_MESSAGES, before = head.sequence) else null
-        return findParent(conversationId, head, head.previousMessageId, near)?.let { getThreadMessage(conversationId, it.messageId) }
+    suspend fun getThreadMessageBefore(conversationId: String, child: Message): Message? =
+        getParentBefore(conversationId, MessageHead.of(child, usageOf = ""))?.let { getThreadMessage(conversationId, it.messageId) }
+
+    /** The message [child] follows when the one it names isn't stored ([MissingParent]), without its content. */
+    suspend fun getParentBefore(conversationId: String, child: MessageHead): MessageHead? {
+        val near = if (child.sequence > 0) sequenceIndex.newest(conversationId, NEWEST_MESSAGES, before = child.sequence) else null
+        return findParent(conversationId, child, child.previousMessageId, near)
     }
+
+    /** About as many heads as one read of the message index lists, those numbered just below [before], in no order to rely on. */
+    suspend fun getHeadsBefore(conversationId: String, before: Int): List<MessageHead> = sequenceIndex.newest(conversationId, PAGE_ROWS, before)
 
     /**
      * What [child], or for null a prompt that isn't stored yet, follows when the message [named] isn't stored ([MissingParent]): looked for
@@ -1445,6 +1455,10 @@ class ConversationRepository(
     /** The heads of [messageIds], read from the table as they are now; one that is gone is absent. */
     suspend fun getMessageHeads(conversationId: String, messageIds: List<String>, usageOf: String): List<MessageHead> =
         rowsById(conversationId, messageIds, MessageHead.ATTRIBUTES, consistent = true).rows.mapNotNull { MessageHead.of(it, usageOf) }
+
+    /** The head of [messageId]; null only when the table, read as it is now, has no such message. */
+    suspend fun getMessageHead(conversationId: String, messageId: String, usageOf: String): MessageHead? =
+        rowsById(conversationId, listOf(messageId), MessageHead.ATTRIBUTES).rows.firstNotNullOfOrNull { MessageHead.of(it, usageOf) }
 
     /** A message as opening its conversation shows it, and the bytes those parts of it take in the table. */
     class MessageToOpen(val message: Message, val storedBytes: Long)

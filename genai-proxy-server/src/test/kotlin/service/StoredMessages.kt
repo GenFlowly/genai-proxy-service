@@ -31,6 +31,7 @@ fun ConversationRepository.stores(conversationId: String, messages: List<Message
         val all = messages.map { MessageHead.of(it, usageOf = null) }.filter { it.sequence in (secondArg<Int?>() ?: 0)..to }.sortedWith(ChatMap.ORDER)
         flowOf(MessageSequenceIndex.Page(all, isInOrder = true, hasMore = false))
     }
+    coEvery { repository.getMessageHead(conversationId, any(), any()) } answers { heads.firstOrNull { it.messageId == secondArg<String>() } }
     coEvery { repository.getMessageHeads(conversationId, any(), any()) } answers { heads.filter { it.messageId in secondArg<List<String>>() } }
     coEvery { repository.getMessage(conversationId, any()) } answers { messages.firstOrNull { it.messageId == secondArg<String>() } }
     coEvery { repository.getThreadMessage(conversationId, any()) } answers { messages.firstOrNull { it.messageId == secondArg<String>() }?.forThread() }
@@ -46,6 +47,8 @@ fun ConversationRepository.stores(conversationId: String, messages: List<Message
         val before = ChatParents(heads).before(MessageHead.of(secondArg<Message>(), usageOf = ""))
         messages.firstOrNull { it.messageId == before?.messageId }?.forThread()
     }
+    coEvery { repository.getParentBefore(conversationId, any()) } answers { ChatParents(heads).before(secondArg<MessageHead>()) }
+    coEvery { repository.getHeadsBefore(conversationId, any()) } answers { heads.filter { it.sequence < secondArg<Int>() } }
     coEvery { repository.findParent(conversationId, any(), any(), any()) } answers { ChatParents(heads).before(secondArg(), thirdArg()) }
     coEvery { repository.getMessages(conversationId, any()) } answers {
         secondArg<List<String>>().mapNotNull { id -> messages.firstOrNull { it.messageId == id } }

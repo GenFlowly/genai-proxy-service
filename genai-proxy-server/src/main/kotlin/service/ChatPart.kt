@@ -24,10 +24,10 @@ import org.slf4j.LoggerFactory
 internal class ChatPart(private val conversations: ConversationRepository, private val conversation: Conversation, private val reader: String) {
     private val conversationId get() = conversation.conversationId
 
-    /** The end of the chat, with those its row names ([recent]) that the index doesn't list yet; or its messages up to the prompt [before], that one included. */
-    suspend fun read(recent: List<String>, before: String?, room: ConversationReads.Gathering): ChatMap {
+    /** The end of the chat, or its messages up to the prompt [before], that one included; with those its row ([head]) names that the index doesn't list yet. */
+    suspend fun read(head: ConversationRepository.ConversationHead, before: String?, room: ConversationReads.Gathering): ChatMap {
         val last = before?.let {
-            conversations.getMessageHeads(conversationId, listOf(it), usageOf = reader).firstOrNull() ?: invalidInput(ConversationMessage.CONVERSATION_CURSOR_INVALID)
+            conversations.getMessageHead(conversationId, it, usageOf = reader) ?: invalidInput(ConversationMessage.CONVERSATION_CURSOR_INVALID)
         }
         val part = Part(room)
         val first = conversations.messageHeadPages(conversationId, to = last?.sequence).first()
@@ -42,7 +42,7 @@ internal class ChatPart(private val conversations: ConversationRepository, priva
                 if (page.isInOrder) part.shorten()
             }
         }
-        part.addLate(if (last == null) recent else listOf(last.messageId))
+        if (last == null) part.addLate(head.recentMessageIds) else part.addLate(head.youngMessageIds + last.messageId, to = last.sequence)
         return part.map()
     }
 
@@ -75,10 +75,10 @@ internal class ChatPart(private val conversations: ConversationRepository, priva
             }
         }
 
-        suspend fun addLate(ids: List<String>) {
+        suspend fun addLate(ids: List<String>, to: Int = Int.MAX_VALUE) {
             val listed = messages.mapTo(mutableSetOf()) { it.messageId }
-            val late = ids.filter { it !in listed }.ifEmpty { return }
-            add(conversations.getMessageHeads(conversationId, late, usageOf = reader).filter { it.sequence >= (totals?.start ?: Int.MIN_VALUE) })
+            val late = ids.distinct().filter { it !in listed }.ifEmpty { return }
+            add(conversations.getMessageHeads(conversationId, late, usageOf = reader).filter { it.sequence in (totals?.start ?: Int.MIN_VALUE)..to })
         }
 
         /** Puts totals in the place of the oldest messages, a [STEP] at a time, while [TAIL] are left. */

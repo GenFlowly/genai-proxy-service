@@ -157,7 +157,7 @@ class SwallowedFailuresTest {
             "MemoryCleanup.begin" to Kept("the job is stored; the sweep runs it"),
             "MemoryCleanup.allOf" to Kept("the first failure goes through once the rest was tried"),
             "MessageSequenceIndex.isFilled" to Kept("answers that the index isn't filled, and the messages are read without it"),
-            "MessageSequenceIndex.heads" to Kept("reads the same messages without the index, and that failure goes through"),
+            "MessageSequenceIndex.pages" to Kept("reads the same messages without the index, and that failure goes through"),
             "MessageSequenceIndex.newest" to Kept("reads the same messages without the index, and that failure goes through"),
             "ProjectRepository.getProjectsPage" to Kept("a page mark nobody can read starts from the beginning; no database call"),
             "PurgeRepository.deleteMemoryRuns" to Kept("a run whose time nobody can read counts as past; no database call"),

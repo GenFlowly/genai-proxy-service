@@ -3,7 +3,6 @@ package com.genflowly.service
 import com.genflowly.config.ConversationReads
 import com.genflowly.models.api.InstructionRef
 import com.genflowly.models.api.VendorUsageTotals
-import com.genflowly.repository.ChatParents
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.MOST_GAPS
 import com.genflowly.repository.MessageHead
@@ -88,29 +87,34 @@ internal suspend fun chatHeads(
     return messages
 }
 
-/** The thread that ends at [messageId], newest first and without its content, found among the whole conversation's heads, which [room] counts. */
-internal suspend fun threadHeads(
-    conversations: ConversationRepository, conversationId: String, messageId: String, room: ConversationReads.Gathering,
-): List<MessageHead> {
-    val heads = HashMap<String, MessageHead>()
-    conversations.messageHeads(conversationId, usageOf = "").collect {
-        room.take(HeapWeight.ofHead(it))
-        heads[it.messageId] = it
-    }
-    val parents by lazy { ChatParents(heads.values) }
-    val thread = LinkedHashMap<String, MessageHead>()
+/** What is kept of each message of a thread that [walkThread] has passed: its id. */
+private const val PASSED_ID_BYTES = 150L
+
+/**
+ * Passes the thread that ends at [messageId] to [visit], newest first and without its content. Of the conversation it holds one read of the
+ * message index at a time, and of the thread the ids, which [room] counts, so that one that leads back to itself ends.
+ */
+internal suspend fun walkThread(
+    conversations: ConversationRepository, conversationId: String, messageId: String, room: ConversationReads.Gathering, visit: (MessageHead) -> Unit,
+) {
+    var near = emptyMap<String, MessageHead>()
+    val passed = HashSet<String>()
     var next: String? = messageId
     var child: MessageHead? = null
     var gaps = 0
-    while (next != null && next !in thread) {
-        // The index may not list a message of the last moment yet.
-        val head = heads[next] ?: conversations.getMessageHeads(conversationId, listOf(next), usageOf = "").firstOrNull()
-            ?: child?.takeIf { gaps++ < MOST_GAPS }?.let(parents::before)?.takeIf { it.messageId !in thread } ?: break
-        thread[head.messageId] = head
+    while (next != null && next !in passed) {
+        val head = near[next]
+            // A reply that was generated again is numbered after the prompt that answers it, so it isn't among those before.
+            ?: (conversations.getMessageHeads(conversationId, listOf(next), usageOf = "").firstOrNull()
+                ?: child?.takeIf { gaps++ < MOST_GAPS }?.let { conversations.getParentBefore(conversationId, it) }?.takeIf { it.messageId !in passed })
+                ?.also { found -> near = conversations.getHeadsBefore(conversationId, found.sequence).associateBy { it.messageId } }
+            ?: break
+        room.take(PASSED_ID_BYTES)
+        passed += head.messageId
+        visit(head)
         child = head
         next = head.previousMessageId
     }
-    return thread.values.toList()
 }
 
 /**

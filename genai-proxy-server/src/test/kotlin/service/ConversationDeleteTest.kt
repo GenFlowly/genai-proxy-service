@@ -189,14 +189,14 @@ class LateMessageTest {
         coEvery { conversationRepo.getMessageHeads(conv, listOf("u-1"), any()) } returns listOf(answered)
         val placed = message(owner).copy(previousMessageId = "u-1")
         conversations.addMessageInConversation(placed)
-        coVerify(exactly = 1) { conversationRepo.createMessage(match { it.messageId == placed.messageId && it.sequence == 5 }, any(), any()) }
+        coVerify(exactly = 1) { conversationRepo.createMessage(match { it.messageId == placed.messageId && it.sequence == 5 }, any(), any(), any()) }
         coVerify(exactly = 0) { conversationRepo.countUsage(any()) }
 
         coEvery { conversationRepo.getMessageHeads(conv, any(), any()) } throws IllegalStateException("the table is gone")
         val reply = message(owner).copy(previousMessageId = "u-1")
         assertFailsWith<IllegalStateException> { conversations.addMessageInConversation(reply) }
         coVerify(exactly = 1) { conversationRepo.countUsage(match { it.messageId == reply.messageId }) }
-        coVerify(exactly = 1) { conversationRepo.createMessage(any(), any(), any()) }
+        coVerify(exactly = 1) { conversationRepo.createMessage(any(), any(), any(), any()) }
     }
 
     @Test
