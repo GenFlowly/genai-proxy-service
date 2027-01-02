@@ -31,6 +31,7 @@ import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.LARGEST_ROW_BYTES
 import com.genflowly.repository.MessageHead
+import com.genflowly.repository.NEWEST_MESSAGES
 import com.genflowly.repository.PendingRun
 import com.genflowly.repository.ProjectRepository
 import com.genflowly.repository.ShareRepository
@@ -376,7 +377,7 @@ class ConversationService(
         // Before the messages: a reply saved by then is named in it, and one saved later still has its run in it.
         val head = conversationRepository.getConversationHead(reader.conversation.customerId, reader.conversationId)
         return conversationRepository.reads.gather(reader.customerId, tooLarge = ConversationRefusedException::tooLarge) { room ->
-            val map = mapOf(reader, head, room)
+            val map = ChatPart(conversationRepository, reader.conversation, reader.customerId).read(head.recentMessageIds, before, room)
             val end = if (before == null) map.turns.size else map.turns.indexOfFirst { it.prompt.messageId == before }
             if (end < 0) invalidInput(ConversationMessage.CONVERSATION_CURSOR_INVALID)
             val messages = mutableMapOf<String, Message>()
@@ -441,7 +442,7 @@ class ConversationService(
     /** The conversation's map: every message the index lists, and those its row ([head]) names that the index doesn't list yet. */
     private suspend fun mapOf(reader: Reader, head: ConversationRepository.ConversationHead, room: ConversationReads.Gathering): ChatMap {
         val messages = chatHeads(conversationRepository, reader.conversationId, head.recentMessageIds, usageOf = reader.customerId, room)
-        return ChatMap(messages, sameTextIn(conversationRepository, reader.conversationId, promptsToCompare(messages)))
+        return ChatMap(messages, sameText = sameTextIn(conversationRepository, reader.conversationId, promptsToCompare(messages)))
     }
 
     /**
@@ -533,6 +534,9 @@ class ConversationService(
             reader.customerId != PUBLIC_CUSTOMER_ID && (!EngineRuns.isEngineRun(it) || EngineRuns.belongsTo(it, reader.customerId))
         }
         if (!pendingRuns.isNullOrEmpty() && pairs.isNotEmpty()) {
+            // An old reply that is being generated again.
+            val savedEarlier = pendingRuns.map { it.responseMessageId }.filter { map.isPart && it !in map }.ifEmpty { null }
+                ?.let { ids -> conversationRepository.getMessageHeads(reader.conversationId, ids, usageOf = "").map { it.messageId } }.orEmpty()
             // Those assistant messages aren't persisted yet. Add one in-flight
             // placeholder per run, each carrying the real responseMessageId + runId
             // + vendor/model the run will persist under, so the reloading client
@@ -541,7 +545,7 @@ class ConversationService(
             // landed (it completed between the run starting and this read).
             val lastPair = pairs.last()
             val placeholders = pendingRuns
-                .filter { it.responseMessageId !in map }
+                .filter { it.responseMessageId !in map && it.responseMessageId !in savedEarlier }
                 .map {
                     GenerateTextResponse(
                         text = "",
@@ -563,14 +567,14 @@ class ConversationService(
             pairs, title, reader.role,
             // Whole-conversation usage + exact cost per vendor, so clients can show
             // totals instead of only per-turn numbers: the viewer's own replies only
-            vendorTotals = if (pendingRuns != null) map.vendorTotals() else emptyList(),
+            vendorTotals = if (pendingRuns != null) map.vendorTotals(reader.customerId) else emptyList(),
             // Backward-compatible single pointer (first pending run) for older clients.
             pendingRunId = pendingRuns?.firstOrNull()?.let(::idFor),
             space = reader.conversation.space,
-            older = if (from == 0) null else OlderTurns(
+            older = if (map.turnsBefore(from) == 0) null else OlderTurns(
                 cursor = ChatCursor.before(map.turns[from], reader.conversationId),
-                turns = from,
-                usage = map.usageBefore(from),
+                turns = map.turnsBefore(from),
+                usage = map.usageBefore(from, reader.customerId),
                 instruction = map.instructionBefore(from, reader.customerId),
             ),
         )
@@ -957,9 +961,10 @@ class ConversationService(
     ): String {
         // One that was let in has the ids of its place in the conversation since, which are part of what it left free.
         if (message.role == MessageHead.USER) requireStorable(message, reserve = ROW_RESERVE_BYTES / 2)
-        val (owner, updateSequenceMessage) = try {
+        val (owner, updateSequenceMessage, moves) = try {
             val owner = ownerToAddTo(message)
-            owner to numbered(message, owner ?: message.customerId)
+            val moves = number(message, owner ?: message.customerId)
+            Triple(owner, message, moves)
         } catch (e: Exception) {
             conversationRepository.countUsage(message)
             throw e
@@ -968,7 +973,7 @@ class ConversationService(
         // One step, whatever becomes of the request: a stored message its conversation doesn't know of reaches no Mac.
         withContext(NonCancellable) {
             try {
-                conversationRepository.createMessage(updateSequenceMessage, owner = owner)
+                conversationRepository.createMessage(updateSequenceMessage, owner = owner, moves = moves)
                 if (!touchConversationForMessage(updateSequenceMessage, owner)) {
                     // Deleted between the two writes.
                     runCatching { conversationRepository.deleteMessage(message.conversationId, updateSequenceMessage.messageId) }
@@ -1041,13 +1046,16 @@ class ConversationService(
         conversationRepository.markConversationRead(customerId, conversationId)
 
     /**
-     * [message] with the number after the conversation's newest, whatever message it answers: replies of several vendors and a
+     * Gives [message] the number after the conversation's newest, whatever message it answers: replies of several vendors and a
      * regenerated one all answer the same. Two saved at the same moment may still get the same number; [ChatMap.ORDER] then decides.
      * A prompt follows a message of its conversation then ([parentOf]).
      * A reply is paid for by then, so it is never refused: when the end of the conversation can't be read, it is numbered by the messages
      * the row names and the one it answers.
+     *
+     * True when the message is stored already, before the newest ones, or that can't be told: what is kept of the old turns no longer holds.
      */
-    private suspend fun numbered(message: Message, owner: String): Message {
+    private suspend fun number(message: Message, owner: String): Boolean {
+        var isEndKnown = true
         var recent = emptyList<String>()
         val newest = try {
             recent = conversationRepository.getConversationHead(owner, message.conversationId).recentMessageIds
@@ -1056,15 +1064,25 @@ class ConversationService(
             throw e
         } catch (e: Exception) {
             if (message.role != MessageHead.ASSISTANT) throw e
+            isEndKnown = false
             logger.warn("Numbering reply ${message.messageId} by the messages its conversation's row names", e.redactedForLog())
             conversationRepository.getMessageHeads(message.conversationId, recent + listOfNotNull(message.previousMessageId?.ifBlank { null }), usageOf = "")
                 .sortedWith(ChatMap.ORDER)
         }
         if (message.role == MessageHead.USER) message.previousMessageId = parentOf(message, newest)
-        val latest = newest.lastOrNull() ?: return message
+        val latest = newest.lastOrNull() ?: return !isEndKnown
         if (message.role == MessageHead.USER && TurnRoom(conversationRepository).joins(message, newest)) requireRoomInTurn(message.conversationId, newest)
         message.sequence = latest.sequence + 1
-        return message
+        if (!isEndKnown) return true
+        if (newest.size < NEWEST_MESSAGES || newest.any { it.messageId == message.messageId }) return false
+        return try {
+            conversationRepository.getMessageHeads(message.conversationId, listOf(message.messageId), usageOf = "").isNotEmpty()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.warn("Could not ask whether message ${message.messageId} is stored already", e.redactedForLog())
+            true
+        }
     }
 
     /**

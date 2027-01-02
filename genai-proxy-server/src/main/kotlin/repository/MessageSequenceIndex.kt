@@ -15,6 +15,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.withContext
 import mu.KLogger
 import software.amazon.awssdk.core.exception.ApiCallTimeoutException
@@ -73,13 +74,20 @@ class MessageSequenceIndex(
      * key, which costs as much as the whole chat and is refused (CONVERSATION_TOO_LARGE) past what one read may open. [from]: only those
      * with this number or a higher one.
      */
-    fun heads(conversationId: String, usageOf: String, from: Int? = null): Flow<MessageHead> = flow {
+    fun heads(conversationId: String, usageOf: String, from: Int? = null): Flow<MessageHead> =
+        pages(conversationId, usageOf, from).transform { page -> page.heads.forEach { emit(it) } }
+
+    /** Some of a chat's heads. [isInOrder]: every one of this page is numbered at least as high as those of the pages before, as the index lists them. [hasMore]: another page follows, which may be empty. */
+    class Page(val heads: List<MessageHead>, val isInOrder: Boolean, val hasMore: Boolean)
+
+    /** [heads] a page at a time, numbered [from] until [to], both included. */
+    fun pages(conversationId: String, usageOf: String?, from: Int? = null, to: Int? = null): Flow<Page> = flow {
         var index = isFilled()
         var start: Map<String, AttributeValue>? = null
         var tableBytes = 0L
         do {
             val page = try {
-                query(conversationId, start, index, from)
+                query(conversationId, start, index, from, before = to?.let { it + 1 })
             } catch (e: SdkException) {
                 if (!index) throw e
                 failed(e)
@@ -93,8 +101,9 @@ class MessageSequenceIndex(
                 tableBytes += page.tableBytes()
                 if (tableBytes > mostTableBytes) throw if (isGone()) ConversationRefusedException.tooLarge() else busy()
             }
-            for (row in page.items()) MessageHead.of(row, usageOf)?.takeIf { from == null || it.sequence >= from }?.let { emit(it) }
+            val heads = page.items().mapNotNull { MessageHead.of(it, usageOf) }.filter { (from == null || it.sequence >= from) && (to == null || it.sequence <= to) }
             start = page.nextKey()
+            emit(Page(heads, isInOrder = index, hasMore = start != null))
         } while (start != null)
     }
 
@@ -153,15 +162,22 @@ class MessageSequenceIndex(
                 .tableName(MESSAGE_TABLE)
                 .apply { if (index) indexName(MESSAGE_SEQUENCE_GSI_KEY) else consistentRead(true).returnConsumedCapacity(ReturnConsumedCapacity.TOTAL) }
                 .keyConditionExpression(
-                    "#$CONVERSATION_ID_KEY = :cid" + (if (index && from != null) " AND #sequence >= :from" else "") +
-                        if (index && before != null) " AND #sequence < :before" else ""
+                    "#$CONVERSATION_ID_KEY = :cid" + when {
+                        !index -> ""
+                        from != null && before != null -> " AND #sequence BETWEEN :from AND :last"
+                        from != null -> " AND #sequence >= :from"
+                        before != null -> " AND #sequence < :before"
+                        else -> ""
+                    }
                 )
                 .projectionExpression(MessageHead.ATTRIBUTES.joinToString { "#$it" })
                 .expressionAttributeNames((MessageHead.ATTRIBUTES + CONVERSATION_ID_KEY).associateBy { "#$it" })
                 .expressionAttributeValues(buildMap {
                     put(":cid", AttributeValue.fromS(conversationId))
                     if (index && from != null) put(":from", AttributeValue.fromN(from.toString()))
-                    if (index && before != null) put(":before", AttributeValue.fromN(before.toString()))
+                    if (index && before != null) {
+                        if (from != null) put(":last", AttributeValue.fromN((before - 1).toString())) else put(":before", AttributeValue.fromN(before.toString()))
+                    }
                 })
                 .limit(newest ?: PAGE_ROWS)
                 .apply { if (newest != null) scanIndexForward(false) }

@@ -62,11 +62,11 @@ class WholeChat(private val conversationId: String, stored: List<Message>, priva
         .map { (vendor, msgs) ->
             VendorUsageTotals(
                 aiVendor = vendor,
-                inputTokens = msgs.sumOf { it.inputTokens ?: 0 },
-                outputTokens = msgs.sumOf { it.outputTokens ?: 0 },
-                totalTokens = msgs.sumOf { it.totalTokens ?: 0 },
-                tokensReadFromCache = msgs.sumOf { it.tokensReadFromCache ?: 0 },
-                reasoningTokens = msgs.sumOf { it.reasoningTokens ?: 0 },
+                inputTokens = msgs.sumOf { (it.inputTokens ?: 0).toLong() },
+                outputTokens = msgs.sumOf { (it.outputTokens ?: 0).toLong() },
+                totalTokens = msgs.sumOf { (it.totalTokens ?: 0).toLong() },
+                tokensReadFromCache = msgs.sumOf { (it.tokensReadFromCache ?: 0).toLong() },
+                reasoningTokens = msgs.sumOf { (it.reasoningTokens ?: 0).toLong() },
                 costUsd = msgs.mapNotNull { it.costUsd }.takeIf { it.isNotEmpty() }?.sum()?.let { Math.round(it * 1e10) / 1e10 },
                 reasoningCostUsd = msgs.mapNotNull { it.reasoningCostUsd }.takeIf { it.isNotEmpty() }?.sum()?.let { Math.round(it * 1e10) / 1e10 },
             )

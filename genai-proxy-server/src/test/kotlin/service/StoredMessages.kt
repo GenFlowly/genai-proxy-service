@@ -7,10 +7,12 @@ import com.genflowly.repository.ChatParents
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.ConversationRepository.ConversationHead
 import com.genflowly.repository.MessageHead
+import com.genflowly.repository.MessageSequenceIndex
 import com.genflowly.repository.NEWEST_MESSAGES
 import io.mockk.coEvery
 import io.mockk.every
 import kotlinx.coroutines.flow.asFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -24,6 +26,11 @@ fun ConversationRepository.stores(conversationId: String, messages: List<Message
     coEvery { repository.getConversationHead(any(), conversationId) } returns ConversationHead(null, emptyList(), emptyList())
     coEvery { repository.getNewestMessages(conversationId, any()) } returns heads.takeLast(NEWEST_MESSAGES)
     every { repository.messageHeads(conversationId, any(), any()) } answers { heads.filter { it.sequence >= (thirdArg<Int?>() ?: 0) }.asFlow() }
+    every { repository.messageHeadPages(conversationId, any(), any()) } answers {
+        val to = thirdArg<Int?>() ?: Int.MAX_VALUE
+        val all = messages.map { MessageHead.of(it, usageOf = null) }.filter { it.sequence in (secondArg<Int?>() ?: 0)..to }.sortedWith(ChatMap.ORDER)
+        flowOf(MessageSequenceIndex.Page(all, isInOrder = true, hasMore = false))
+    }
     coEvery { repository.getMessageHeads(conversationId, any(), any()) } answers { heads.filter { it.messageId in secondArg<List<String>>() } }
     coEvery { repository.getMessage(conversationId, any()) } answers { messages.firstOrNull { it.messageId == secondArg<String>() } }
     coEvery { repository.getThreadMessage(conversationId, any()) } answers { messages.firstOrNull { it.messageId == secondArg<String>() }?.forThread() }

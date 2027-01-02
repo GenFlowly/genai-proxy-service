@@ -115,34 +115,46 @@ internal suspend fun threadHeads(
 
 /**
  * A chat without its content, from its messages in [ORDER]: its [turns], who is who in it ([aliases]), and what the customer it was read for spent. All of it
- * comes from the whole chat, so every page numbers, names and counts alike.
+ * comes from the whole chat, so every page numbers, names and counts alike: where the messages aren't all of it, [before] stands for the
+ * turns before them.
  */
-internal class ChatMap(private val inOrder: List<MessageHead>, sameText: (MessageHead, MessageHead) -> Boolean) {
+internal class ChatMap(private val inOrder: List<MessageHead>, private val before: ChatTotals? = null, sameText: (MessageHead, MessageHead) -> Boolean) {
     val turns: List<ChatTurn> = turnsOf(inOrder, sameText)
-    val aliases: Map<String, String> = SharedMessageView.aliases(inOrder.map { it.author })
+    val aliases: Map<String, String> = SharedMessageView.aliases(before?.authors.orEmpty() + inOrder.map { it.author })
+    /** Whether the chat has turns before these. */
+    val isPart: Boolean get() = before != null
     private val ids = inOrder.mapTo(HashSet(inOrder.size)) { it.messageId }
+
+    /** How many turns the whole chat has before [turns]`[index]`. */
+    fun turnsBefore(index: Int): Int = (before?.turns ?: 0) + index
 
     operator fun contains(messageId: String): Boolean = messageId in ids
 
-    /** The reader's usage of every reply they made, those that belong to no turn included. */
-    fun vendorTotals(): List<VendorUsageTotals> = totalsOf(inOrder.mapNotNull { it.usage })
+    /** The usage of every reply [reader], for whom the messages were read, made, those that belong to no turn included. */
+    fun vendorTotals(reader: String): List<VendorUsageTotals> = ChatTotals.plus(of(reader).replies, totalsOf(inOrder.mapNotNull { it.usage }))
+
+    private fun of(reader: String) = before?.byAuthor?.get(reader) ?: AuthorTotals()
 
     /**
-     * The reader's usage in the turns before [end], a vendor's in one row: a reply that ran on more than one model counts each share under
+     * [reader]'s usage in the turns before [end], a vendor's in one row: a reply that ran on more than one model counts each share under
      * that model's vendor, as the apps count the turns they hold.
      */
-    fun usageBefore(end: Int): List<VendorUsageTotals> =
-        totalsOf(turns.subList(0, end).flatMap { it.replies }.mapNotNull { it.usage }.filter { it.isKnown }.flatMap(::byModel))
+    fun usageBefore(end: Int, reader: String): List<VendorUsageTotals> =
+        ChatTotals.plus(of(reader).byModel, totalsOf(turns.subList(0, end).flatMap { it.replies }.mapNotNull { it.usage }.filter { it.isKnown }.flatMap(::byModel)))
 
     /** The last instruction [reader] used in the turns before [end]. */
-    fun instructionBefore(end: Int, reader: String): InstructionRef? =
-        turns.subList(0, end).lastOrNull { it.prompt.author == reader && it.prompt.instructionId != null }?.prompt
-            ?.let { InstructionRef(it.instructionId!!, it.instructionVersion ?: "") }
+    fun instructionBefore(end: Int, reader: String): InstructionRef? = lastInstruction(turns.subList(0, end), reader) ?: of(reader).instruction
 
     companion object {
         val ORDER: Comparator<MessageHead> = MessageHead.ORDER
 
-        private fun byModel(reply: ReplyUsage): List<ReplyUsage> {
+        fun rounded(cost: Double): Double = Math.round(cost * 1e10) / 1e10
+
+        fun lastInstruction(turns: List<ChatTurn>, author: String): InstructionRef? =
+            turns.lastOrNull { it.prompt.author == author && it.prompt.instructionId != null }?.prompt
+                ?.let { InstructionRef(it.instructionId!!, it.instructionVersion ?: "") }
+
+        fun byModel(reply: ReplyUsage): List<ReplyUsage> {
             if (reply.shares.isEmpty()) return listOf(reply)
             // Shares carry no reasoning of their own: it stays with the reply's vendor.
             val own = reply.shares.indexOfFirst { it.aiVendor == reply.vendor }
@@ -161,21 +173,21 @@ internal class ChatMap(private val inOrder: List<MessageHead>, sameText: (Messag
             }
         }
 
-        private fun totalsOf(replies: List<ReplyUsage>): List<VendorUsageTotals> = replies.groupBy { it.vendor ?: "UNKNOWN" }.map { (vendor, ofVendor) ->
+        fun totalsOf(replies: List<ReplyUsage>): List<VendorUsageTotals> = replies.groupBy { it.vendor ?: "UNKNOWN" }.map { (vendor, ofVendor) ->
             VendorUsageTotals(
                 aiVendor = vendor,
-                inputTokens = ofVendor.sumOf { it.inputTokens ?: 0 },
-                outputTokens = ofVendor.sumOf { it.outputTokens ?: 0 },
-                totalTokens = ofVendor.sumOf { it.totalTokens ?: 0 },
-                tokensReadFromCache = ofVendor.sumOf { it.tokensReadFromCache ?: 0 },
-                reasoningTokens = ofVendor.sumOf { it.reasoningTokens ?: 0 },
+                inputTokens = ofVendor.sumOf { (it.inputTokens ?: 0).toLong() },
+                outputTokens = ofVendor.sumOf { (it.outputTokens ?: 0).toLong() },
+                totalTokens = ofVendor.sumOf { (it.totalTokens ?: 0).toLong() },
+                tokensReadFromCache = ofVendor.sumOf { (it.tokensReadFromCache ?: 0).toLong() },
+                reasoningTokens = ofVendor.sumOf { (it.reasoningTokens ?: 0).toLong() },
                 costUsd = sumOf(ofVendor.mapNotNull { it.costUsd }),
                 reasoningCostUsd = sumOf(ofVendor.mapNotNull { it.reasoningCostUsd }),
             )
         }
 
         /** Null when nothing had a price. */
-        private fun sumOf(costs: List<Double>): Double? = costs.takeIf { it.isNotEmpty() }?.sum()?.let { Math.round(it * 1e10) / 1e10 }
+        private fun sumOf(costs: List<Double>): Double? = costs.takeIf { it.isNotEmpty() }?.sum()?.let(::rounded)
     }
 }
 

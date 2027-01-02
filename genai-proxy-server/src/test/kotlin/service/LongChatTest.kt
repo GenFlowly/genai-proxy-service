@@ -26,6 +26,7 @@ import com.genflowly.models.ToolResult
 import com.genflowly.models.ShareRole
 import com.genflowly.models.retrieval.ConversationMessage as ThreadMessage
 import com.genflowly.repository.BuildSyncSequenceRepository
+import com.genflowly.repository.ChatTotalsRepository
 import com.genflowly.repository.CodingAuditRepository
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.CustomerBlockRepository
@@ -329,6 +330,79 @@ class LongChatTest {
         // 8 MB.
         instance.turn("large", "large-r39")
         assertEquals(82, numbersOf("large").size)
+    }
+
+    /** [turns] turns, `p0`, `r0` and so on, each reply of one input token. */
+    private suspend fun counted(chat: String, turns: Int) = store(chat, (0 until turns).flatMap { n ->
+        listOf(
+            row(chat, "$chat-p$n", "user", 2 * n + 1, "Ask $n", if (n == 0) null else "$chat-r${n - 1}"),
+            row(chat, "$chat-r$n", "assistant", 2 * n + 2, "Say $n", "$chat-p$n") + ("inputTokens" to n(1)),
+        )
+    })
+
+    private fun totalsOf(chat: String) = ddb.query {
+        it.tableName(CONTEXT_SNAPSHOTS_TABLE).keyConditionExpression("conversationId = :c").expressionAttributeValues(mapOf(":c" to s(chat)))
+    }.items().map { it.getValue("itemKey").s() }
+
+    /** Room for about 4,500 messages without their content, of the 6,000 there are. */
+    private val partOfIt = ConversationLimits(readHeapBytes = 4_500_000)
+
+    @Test
+    fun `a chat of more messages than one read may list opens, and its pages go back to its first turn`() = runBlocking<Unit> {
+        counted("long", 3_000)
+        val service = Instance(limits = partOfIt).service
+
+        val newest = service.getConversationPage("long", ada)
+        assertEquals(3_000L, newest.vendorTotals.single().inputTokens)
+        assertEquals(2, totalsOf("long").size, "what the first reader counted is kept")
+
+        val seen = mutableListOf<String>()
+        var page = newest
+        while (true) {
+            seen += page.promptAndResponseList.asReversed().map { it.promptMessageId!! }
+            val older = page.older ?: break
+            assertEquals(3_000 - seen.size, older.turns)
+            assertEquals(older.turns.toLong(), older.usage.single().inputTokens)
+            page = service.getConversationPage("long", ada, cursor = older.cursor)
+        }
+        assertEquals((2_999 downTo 0).map { "long-p$it" }, seen)
+        assertEquals(2, totalsOf("long").size, "a page back finds the same ones")
+    }
+
+    @Test
+    fun `an old reply that is generated again is counted once`() = runBlocking<Unit> {
+        counted("long", 3_000)
+        val instance = Instance(limits = partOfIt)
+        instance.service.getConversationPage("long", ada)
+
+        instance.service.addMessageInConversation(message("long", "long-r5", "assistant", "Again.", "long-p5").copy(inputTokens = 1))
+        repeat(2) { assertEquals(3_000L, instance.service.getConversationPage("long", ada).vendorTotals.single().inputTokens) }
+    }
+
+    @Test
+    fun `another reader of a long chat gets none of its owner's usage`() = runBlocking<Unit> {
+        counted("long", 3_000)
+        val service = Instance(limits = partOfIt).service
+        service.getConversationPage("long", ada)
+        assertFailsWith<ConversationAccessDeniedException> { service.getConversationPage("long", stranger) }
+
+        shares.shareConversationWithCustomer("long", ben, ada, ShareRole.VIEW)
+        val page = service.getConversationPage("long", ben)
+        assertEquals(emptyList(), page.vendorTotals)
+        assertEquals(emptyList(), page.older!!.usage)
+        assertNull(page.older!!.instruction)
+    }
+
+    @Test
+    fun `nothing is kept of a chat that is being deleted`() = runBlocking<Unit> {
+        counted("long", 3_000)
+        val conversations = Instance().conversations
+        ddb.updateItem {
+            it.tableName(CONVERSATION_TABLE).key(mapOf("customerId" to s(ada), "conversationId" to s("long"))).updateExpression("SET archivedAt = :now")
+                .expressionAttributeValues(mapOf(":now" to s(Instant.now().toString())))
+        }
+        conversations.chatTotals.save(ada, "long", "", ChatTotalsRepository.Saved(7, "{}"))
+        assertEquals(emptyList(), totalsOf("long"))
     }
 
     private suspend fun GenerationOrchestrator.regenerate(chat: String, prompt: String) =

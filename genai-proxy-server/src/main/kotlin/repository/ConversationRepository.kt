@@ -1405,6 +1405,12 @@ class ConversationRepository(
     /** Every message of the conversation without its content, in no order to rely on ([MessageSequenceIndex.heads]), or those numbered [from] on; usage only on [usageOf]'s replies. */
     fun messageHeads(conversationId: String, usageOf: String, from: Int? = null): Flow<MessageHead> = sequenceIndex.heads(conversationId, usageOf, from)
 
+    /** [messageHeads] a page at a time, up to the message numbered [to], with everyone's usage. */
+    fun messageHeadPages(conversationId: String, from: Int? = null, to: Int? = null): Flow<MessageSequenceIndex.Page> = sequenceIndex.pages(conversationId, usageOf = null, from, to)
+
+    /** The totals kept of a chat's oldest turns. */
+    val chatTotals = ChatTotalsRepository(dynamoDbClient)
+
     /**
      * The conversation's newest messages without their content, in its order, [NEWEST_MESSAGES] at least while it has as many: the end of
      * the message index, and those its row names ([recent], [ConversationHead.recentMessageIds]) that the index doesn't list yet. As many rows are read
@@ -1815,13 +1821,15 @@ class ConversationRepository(
     suspend fun createMessage(
         message: Message,
         preserveCreatedAt: Boolean = false,
-        owner: String? = null
+        owner: String? = null,
+        /** The message is stored already, in another place of its conversation that totals kept of it may count. */
+        moves: Boolean = false
     ) = withContext(Dispatchers.IO) {
         try {
             val stored = try {
                 val item = messageItem(message, preserveCreatedAt)
-                putInLiveConversation(item, owner ?: message.customerId, message.conversationId) ||
-                    (owner == null && otherOwnerOf(message)?.let { putInLiveConversation(item, it, message.conversationId) } == true)
+                putInLiveConversation(item, owner ?: message.customerId, message.conversationId, moves) ||
+                    (owner == null && otherOwnerOf(message)?.let { putInLiveConversation(item, it, message.conversationId, moves) } == true)
             } finally {
                 // Skipped for preserveCreatedAt copies (conversation forks) —
                 // those replay an already-counted historical message, so counting
@@ -1894,8 +1902,8 @@ class ConversationRepository(
         }
     }
 
-    /** Writes the message [item] if [owner]'s row of [conversationId] is live, both in one transaction; false if it isn't. */
-    private fun putInLiveConversation(item: Map<String, AttributeValue>, owner: String, conversationId: String): Boolean {
+    /** Writes the message [item] if [owner]'s row of [conversationId] is live, both in one transaction, and with it ends the chat's totals if it [moves]; false if it isn't. */
+    private fun putInLiveConversation(item: Map<String, AttributeValue>, owner: String, conversationId: String, moves: Boolean): Boolean {
         val live = ConditionCheck.builder()
             .tableName(CONVERSATION_TABLE)
             .key(conversationKey(owner, conversationId))
@@ -1907,8 +1915,11 @@ class ConversationRepository(
             dynamoDbClient.transactWriteItems(
                 TransactWriteItemsRequest.builder()
                     .transactItems(
-                        TransactWriteItem.builder().conditionCheck(live).build(),
-                        TransactWriteItem.builder().put(put).build()
+                        listOfNotNull(
+                            TransactWriteItem.builder().conditionCheck(live).build(),
+                            TransactWriteItem.builder().put(put).build(),
+                            if (moves) chatTotals.resetItem(owner, conversationId) else null
+                        )
                     )
                     .build()
             )
