@@ -87,7 +87,6 @@ data class ServingConfig(
                         threadBudgetBytes = positiveLong("CONVERSATION_THREAD_BUDGET_BYTES") ?: default.threadBudgetBytes,
                         pullPageHeapBytes = positiveLong("SYNC_PULL_PAGE_HEAP_BYTES") ?: default.pullPageHeapBytes,
                         wait = positiveLong("CONVERSATION_READ_WAIT_MS")?.milliseconds ?: default.wait,
-                        messages = positiveLong("CONVERSATION_MAX_MESSAGES")?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt() ?: default.messages,
                         pullPageReadBytes = positiveLong("SYNC_PULL_PAGE_READ_BYTES") ?: default.pullPageReadBytes,
                         forkBytesPerHour = positiveLong("CONVERSATION_FORK_BYTES_PER_HOUR") ?: default.forkBytesPerHour,
                     )

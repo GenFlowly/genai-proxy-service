@@ -1050,10 +1050,6 @@ class BuildSyncService(
                     context.reject(MESSAGES, id, SyncMessage.SYNC_UNKNOWN_CONVERSATION); iterator.remove(); progress = true; continue
                 }
                 if (id in thread.known) { iterator.remove(); progress = true; continue }
-                if (thread.full || !reads.limits.takesAnother(thread.newest.lastOrNull()?.sequence)) {
-                    thread.full = true
-                    context.reject(MESSAGES, id, SyncMessage.SYNC_CONVERSATION_FULL); iterator.remove(); progress = true; continue
-                }
                 val parentId = row.string("previousMessageId")?.takeIf { it.isNotBlank() }
                 if (parentId != null && parentId !in thread.known) {
                     if (pending.none { it.string("id") == parentId && it.string("conversationId") == conversationId && it !== row }) {

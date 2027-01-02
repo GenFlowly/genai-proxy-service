@@ -304,8 +304,6 @@ class ConversationReadsTest {
     fun `each refusal says what it is`() {
         val tooLarge = ConversationRefusedException.tooLarge()
         assertEquals(HttpStatusCode.PayloadTooLarge to ConversationMessage.CONVERSATION_TOO_LARGE, tooLarge.status to tooLarge.serverMessage)
-        val full = ConversationRefusedException.full()
-        assertEquals(HttpStatusCode.PayloadTooLarge to ConversationMessage.CONVERSATION_FULL, full.status to full.serverMessage)
         val turnFull = ConversationRefusedException.turnFull()
         assertEquals(HttpStatusCode.PayloadTooLarge to ConversationMessage.CONVERSATION_TURN_FULL, turnFull.status to turnFull.serverMessage)
         val forks = ConversationRefusedException.forkLimit(61)
@@ -314,21 +312,14 @@ class ConversationReadsTest {
     }
 
     @Test
-    fun `a conversation takes messages up to its maximum, 20,000 of them unless the server is told otherwise`() {
-        assertTrue(ConversationLimits().takesAnother(null) && ConversationLimits().takesAnother(19_998))
-        assertFalse(ConversationLimits().takesAnother(19_999), "the 20,000th has the number 19,999")
-        assertEquals(listOf(true, false), listOf(1, 2).map { ConversationLimits(messages = 3).takesAnother(it) })
-    }
-
-    @Test
     fun `every limit is read from its variable`() {
         val set = mapOf(
             "CONVERSATION_READ_HEAP_BYTES" to "1", "CONVERSATION_READ_BUDGET_BYTES" to "2", "CONVERSATION_READ_CLIENT_BUDGET_BYTES" to "3",
             "CONVERSATION_THREAD_BUDGET_BYTES" to "4", "SYNC_PULL_PAGE_HEAP_BYTES" to "5", "CONVERSATION_READ_WAIT_MS" to "6",
-            "CONVERSATION_MAX_MESSAGES" to "7", "SYNC_PULL_PAGE_READ_BYTES" to "8", "CONVERSATION_FORK_BYTES_PER_HOUR" to "9",
+            "SYNC_PULL_PAGE_READ_BYTES" to "8", "CONVERSATION_FORK_BYTES_PER_HOUR" to "9",
         )
         assertEquals(
-            ConversationLimits(1, 2, 3, 4, 5, 6.milliseconds, 7, 8, 9),
+            ConversationLimits(1, 2, 3, 4, 5, 6.milliseconds, 8, 9),
             ServingConfig.fromEnv("production", set::get).conversations
         )
         assertEquals(ConversationLimits(), ServingConfig.fromEnv("production") { null }.conversations)

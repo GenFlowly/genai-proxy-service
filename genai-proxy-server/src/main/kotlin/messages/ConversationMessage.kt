@@ -19,7 +19,6 @@ enum class ConversationMessage(override val english: String) : ServerMessage {
     AGENT_NOT_IN_CONVERSATION_SPACE("This agent can't be used in this chat. Code agents run on the Build page in Unbiase Code; other agents run in Chat."),
     /** Past what the server reads at once ([com.genflowly.config.ConversationLimits]). */
     CONVERSATION_TOO_LARGE("This chat is too long to open here. If it's yours, it still opens in Unbiase Code on your Mac. To keep going, start a new chat."),
-    CONVERSATION_FULL("This chat has reached its maximum length. Start a new chat to keep going."),
     /** One prompt with as many replies as a page of the conversation may show ([com.genflowly.config.ConversationLimits.turnBytes]). */
     CONVERSATION_TURN_FULL("This message can't take another reply. Send it again as a new message."),
     /** Shown in place of a reply that a page of the conversation has no room for. */

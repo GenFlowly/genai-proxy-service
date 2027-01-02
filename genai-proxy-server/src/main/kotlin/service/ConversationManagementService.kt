@@ -423,8 +423,8 @@ class ConversationManagementService(
 
     /**
      * The messages of [source] up to [forkAtMessageId], in the order the history endpoint renders, so "everything above the fork point"
-     * matches what the user saw. Anyone with the link can fork, into storage and an index that aren't theirs alone: one copy is no longer
-     * than a conversation may grow, and the hour's copies together stay within the customer's quota, from which this one is taken.
+     * matches what the user saw. Anyone with the link can fork, into storage and an index that aren't theirs alone, so an hour's copies
+     * together stay within the customer's quota ([takeForForking]).
      */
     private suspend fun contentToFork(source: Conversation, forkAtMessageId: String, customerId: String): ForkContent = reads.leased(customerId) {
         spendForkQuota(customerId, FORK_ATTEMPT_BYTES)
@@ -445,7 +445,6 @@ class ConversationManagementService(
             "messageId" to forkAtMessageId,
             "conversationId" to source.conversationId
         )
-        if (forkIndex >= reads.limits.messages) throw ConversationRefusedException.forkTooLarge()
         val messages = all.subList(0, forkIndex + 1)
         ForkContent(messages, takeForForking(customerId, source.conversationId, messages), all.sumOf(HeapWeight::ofHead) + messages.size * COPY_HEAP_BYTES)
     }
@@ -461,29 +460,38 @@ class ConversationManagementService(
     }
 
     /**
-     * Takes from the customer's quota what copies of [messages] store, or refuses them; answers the batches they are copied in. Only those
-     * messages are measured, and no more of them than a fork may copy. Measuring counts too, for a [COPIES_PER_READ]th of the bytes and as
-     * it goes on, so tries that are refused end as well; when the copies may go, only they count.
+     * Takes from the customer's quota what copies of [messages] store, or refuses them for now; answers the batches they are copied in. A
+     * fork larger than an hour's quota takes all of a full one, so none is ever too large, only too soon after others. Only those
+     * messages are measured, and until the copies may go, measuring counts too, for a [COPIES_PER_READ]th of the bytes, so tries that are
+     * refused end as well; when they may, only they count.
      */
     private suspend fun takeForForking(customerId: String, conversationId: String, messages: List<MessageHead>): List<ForkBatch> {
         val batches = mutableListOf<ForkBatch>()
+        // A full quota less what rounding may have cost it.
+        val whole = reads.limits.forkBytesPerHour - 1024
         var bytes = 0L
+        var isTaken = false
+        fun take() {
+            val spent = FORK_ATTEMPT_BYTES + batches.sumOf { it.measured }
+            val wanted = (bytes + FORK_ATTEMPT_BYTES).coerceAtMost(whole)
+            returnForkQuota(customerId, spent)
+            try {
+                spendForkQuota(customerId, wanted)
+            } catch (e: ConversationRefusedException) {
+                spendForkQuota(customerId, spent, wanted)
+                throw ConversationRefusedException.forkLimit(forkQuota.secondsUntil(customerId, wanted / 1024.0))
+            }
+            isTaken = true
+        }
         for (ids in messages.map { it.messageId }.chunked(FORK_BATCH_MESSAGES)) {
             val stored = maxOf(conversationRepository.getStoredBytes(conversationId, ids), ids.size * MIN_FORK_BYTES_PER_MESSAGE)
-            val batch = ForkBatch(ids, stored).also { batches += it }
+            val batch = ForkBatch(ids, stored)
             bytes += stored
-            spendForkQuota(customerId, batch.measured, wanted = bytes)
-            // More than the whole hour's quota is refused as such: waiting would never let it through.
-            if (bytes > reads.limits.forkBytesPerHour - FORK_ATTEMPT_BYTES) throw ConversationRefusedException.forkTooLarge()
+            if (!isTaken) spendForkQuota(customerId, batch.measured, wanted = (bytes + FORK_ATTEMPT_BYTES).coerceAtMost(whole))
+            batches += batch
+            if (!isTaken && bytes + FORK_ATTEMPT_BYTES >= whole) take()
         }
-        val measured = batches.sumOf { it.measured }
-        returnForkQuota(customerId, measured)
-        try {
-            spendForkQuota(customerId, bytes)
-        } catch (e: ConversationRefusedException) {
-            spendForkQuota(customerId, measured, wanted = bytes)
-            throw ConversationRefusedException.forkLimit(forkQuota.secondsUntil(customerId, (bytes + FORK_ATTEMPT_BYTES) / 1024.0))
-        }
+        if (!isTaken) take()
         return batches
     }
 

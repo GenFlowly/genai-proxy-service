@@ -301,7 +301,7 @@ class ConversationOwnerContractTest {
                     else page.toBuilder().items(page.items().filter { it.getValue("messageId").s() in listed }).build()
                 }
             }
-            val lagging = service(ConversationRepository(behind, logger, mockk(relaxed = true), sequence, ConversationReads(ConversationLimits(messages = 3))))
+            val lagging = service(ConversationRepository(behind, logger, mockk(relaxed = true), sequence))
             assertTrue(lagging.mayEngineRunTurn(id, eve, toStoredPrompt = false), "$space")
 
             val added = lagging.addMessageInConversation(message(id, eve, "user", "the editor's turn"))
@@ -309,8 +309,6 @@ class ConversationOwnerContractTest {
             for (who in listOf(ada, eve)) {
                 assertEquals(added, lagging.getLatestMessageId(id, who), "$space $who")
                 assertEquals("the editor's turn", lagging.getConversationPage(id, who, limit = 1).promptAndResponseList.single().prompt.prompt, "$space $who")
-                assertEquals("CONVERSATION_FULL", code { lagging.mayEngineRunTurn(id, who, toStoredPrompt = false) }, "$space $who")
-                assertEquals("CONVERSATION_FULL", code { lagging.resolveWritableConversationId(who, "REACT_APP", id, space = space) }, "$space $who")
             }
         }
     }

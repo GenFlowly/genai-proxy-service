@@ -3625,7 +3625,6 @@
         "SPACE_INVALID": "Unknown space {{space}}. Use chat or build.",
         "AGENT_NOT_IN_CONVERSATION_SPACE": "This agent can't be used in this chat. Code agents run on the Build page in Unbiase Code; other agents run in Chat.",
         "CONVERSATION_TOO_LARGE": "This chat is too long to open here. If it's yours, it still opens in Unbiase Code on your Mac. To keep going, start a new chat.",
-        "CONVERSATION_FULL": "This chat has reached its maximum length. Start a new chat to keep going.",
         "CONVERSATION_TURN_FULL": "This message can't take another reply. Send it again as a new message.",
         "CONVERSATION_REPLY_TOO_LARGE": "This part of the chat is too large to show.",
         "CONVERSATION_FORK_TOO_LARGE": "This chat is too long to fork from here. Fork it from an earlier response instead.",

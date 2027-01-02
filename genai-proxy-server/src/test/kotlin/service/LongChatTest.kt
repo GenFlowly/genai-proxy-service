@@ -84,7 +84,7 @@ class LongChatTest {
     private val ben = "CU-ben"
     private val stranger = "CU-stranger"
     private val openai = listOf(AIConfig(AIVendor.OPENAI, "m"))
-    private val small = ConversationLimits(messages = 100, readHeapBytes = 3_200_000)
+    private val small = ConversationLimits(readHeapBytes = 3_200_000)
 
     private val instructions = mockk<InstructionService>(relaxed = true)
 
@@ -315,17 +315,15 @@ class LongChatTest {
     // ─── The maximum ──────────────────────────────────────────────────────────
 
     @Test
-    fun `a chat is full at its number of messages, not at a size, and says so before anything is saved`() = runBlocking<Unit> {
+    fun `a chat takes messages without end, whatever their number or size`() = runBlocking<Unit> {
         val instance = Instance(limits = small)
-        chat("full", 50)
-        refusal(ConversationMessage.CONVERSATION_FULL) { instance.turn("full", "full-r49") }
-        assertEquals(100, numbersOf("full").size)
-        refusal(ConversationMessage.CONVERSATION_FULL) { instance.orchestrator.regenerate("full", "full-p49") }
-
-        chat("last", 49)
-        instance.turn("last", "last-r48")
-        assertEquals(100, numbersOf("last").size)
-        refusal(ConversationMessage.CONVERSATION_FULL) { instance.turn("last", "last-r48") }
+        chat("many", 20)
+        // As a chat numbers its messages once it has had that many.
+        store("many", listOf(row("many", "late-p", "user", 1_000_000, "Later?", "many-r19"), row("many", "late-r", "assistant", 1_000_001, "Later.", "late-p")))
+        instance.turn("many", "late-r")
+        assertEquals(44, numbersOf("many").size)
+        assertTrue(numbersOf("many").values.max() > 1_000_001)
+        assertTrue(instance.service.mayEngineRunTurn("many", ada, toStoredPrompt = false))
 
         chat("large", 40, size = 100_000)
         // 8 MB.

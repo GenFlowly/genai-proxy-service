@@ -684,7 +684,7 @@ class ConversationService(
      * too (PROJECT_NOT_IN_CONVERSATION_SPACE).
      * [prompt] from someone the conversation is shared with goes through the
      * content filter, since the owner and other recipients will see it. A
-     * conversation that was deleted or takes no more messages is refused (CONVERSATION_DELETED, CONVERSATION_FULL).
+     * conversation that was deleted is refused (CONVERSATION_DELETED). One takes messages without end: what a turn sends is cut to its model's context.
      */
     suspend fun resolveWritableConversationId(
         customerId: String,
@@ -727,7 +727,6 @@ class ConversationService(
                 throw ContentBlockedException(ModerationMessage.MESSAGE_CONTENT_BLOCKED)
             }
         }
-        requireRoom(newestOf(conversationId, conversation.customerId))
         return conversationId
     }
 
@@ -782,11 +781,6 @@ class ConversationService(
     private suspend fun newestOf(conversationId: String, owner: String): List<MessageHead> =
         conversationRepository.getNewestMessages(conversationId, conversationRepository.getConversationHead(owner, conversationId).recentMessageIds)
 
-    /** Refuses a turn (CONVERSATION_FULL) in a conversation that has as many messages as one takes. */
-    private fun requireRoom(newest: List<MessageHead>) {
-        if (!conversationRepository.reads.limits.takesAnother(newest.lastOrNull()?.sequence)) throw ConversationRefusedException.full()
-    }
-
     /** Refuses another reply (CONVERSATION_TURN_FULL) to the conversation's newest turn, which a new reply joins whatever prompt it answers. */
     private suspend fun requireRoomInTurn(conversationId: String, newest: List<MessageHead>) {
         if (TurnRoom(conversationRepository).isFull(conversationId, newest)) throw ConversationRefusedException.turnFull()
@@ -812,7 +806,6 @@ class ConversationService(
         }
         if (conversation.deleted) throw ConversationRefusedException.deleted()
         val newest = newestOf(conversationId, conversation.customerId)
-        requireRoom(newest)
         if (toStoredPrompt) requireRoomInTurn(conversationId, newest)
         return !conversationRepository.storesMoreThan(conversationId, conversationRepository.reads.limits.turnBytes)
     }

@@ -80,7 +80,7 @@ fun Route.registerGenerateTextRoutes(
                     body<ErrorResponse>()
                 }
                 code(HttpStatusCode.PayloadTooLarge) {
-                    description = "CONVERSATION_FULL: the conversation takes no more turns. CONVERSATION_TURN_FULL: this one takes no more replies, a new prompt does"
+                    description = "CONVERSATION_TURN_FULL: this turn takes no more replies, a new prompt does"
                     body<ErrorResponse>()
                 }
                 code(HttpStatusCode.ServiceUnavailable) {

@@ -156,14 +156,14 @@ class EnginePathRoutesTest {
 
     @Test
     fun `a turn the checks refuse never reaches the engine, on either route`() = testApplication {
-        coEvery { orchestrator.validateCallerInput(customer, any(), any(), any(), any(), any(), any(), "CONV-FULL", any(), any()) } throws ConversationRefusedException.full()
+        coEvery { orchestrator.validateCallerInput(customer, any(), any(), any(), any(), any(), any(), "CONV-FULL", any(), any()) } throws ConversationRefusedException.turnFull()
         app(onEngine)
         application { configureRequestErrors() }
         val full = requestJson.replace("\"conversationId\":null", "\"conversationId\":\"CONV-FULL\"")
         for ((route, body) in listOf(Routes.GENERATE_TEXT_STREAM to full, Routes.GENERATE_TEXT to full.replace(Regex("\"aiConfig\":(\\{[^}]*\\})"), "\"aiConfig\":[$1]"))) {
             val response = client.post(route) { bearerAuth("gfy_test"); contentType(ContentType.Application.Json); setBody(body) }
             assertEquals(HttpStatusCode.PayloadTooLarge, response.status, route)
-            assertContains(response.bodyAsText(), "CONVERSATION_FULL")
+            assertContains(response.bodyAsText(), "CONVERSATION_TURN_FULL")
         }
         coVerify(exactly = 0) { engine.streamTurn(any(), any()) }
         coVerify(exactly = 0) { engine.completeTurn(any(), any()) }
