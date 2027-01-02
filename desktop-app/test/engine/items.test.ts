@@ -100,6 +100,15 @@ describe('the engine as the runs\' item source (UA-613, UA-614)', () => {
     }
   });
 
+  it('reads the version of an instruction a run was picked with, and none for one the partition has not', async () => {
+    const path = '/api/v1/instruction/version?instructionId=INS-1&version=2';
+    const items = new EngineItems(async (request) => request.path === path
+      ? { status: 200, headers: {}, body: Buffer.from(JSON.stringify({ id: 'INS-1', version: 2, name: 'Reviewer', instruction: 'Cite every source.' })) }
+      : { status: 404, headers: {}, body: Buffer.from(JSON.stringify({ code: 'INSTRUCTION_VERSION_NOT_FOUND' })) });
+    expect(await items.instruction('local', 'INS-1', '2')).toEqual({ id: 'INS-1', name: 'Reviewer', version: '2', text: 'Cite every source.' });
+    expect(await items.instruction('local', 'INS-1', '9')).toBeNull();
+  });
+
   it('the MCP port calls the engine\'s Mac-run servers, loading them first', async () => {
     const engine = fakeEngine();
     const called: string[] = [];

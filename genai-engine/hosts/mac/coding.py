@@ -128,8 +128,9 @@ async def create_job(customer_id: str, run_id: str, node_id: str, runner_id: str
     job_id = job_id or f"job_{uuid.uuid4().hex}"
     record = {
         "jobId": job_id, "runId": run_id, "nodeId": node_id, "status": QUEUED, "settings": settings or {},
-        "prompt": prompt or "", "preferences": preferences, "instructions": instructions, "lastSeq": 0, "createdAt": clock.now_iso(),
+        "prompt": prompt or "", "preferences": preferences, "lastSeq": 0, "createdAt": clock.now_iso(),
         "startedAt": None, "endedAt": None, "errorCode": None,
+        # Only named: the app reads its text from the store, so a job can't bring one of its own.
         **({"instructionId": instructions["id"], "instructionVersion": instructions["version"]} if instructions else {}),
     }
 

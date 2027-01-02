@@ -102,7 +102,8 @@ class CodingOnTheMacTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(self.electron.posts, [("/coding/jobs", record)], "the record goes to Electron's runner, nothing else")
         self.assertEqual((record["jobId"], record["status"], record["prompt"]), ("job_local_1", "queued", "Fix it"))
-        self.assertEqual(record["instructions"]["text"], "Cite every source.")
+        self.assertEqual((record["instructionId"], record["instructionVersion"]), ("INS-1", "2"))
+        self.assertNotIn("Cite every source.", str(record))
         self.assertTrue(await coding.is_online(P, "runner-1"), "the runner is this Mac's own: online whenever the sidecar is")
 
         await coding._watchers["job_local_1"]

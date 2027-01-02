@@ -28,15 +28,11 @@ def pending_job_ids(state, account: str) -> list[str]:
     return ids
 
 
-# What the record here has for the runner alone: the instruction itself goes up as an instruction, and the job names it.
-_ONLY_HERE = frozenset({"lastSeq", "instructions"})
-
-
 def record_of(db, account: str, job_id: str) -> Optional[dict]:
     row = db.conn().execute("SELECT record, status FROM coding_jobs WHERE job_id = ? AND account_id = ?", (job_id, account)).fetchone()
     if row is None:
         return None
-    record = {k: v for k, v in json.loads(row["record"]).items() if v is not None and k not in _ONLY_HERE}
+    record = {k: v for k, v in json.loads(row["record"]).items() if v is not None and k != "lastSeq"}
     return {**record, "jobId": job_id, "status": row["status"]}
 
 

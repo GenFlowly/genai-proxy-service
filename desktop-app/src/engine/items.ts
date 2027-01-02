@@ -1,4 +1,5 @@
 import type { CloudKey } from '../connectors/keys';
+import { pickInstruction, type PickedInstruction } from '../facade/handlers/instructions';
 import type { BuildStore, CodingPreference, CodingScope, LocalMcpServer, McpServerRef, Partition, StoredConnector } from '../store/buildStore';
 import { LOCAL_PARTITION } from '../store/buildStore';
 import type { EngineReply, EngineRequest } from './unixHttp';
@@ -32,6 +33,8 @@ export interface ItemSource {
   preference(partition: Partition, scope: CodingScope, id: string): Pick<CodingPreference, 'level' | 'mcpServers'> | null;
   resolvePreference(partition: Partition, query: { conversationId?: string | null; agentId?: string | null; testRun?: boolean }): ResolvedPreference;
   savePreference(partition: Partition, input: { scope: CodingScope; id: string; level: string; mcpServers?: McpServerRef[] }): Promise<SavedPreference>;
+  /** A published version of an instruction the partition has, its parts' text in place; null when it has none such. Rejects when it could not be read. */
+  instruction(partition: Partition, id: string, version: string): Promise<PickedInstruction | null>;
   /** The partition's memories that match, best first, at most `limit`. Rejects when they could not be searched. */
   memories(partition: Partition, query: string, limit: number): Promise<RecalledMemory[]>;
   memory(partition: Partition, id: string): Promise<RecalledMemory | null>;
@@ -44,6 +47,10 @@ export type AfterLoad = (partition: Partition, connectors: readonly StoredConnec
 export function storeItems(store: BuildStore, afterLoad?: AfterLoad): ItemSource {
   return {
     memories: async () => [],
+    instruction: async (partition, id, version) => {
+      const picked = pickInstruction(store, partition, id, version);
+      return picked instanceof Response ? null : picked;
+    },
     memory: async () => null,
     load: async (partition) => { await afterLoad?.(partition, store.connectors(partition)); },
     connector: (partition, id) => store.connector(partition, id),
@@ -70,6 +77,7 @@ export class SwitchedItems implements ItemSource {
   preference(partition: Partition, scope: CodingScope, id: string) { return this.current.preference(partition, scope, id); }
   resolvePreference(partition: Partition, query: Parameters<ItemSource['resolvePreference']>[1]): ResolvedPreference { return this.current.resolvePreference(partition, query); }
   savePreference(partition: Partition, input: Parameters<ItemSource['savePreference']>[1]): Promise<SavedPreference> { return this.current.savePreference(partition, input); }
+  instruction(partition: Partition, id: string, version: string): Promise<PickedInstruction | null> { return this.current.instruction(partition, id, version); }
   memories(partition: Partition, query: string, limit: number): Promise<RecalledMemory[]> { return this.current.memories(partition, query, limit); }
   memory(partition: Partition, id: string): Promise<RecalledMemory | null> { return this.current.memory(partition, id); }
 }
@@ -269,6 +277,12 @@ export class EngineItems implements ItemSource {
     } catch {
       return null;
     }
+  }
+
+  async instruction(partition: Partition, id: string, version: string): Promise<PickedInstruction | null> {
+    const found = await this.get(partition, `/instruction/version?instructionId=${encodeURIComponent(id)}&version=${encodeURIComponent(version)}`);
+    if (!found || !isString(found.instruction)) return null;
+    return { id, name: isString(found.name) ? found.name : '', version, text: found.instruction };
   }
 
   async memories(partition: Partition, query: string, limit: number): Promise<RecalledMemory[]> {
