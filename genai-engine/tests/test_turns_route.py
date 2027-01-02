@@ -214,6 +214,17 @@ class TurnsRouteTest(unittest.TestCase):
                 answered = client().post(f"/turns/generate-text{path}", json=body, headers={"X-Customer-Id": "cust-1"})
                 self.assertEqual((answered.status_code, answered.json()), (409, {"code": "GENERATION_RUN_ID_TAKEN"}))
 
+    def test_a_request_sent_again_is_told_apart_before_anything_of_it_is_saved(self):
+        given = "eng_cust-1_" + "0123456789abcdef" * 2
+        with patch.object(route, "_ready", return_value=True), patch.object(route, "store"), \
+                patch.object(runs, "require_free", AsyncMock(side_effect=runs.RunIdTaken(given, False))) as asked, \
+                patch.object(turns, "start", AsyncMock()) as start:
+            for path, body in (("-stream", BODY), ("", {**BODY, "aiConfig": [BODY["aiConfig"]]})):
+                answered = client().post(f"/turns/generate-text{path}?runId={given}", json=body, headers={"X-Customer-Id": "cust-1"})
+                self.assertEqual((answered.status_code, answered.json()), (409, {"code": "GENERATION_RUN_ID_TAKEN"}))
+            asked.assert_awaited_with(given)
+            start.assert_not_called()
+
     def test_while_no_run_can_be_recorded_the_proxy_hears_so(self):
         """Once from the start that waited for it, then before anything of a turn is saved."""
         for path, body in (("-stream", BODY), ("", {**BODY, "aiConfig": [BODY["aiConfig"]]})):

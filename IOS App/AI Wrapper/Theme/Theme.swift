@@ -102,6 +102,18 @@ enum AppTheme {
 
     // Success
     static let success = Color(uiColor: UI.success)
+    /// The letters of a tag on a faint fill of its own `color`: the accents alone are too light for text there.
+    static func tagText(_ color: Color) -> Color {
+        let accent = UIColor(color)
+        return Color(uiColor: UIColor { traits in
+            var (r, g, b, a): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
+            var (tr, tg, tb, ta): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
+            accent.resolvedColor(with: traits).getRed(&r, green: &g, blue: &b, alpha: &a)
+            UI.textPrimary.resolvedColor(with: traits).getRed(&tr, green: &tg, blue: &tb, alpha: &ta)
+            let share = 0.4
+            return UIColor(red: r + (tr - r) * share, green: g + (tg - g) * share, blue: b + (tb - b) * share, alpha: a)
+        })
+    }
     static let successSubtle = Color(uiColor: UI.successSubtle)
 
     // Surfaces

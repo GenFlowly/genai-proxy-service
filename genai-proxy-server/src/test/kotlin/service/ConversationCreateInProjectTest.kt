@@ -47,7 +47,7 @@ class ConversationCreateInProjectTest {
     fun `new conversation is created inside an existing project`() = runTest {
         coEvery { projectRepo.getProject(cust, proj) } returns project()
         val created = slot<Conversation>()
-        coEvery { conversationRepo.createConversation(capture(created)) } returns Unit
+        coEvery { conversationRepo.createConversation(capture(created), any()) } returns true
 
         val id = service.resolveWritableConversationId(cust, client, conversationId = null, projectId = proj)
 
@@ -59,7 +59,7 @@ class ConversationCreateInProjectTest {
     fun `unknown project is dropped rather than failing the generation`() = runTest {
         coEvery { projectRepo.getProject(cust, "PRJGONE") } returns null
         val created = slot<Conversation>()
-        coEvery { conversationRepo.createConversation(capture(created)) } returns Unit
+        coEvery { conversationRepo.createConversation(capture(created), any()) } returns true
 
         service.resolveWritableConversationId(cust, client, conversationId = null, projectId = "PRJGONE")
 
@@ -75,13 +75,13 @@ class ConversationCreateInProjectTest {
 
         assertEquals("conv-9", id)
         coVerify(exactly = 0) { projectRepo.getProject(any(), any()) }
-        coVerify(exactly = 0) { conversationRepo.createConversation(any()) }
+        coVerify(exactly = 0) { conversationRepo.createConversation(any(), any()) }
     }
 
     @Test
     fun `no project lookup happens when none was requested`() = runTest {
         val created = slot<Conversation>()
-        coEvery { conversationRepo.createConversation(capture(created)) } returns Unit
+        coEvery { conversationRepo.createConversation(capture(created), any()) } returns true
 
         service.resolveWritableConversationId(cust, client, conversationId = null, projectId = null)
 

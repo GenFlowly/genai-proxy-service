@@ -19,7 +19,18 @@ import com.genflowly.models.BatchGenerateTextResponse
 import com.genflowly.models.GenerateTextRequest
 import com.genflowly.models.GenerateTextResponse
 import com.genflowly.models.Message
+import com.genflowly.config.respondKeptOpen
+import com.genflowly.di.AppScope
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.errorResponseOf
+import com.genflowly.service.SentTurn
+import com.genflowly.utils.redactedForLog
+import io.ktor.serialization.kotlinx.json.DefaultJson
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import org.slf4j.LoggerFactory
 import com.genflowly.service.EnginePathSwitch
 import com.genflowly.providers.EngineIdentity
@@ -27,8 +38,6 @@ import com.genflowly.service.EngineTurnRelay
 import com.genflowly.service.ExchangeSideEffects
 import com.genflowly.service.GenerationOrchestrator
 import com.genflowly.service.GenerationPath
-import io.ktor.http.ContentType
-import io.ktor.server.response.respondText
 import com.genflowly.service.CustomerProfileService
 
 private val logger = LoggerFactory.getLogger("GenerateTextRoute")
@@ -41,7 +50,9 @@ fun Route.registerGenerateTextRoutes(
     logContent: Boolean = false,
     enginePath: EnginePathSwitch = EnginePathSwitch.OFF,
     engineRelay: EngineTurnRelay? = null,
+    appScope: AppScope = AppScope(),
 ) {
+    val inTheMaking = AnswersInTheMaking(appScope)
     authenticate("auth0", "apiKey") {
         post(Routes.GENERATE_TEXT, {
             tags("Generation")
@@ -57,7 +68,10 @@ fun Route.registerGenerateTextRoutes(
                     "tool-calling message's id) to get the final answer. Works across all vendors. " +
                     "Structured output: pass responseSchema (a JSON Schema object) and the " +
                     "response text is guaranteed-parseable JSON matching that schema, enforced " +
-                    "by the vendor's native structured-output mechanism. Mutually exclusive with tools."
+                    "by the vendor's native structured-output mechanism. Mutually exclusive with tools. " +
+                    "Repeating: pass a generationId of your own (e.g. a new UUID) and, if the connection " +
+                    "breaks, send the same request again: it is answered with the first one's replies. " +
+                    "The body of a reply that takes long starts with spaces, which JSON allows."
             request {
                 body<GenerateTextRequest> {
                     description = "Prompt, AI vendor configuration and conversation context"
@@ -68,7 +82,8 @@ fun Route.registerGenerateTextRoutes(
                 code(HttpStatusCode.OK) {
                     description = "One result per requested AI configuration, in its order. When some fail and " +
                             "others answer, a failed one has `error` ({error, code, params}) and no messageId; " +
-                            "the request fails only when all of them did"
+                            "the request fails only when all of them did, and within 15 seconds: after that " +
+                            "the status is already sent, and each result has its `error`"
                     body<BatchGenerateTextResponse>()
                 }
                 code(HttpStatusCode.BadRequest) {
@@ -123,73 +138,114 @@ fun Route.registerGenerateTextRoutes(
                     logger.info("GenerateText request payload: {}", request)
                 }
 
-                // The engine path (UA-583); a request the engine doesn't take runs on the Kotlin path.
-                if (engineRelay != null && enginePath.pathFor(customerId) == GenerationPath.ENGINE &&
-                    generationOrchestrator.validateCallerInput(
-                        customerId, request.aiConfig, request.prompt.attachments, request.tools,
-                        request.toolResults, request.responseSchema, request.agentId, request.conversationId,
-                        request.prompt, request.selectedResponseId,
-                    )
-                ) {
-                    val answered = engineRelay.complete(
-                        EngineIdentity(customerId, client), engineJson.encodeToString(GenerateTextRequest.serializer(), request),
-                    )
-                    if (answered != null) {
-                        replies(answered).forEach { it.tellIndex(customerId, exchangeSideEffects) }
-                        call.respondText(answered, ContentType.Application.Json)
-                        return@post
+                val developerKeyId = call.developerApiKeyId()
+                val adminPanel = customerProfileService.isAdminPanelToken(call.authenticatedAzp())
+                val requestJson = engineJson.encodeToString(GenerateTextRequest.serializer(), request)
+                val sent = SentTurn.of(customerId, request.generationId, requestJson)
+
+                /** The replies, as the response's JSON. */
+                suspend fun answer(): String {
+                    // The engine path (UA-583); a request the engine doesn't take runs on the Kotlin path.
+                    if (engineRelay != null && enginePath.pathFor(customerId) == GenerationPath.ENGINE &&
+                        generationOrchestrator.validateCallerInput(
+                            customerId, request.aiConfig, request.prompt.attachments, request.tools,
+                            request.toolResults, request.responseSchema, request.agentId, request.conversationId,
+                            request.prompt, request.selectedResponseId,
+                        )
+                    ) {
+                        val answered = engineRelay.complete(EngineIdentity(customerId, client), requestJson, sent?.engineRunId(customerId))
+                        if (answered != null) {
+                            replies(answered).forEach { it.tellIndex(customerId, exchangeSideEffects) }
+                            return answered
+                        }
                     }
-                }
 
-                val responseMessageList = generationOrchestrator
-                    .processTextGenerateRequest(
-                        request.aiConfig,
-                        request.prompt.instructionId,
-                        request.prompt.instructionVersion,
-                        request.prompt.prompt,
-                        request.conversationId,
-                        request.selectedResponseId,
-                        request.client,
-                        customerId,
-                        request.agentic,
-                        request.prompt.attachments,
-                        request.tools,
-                        request.toolChoice,
-                        request.toolResults,
-                        request.responseSchema,
-                        request.useLearnedPreferences,
-                        request.agentId,
-                        request.projectId,
-                        developerKeyId = call.developerApiKeyId(),
-                        adminPanel = customerProfileService.isAdminPanelToken(call.authenticatedAzp())
-                    )
+                    val responseMessageList = generationOrchestrator
+                        .processTextGenerateRequest(
+                            request.aiConfig,
+                            request.prompt.instructionId,
+                            request.prompt.instructionVersion,
+                            request.prompt.prompt,
+                            request.conversationId,
+                            request.selectedResponseId,
+                            request.client,
+                            customerId,
+                            request.agentic,
+                            request.prompt.attachments,
+                            request.tools,
+                            request.toolChoice,
+                            request.toolResults,
+                            request.responseSchema,
+                            request.useLearnedPreferences,
+                            request.agentId,
+                            request.projectId,
+                            developerKeyId = developerKeyId,
+                            adminPanel = adminPanel,
+                            sent = sent,
+                        )
 
-                val generateTextResponseList =
-                    mutableListOf<GenerateTextResponse>()
-
-                responseMessageList.forEach { message ->
-                    generateTextResponseList.add(createResponse(message))
-                }
-
-                responseMessageList.firstOrNull { it.messageId.isNotEmpty() }?.let { message ->
-                    exchangeSideEffects.launchAsync(
-                        customerId = customerId,
-                        conversationId = message.conversationId,
-                        responseMessageId = message.messageId,
-                        learnFromConversation = request.learnFromConversation,
-                        // Every vendor's response is saved before this point, so
-                        // the turn is complete
-                        turnMessageId = message.previousMessageId,
-                        expectedResponses = 1,
+                    // A reply read from the store (it has its time) was learned from and indexed when it was made.
+                    responseMessageList.firstOrNull { it.messageId.isNotEmpty() && it.createdAt == null }?.let { message ->
+                        exchangeSideEffects.launchAsync(
+                            customerId = customerId,
+                            conversationId = message.conversationId,
+                            responseMessageId = message.messageId,
+                            learnFromConversation = request.learnFromConversation,
+                            // Every vendor's response is saved before this point, so
+                            // the turn is complete
+                            turnMessageId = message.previousMessageId,
+                            expectedResponses = 1,
+                        )
+                    }
+                    return BATCH_JSON.encodeToString(
+                        BatchGenerateTextResponse.serializer(), BatchGenerateTextResponse(results = responseMessageList.map(::createResponse)),
                     )
                 }
 
-                call.respond(BatchGenerateTextResponse(results = generateTextResponseList))
+                call.respondKeptOpen(inTheMaking.of(sent) { answer() }) { e ->
+                    logger.error("GenerateText failed after its response had begun", e.redactedForLog())
+                    BATCH_JSON.encodeToString(BatchGenerateTextResponse.serializer(), failedResponse(request, e))
+                }
             }
         }
     }
 }
 
+/** The JSON of a response, as `call.respond` writes it. */
+private val BATCH_JSON = DefaultJson
+
+/** The requests that are being answered, each on [scope], so none ends with its caller's connection. */
+private class AnswersInTheMaking(private val scope: AppScope) {
+    private val answers = ConcurrentHashMap<SentTurn, Deferred<Result<String>>>()
+
+    /** [make]'s answer; a request that is [sent] again meanwhile waits for the same. Later its replies are stored, and it gets those. */
+    fun of(sent: SentTurn?, make: suspend () -> String): Deferred<Result<String>> {
+        val answer = scope.async(start = CoroutineStart.LAZY) { runCatching { make() } }
+        if (sent != null) {
+            answers.putIfAbsent(sent, answer)?.let { first ->
+                answer.cancel()
+                return first
+            }
+            answer.invokeOnCompletion { answers.remove(sent, answer) }
+        }
+        answer.start()
+        return answer
+    }
+}
+
+/** A request that failed after its status went out: each of its models has the error, as one that fails beside others. */
+private fun failedResponse(request: GenerateTextRequest, e: Throwable): BatchGenerateTextResponse {
+    val error = errorResponseOf(e, GeneralMessage.INTERNAL_ERROR)
+    return BatchGenerateTextResponse(
+        request.aiConfig.map { config ->
+            GenerateTextResponse(
+                text = error.error, aiVendor = config.aiVendor.name, conversationId = error.params?.get("conversationId") ?: request.conversationId.orEmpty(),
+                messageId = null,
+                error = Json.encodeToJsonElement(ErrorResponse.serializer(), error),
+            )
+        }
+    )
+}
 
 private val toolCallsJsonParser = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
 

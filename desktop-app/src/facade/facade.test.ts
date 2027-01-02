@@ -81,6 +81,7 @@ describe('the facade', () => {
     token: async (account) => (account === signedInNow ? token : null),
     apiOrigin: api.origin,
     online: () => true,
+    reachesCloud: async () => true,
     fetch: (url, init) => fetch(url, init),
     userAgent: 'GenflowlyDesktop/0.2.1 test',
     accountGone,
@@ -379,11 +380,25 @@ describe('the facade', () => {
       expect([response.status, (await response.json()).code]).toEqual([status, code]);
     });
 
-    it("a change doesn't go out while this Mac has no way to our API, and is OFFLINE; a read is tried", async () => {
+    it("a change doesn't go out while this Mac has no way to our API, and is OFFLINE; a read asks first whether our cloud answers", async () => {
       identity = SIGNED_IN;
       const cut = createFacade({ ...options(), online: () => false });
       const send = async (method: string) => (await cut(new Request(`${ORIGIN}/api/v1/instructions`, { method, headers: { authorization: auth() } }))).status;
       expect([await send('POST'), await send('DELETE'), api.seen.length, await send('GET'), api.seen.length]).toEqual([503, 503, 0, 200, 1]);
+    });
+
+    it('a read is OFFLINE at once, and never sent, while our cloud is out of reach (UA-670)', async () => {
+      identity = SIGNED_IN;
+      const cut = createFacade({ ...options(), reachesCloud: async () => false, fetch: () => new Promise(() => undefined) });
+      const response = await cut(new Request(`${ORIGIN}/api/v1/instructions`, { headers: { authorization: auth() } }));
+      expect([response.status, (await response.json()).code]).toEqual([503, FACADE_CODES.OFFLINE]);
+    });
+
+    it('a read that waited to hear whether our cloud answers is refused once somebody else is in use', async () => {
+      identity = SIGNED_IN;
+      const cut = createFacade({ ...options(), reachesCloud: async () => { identity = LOCAL; return true; } });
+      const response = await cut(new Request(`${ORIGIN}/api/v1/instructions`, { headers: { authorization: auth() } }));
+      expect([(await response.json()).code, api.seen.length]).toEqual([FACADE_CODES.ACCOUNT_CHANGED, 0]);
     });
 
     it('tells the identity service when the server says the account is gone, on the account routes only', async () => {

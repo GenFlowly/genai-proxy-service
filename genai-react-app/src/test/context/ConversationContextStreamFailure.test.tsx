@@ -39,7 +39,6 @@ jest.mock('../../context/AuthContext', () => ({
 jest.mock('../../context/AIContext', () => ({
     useAI: () => ({
         config: mockConfig,
-        setSupplementalText: jest.fn(),
         customerInstructions: [],
         systemPrompt: '',
         setSystemPrompt: jest.fn(),

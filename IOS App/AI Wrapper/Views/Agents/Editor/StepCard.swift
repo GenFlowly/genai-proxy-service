@@ -29,6 +29,12 @@ struct StepCard: View {
                     .padding(.horizontal, 14).padding(.bottom, 12)
                     .accessibilityIdentifier("agent-steps-desktop-only-\(id)")
             }
+            if let note = model.modelNote(node) {
+                Text(note)
+                    .webText(13, lineHeight: 18).foregroundStyle(AppTheme.danger)
+                    .padding(.horizontal, 14).padding(.bottom, 10)
+                    .accessibilityIdentifier("agent-steps-note-\(id)")
+            }
             ForEach(issues, id: \.self) { issue in
                 Text(issue.message)
                     .webText(13, lineHeight: 18).foregroundStyle(AppTheme.danger)

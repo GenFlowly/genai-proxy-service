@@ -22,8 +22,6 @@ interface AIContextType {
     setThinkingLevelForAIVendor: (aiVendor: string, thinkingLevel: string) => void
     activeBlockId: string
     setActiveBlockId: (id: string) => void
-    supplementalText: string
-    setSupplementalText: (text: string) => void
     customerInstructions: InstructionResponse[]
     systemPrompt: string
     setSystemPrompt: (prompt: string) => void
@@ -46,7 +44,6 @@ const AIContext = createContext<AIContextType | undefined>(undefined)
 export const AIProvider = ({ children }: { children: ReactNode }) => {
     const [config, setConfig] = useState<AIConfig[]>([])
     const [activeBlockId, setActiveBlockId] = useState<string>('')
-    const [supplementalText, setSupplementalText] = useState<string>('')
     const { customerInstructions, customerId, aiConfigPreferences, aiVendorAPIKeyStatusList } = useAuth()
     const [systemPrompt, setSystemPrompt] = useState<string>('')
     const [selectedInstructionId, setSelectedInstructionId] = useState<string | null>(null)
@@ -223,8 +220,6 @@ export const AIProvider = ({ children }: { children: ReactNode }) => {
                 setThinkingLevelForAIVendor,
                 activeBlockId,
                 setActiveBlockId,
-                supplementalText,
-                setSupplementalText,
                 customerInstructions,
                 systemPrompt,
                 setSystemPrompt,
@@ -253,8 +248,6 @@ export const useAI = (): AIContextType => {
             setThinkingLevelForAIVendor: () => { },
             activeBlockId: '',
             setActiveBlockId: () => { },
-            supplementalText: '',
-            setSupplementalText: () => { },
             customerInstructions: [],
             systemPrompt: '',
             setSystemPrompt: () => { },

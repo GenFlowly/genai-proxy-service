@@ -10,7 +10,7 @@ import { reattachRun } from '../../services/reattachRunService'
 // The same objects on every render, as the real contexts give them
 const mockAuth = { customerId: 'user123', isAuthenticated: true, isSessionAuthenticated: true, getAccessTokenSilently: async () => 'token' }
 const mockAI = {
-    config: [{ aiVendor: 'OPENAI', model: 'gpt-4' }], setSupplementalText: () => undefined, customerInstructions: [], systemPrompt: '',
+    config: [{ aiVendor: 'OPENAI', model: 'gpt-4' }], customerInstructions: [], systemPrompt: '',
     setSystemPrompt: () => undefined, selectedInstructionId: null, setSelectedInstructionId: () => undefined, selectedAgentId: null,
 }
 const mockToast = { showToast: () => undefined }

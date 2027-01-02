@@ -20,6 +20,8 @@ export interface FacadeOptions {
   apiOrigin: string;
   /** Whether this Mac has a network and an address to send a change to (serverCall). */
   online: () => boolean;
+  /** Whether a read can get through to our API (Connectivity.reachesCloud): one that can't is OFFLINE now, not once the network gives up. */
+  reachesCloud: () => Promise<boolean>;
   fetch: FetchLike;
   userAgent?: string;
   /** Hears the account whose forwarded call about itself the server answered 404 or 410: it is gone. */
@@ -212,7 +214,8 @@ export function createFacade(options: FacadeOptions): (raw: Request) => Promise<
     const token = routeClass === 'public' ? null : await options.token(request.partition);
     if (routeClass === 'forward') {
       // The token and the claims are of the account the call was let in for, or it doesn't go out.
-      const response = changed() ?? (token && (!change || options.online()) ? null : offline(feature));
+      const open = change ? options.online() : await options.reachesCloud();
+      const response = changed() ?? (token && open ? null : offline(feature));
       if (response) return { response, routeClass };
     }
     const sent = routeClass === 'forward' && request.method === 'POST' && request.path === '/v1/onboard' ? onboardBody(body, options.onboardClaims?.() ?? null) : body;

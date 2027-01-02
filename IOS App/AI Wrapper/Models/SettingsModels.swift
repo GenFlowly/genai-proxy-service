@@ -400,6 +400,14 @@ struct CustomerRequestAgentEntry: Codable, Equatable {
     var graphId: String
     var enabled: Bool
     var updatedAt: String?
+    /// The model that the account's own agent names and its vendor no longer has, and the one that runs instead.
+    var missingModel: MissingModel?
+}
+
+struct MissingModel: Codable, Equatable {
+    var aiVendor: String
+    var model: String
+    var runsOn: String
 }
 
 struct CustomerRequestAgentStatus: Codable, Equatable, Identifiable {

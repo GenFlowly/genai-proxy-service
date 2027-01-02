@@ -730,7 +730,9 @@ class ConversationService(
         conversationId: String? = null,
         projectId: String? = null,
         prompt: String? = null,
-        space: Space = Space.CHAT
+        space: Space = Space.CHAT,
+        /** The id a new conversation gets; one that has it already is the caller's, made by the same request sent before. */
+        newConversationId: String? = null,
     ): String {
         if (conversationId.isNullOrBlank()) {
             // A project that doesn't exist for this customer is dropped rather
@@ -747,7 +749,10 @@ class ConversationService(
                     null
                 }
             }
-            return createConversation(customerId, client, validProjectId, space)
+            if (newConversationId == null) return createConversation(customerId, client, validProjectId, space)
+            val conversation = Conversation(newConversationId, customerId, client, validProjectId, space)
+            if (conversationRepository.createConversation(conversation, onlyNew = true)) return newConversationId
+            return resolveWritableConversationId(customerId, client, newConversationId, prompt = prompt, space = space)
         }
         // Enforce that the caller can write to this conversation. New conversations
         // just created above have no shares yet, so this check only applies when

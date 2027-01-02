@@ -32,13 +32,15 @@ export const SAFE_CHANGES = [
     'stop-reply',
     /** An upload address nobody has used yet, and the same bytes to the same address. */
     'file-upload',
+    /** A message with a generationId of its own: our server answers a repeat with the first one's reply. */
+    'turn',
 ] as const
 
 export type SafeChange = (typeof SAFE_CHANGES)[number]
 
 /**
  * The codes that say the server did nothing of the call. RATE_LIMITED is answered before the call is read, SERVER_BUSY
- * before the work starts, but for the first message of a chat (generateTextStreamService). A starting engine
+ * before the work starts. A starting engine
  * (ENGINE_STARTING) has done nothing either; fetchWithRetry waits for it as long as it asks.
  */
 const NOTHING_DONE_CODES: readonly string[] = ['RATE_LIMITED', 'SERVER_BUSY']

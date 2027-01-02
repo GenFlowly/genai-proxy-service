@@ -105,9 +105,8 @@ final class AccessibilityAuditUITests: AuditedUITestCase {
                 details.tap()
                 try require(element("agent-details-sheet"))
             }
-            // Editing an agent needs a desktop: on a phone its route shows where to open it.
             check("Agent editor") {
-                try launch(["--edit-first-agent"], ready: element("agent-desktop-url"))
+                try launch(["--edit-first-agent"], ready: element("agent-steps"))
             }
             check("Agents menu") {
                 try launch(["-route", "agentsmenu"], ready: element("menu-create-agent-button"))

@@ -6,6 +6,7 @@ import com.genflowly.models.AIVendor
 import com.genflowly.models.AccountClass
 import com.genflowly.models.AccountTier
 import com.genflowly.models.CustomerAIProviderConfig
+import com.genflowly.models.MissingModel
 import com.genflowly.models.ResolvedAgent
 import com.genflowly.models.SystemKeyKind
 import com.genflowly.models.SystemKeyTier
@@ -81,6 +82,7 @@ class GenerationAgentExecutor(
     private val holds: BackgroundRunHolds = BackgroundRunHolds(),
     /** The price a missing model had. */
     private val catalog: ModelCatalogService? = null,
+    private val missingModels: MissingModels? = null,
 ) {
 
     /**
@@ -198,15 +200,21 @@ class GenerationAgentExecutor(
         val own = model?.let { chosenModelCandidates(it, customerId, defaults) }
             ?: buildOwnKeyCandidates(agent, customerId, defaults)
         val left = ArrayDeque(own)
+        val gone = mutableSetOf<Pair<AIVendor, String>>()
         while (left.isNotEmpty()) {
             val candidate = left.removeFirst()
             if (holds.isModelGone(customerId, candidate.aiVendor, candidate.model)) {
                 failures.add("${candidate.aiVendor}/${candidate.model}: the vendor has no such model")
+                gone += candidate.aiVendor to candidate.model
             } else {
                 when (val outcome = attempt(agent, variables, customerId, operationName, candidate, responseSchema, failures, transform, maxTokens)) {
-                    is Outcome.Success -> return outcome.value
+                    is Outcome.Success -> {
+                        noteOwnModel(agent, customerId, candidate, gone)
+                        return outcome.value
+                    }
                     is Outcome.Failed -> {
                         if (!outcome.modelGone) break
+                        gone += candidate.aiVendor to candidate.model
                         holds.modelGone(customerId, candidate.aiVendor, candidate.model)
                     }
                 }
@@ -249,6 +257,17 @@ class GenerationAgentExecutor(
                     failures.joinToString("; "),
             failures = failures
         )
+    }
+
+    /** Tells the customer what became of the model that their own [agent] names, when the run that [answered] found out. */
+    private suspend fun noteOwnModel(agent: ResolvedAgent, customerId: String, answered: CustomerAIProviderConfig, gone: Set<Pair<AIVendor, String>>) {
+        val named = agent.modelPreference?.takeIf { agent.customerOverride } ?: return
+        val missing = when {
+            named.aiVendor to named.model in gone -> MissingModel(named.aiVendor, named.model, runsOn = answered.model)
+            named.aiVendor == answered.aiVendor && named.model == answered.model -> null
+            else -> return
+        }
+        missingModels?.note(customerId, agent, missing)
     }
 
     private sealed interface Outcome<out T> {

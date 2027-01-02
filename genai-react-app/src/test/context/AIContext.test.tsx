@@ -317,7 +317,6 @@ describe('AIContext UI Integration', () => {
         api.setSelectedModelForAIVendor('OPENAI', 'gpt-5');
         api.setThinkingLevelForAIVendor('OPENAI', 'high');
         api.setActiveBlockId('block-1');
-        api.setSupplementalText('text');
         api.setSystemPrompt('prompt');
         api.setSelectedInstructionId('inst-1');
         api.setSelectedAgentId('agent-1');

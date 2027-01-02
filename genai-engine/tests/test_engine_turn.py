@@ -419,6 +419,15 @@ class EngineTurnTest(EngineTurnCase):
                                  [{"status": "completed", "run_id": "r2", "generated_response": "Hey"}], "r2")
         self.assertEqual(again.message_id, first.message_id)
 
+    async def test_a_regenerate_before_the_first_reply_is_stored_gets_an_id_of_its_own(self):
+        first = await self._turn(body("hi"), [{"status": "completed", "run_id": "r1", "generated_response": "Hi"}], "r1")
+        again = body("hi", first.conversation_id, regenerateMessageId=first.message_id)
+        self.storage.delete_item("cust-1", "Message", {"messageId": first.response_message_id})
+        self.store.add_pending_run("cust-1", first.conversation_id, first.pending_entry)
+        second = await self._turn(again, [{"status": "completed", "run_id": "r2", "generated_response": "Hey"}], "r2")
+        self.assertEqual(second.message_id, first.message_id)
+        self.assertNotEqual(second.response_message_id, first.response_message_id)
+
     async def test_a_turn_in_a_deleted_conversation_is_refused_before_anything_is_stored_or_run(self):
         first = await self._turn(body("hi"), [{"content": "Hi"}, {"status": "completed", "run_id": "r1"}], "r1")
         self._conversation(first.conversation_id)["archivedAt"] = "2026-12-28T00:00:00Z"

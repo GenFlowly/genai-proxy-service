@@ -34,12 +34,14 @@ import {
     renderAgentSpec,
 } from '../../../services/agentSpecService'
 import { useProviderCatalog } from '../../../hooks/queries/useProviderCatalog'
+import { useRequestAgents } from '../../../hooks/queries/useRequestAgents'
 import { useOwnTools } from '../../../hooks/queries/useOwnTools'
 import { getTextGenerationModels } from '../../../services/getTextGenerationModelsService'
 import { AGENT_EDITOR_MIN_WIDTH } from '../../../constants/breakpoints'
 import { AIVendor, catalogIdFor } from '../../../constants/vendors'
 import { ICONS } from '../../../constants/icons'
 import { useVendorDisplayNames } from '../../../hooks/useVendorDisplayNames'
+import { missingModelNotes } from '../../../utils/missingModelNotes'
 import { codingModelsSource, folderChooser } from '../../../utils/macBridge'
 import { APIKeyStatus } from '../../../models/storeCustomerVendorAPIKeys.models'
 import {
@@ -709,6 +711,12 @@ export default function GraphAgentEditorPage() {
     }, [agent])
     const graph: AgentGraph | null = useMemo(() => (graphJson ? JSON.parse(graphJson) : null), [graphJson])
 
+    const { data: requestAgents } = useRequestAgents()
+    const stepNotes = useMemo(() => {
+        const runsOn = missingModelNotes(requestAgents?.entries ?? [], graph?.graphId, (draft ?? graph)?.nodes ?? [])
+        return Object.fromEntries(Object.entries(runsOn).map(([id, model]) => [id, t('agentsPage.graphEditorPage.modelGone', { model })]))
+    }, [requestAgents, graph, draft, t])
+
     const conditionOptions: ConditionOption[] = useMemo(
         () => CONDITION_DEFS.map(def => ({ key: def.key, type: def.type, label: t(def.labelKey) })),
         [t],
@@ -1024,6 +1032,7 @@ export default function GraphAgentEditorPage() {
                         readableKeys={readableKeys}
                         helperLibrary={helperLibrary}
                         ownTools={ownTools}
+                        stepNotes={stepNotes}
                         specApi={specApi}
                         tryIt={
                             <AgentTryIt

@@ -42,7 +42,10 @@ import com.genflowly.messages.HasServerMessage
 import com.genflowly.messages.PaygoMessage
 import com.genflowly.messages.errorResponse
 import com.genflowly.messages.requireInput
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.launch
@@ -69,6 +72,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeoutOrNull
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 
 /**
@@ -463,6 +467,8 @@ class GenerationOrchestrator(
         developerKeyId: String? = null,
         /** The request came on the admin panel's token: its own account runs on any platform key. */
         adminPanel: Boolean = false,
+        /** The ids of a request that may be sent again: what it stored already isn't made twice. */
+        sent: SentTurn? = null,
     ): List<Message> {
 
         requireShortFields(aiConfig, instructionId, instructionVersion, selectedResponseId)
@@ -515,25 +521,31 @@ class GenerationOrchestrator(
 
         // Step 1 - Fetch existing or Create new conversation, in the agent's space
         val activeConversationId = conversationService.resolveWritableConversationId(
-            customerId, client, conversationId, projectId, userRequestRawPrompt, agentSpaces.spaceOf(agentGraph)
+            customerId, client, conversationId, projectId, userRequestRawPrompt, agentSpaces.spaceOf(agentGraph), sent?.conversationId
         )
+        val storedPrompt = sent?.let { conversationService.getMessage(activeConversationId, it.promptId) }
         val turnStartedAt = java.time.Instant.now().toString()
         val memoryProjectId = if (memoryEnabled) {
             conversationService.getOwnedConversationProjectId(activeConversationId, customerId)
         } else null
 
         var actualPreviousMessageId = selectedResponseId
-        if (actualPreviousMessageId.isNullOrBlank() && !conversationId.isNullOrBlank()) {
+        if (storedPrompt == null && actualPreviousMessageId.isNullOrBlank() && !conversationId.isNullOrBlank()) {
             actualPreviousMessageId = conversationService.getLatestMessageId(activeConversationId, customerId)
         }
 
         // Step 2 - Create message object (retrieval-server handles RAG during generation)
-        val message = draft.copy(conversationId = activeConversationId, previousMessageId = actualPreviousMessageId)
+        val message = draft.copy(
+            messageId = sent?.promptId ?: draft.messageId, conversationId = activeConversationId,
+            previousMessageId = if (storedPrompt != null) storedPrompt.previousMessageId else actualPreviousMessageId,
+            sequence = storedPrompt?.sequence ?: draft.sequence, createdAt = storedPrompt?.createdAt,
+        )
 
         // Step 4 - Add message request to conversation
-        conversationService.addMessageInConversation(message)
-
-        logger.info("Added Message id {} to conversation", message.messageId)
+        if (storedPrompt == null) {
+            conversationService.addMessageInConversation(message)
+            logger.info("Added Message id {} to conversation", message.messageId)
+        }
 
         // Step 5 - Track instruction usage (strict: counts each unique conversation+instruction once)
         if (effectiveInstructionId.isNotBlank()) {
@@ -543,7 +555,8 @@ class GenerationOrchestrator(
         val replies = coroutineScope {
             message.aiConfig.mapIndexed { index, aiConfig ->
                 asyncResult {
-                    fetchResponseFromAIVendor(
+                    val replyId = sent?.replyId(index)
+                    storedPrompt?.let { conversationService.getMessage(activeConversationId, replyId!!) } ?: fetchResponseFromAIVendor(
                         aiVendor = aiConfig.aiVendor,
                         model = aiConfig.model,
                         maxTokens = aiConfig.maxTokens,
@@ -559,7 +572,8 @@ class GenerationOrchestrator(
                         memoryProjectId = memoryProjectId,
                         turnStartedAt = turnStartedAt,
                         chatKey = keys[index],
-                        contextSettings = contextSettings
+                        contextSettings = contextSettings,
+                        replyId = replyId,
                     )
                 }
             }.awaitAll()
@@ -618,11 +632,12 @@ class GenerationOrchestrator(
         /** The key the turn runs on; resolved here when the caller has none. */
         chatKey: ChatKey? = null,
         /** The account's context settings, read once for the turn. */
-        contextSettings: ContextSettings? = null
+        contextSettings: ContextSettings? = null,
+        replyId: String? = null,
     ): Message {
         var key = chatKey ?: chatKeys.resolve(message.customerId, aiVendor, model)
         // Chosen before the call so the MEMORY node can log which reply used each memory.
-        val responseMessageId = java.util.UUID.randomUUID().toString()
+        val responseMessageId = replyId ?: java.util.UUID.randomUUID().toString()
         val entitlements = customerEntitlementService.getOrNull(message.customerId)
 
         val turnThread = turnThread(
@@ -747,8 +762,53 @@ class GenerationOrchestrator(
          * turn ran without an instruction.
          */
         val appliedInstructionId: String = "",
-        val appliedInstructionVersion: String = ""
+        val appliedInstructionVersion: String = "",
+        /** The durable run that writes the reply, once it has started; null when none does. */
+        val run: Deferred<String?> = CompletableDeferred(value = null),
+        /** Completes when the reply is stored, or never will be. */
+        val ended: Deferred<Unit> = CompletableDeferred(Unit),
+        /** An earlier request made this turn, and sees to all that follows it. */
+        val isRepeat: Boolean = false,
     )
+
+    private val sentTurns = SentTurns<StreamExecutionResult>()
+
+    /** The turn that [start] starts, once for all requests that are [sent] under the same ids: a repeat follows the first one's reply. */
+    suspend fun streamOnce(customerId: String, sent: SentTurn, start: suspend () -> StreamExecutionResult): StreamExecutionResult {
+        var mine: StreamExecutionResult? = null
+        // What is kept holds no frames: nobody may ever read the first one's.
+        val (turn, isRepeat) = sentTurns.once(sent) { start().also { mine = it }.copy(flow = emptyFlow()) }
+        if (!isRepeat) return mine!!
+        logger.info("Request for reply {} came again: it gets the reply of the first", turn.responseMessageId)
+        return turn.copy(flow = framesAgain(customerId, turn), isRepeat = true)
+    }
+
+    /** The frames of a turn that an earlier request started, from its first one. */
+    private fun framesAgain(customerId: String, turn: StreamExecutionResult): Flow<String> = flow {
+        val framer = NdjsonFramer()
+        suspend fun send(chunk: StreamChunk) = framer.frame(chunk)?.let { emit(it) }
+        suspend fun <T> Deferred<T>.waited(): T {
+            while (withTimeoutOrNull(KEEP_ALIVE_MILLIS) { join() } == null) send(StreamChunk.KeepAlive)
+            return await()
+        }
+        val runId = turn.run.waited()
+        if (runId != null) {
+            runsClient.streamRun(customerId, runId).collect { send(ChatKeyResolver.scrub(it)) }
+            val isLost = replySaves.isLost(runId, turn.conversationId)
+            emit(if (isLost) framer.done("error", StreamChunk.Error.of(TurnMessage.TURN_REPLY_NOT_SAVED, NOT_SAVED)) else framer.done("ok"))
+            return@flow
+        }
+        turn.ended.waited()
+        val reply = turn.conversationId.takeIf { it.isNotBlank() }?.let { conversationService.getMessage(it, turn.responseMessageId) }
+        if (reply == null) {
+            emit(framer.done("error", StreamChunk.Error.of(TurnMessage.TURN_FAILED, "exception")))
+            return@flow
+        }
+        if (reply.text.isNotEmpty()) send(StreamChunk.Content(reply.text))
+        reply.toolCallsJson?.let { send(StreamChunk.ToolCalls(it)) }
+        reply.stopReason?.let { send(StreamChunk.StopReason(it)) }
+        emit(if (reply.errorJson == null) framer.done("ok") else framer.done("error", StreamChunk.Error.of(TurnMessage.TURN_FAILED, "exception")))
+    }
 
     suspend fun processTextGenerateStreamRequest(
         aiConfig: List<AIConfig>,
@@ -776,6 +836,8 @@ class GenerationOrchestrator(
         runnerId: String? = null,
         /** The request came on the admin panel's token: its own account runs on any platform key. */
         adminPanel: Boolean = false,
+        /** The ids of a request that may be sent again. */
+        sent: SentTurn? = null,
     ): StreamExecutionResult {
 
         if (testRun) {
@@ -838,7 +900,7 @@ class GenerationOrchestrator(
 
         // Step 1 - Fetch existing or Create new conversation in the agent's space (a test run has none)
         val activeConversationId = if (testRun) "" else conversationService.resolveWritableConversationId(
-            customerId, client, conversationId, projectId, userRequestRawPrompt, agentSpaces.spaceOf(agentGraph)
+            customerId, client, conversationId, projectId, userRequestRawPrompt, agentSpaces.spaceOf(agentGraph), sent?.conversationId
         )
         val turnStartedAt = java.time.Instant.now().toString()
         val memoryProjectId = if (memoryEnabled && !testRun) {
@@ -897,6 +959,11 @@ class GenerationOrchestrator(
                 attachments.map { it.attachmentId }, toolResults.map { it.toolCallId },
             )
 
+        // An instance that stopped since may have made the new conversation and stored the prompt for the same request.
+        if (sent != null && !testRun && conversationId.isNullOrBlank()) {
+            existingUserMessage = conversationService.getMessage(activeConversationId, deterministicId)
+        }
+
         val message = draft.copy(
             messageId = deterministicId, conversationId = activeConversationId, previousMessageId = actualPreviousMessageId,
             sequence = existingUserMessage?.sequence ?: draft.sequence, createdAt = existingUserMessage?.createdAt,
@@ -916,6 +983,14 @@ class GenerationOrchestrator(
         // Step 4 - Track instruction usage (strict: counts each unique conversation+instruction once)
         if (effectiveInstructionId.isNotBlank() && !testRun) {
             instructionService.trackInstructionUsage(customerId, activeConversationId, effectiveInstructionId)
+        }
+
+        if (conversationId.isNullOrBlank() && existingUserMessage != null) aiConfig.firstOrNull()?.let { config ->
+            val turn = StreamExecutionResult(
+                activeConversationId, deterministicId, emptyFlow(), MessageIds.responseMessageId(deterministicId, config.aiVendor),
+                effectiveInstructionId, effectiveInstructionVersion, isRepeat = true,
+            )
+            if (conversationService.getMessage(activeConversationId, turn.responseMessageId) != null) return turn.copy(flow = framesAgain(customerId, turn))
         }
 
         val config = aiConfig.firstOrNull() ?: run {
@@ -964,6 +1039,8 @@ class GenerationOrchestrator(
         // generation runs to completion and the response is persisted, so the
         // client can recover it by refetching the conversation.
         val chunkChannel = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+        val run = CompletableDeferred<String?>()
+        val ended = CompletableDeferred<Unit>()
         val generationJob = appScope.launch {
             val emit: suspend (String) -> Unit = { chunkChannel.send(it) }
             val sb = StringBuilder()
@@ -1129,7 +1206,8 @@ class GenerationOrchestrator(
                                 memoryContext = memoryContext,
                                 entitlements = entitlements,
                                 turnId = turnId,
-                                runId = if (testRun) TestRuns.newRunId(customerId) else null,
+                                // A turn that starts over on another key is another run.
+                                runId = if (testRun) TestRuns.newRunId(customerId) else sent?.runId?.takeIf { key === firstKey },
                                 testRun = testRun,
                                 graphSnapshot = if (testRun) draftToRun(customerId, agentId) else null,
                                 runnerId = runnerId,
@@ -1144,6 +1222,7 @@ class GenerationOrchestrator(
                                 // suspends, and a user cancel landing in that gap would
                                 // otherwise stop only the relay, leaking the background run.
                                 activeRunIds[responseMessageId] = startedRunId
+                                run.complete(startedRunId)
                                 // Add this run to the conversation's pending set (one entry
                                 // per vendor) for reload rediscovery ("assistant is mid-run");
                                 // best-effort. Carries the deterministic responseMessageId +
@@ -1381,6 +1460,8 @@ class GenerationOrchestrator(
         clientGenerationId?.takeIf { it.isNotBlank() }?.let { activeGenerations[it] = activeGeneration }
         generationJob.invokeOnCompletion {
             turnThread.hold.close()
+            run.complete(null)
+            ended.complete(Unit)
             activeGenerations.remove(responseMessageId)
             clientGenerationId?.let { activeGenerations.remove(it) }
             activeRunIds.remove(responseMessageId)
@@ -1402,7 +1483,9 @@ class GenerationOrchestrator(
             flow,
             responseMessageId,
             effectiveInstructionId,
-            effectiveInstructionVersion
+            effectiveInstructionVersion,
+            run,
+            ended,
         )
     }
 
@@ -1472,6 +1555,9 @@ private const val MAX_SAVED_QUESTION_CHARS = 4000
 
 /** The kind of a reply that was written and could not be stored: `generation_total`'s status, and the error's type. */
 private const val NOT_SAVED = "not_saved"
+
+/** How often a stream that waits says so. */
+private const val KEEP_ALIVE_MILLIS = 15_000L
 
 /** The run's own time, as its activity log ends it; what the live run and its log show. */
 internal fun turnDurationMs(activity: List<JsonElement>): Long? = activity

@@ -111,11 +111,15 @@ def _check_lengths(body: dict, ai_config: dict) -> None:
 
 
 async def _start(ident, body: dict, ai_config: dict, beside=None, run_id: Optional[str] = None):
+    import runs
     from turn_semantics import cost
     from turn_semantics import turn as turns
 
     if isinstance(ai_config, dict):
         _check_lengths(body, ai_config)
+    if run_id is not None:
+        # The same request sent again names the run of the first: heard before the turn opens a chat or stores its prompt.
+        await runs.require_free(run_id)
     return await turns.start(store(), ident, body, ai_config, run_id=run_id or engine_run_id(ident.account_id),
                              rates=cost.overlaid(store().catalog_rates), beside=beside, keeper=KEEPER)
 

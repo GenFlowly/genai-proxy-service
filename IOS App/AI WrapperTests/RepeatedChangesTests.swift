@@ -497,10 +497,10 @@ struct RepeatedChangesTests {
 
     // MARK: A message
 
-    private func turn(in conversationId: String, testRun: Bool? = nil) -> GenerateTextStreamRequest {
+    private func turn(in conversationId: String, generationId: String? = nil, testRun: Bool? = nil) -> GenerateTextStreamRequest {
         GenerateTextStreamRequest(
             aiConfig: AIConfig(aiVendor: .openai, model: "m"), prompt: Prompt(instructionId: "", instructionVersion: "", prompt: "Hi", attachments: []),
-            selectedResponseId: "", conversationId: conversationId, client: "test", testRun: testRun
+            selectedResponseId: "", conversationId: conversationId, client: "test", generationId: generationId, testRun: testRun
         )
     }
 
@@ -513,6 +513,21 @@ struct RepeatedChangesTests {
         await onServer({ _ in answer }) {
             #expect(await send(turn(in: "a"))?.localizedDescription == lostText)
             #expect(StubServer.asked.count == 1)
+        }
+    }
+
+    /// The server answers a repeat under the same id with the reply of the first.
+    @Test(arguments: [StubServer.Answer.lost(.networkConnectionLost), .status(500), .status(503, busyBody)])
+    fileprivate func aMessageWithAnIdIsSentAgain(answer: StubServer.Answer) async {
+        await onServer({ _ in
+            StubServer.asked("/generate-text-stream") < 3 ? answer : .status(200, "{\"t\":\"done\",\"status\":\"ok\"}\n")
+        }) {
+            #expect(await send(turn(in: "", generationId: "g")) == nil)
+            #expect(StubServer.asked.count == 3)
+        }
+        await onServer({ _ in answer }) {
+            #expect(await send(turn(in: "", generationId: "g"))?.localizedDescription == lostText)
+            #expect(StubServer.asked.count == 4)
         }
     }
 
@@ -563,7 +578,8 @@ struct RepeatedChangesTests {
         let chat = newChat()
         await onServer({ _ in answer }) {
             await start(chat)
-            #expect(StubServer.asked("/generate-text-stream") == 1)
+            // All of them the first model's, under one id.
+            #expect(StubServer.asked("/generate-text-stream") == 4)
             let replies = chat.store.blocks[0].responseMessages
             #expect(replies.map(\.error) == [lostText, lostText])
             #expect(replies.allSatisfy { !$0.isLoading && $0.stopReason == nil })

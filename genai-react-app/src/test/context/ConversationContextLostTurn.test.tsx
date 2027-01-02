@@ -26,7 +26,6 @@ let mockConfig: { aiVendor: string; model: string }[] = [];
 jest.mock('../../context/AIContext', () => ({
     useAI: () => ({
         config: mockConfig,
-        setSupplementalText: jest.fn(),
         customerInstructions: [],
         systemPrompt: '',
         setSystemPrompt: jest.fn(),

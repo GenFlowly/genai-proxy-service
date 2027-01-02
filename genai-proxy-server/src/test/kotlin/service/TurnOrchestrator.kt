@@ -35,6 +35,12 @@ fun orchestratorOver(
             any(), memoryContext = any(), entitlements = any(), platformKeyId = any(), contextWindow = any()
         )
     } coAnswers { sent(threadIn(args)); engine(); RetrievalResult("An answer.", 1, 2, 3, null) }
+    every {
+        retrieval.retrieveAndGenerateStream(
+            any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+            any(), any(), any(), any(), any()
+        )
+    } answers { sent(threadIn(args)); flow { engine(); streamed.forEach { emit(it) } } }
     val runs = mockk<RunsClient>()
     coEvery {
         runs.startRun(

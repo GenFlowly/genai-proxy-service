@@ -53,7 +53,7 @@ export class Connectivity {
   private watchTimer: ReturnType<typeof setTimeout> | null = null;
   private wasOnline = true;
   private failures = 0;
-  private probing = false;
+  private probing: Promise<void> | null = null;
   private probedAt = -Infinity;
   private stopped = true;
 
@@ -95,18 +95,28 @@ export class Connectivity {
     if (this.current.internet && Date.now() - this.probedAt >= SUSPECT_MS) this.probeNow();
   }
 
-  private async probe(): Promise<void> {
-    if (this.probing || this.stopped) return;
-    this.probing = true;
+  /**
+   * Whether a call to our cloud can get through, for one that would else wait on a network that answers nothing.
+   * Without internet it is no at once: that is asked again within seconds anyway. With our cloud alone out of
+   * reach the feed is asked now, as its own next turn may be a minute away.
+   */
+  async reachesCloud(): Promise<boolean> {
+    if (this.current.internet && !this.current.cloud) await this.probe();
+    return this.current.cloud;
+  }
+
+  /** One probe at a time: asked while one runs, this is that one. */
+  private probe(): Promise<void> {
+    if (this.stopped) return Promise.resolve();
+    this.probing ??= this.ask().finally(() => { this.probing = null; });
+    return this.probing;
+  }
+
+  private async ask(): Promise<void> {
     this.probedAt = Date.now();
     this.clear(this.probeTimer);
     this.probeTimer = null;
-    let next: ConnectivityState;
-    try {
-      next = await this.check();
-    } finally {
-      this.probing = false;
-    }
+    const next = await this.check();
     if (this.stopped) return;
     if (next.internet && next.cloud) {
       this.failures = 0;

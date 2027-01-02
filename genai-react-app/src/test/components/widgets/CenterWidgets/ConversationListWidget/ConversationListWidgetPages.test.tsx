@@ -18,7 +18,7 @@ jest.mock('../../../../../context/AuthContext', () => ({
     }),
 }))
 const mockAI = {
-    config: [], setSelectedInstructionId: () => undefined, setSystemPrompt: () => undefined, setSupplementalText: () => undefined,
+    config: [], setSelectedInstructionId: () => undefined, setSystemPrompt: () => undefined,
     customerInstructions: [], systemPrompt: '', selectedInstructionId: null, selectedAgentId: null,
 }
 jest.mock('../../../../../context/AIContext', () => ({ useAI: () => mockAI }))

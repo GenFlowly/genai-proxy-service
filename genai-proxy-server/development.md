@@ -111,6 +111,17 @@ Every `CustomerProfile` row carries `accountClass` (`BYOK`: brings every key, ne
 - `/onboard` and `GET /api/v1/profile` return `accountClass` and `tier`.
 - **Migration**: `CustomerClassBackfill` gives every row without a class its first one, on boot, in the background, once. BYOK when the customer stored any key of their own: a non-empty `apiKey` in `CustomerVendorApiKeys` (LLM or embedding; the placeholder rows onboarding writes hold none), a `CustomerVectorDBConfig` row, or `WEB_SEARCH` credentials in `CustomerToolCredentials`; else PAYGO / FREE (PAYGO / PAID for an admin-panel row). It Scans `CustomerProfile` for rows without `accountClass` (a one-time job), reads the key tables by key with filters and projections that never return a ciphertext, and writes with `attribute_not_exists(accountClass)`, so a class set by onboarding or an admin is never overwritten. A failed key read fails the run rather than reading as keyless; the marker item `SYSTEM#MIGRATION#CUSTOMER_CLASS` in `CustomerPreferences` is written only after a full applied run, and the next boot resumes otherwise. `CUSTOMER_CLASS_MIGRATION` (in `fly.toml` / `fly.production.toml`) picks the mode: `apply` writes, `off` skips, anything else (unset included) is a dry run that writes nothing and logs the counts it would write. The summary line is counts only, at WARN so production shows it.
 
+### A message sent twice, and a long answer
+
+- A caller names a message with `generationId` (the apps always do). `SentTurn` makes its chat, prompt, run and reply
+  ids from the customer, that id and the whole request, so a repeat is the same turn: one chat, one prompt, one run.
+  `SentTurns` remembers the last 5,000 on the instance, and a repeat of a stream follows the first one's run. After a
+  restart the ids still find what is stored, and the engine gives a run id once.
+- Without a `generationId` nothing tells a repeat from the same words sent twice on purpose.
+- `POST /generate-text` answers through `respondKeptOpen`: after 15 seconds it sends the status and a space every
+  15 seconds until the JSON, so no proxy on the way closes the connection for being idle. A failure after that is in
+  each result's `error`. The work runs on `AppScope`: a caller that leaves doesn't end it.
+
 ### Admin routes (`/api/v1/admin`)
 
 Declare every admin route inside `adminRoutes(adminGuard) { ... }` (`activity/admin/AdminGuard.kt`), never inside a plain `authenticate` block, and mark it `hidden = true`. `adminRoutes` is Auth0-JWT only and installs `AdminGuardPlugin`, which runs before the handler and before the body is read:

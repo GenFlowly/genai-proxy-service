@@ -156,6 +156,7 @@
             "desktopNeededCreateBody": "Agents can only be created on a desktop screen. Open this link on a desktop:",
             "desktopNeededEditBody": "This agent can only be viewed or edited on a desktop screen. Open this link on a desktop:",
             "desktopNeededTitle": "Desktop screen needed",
+            "modelGone": "This model is no longer available. Choose another one. Until then, this step runs on {{model}}.",
             "forkFailed": "Could not fork the agent",
             "forkToEdit": "Fork to edit",
             "forking": "Forking…",

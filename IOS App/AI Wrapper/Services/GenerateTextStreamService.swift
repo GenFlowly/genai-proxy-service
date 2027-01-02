@@ -271,10 +271,14 @@ enum GenerateTextStreamService {
             return APIError(status: status, message: L("moderation.postRefusedByFilter"))
         }
         if let refusal = paygoRefusal(status: status, body: body, of: asker) { return refusal }
-        let message = ServerMessage(body: body)
-        let outcome = RepeatRule.outcome(status: status, code: message?.code)
-        if outcome == .unknown || (opensChat && message?.code == RepeatRule.serverBusy) { return APIClient.answerLost(status: status) }
-        return APIError(status: status, message: serverMessageText(message, fallback: L("errors.ai.generateTextStreamFailed")), body: body)
+        if isLost(status: status, body: body, opensChat: opensChat) { return APIClient.answerLost(status: status) }
+        return APIError(status: status, message: serverMessageText(ServerMessage(body: body), fallback: L("errors.ai.generateTextStreamFailed")), body: body)
+    }
+
+    /// Whether the server may have the turn all the same.
+    private static func isLost(status: Int, body: Data, opensChat: Bool) -> Bool {
+        let code = ServerMessage(body: body)?.code
+        return RepeatRule.outcome(status: status, code: code) == .unknown || (opensChat && code == RepeatRule.serverBusy)
     }
 
     /// Normalize the retrieval-server's snake_case artifact shape to AttachmentRef.
@@ -308,24 +312,39 @@ enum GenerateTextStreamService {
             request.httpBody = try JSONEncoder().encode(body)
             request.timeoutInterval = 300
 
-            let wasOnline = APIClient.transport.isOnline()
             let asker = PaygoStore.shared.customerId
-            let bytes: URLSession.AsyncBytes
-            let http: HTTPURLResponse
-            do {
-                let (stream, response) = try await APIClient.session.bytes(for: request)
-                guard let answer = response as? HTTPURLResponse else {
-                    throw APIError(status: -1, message: "Invalid response")
-                }
-                if !(200..<300).contains(answer.statusCode) {
+            let opensChat = body.conversationId.isEmpty && body.testRun != true
+            // The server knows a repeat by its generationId, and answers it with the reply of the first.
+            var repeatsLeft = body.generationId == nil ? 0 : APIClient.defaultRetries
+            func waitToRepeat() async throws {
+                try await APIClient.transport.wait(pow(2, Double(APIClient.defaultRetries - repeatsLeft)))
+                repeatsLeft -= 1
+            }
+            var answered: (URLSession.AsyncBytes, HTTPURLResponse)?
+            while answered == nil {
+                let wasOnline = APIClient.transport.isOnline()
+                do {
+                    let (stream, response) = try await APIClient.session.bytes(for: request)
+                    guard let answer = response as? HTTPURLResponse else {
+                        throw APIError(status: -1, message: "Invalid response")
+                    }
+                    if (200..<300).contains(answer.statusCode) {
+                        answered = (stream, answer)
+                        continue
+                    }
                     var refused = Data()
                     for try await byte in stream { refused.append(byte) }
-                    throw refusal(status: answer.statusCode, body: refused, opensChat: body.conversationId.isEmpty && body.testRun != true, of: asker)
+                    if repeatsLeft > 0, isLost(status: answer.statusCode, body: refused, opensChat: opensChat) {
+                        try await waitToRepeat()
+                        continue
+                    }
+                    throw refusal(status: answer.statusCode, body: refused, opensChat: opensChat, of: asker)
+                } catch let error as URLError where error.code != .cancelled && !APIClient.neverLeft(wasOnline: wasOnline) {
+                    guard repeatsLeft > 0 else { throw APIClient.answerLost() }
+                    try await waitToRepeat()
                 }
-                (bytes, http) = (stream, answer)
-            } catch let error as URLError where error.code != .cancelled && !APIClient.neverLeft(wasOnline: wasOnline) {
-                throw APIClient.answerLost()
             }
+            let (bytes, http) = answered!
             PaygoStore.shared.clearRefusal(of: asker)
 
             onMetadata?(StreamMetadata(

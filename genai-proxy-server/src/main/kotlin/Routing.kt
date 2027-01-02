@@ -399,6 +399,7 @@ fun Application.configureRouting(
     enginePath: com.genflowly.service.EnginePathSwitch = com.genflowly.service.EnginePathSwitch.OFF,
     engineRelay: com.genflowly.service.EngineTurnRelay? = null,
     conversationReads: com.genflowly.config.ConversationReads = com.genflowly.config.ConversationReads(),
+    appScope: com.genflowly.di.AppScope = com.genflowly.di.AppScope(),
 ) {
     routing {
         markDeveloperKeyCalls()
@@ -428,7 +429,7 @@ fun Application.configureRouting(
         // LOG_CONTENT=true outside production (AppConfig.logContent).
         registerGenerateTextRoutes(
             generationOrchestrator, customerProfileService, exchangeSideEffects,
-            logContent = appConfig.logContent, enginePath = enginePath, engineRelay = engineRelay,
+            logContent = appConfig.logContent, enginePath = enginePath, engineRelay = engineRelay, appScope = appScope,
         )
         registerGenerateTextStreamRoutes(
             generationOrchestrator, customerProfileService, exchangeSideEffects,

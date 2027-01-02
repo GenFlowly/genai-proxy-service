@@ -49,6 +49,7 @@ enum ContrastPairs {
         "accentAmber": AppTheme.accentAmber, "accentViolet": AppTheme.accentViolet, "accentGreen": AppTheme.accentGreen,
         "accentTeal": AppTheme.accentTeal, "accentRose": AppTheme.accentRose, "accentIndigo": AppTheme.accentIndigo,
         "accentOrange": AppTheme.accentOrange, "accentLime": AppTheme.accentLime, "accentCyan": AppTheme.accentCyan,
+        "accentFuchsia": AppTheme.accentFuchsia,
         "findMatch": AppTheme.findMatch,
     ]
 
@@ -116,7 +117,18 @@ enum ContrastPairs {
         pair("ThinkingViews timeline \(lane)", token, on: "surfaceInset", ContrastPair.graphic)
     }
 
-    static let all = text + graphics + phases + lanes
+    /// The agent editor's value tags (`VariableTagView`, `NameField`, `TaggedText`), in every color a step gives them.
+    static let tags: [ContrastPair] = ["success", "primary", "danger", "accentViolet", "accentAmber", "accentTeal", "accentFuchsia", "accentGreen"].flatMap { token in
+        ["background", "surface", "surfaceInset"].map { under in
+            let color = tokens[token]!
+            return ContrastPair(
+                component: "Editor tag \(token)", foreground: ThemeToken("tagText(\(token))", AppTheme.tagText(color)),
+                background: [t(under), ThemeToken("\(token) 13%", color.opacity(0.13))], need: ContrastPair.text
+            )
+        }
+    }
+
+    static let all = text + graphics + phases + lanes + tags
 }
 
 enum Contrast {

@@ -57,8 +57,8 @@ class EngineTurnsClient(
     private val record: EngineRunRecord = EngineRunRecord(logger, httpClient, retrievalServerUrl),
 ) {
     /** Throws [EngineAnswerLostException] when the engine has the turn, or may have, and its stream can't be had. */
-    suspend fun streamTurn(identity: EngineIdentity, requestJson: String): EngineStream? {
-        val runId = EngineRuns.newRunId(identity.customerId)
+    suspend fun streamTurn(identity: EngineIdentity, requestJson: String, givenRunId: String? = null): EngineStream? {
+        val runId = givenRunId ?: EngineRuns.newRunId(identity.customerId)
         return try {
             open(identity) {
                 httpClient.preparePost("$retrievalServerUrl/turns/generate-text-stream?runId=$runId") {
@@ -94,8 +94,8 @@ class EngineTurnsClient(
      * The non-streaming turn's JSON ({"results": [...]}), or null when the engine didn't take it. The status comes when the first
      * model's run has started and the JSON once all have answered; throws [EngineAnswerLostException] when that has started and the JSON doesn't come.
      */
-    suspend fun completeTurn(identity: EngineIdentity, requestJson: String): String? {
-        val runId = EngineRuns.newRunId(identity.customerId)
+    suspend fun completeTurn(identity: EngineIdentity, requestJson: String, givenRunId: String? = null): String? {
+        val runId = givenRunId ?: EngineRuns.newRunId(identity.customerId)
         var taken: HttpResponse? = null
         return try {
             httpClient.preparePost("$retrievalServerUrl/turns/generate-text?runId=$runId") {

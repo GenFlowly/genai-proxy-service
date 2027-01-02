@@ -4,7 +4,8 @@ import { GenerateTextStreamRequest } from "../models/generateText.models";
 import { WebSource } from "../models/conversation.models";
 import { ActivityEvent, isActivityEvent } from "@genflowly/component-library";
 import { AttachmentRef } from "../models/attachment.models";
-import { fetchWithRetry } from "../utils/apiUtils";
+import { FetchRetryOptions, fetchWithRetry } from "../utils/apiUtils";
+import { needsNetwork } from "../utils/repeatRule";
 import { timeReply } from "../observability/sentry";
 import { ServerMessage, ServerMessageError, serverMessageOf, serverMessageText, translatedActivity } from '../utils/serverMessage';
 import { isHostRefusal } from '../stores/hostRefusalStore';
@@ -65,12 +66,12 @@ export interface AwaitingInput {
 }
 
 /**
- * The statuses a turn may be sent again after, for fetchWithRetry: all of its own, but for the first message of a chat no
- * SERVER_BUSY (503). The server opens the chat and saves the message before it finds that it has no room for the reply,
- * so each repeat would open another chat.
+ * How fetchWithRetry may send a turn again. Our server knows a repeat by its generationId, and answers it with the reply of
+ * the first. The Mac app's own engine doesn't, and opens a chat for the first message of one before it may find itself busy.
  */
-export function statusesToRepeatTurn(request: { conversationId?: string | null; testRun?: boolean }): number[] | undefined {
-    return request.conversationId || request.testRun ? undefined : [429]
+export function repeatsOfTurn(url: string, request: { generationId?: string; conversationId?: string | null; testRun?: boolean }): FetchRetryOptions {
+    if (request.generationId && needsNetwork(url)) return { safeToRepeat: 'turn' }
+    return request.conversationId || request.testRun ? {} : { retryOn: [429] }
 }
 
 /** Handlers for the NDJSON chat wire protocol, shared by the live and reattach streams. */
@@ -266,7 +267,7 @@ export async function generateTextStream(
             signal,
             // The reply card shows a refusal of the turn; no notice beside it.
             notice: false,
-            retryOn: statusesToRepeatTurn(request),
+            ...repeatsOfTurn(endpoints.generateTextStream, request),
         });
 
         if (await isSessionFailure(response)) {

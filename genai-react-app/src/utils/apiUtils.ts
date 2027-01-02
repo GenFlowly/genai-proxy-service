@@ -121,6 +121,8 @@ export async function fetchWithRetry(url: string, options: FetchRetryOptions = {
         ...fetchOptions
     } = options;
     const repeatable = isRead(fetchOptions.method) || !!safeToRepeat;
+    /** Whether a change with no answer is told as lost: one whose last repeat is used up is, when its caller looks for what became of it. */
+    const endsLost = () => !repeatable || (safeToRepeat === 'turn' && attempt === retries);
 
     const token = tokenOf(fetchOptions);
     const stays = changes?.stays ?? sameStay();
@@ -204,7 +206,7 @@ export async function fetchWithRetry(url: string, options: FetchRetryOptions = {
                 return last(response);
             }
 
-            if (!repeatable && outcome === 'unknown') return lost(response.status, message, false);
+            if (endsLost() && outcome === 'unknown') return lost(response.status, message, false);
 
             // check if status is in retryOn list
             if ((repeatable || outcome !== 'said') && retryOn.includes(response.status)) {
@@ -235,7 +237,7 @@ export async function fetchWithRetry(url: string, options: FetchRetryOptions = {
             // Network errors (fetch throws) are also candidates for retry; the connection is checked
             if (attempt === 0) noteNetworkFailure();
             if (sent) unknownEnd = true;
-            if (!repeatable && sent) return lost(NO_ANSWER_STATUS, null, true);
+            if (endsLost() && (sent || unknownEnd)) return lost(NO_ANSWER_STATUS, null, true);
             if (attempt < retries) {
                 const delay = backoff * Math.pow(2, attempt);
                 console.warn(`Request failed with network error. Retrying in ${delay}ms (Attempt ${attempt + 1}/${retries})...`, error);

@@ -22,7 +22,6 @@ const mockAI: { config: { aiVendor: string; model: string }[]; selectedCodeAgent
 jest.mock('../../context/AIContext', () => ({
     useAI: () => ({
         config: mockAI.config,
-        setSupplementalText: jest.fn(),
         customerInstructions: [],
         systemPrompt: '',
         setSystemPrompt: jest.fn(),
