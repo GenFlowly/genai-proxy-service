@@ -105,9 +105,17 @@ jobs:
             encoding-library/requirements-build.lock.txt
             tools/ci/requirements-lint.lock.txt
 
+      # The tests of the run tables need a real Postgres: the runner's own, thrown away with it.
+      - name: Start a Postgres for the engine's tests
+        run: |
+          sudo systemctl start postgresql.service
+          sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'test'" -c "CREATE DATABASE engine_tests"
+
       - name: Test Retrieval Server
         timeout-minutes: 45
         working-directory: genai-engine
+        env:
+          CODING_TEST_DATABASE_URL: postgresql://postgres:test@127.0.0.1:5432/engine_tests
         run: |
           pip install --require-hashes --no-deps --only-binary=:all: -r requirements.lock.txt
           # The library from this checkout, built with its hash-pinned backend: nothing of it from an index.
