@@ -57,6 +57,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import mu.KotlinLogging
 import org.junit.jupiter.api.Tag
+import kotlin.time.measureTimedValue
 import software.amazon.awssdk.awscore.exception.AwsErrorDetails
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
@@ -394,6 +395,30 @@ class LongChatTest {
         assertEquals((0 until 3_000).flatMap { listOf("long-p$it", "long-r$it") }, copies.sortedBy { it.sequence }.map { it.forkedFromMessageId })
         val page = Instance(limits = partOfIt).service.getConversationPage(fork.conversationId, ada)
         assertEquals("Ask 2999" to 2_975, page.promptAndResponseList.last().prompt.prompt to page.older!!.turns)
+    }
+
+    @Test
+    fun `a chat of 80,000 messages is used like any other within production's limits`() = runBlocking<Unit> {
+        counted("long", 40_000)
+        val instance = Instance()
+        suspend fun <T> timed(what: String, block: suspend () -> T): T = measureTimedValue { block() }.let { (value, took) -> logger.info("80,000 messages: $what took $took"); value }
+
+        val newest = timed("the first opening") { instance.service.getConversationPage("long", ada) }
+        assertEquals("Ask 39999" to 39_975, newest.promptAndResponseList.last().prompt.prompt to newest.older!!.turns)
+        assertEquals(40_000L, newest.vendorTotals.single().inputTokens)
+        timed("the second opening") { instance.service.getConversationPage("long", ada) }
+        val before = timed("the page before") { instance.service.getConversationPage("long", ada, cursor = newest.older!!.cursor) }
+        assertEquals("Ask 39974" to 39_950, before.promptAndResponseList.last().prompt.prompt to before.older!!.turns)
+        val outline = timed("a page of the outline") { instance.service.getConversationOutlinePage("long", ada) }
+        assertEquals("Ask 39999" to 39_800, outline.turns.last().preview to outline.older!!.turns)
+
+        timed("a new turn") { instance.turn("long", "long-r39999") }
+        assertEquals(40_001, instance.service.getConversationPage("long", ada).let { it.older!!.turns + it.promptAndResponseList.size })
+
+        val fork = timed("a fork") { instance.management.forkConversation("long", "long-r39999", ada) }
+        val forked = instance.service.getConversationPage(fork.conversationId, ada)
+        assertEquals("Ask 39999" to 39_975, forked.promptAndResponseList.last().prompt.prompt to forked.older!!.turns)
+        assertEquals(0L, instance.reads.inUse)
     }
 
     @Test
