@@ -15,7 +15,7 @@ const PERSON = [
 ];
 const UNBIASE: McpStdioServer = { name: 'unbiase', kind: 'app', command: '/usr/bin/nc', args: ['-U', '/run/s0.sock'] };
 const ASK = { server: 'unbiase', tool: 'approval_prompt' };
-const trusted = (over: Partial<AgentConnectionsForRun> = {}): AgentConnectionsForRun => ({ deniedServerNames: [], chrome: false, folderTrusted: true, ...over });
+const trusted = (over: Partial<AgentConnectionsForRun> = {}): AgentConnectionsForRun => ({ deniedServerNames: [], chrome: false, folderTrusted: true, allowedTools: [], disallowedTools: [], ...over });
 const settingsOf = (args: string[]) => JSON.parse(args[args.indexOf('--settings') + 1]) as Record<string, unknown>;
 
 describe("Claude Code: what a run takes from the person's own Claude Code (P-UA-57)", () => {
@@ -89,6 +89,22 @@ describe("Claude Code: what a run takes from the person's own Claude Code (P-UA-
         expect([level, extra, args.filter((a) => a === '--permission-mode').length, args[args.indexOf('--permission-mode') + 1]]).toEqual([level, extra, 1, mode]);
         expect(args.join(' ')).not.toMatch(/bypassPermissions|dangerously-skip-permissions/);
       }
+    });
+
+    it("lets a tool the person set to Allow run without asking, and leaves one set to Off out of the run (UA-957)", () => {
+      const args = adapter.args({ prompt: 'p', folder: '/tmp', level: 'edit', mcp: { dir: '/run', servers: [UNBIASE] }, ask: ASK, agentConnections: trusted({
+        allowedTools: ['mcp__linear-server__list_issues'], disallowedTools: ['mcp__claude_ai_Gmail__send_email'],
+      }) });
+      expect(args[args.indexOf('--allowedTools') + 1].split(',')).toEqual(expect.arrayContaining(['mcp__unbiase', 'mcp__linear-server__list_issues']));
+      expect(args[args.indexOf('--disallowedTools') + 1]).toBe('mcp__claude_ai_Gmail__send_email');
+    });
+
+    it("adds no tool rule without a choice, in a review pass, or for a server named like the job's own", () => {
+      expect(adapter.args({ prompt: 'p', folder: '/tmp', level: 'edit', agentConnections: trusted() })).not.toContain('--disallowedTools');
+      const review = adapter.args({ prompt: 'p', folder: '/tmp', level: 'read', review: true, learnedDir: '/l', agentConnections: trusted({ allowedTools: ['mcp__linear-server__x'], disallowedTools: ['mcp__linear-server__y'] }) });
+      expect(review.join(' ')).not.toMatch(/linear-server/);
+      const clash = adapter.args({ prompt: 'p', folder: '/tmp', level: 'edit', mcp: { dir: '/run', servers: [UNBIASE] }, ask: ASK, agentConnections: trusted({ disallowedTools: ['mcp__unbiase__approval_prompt'] }) });
+      expect(clash).not.toContain('--disallowedTools');
     });
 
     it("sends a tool of the person's own servers to our prompt tool: none of them is allowed without asking", () => {

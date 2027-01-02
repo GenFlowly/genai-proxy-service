@@ -9,7 +9,7 @@ import { agentHomes } from '../agentHomes';
 import { openCodeReader } from './opencode';
 import { AgentConnections } from './service';
 import { runStatusCommand } from './statusCommand';
-import type { HarnessReader } from './types';
+import type { HarnessReader, LearnedTools } from './types';
 
 const ALIVE = (pid: number) => {
   try {
@@ -84,6 +84,12 @@ describe('the connections of every coding agent on this Mac (UA-943)', () => {
     home.cleanup();
   });
 
+  let learned: LearnedTools = {};
+  const learnedFile = { read: () => learned, write: (value: LearnedTools) => { learned = value; } };
+  beforeEach(() => {
+    learned = {};
+  });
+
   function service(options: { limitMs?: number; cacheMs?: number; now?: () => number } = {}) {
     const homes = agentHomes({}, home.root);
     const readers: HarnessReader[] = [claudeCodeReader(homes, path.join(home.root, 'managed')), codexReader(homes), openCodeReader(homes)];
@@ -93,6 +99,7 @@ describe('the connections of every coding agent on this Mac (UA-943)', () => {
       env: (reader, searchPath) => ({ PATH: searchPath, HOME: home.root }),
       folders: () => [repo],
       changes: store,
+      learned: learnedFile,
       statusLimitMs: options.limitMs ?? 10_000,
       ...(options.cacheMs !== undefined && { cacheMs: options.cacheMs }),
       ...(options.now && { now: options.now }),
@@ -207,11 +214,42 @@ describe('the connections of every coding agent on this Mac (UA-943)', () => {
     const gmail = claude.connections.find((c) => c.kind === 'account')!;
     await connections.setOn('cus_a', grafana.id, false);
     await connections.setOn('cus_a', gmail.id, false);
-    expect(connections.forRun('cus_a', 'claude-code', home.root)).toEqual({ deniedServerNames: ['grafana', 'claude.ai Gmail'], chrome: false, folderTrusted: false });
-    expect(connections.forRun('cus_b', 'claude-code', home.root)).toEqual({ deniedServerNames: [], chrome: false, folderTrusted: false });
+    expect(connections.forRun('cus_a', 'claude-code', home.root)).toEqual({ deniedServerNames: ['grafana', 'claude.ai Gmail'], chrome: false, folderTrusted: false, allowedTools: [], disallowedTools: [] });
+    expect(connections.forRun('cus_b', 'claude-code', home.root)).toEqual({ deniedServerNames: [], chrome: false, folderTrusted: false, allowedTools: [], disallowedTools: [] });
     await connections.setOn('cus_a', grafana.id, true);
     expect(connections.forRun('cus_a', 'claude-code', home.root)!.deniedServerNames).toEqual(['claude.ai Gmail']);
     expect(connections.forRun('cus_a', 'codex', home.root)).toBeUndefined();
+  });
+
+  it("starts a run with the Allow and Off of the run's own partition; another account's never reach it (UA-957)", async () => {
+    seedClaude();
+    const connections = service();
+    const grafana = (await connections.list('cus_a'))[0].connections.find((c) => c.name === 'grafana')!;
+    await connections.setPermission('cus_a', grafana.id, 'search_dashboards', 'allow');
+    await connections.setPermission('cus_a', grafana.id, 'update_dashboard', 'off');
+    expect(connections.forRun('cus_a', 'claude-code', home.root)).toMatchObject({ allowedTools: ['mcp__grafana__search_dashboards'], disallowedTools: ['mcp__grafana__update_dashboard'] });
+    expect(connections.forRun('cus_b', 'claude-code', home.root)).toMatchObject({ allowedTools: [], disallowedTools: [] });
+    await connections.setOn('cus_a', grafana.id, false);
+    expect(connections.forRun('cus_a', 'claude-code', home.root)).toMatchObject({ deniedServerNames: ['grafana'], allowedTools: [], disallowedTools: [] });
+  });
+
+  it("shows each connection the tools a run loaded for it, by Claude Code's names, and keeps no other names (P-UA-57)", async () => {
+    seedClaude();
+    const connections = service();
+    connections.learnTools('claude-code', [
+      'mcp__grafana__search_dashboards', 'mcp__grafana__update_dashboard', 'mcp__claude_ai_Gmail__send_email',
+      'mcp__unbiase__approval_prompt', 'Bash', 'mcp__bad__a,b', 'mcp__x__', `mcp__grafana__${'t'.repeat(200)}`,
+    ]);
+    connections.learnTools('codex', ['mcp__grafana__nope']);
+    const [claude] = await connections.list('local');
+    expect(claude.connections.find((c) => c.name === 'grafana')!.tools).toEqual([{ name: 'search_dashboards' }, { name: 'update_dashboard' }]);
+    expect(claude.connections.find((c) => c.kind === 'account')!.tools).toEqual([{ name: 'send_email' }]);
+    expect(JSON.stringify(learned)).not.toMatch(/Bash|a,b|nope|t{129}/);
+    // A run without the server leaves its list as it was; one with it replaces the list.
+    connections.learnTools('claude-code', ['mcp__claude_ai_Gmail__list_messages']);
+    const [again] = await connections.list('local');
+    expect(again.connections.find((c) => c.name === 'grafana')!.tools).toHaveLength(2);
+    expect(again.connections.find((c) => c.kind === 'account')!.tools).toEqual([{ name: 'list_messages' }]);
   });
 
   it('refuses an id no agent holds, and anything but on or off, keeping nothing', async () => {
@@ -222,6 +260,34 @@ describe('the connections of every coding agent on this Mac (UA-943)', () => {
       await expect(connections.setOn('local', id, false)).rejects.toMatchObject({ code: 'AGENT_CONNECTION_NOT_FOUND' });
     }
     await expect(connections.setOn('local', 'claude-code:user:grafana', 'off')).rejects.toThrow('Say on or off.');
+    expect(store.agentConnectionChanges('local')).toEqual([]);
+  });
+
+  it("keeps one tool's permission for this partition only, beside the switch, and null takes it back", async () => {
+    seedClaude();
+    const connections = service();
+    const grafana = (await connections.list('local'))[0].connections.find((c) => c.name === 'grafana')!;
+    expect(await connections.setPermission('local', grafana.id, 'search_dashboards', 'off')).toEqual({ id: grafana.id, tool: 'search_dashboards', permission: 'off' });
+    await connections.setOn('local', grafana.id, false);
+    expect(store.agentConnectionChanges('local')).toEqual([{ connectionId: grafana.id, off: true, permissions: { search_dashboards: 'off' }, updatedAt: expect.any(String) }]);
+    expect((await connections.list('local'))[0].connections.find((c) => c.id === grafana.id)!.permissions).toEqual({ search_dashboards: 'off' });
+    expect((await connections.list('cus_other'))[0].connections.find((c) => c.id === grafana.id)!.permissions).toEqual({});
+    await connections.setOn('local', grafana.id, true);
+    await connections.setPermission('local', grafana.id, 'search_dashboards', null);
+    expect(store.agentConnectionChanges('local')).toEqual([]);
+  });
+
+  it('refuses a permission for an id no agent holds, a tool name MCP does not allow, or any other permission, keeping nothing', async () => {
+    seedClaude();
+    const connections = service();
+    await connections.list('local');
+    await expect(connections.setPermission('local', 'claude-code:user:not-there', 'search', 'ask')).rejects.toMatchObject({ code: 'AGENT_CONNECTION_NOT_FOUND' });
+    for (const tool of ['', 'two words', '/etc/passwd', 'x'.repeat(129), 42, null]) {
+      await expect(connections.setPermission('local', 'claude-code:user:grafana', tool, 'ask')).rejects.toThrow('Not a tool name.');
+    }
+    for (const permission of ['always', 'Allow', false, undefined]) {
+      await expect(connections.setPermission('local', 'claude-code:user:grafana', 'search', permission)).rejects.toThrow('Say allow, ask or off.');
+    }
     expect(store.agentConnectionChanges('local')).toEqual([]);
   });
 

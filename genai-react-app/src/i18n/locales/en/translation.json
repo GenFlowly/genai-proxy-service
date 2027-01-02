@@ -2087,6 +2087,58 @@
             "mcpClose": "Close"
         },
         "connectorsSettings": {
+            "address": "Address",
+            "agentChangeErrorToast": "Couldn't change that connection. Try again.",
+            "agentGroupHint": "Used in {{agent}} runs",
+            "agentNothing": "Nothing connected in {{agent}}.",
+            "agentReadErrorToast": "Couldn't read the coding agents' connections on this Mac.",
+            "agentsLoading": "Checking the coding agents on this Mac…",
+            "agentStatus": {
+                "blocked_by_policy": "Blocked by policy",
+                "connected": "Connected",
+                "failed": "Failed",
+                "needs_sign_in": "Sign in needed",
+                "not_checked": "Not checked",
+                "off_in_agent": "Off in {{agent}}",
+                "pending_approval": "Waiting for approval",
+                "turnedOff": "Off"
+            },
+            "agentErrors": {
+                "AGENT_CONNECTIONS_FILE_UNREADABLE": "Couldn't read {{agent}}'s settings on this Mac.",
+                "AGENT_CONNECTIONS_FILE_TOO_LARGE": "{{agent}}'s settings file is too large to read.",
+                "AGENT_CONNECTIONS_STATUS_FAILED": "{{agent}} couldn't say which of these are connected.",
+                "AGENT_CONNECTIONS_STATUS_TIMED_OUT": "{{agent}} took too long to say which of these are connected.",
+                "AGENT_CONNECTION_NOT_FOUND": "That connection is no longer in the coding agent's settings."
+            },
+            "agentWhere": {
+                "account": "Your Claude account",
+                "chrome": "Your Chrome browser",
+                "mac": "Runs on this Mac",
+                "macInFolder": "Runs on this Mac, for {{folder}}"
+            },
+            "command": "Command",
+            "connectionCard": "Connection",
+            "folder": "Folder",
+            "keptBy": "Kept by {{agent}}",
+            "keyNeeded": "Key needed",
+            "keySavedSentTo": "Saved. Sent only to {{addresses}}.",
+            "permission": {
+                "allow": "Allow",
+                "ask": "Ask",
+                "off": "Off"
+            },
+            "permissionFor": "Permission for {{tool}}",
+            "removeConfirmText": "Agents can no longer use {{name}}. Its key is deleted from the cloud and from every Mac.",
+            "signIn": "Sign-in",
+            "toolsCard": "Tools",
+            "unbiaseGroup": "Unbiase",
+            "unbiaseGroupHint": "Used in every agent and in the cloud",
+            "usedEverywhere": "Every agent, the website and your iPhone",
+            "usedIn": "Used in",
+            "usedOnMacs": "Agents on {{macs}}",
+            "useInAgentRuns": "Use in {{agent}} runs",
+            "useInRuns": "Use {{name}} in {{agent}} runs",
+            "where": "Where",
             "addConnector": "Add a connector",
             "addKey": "Add key",
             "addKeyHereTitle": "Add the key to use {{name}} on this Mac",
@@ -2215,6 +2267,7 @@
             "testFound_one": "Found 1 tool: {{tools}}",
             "testFound_other": "Found {{count}} tools: {{tools}}",
             "testingLabel": "Testing...",
+            "toolsAfterRun": "Its tools show here after a {{agent}} run uses it, with Allow, Ask or Off for each.",
             "toolCount_one": "1 tool",
             "toolCount_other": "{{count}} tools",
             "yourConnectors": "What you have connected"

@@ -95,7 +95,7 @@ export interface HarnessReader {
   readFiles(folders: readonly string[]): HarnessFiles;
   status(files: HarnessFiles, run: StatusRunner): Promise<HarnessStatus>;
   /** What a run in `folder` takes from the agent's own connections, `off` naming by id the ones turned off for Unbiase runs; absent for an agent whose runs don't take them yet. */
-  forRun?(folder: string, off: ReadonlySet<string>): AgentConnectionsForRun;
+  forRun?(folder: string, off: ReadonlySet<string>, permissions?: ReadonlyMap<string, Record<string, ToolPermission>>): AgentConnectionsForRun;
 }
 
 /** Allow, Ask or Off for one of a connection's tools in Unbiase runs. */
@@ -113,6 +113,7 @@ export interface ConnectionChange {
 export interface ConnectionChanges {
   agentConnectionChanges(partition: string): ConnectionChange[];
   setAgentConnectionOff(partition: string, connectionId: string, off: boolean): ConnectionChange | null;
+  setAgentConnectionPermission(partition: string, connectionId: string, tool: string, permission: ToolPermission | null): ConnectionChange | null;
 }
 
 /** A connection as the page lists it: who holds the sign-in, and whether Unbiase runs use it. */
@@ -120,7 +121,12 @@ export interface ListedConnection extends AgentConnection {
   holder: Harness;
   on: boolean;
   permissions: Record<string, ToolPermission>;
+  /** The tools the agent loaded for it in the last run that had it; absent before one did. */
+  tools?: { name: string }[];
 }
+
+/** The tool names each agent loaded, by the agent's name of the server in them (`mcp__<server>__<tool>`): names only, never synced. */
+export type LearnedTools = Partial<Record<Harness, Record<string, { tools: string[]; at: string }>>>;
 
 export interface HarnessListing {
   harness: Harness;

@@ -3,7 +3,7 @@ import path from 'path';
 import { PLANTED_SECRET, TestHome } from '../../test/helpers/agentHome';
 import { ACCOUNT_PREFIX, CHROME_ID, claudeCodeChromeOn, claudeCodeReader, folderTrusted, parseClaudeMcpList } from './claudeCode';
 import { agentHomes } from '../agentHomes';
-import type { AgentConnection, StatusOutcome } from './types';
+import type { AgentConnection, StatusOutcome, ToolPermission } from './types';
 
 /** What Claude Code 2.1.352 prints for `claude mcp list`, one line per kind of status (recorded on a Mac, names changed). */
 const RECORDED_LIST = [
@@ -298,7 +298,7 @@ describe('what a Claude Code run takes from the files, by what was turned off (U
 
   it('denies nothing and takes every connection when nothing is off', () => {
     seed({ claudeInChromeDefaultEnabled: true });
-    expect(reader().forRun!(other, new Set())).toEqual({ deniedServerNames: [], chrome: true, folderTrusted: false });
+    expect(reader().forRun!(other, new Set())).toEqual({ deniedServerNames: [], chrome: true, folderTrusted: false, allowedTools: [], disallowedTools: [] });
   });
 
   it('maps each id turned off to the exact name deniedMcpServers needs: a list name, plugin:<p>:<s>, claude.ai <Name>', () => {
@@ -325,6 +325,34 @@ describe('what a Claude Code run takes from the files, by what was turned off (U
     expect(reader().forRun!(other, localGrafana).deniedServerNames).toEqual([]);
   });
 
+  it("turns the person's Allow and Off into Claude Code's tool names, for the entry the folder uses (UA-957)", () => {
+    seed();
+    const permissions = new Map<string, Record<string, ToolPermission>>([
+      [idOf('docs', 'user'), { search: 'allow', delete_page: 'off', read: 'ask' }],
+      [idOf('claude.ai Gmail', 'account'), { send_email: 'off' }],
+      [CHROME_ID, { navigate: 'allow' }],
+      ['claude-code:account:claude.ai Slack', { post_message: 'off' }],
+    ]);
+    expect(reader().forRun!(other, new Set(), permissions)).toMatchObject({
+      allowedTools: ['mcp__claude-in-chrome__navigate', 'mcp__docs__search'],
+      disallowedTools: ['mcp__claude_ai_Gmail__send_email', 'mcp__claude_ai_Slack__post_message', 'mcp__docs__delete_page'],
+    });
+  });
+
+  it("gives no rule for a connection turned off, an entry another folder uses, a made-up id or a tool name with rule syntax", () => {
+    seed();
+    const docs = idOf('docs', 'user');
+    const localGrafana = idOf('grafana', 'folder', repo);
+    const permissions = new Map<string, Record<string, ToolPermission>>([
+      [docs, { search: 'allow', 'x,Bash(rm *)': 'allow', 'a b': 'off' }],
+      [localGrafana, { query: 'allow' }],
+      ['claude-code:user:nobody', { anything: 'allow' }],
+    ]);
+    expect(reader().forRun!(other, new Set([docs]), permissions)).toMatchObject({ allowedTools: [], disallowedTools: [] });
+    expect(reader().forRun!(other, new Set(), permissions).allowedTools).toEqual(['mcp__docs__search']);
+    expect(reader().forRun!(repo, new Set(), permissions).allowedTools).toEqual(['mcp__docs__search', 'mcp__grafana__query']);
+  });
+
   it('passes Chrome only when it is on for the person and not turned off for Unbiase runs', () => {
     seed({ claudeInChromeDefaultEnabled: true });
     expect(reader().forRun!(other, new Set([CHROME_ID])).chrome).toBe(false);
@@ -340,7 +368,7 @@ describe('what a Claude Code run takes from the files, by what was turned off (U
     expect(reader().forRun!(other, new Set()).folderTrusted).toBe(false);
     for (const content of ['{not json', '[1]']) {
       home.file('.claude.json', content);
-      expect(reader().forRun!(repo, new Set())).toEqual({ deniedServerNames: [], chrome: false, folderTrusted: false });
+      expect(reader().forRun!(repo, new Set())).toEqual({ deniedServerNames: [], chrome: false, folderTrusted: false, allowedTools: [], disallowedTools: [] });
     }
   });
 
