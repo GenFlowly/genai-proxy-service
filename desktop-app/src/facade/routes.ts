@@ -73,6 +73,8 @@ export const LEFT_TO_APP: readonly LeftToApp[] = [
   { methods: ['GET'], pattern: '/v1/blocks', handlers: ['empties.blocks'] },
   { methods: ['GET'], pattern: '/v1/coding-jobs/:jobId', handlers: ['jobs.record'] },
   { methods: ['GET'], pattern: '/v1/coding-jobs/:jobId/diff', handlers: ['jobs.diff'] },
+  // The popular connectors are the cloud's one list (UA-949): the account's call goes on to it; This Mac has none.
+  { methods: ['GET'], pattern: '/v1/connectors/catalog', handlers: [] },
 ];
 
 /** The handlers registered while the engine runs: the lines it leaves to the app, and the relay of the engine's own lines. */
