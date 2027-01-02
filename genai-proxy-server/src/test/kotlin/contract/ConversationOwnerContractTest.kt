@@ -267,6 +267,8 @@ class ConversationOwnerContractTest {
                 "a page" to { service.getConversationPage(id, who.name) },
                 "the page before" to { service.getConversationPage(id, who.name, cursor = cursor) },
                 "the outline" to { service.getConversationOutline(id, who.name) },
+                "a page of the outline" to { service.getConversationOutlinePage(id, who.name) },
+                "the outline before a page" to { service.getConversationOutlinePage(id, who.name, cursor = cursor) },
                 "a fork" to { management.forkConversation(id, last, who.name) },
             )
             if (who == Outsider.STRANGER || who == Outsider.REMOVED_EDITOR) {

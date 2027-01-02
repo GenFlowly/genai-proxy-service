@@ -53,7 +53,9 @@ export const endpoints = {
     // A page of a chat, up to `limit` messages: its newest one, or the one before a page's cursor
     getConversation: (conversationId: string, limit: number, cursor?: string) =>
         `${BASE}${API_PREFIX}/chat?conversationId=${encodeURIComponent(conversationId)}&limit=${limit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`,
-    getConversationOutline: (conversationId: string) => `${BASE}${API_PREFIX}/chat?conversationId=${encodeURIComponent(conversationId)}&view=outline`,
+    // A page of its turns as one line each, up to `limit` turns, as getConversation's
+    getConversationOutline: (conversationId: string, limit: number, cursor?: string) =>
+        `${BASE}${API_PREFIX}/chat?conversationId=${encodeURIComponent(conversationId)}&view=outline&limit=${limit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`,
     conversationShare: `${BASE}${API_PREFIX}/conversation/share`,
     conversationSharedUsers: (conversationId: string) => `${BASE}${API_PREFIX}/conversation/shared?conversationId=${encodeURIComponent(conversationId)}`,
     getCustomerConversations: `${BASE}${API_PREFIX}/conversations`,

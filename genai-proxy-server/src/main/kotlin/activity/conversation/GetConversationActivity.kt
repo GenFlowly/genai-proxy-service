@@ -20,6 +20,7 @@ import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.ConversationService
 import com.genflowly.service.ConversationAccessDeniedException
 import com.genflowly.service.ConversationOpensInMacAppException
+import com.genflowly.service.OUTLINE_PAGE_TURNS
 import com.genflowly.service.PAGE_MESSAGES
 import com.genflowly.utils.PageCursor
 import com.genflowly.utils.getAuthenticatedCustomerId
@@ -61,7 +62,8 @@ fun Route.registerGetConversationRoutes(
                 }
                 queryParameter<String>("view") {
                     description = "outline: answer every turn of the conversation as one line (its ids, sender and the " +
-                            "start of its prompt: {turns: [{promptMessageId, responseMessageIds, preview, sender}]})"
+                            "start of its prompt: {turns: [{promptMessageId, responseMessageIds, preview, sender}]}). With limit it comes in pages of " +
+                            "up to $OUTLINE_PAGE_TURNS turns, the newest first, with older.cursor for the page before"
                 }
             }
             response {
@@ -111,7 +113,8 @@ fun Route.registerGetConversationRoutes(
                     val cursor = parameters["cursor"]
                     if (parameters["view"] == OUTLINE_VIEW) {
                         call.respondHeld(ConversationOutlineResponse.serializer()) {
-                            conversationService.getConversationOutline(conversationId, customerId, withholdBuildContent)
+                            if (limit == null && cursor == null) conversationService.getConversationOutline(conversationId, customerId, withholdBuildContent)
+                            else conversationService.getConversationOutlinePage(conversationId, customerId, PageCursor.limit(limit, OUTLINE_PAGE_TURNS), cursor, withholdBuildContent)
                         }
                     } else call.respondHeld(GetConversationResponse.serializer()) {
                         if (limit == null && cursor == null) conversationService.getConversationHistory(conversationId, customerId, withholdBuildContent)

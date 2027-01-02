@@ -46,9 +46,13 @@ data class OlderTurns(
 @Serializable
 data class InstructionRef(val instructionId: String, val instructionVersion: String)
 
-/** Every turn of a conversation as one line, oldest first. */
+/** A conversation's turns as one line each, oldest first: all of them, or a page of them. */
 @Serializable
-data class ConversationOutlineResponse(val turns: List<OutlineTurn>)
+data class ConversationOutlineResponse(
+    val turns: List<OutlineTurn>,
+    /** What lies before a page's turns, without its usage; absent when nothing does. */
+    val older: OlderTurns? = null,
+)
 
 @Serializable
 data class OutlineTurn(

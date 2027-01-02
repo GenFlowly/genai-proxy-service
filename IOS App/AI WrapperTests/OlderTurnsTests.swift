@@ -213,7 +213,7 @@ struct ConversationPageTests {
         #expect(newest == "conversationId=c%201&limit=50")
         let older = try #require(ConversationService.pageURL("c1", cursor: "a+b/=&?").query(percentEncoded: true))
         #expect(older.hasSuffix("&limit=50&cursor=a%2Bb/%3D%26?"))
-        #expect(ConversationService.outlineURL("c1").query() == "conversationId=c1&view=outline")
+        #expect(ConversationService.outlineURL("c1").query() == "conversationId=c1&view=outline&limit=200")
     }
 }
 

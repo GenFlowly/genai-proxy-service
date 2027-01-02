@@ -370,6 +370,24 @@ class LongChatTest {
     }
 
     @Test
+    fun `the outline of a chat of more messages than one read may list comes in pages, back to its first turn`() = runBlocking<Unit> {
+        counted("long", 3_000)
+        val service = Instance(limits = partOfIt).service
+        assertFailsWith<ConversationAccessDeniedException> { service.getConversationOutlinePage("long", stranger) }
+
+        val seen = mutableListOf<Pair<String, String>>()
+        var cursor: String? = null
+        do {
+            val page = service.getConversationOutlinePage("long", ada, cursor = cursor)
+            assertTrue(page.turns.size <= OUTLINE_PAGE_TURNS)
+            seen += page.turns.asReversed().map { it.promptMessageId to it.preview }
+            assertEquals(3_000 - seen.size, page.older?.turns ?: 0)
+            cursor = page.older?.cursor
+        } while (cursor != null)
+        assertEquals((2_999 downTo 0).map { "long-p$it" to "Ask $it" }, seen)
+    }
+
+    @Test
     fun `an old reply that is generated again is counted once`() = runBlocking<Unit> {
         counted("long", 3_000)
         val instance = Instance(limits = partOfIt)

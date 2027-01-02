@@ -90,6 +90,9 @@ internal const val READ_BATCH = 10
 private const val PREVIEW_CHARS = 120
 /** The most prompts an outline reads by id, [READ_BATCH] a request. */
 const val PROMPTS_BY_ID = 200
+
+/** The most turns one page of an outline holds: their prompts are read by id. */
+const val OUTLINE_PAGE_TURNS = PROMPTS_BY_ID
 /** What an outline may read for its previews, in bytes DynamoDB reads. */
 private const val OUTLINE_READ_BYTES = 64L * 1024 * 1024
 
@@ -402,12 +405,43 @@ class ConversationService(
         val head = conversationRepository.getConversationHead(reader.conversation.customerId, conversationId)
         return conversationRepository.reads.gather(customerId, tooLarge = ConversationRefusedException::tooLarge) { room ->
             val map = mapOf(reader, head, room)
-            map.turns.forEach { room.take(HeapWeight.ofOutlineTurn(it.replies.size)) }
-            val previews = previewsOf(conversationId, map.turns, room)
-            val senders = mutableMapOf<String, MessageSender>()
-            ConversationOutlineResponse(map.turns.map { turn ->
-                OutlineTurn(turn.prompt.messageId, turn.replies.map { it.messageId }, previews[turn.prompt.messageId].orEmpty(), senderOf(turn.prompt.author, reader, map, senders))
-            })
+            ConversationOutlineResponse(outlineOf(reader, map, map.turns, room))
+        }
+    }
+
+    /**
+     * One page of [getConversationOutline]: the newest [limit] turns, or with [cursor] those before the page that named it, at most
+     * [OUTLINE_PAGE_TURNS]. Every page checks the caller's access anew.
+     */
+    suspend fun getConversationOutlinePage(
+        conversationId: String,
+        customerId: String,
+        limit: Int = OUTLINE_PAGE_TURNS,
+        cursor: String? = null,
+        withholdBuildContent: Boolean = false
+    ): ConversationOutlineResponse {
+        val reader = readerOf(conversationId, customerId)
+        reader.conversation.requireContentReadable(withholdBuildContent)
+        val before = ChatCursor.read(cursor, conversationId)
+        val head = conversationRepository.getConversationHead(reader.conversation.customerId, conversationId)
+        return conversationRepository.reads.gather(customerId, tooLarge = ConversationRefusedException::tooLarge) { room ->
+            val map = ChatPart(conversationRepository, reader.conversation, customerId).read(head.recentMessageIds, before, room)
+            val end = if (before == null) map.turns.size else map.turns.indexOfFirst { it.prompt.messageId == before }
+            if (end < 0) invalidInput(ConversationMessage.CONVERSATION_CURSOR_INVALID)
+            val from = (end - limit.coerceIn(1, OUTLINE_PAGE_TURNS)).coerceAtLeast(0)
+            ConversationOutlineResponse(
+                outlineOf(reader, map, map.turns.subList(from, end), room),
+                older = if (map.turnsBefore(from) == 0) null else OlderTurns(ChatCursor.before(map.turns[from], conversationId), map.turnsBefore(from)),
+            )
+        }
+    }
+
+    private suspend fun outlineOf(reader: Reader, map: ChatMap, turns: List<ChatTurn>, room: ConversationReads.Gathering): List<OutlineTurn> {
+        turns.forEach { room.take(HeapWeight.ofOutlineTurn(it.replies.size)) }
+        val previews = previewsOf(reader.conversationId, turns, room)
+        val senders = mutableMapOf<String, MessageSender>()
+        return turns.map { turn ->
+            OutlineTurn(turn.prompt.messageId, turn.replies.map { it.messageId }, previews[turn.prompt.messageId].orEmpty(), senderOf(turn.prompt.author, reader, map, senders))
         }
     }
 
