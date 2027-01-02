@@ -51,6 +51,24 @@ struct PagedOutlineTests {
         #expect(items(chat.store).filter { !$0.isLoaded }.count == 10)
     }
 
+    @Test func aLongListIsAskedForPageByPageAndReadsFromTheFirstTurnOn() async throws {
+        typealias Page = ConversationService.OutlinePage
+        let all = list(450)
+        var asked: [String?] = []
+        let whole = try await ConversationService.wholeOutline { cursor in
+            asked.append(cursor)
+            let end = cursor.flatMap(Int.init) ?? 450
+            let start = max(0, end - 200)
+            return Page(turns: Array(all[start..<end]), older: start == 0 ? nil : Page.Older(cursor: String(start), turns: start))
+        }
+        #expect(whole == all)
+        #expect(asked == [nil, "250", "50"])
+        #expect(try await ConversationService.wholeOutline { _ in Page(turns: nil, older: nil) } == nil)
+        await #expect(throws: APIError.self) {
+            try await ConversationService.wholeOutline { _ in Page(turns: all, older: Page.Older(cursor: "x", turns: 5)) }
+        }
+    }
+
     @Test func aTurnWithoutTextInTheListIsStillARow() {
         let rows = ChatOutline.olderItems(outline: [OutlineTurn(promptMessageId: "p", responseMessageIds: ["r"], preview: "")], olderTurns: 1)
         #expect(rows.map(\.number) == [1])

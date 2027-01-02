@@ -21,7 +21,6 @@ import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
-import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -212,7 +211,9 @@ class ContextSnapshotServiceTest {
         messages["u800"] = messages.getValue("u800").copy(customerId = "cust-2")
         messages["u100"] = messages.getValue("u100").copy(customerId = "cust-3")
         every { conversations.reads } returns ConversationReads()
-        every { conversations.messageHeads(conv, any(), any()) } answers { messages.values.map { MessageHead.of(it, usageOf = "") }.asFlow() }
+        fun heads() = messages.values.map { MessageHead.of(it, usageOf = "") }
+        coEvery { conversations.getMessageHeads(conv, any(), any()) } answers { heads().filter { it.messageId in secondArg<List<String>>() } }
+        coEvery { conversations.getHeadsBefore(conv, any()) } answers { heads().filter { it.sequence < secondArg<Int>() }.sortedBy { it.sequence }.takeLast(1_000) }
 
         assertEquals(FoldStatus.OK, service.fold(cust, conv, "a1500", emptyMap()))
 
@@ -394,7 +395,7 @@ class ContextSnapshotServiceTest {
         coEvery { snapshots.put(capture(copies)) } returns Unit
         val newIds = (1..3).flatMap { listOf("u$it", "a$it") }.associateWith { "f-$it" }
 
-        val copied = service.copyForFork(conv, "fork-1", "cust-2", newIds, listOf("a2", "a3", "a6"))
+        val copied = service.copyForFork(conv, "fork-1", "cust-2", newIds::get, listOf("a2", "a3", "a6"))
 
         assertEquals(1, copied)
         val copy = copies.single()

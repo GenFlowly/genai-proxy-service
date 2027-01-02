@@ -23,6 +23,9 @@ class MessageHead(
     val usage: ReplyUsage?,
     val vendor: String? = null,
 ) {
+    fun withoutUsage(): MessageHead =
+        if (usage == null) this else MessageHead(messageId, sequence, createdAt, role, author, previousMessageId, instructionId, instructionVersion, null, vendor)
+
     companion object {
         /** What a head is made of; the message index has exactly these ([com.genflowly.DynamoDBConstants.MESSAGE_SEQUENCE_GSI_KEY]). */
         val ATTRIBUTES = listOf(
@@ -30,8 +33,8 @@ class MessageHead(
             "inputTokens", "outputTokens", "totalTokens", "tokensReadFromCache", "reasoningTokens", "costUsd", "reasoningCostUsd", "usageByModelJson",
         )
 
-        /** Null for a row no answer shows, as `ConversationRepository.itemToMessage`: one without a number, a role, an author or an `aiConfig`. */
-        fun of(row: Map<String, AttributeValue>, usageOf: String): MessageHead? {
+        /** Its usage is read only on [usageOf]'s replies, on everyone's for null. Null for a row no answer shows, as `ConversationRepository.itemToMessage`: one without a number, a role, an author or an `aiConfig`. */
+        fun of(row: Map<String, AttributeValue>, usageOf: String?): MessageHead? {
             val role = row["role"]?.s() ?: return null
             val author = row["customerId"]?.s() ?: return null
             if (row["aiConfig"] == null) return null
@@ -44,12 +47,12 @@ class MessageHead(
                 previousMessageId = row["previousMessageId"]?.s()?.takeIf { it.isNotBlank() },
                 instructionId = row["instructionId"]?.s()?.takeIf { it.isNotBlank() },
                 instructionVersion = row["instructionVersion"]?.s()?.takeIf { it.isNotBlank() },
-                usage = if (role == ASSISTANT && author == usageOf) ReplyUsage.of(row) else null,
+                usage = if (role == ASSISTANT && (usageOf == null || author == usageOf)) ReplyUsage.of(row) else null,
                 vendor = vendorOf(row),
             )
         }
 
-        fun of(message: Message, usageOf: String) = MessageHead(
+        fun of(message: Message, usageOf: String?) = MessageHead(
             messageId = message.messageId,
             sequence = message.sequence ?: 0,
             createdAt = message.createdAt,
@@ -58,7 +61,7 @@ class MessageHead(
             previousMessageId = message.previousMessageId?.takeIf { it.isNotBlank() },
             instructionId = message.instructionId,
             instructionVersion = message.instructionVersion,
-            usage = if (message.role == ASSISTANT && message.customerId == usageOf) ReplyUsage.of(message) else null,
+            usage = if (message.role == ASSISTANT && (usageOf == null || message.customerId == usageOf)) ReplyUsage.of(message) else null,
             vendor = message.aiConfig.firstOrNull()?.aiVendor?.name,
         )
 

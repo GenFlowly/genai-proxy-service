@@ -858,7 +858,7 @@ class ConversationPagesTest {
             }
             // Ben sees his own numbers and instruction, and none of Ada's.
             val his = get(ben, limit = 50).chat.older!!
-            assertEquals(listOf(5 * 4567), his.usage.map { it.inputTokens })
+            assertEquals(listOf(5 * 4567L), his.usage.map { it.inputTokens })
             assertEquals("INS-$ben", his.instruction!!.instructionId)
         }
     }

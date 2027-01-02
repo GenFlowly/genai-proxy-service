@@ -453,6 +453,8 @@ object DynamoDBConstants {
     const val CONTEXT_SNAPSHOT_ITEM_KEY = "itemKey"
     const val CONTEXT_SNAPSHOT_PREFIX = "SNAP#"
     const val CONTEXT_SNAPSHOT_PENDING_PREFIX = "PENDING#"
+    const val CHAT_TOTALS_PREFIX = "TOTALS#"
+    const val CHAT_TOTALS_RESET_KEY = "TOTALS-RESET"
     const val CONTEXT_SNAPSHOT_PENDING_INDEX = "pending-snapshot-index"
 
     // The helper library (spawn_agent subagent profiles). PK customerId

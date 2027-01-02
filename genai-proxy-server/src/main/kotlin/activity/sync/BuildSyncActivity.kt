@@ -63,7 +63,7 @@ fun Route.registerBuildSyncRoutes(
                 "doesn't have is SYNC_UNKNOWN_PART (one the caller can't see that the instruction places stays as published, or " +
                 "becomes the text it showed once it is gone from there), a pin past a part's latest version is pinned to it, and " +
                 "a row whose part boxes changed so is answered in clamped; titles, projects, read marks and pins are last-writer-wins by updatedAt; messages are inserted once " +
-                "after their parent (SYNC_CONVERSATION_FULL once their conversation, or the turn a reply belongs to, has reached its maximum length); a row of any table that is " +
+                "after their parent (else SYNC_UNKNOWN_PARENT); a row of any table that is " +
                 "larger than the database stores is refused alone with SYNC_ROW_TOO_LARGE, nothing of it kept, and the rest of the push applies; " +
                 "tombstones win over edits; jobs mirror a Mac-run job's record, events and diff into the " +
                 "audit record. Connectors ({id, kind: mcp|openapi, label, ref, credentialRef, headers, tools | operations, " +

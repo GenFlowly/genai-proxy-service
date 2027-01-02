@@ -722,9 +722,11 @@ class ConversationRepository(
 
     /**
      * What the conversation's row says to someone who opens it or adds to it: [recentMessageIds] are its newest messages, which the message
-     * index may not list yet.
+     * index may not list yet, and [youngMessageIds] those of them saved within the time it takes to list one.
      */
-    class ConversationHead(val title: String?, val pendingRuns: List<PendingRun>, val recentMessageIds: List<String>)
+    class ConversationHead(
+        val title: String?, val pendingRuns: List<PendingRun>, val recentMessageIds: List<String>, val youngMessageIds: List<String> = recentMessageIds,
+    )
 
     /** The [ConversationHead] of [customerId]'s conversation, read consistently (GetItem on the table key). */
     suspend fun getConversationHead(customerId: String, conversationId: String): ConversationHead = withContext(Dispatchers.IO) {
@@ -737,10 +739,12 @@ class ConversationRepository(
                 .consistentRead(true)
                 .build()
         ).item().orEmpty()
+        val recent = row[RECENT_MESSAGES_KEY]?.ss().orEmpty().mapNotNull(RecentMessage::decode).distinctBy { it.messageId }
         ConversationHead(
             title = row["title"]?.s(),
             pendingRuns = row[PENDING_RUNS_KEY]?.ss().orEmpty().mapNotNull(PendingRun::decode),
-            recentMessageIds = row[RECENT_MESSAGES_KEY]?.ss().orEmpty().mapNotNull { RecentMessage.decode(it)?.messageId }.distinct(),
+            recentMessageIds = recent.map { it.messageId },
+            youngMessageIds = recent.filter { it.savedAtMs > System.currentTimeMillis() - RecentMessage.YOUNG_MS }.map { it.messageId },
         )
     }
 
@@ -1350,21 +1354,28 @@ class ConversationRepository(
         rowsById(conversationId, messageIds, THREAD_ATTRIBUTES).rows.mapNotNull { itemToMessage(it + NO_SYSTEM_PROMPT)?.forThread() }
 
     /** The message [child] follows when the one it names isn't stored ([MissingParent]), as a thread sends it. */
-    suspend fun getThreadMessageBefore(conversationId: String, child: Message): Message? {
-        val head = MessageHead.of(child, usageOf = "")
-        val near = if (head.sequence > 0) sequenceIndex.newest(conversationId, NEWEST_MESSAGES, before = head.sequence) else null
-        return findParent(conversationId, head, head.previousMessageId, near)?.let { getThreadMessage(conversationId, it.messageId) }
+    suspend fun getThreadMessageBefore(conversationId: String, child: Message): Message? =
+        getParentBefore(conversationId, MessageHead.of(child, usageOf = ""))?.let { getThreadMessage(conversationId, it.messageId) }
+
+    /** The message [child] follows when the one it names isn't stored ([MissingParent]), without its content; only one that [isAmong] those it may follow. */
+    suspend fun getParentBefore(conversationId: String, child: MessageHead, isAmong: (MessageHead) -> Boolean = { true }): MessageHead? {
+        val near = if (child.sequence > 0) sequenceIndex.newest(conversationId, NEWEST_MESSAGES, before = child.sequence) else null
+        return findParent(conversationId, child, child.previousMessageId, near, isAmong)
     }
+
+    /** About as many heads as one read of the message index lists, those numbered just below [before], in no order to rely on. */
+    suspend fun getHeadsBefore(conversationId: String, before: Int): List<MessageHead> = sequenceIndex.newest(conversationId, PAGE_ROWS, before)
 
     /**
      * What [child], or for null a prompt that isn't stored yet, follows when the message [named] isn't stored ([MissingParent]): looked for
      * among [near], the newest [NEWEST_MESSAGES] messages it can follow, and in the whole conversation when that is longer and they don't
      * have the prompt that [named] answered. Without [near], as for a child without a number, in the whole conversation.
      */
-    internal suspend fun findParent(conversationId: String, child: MessageHead?, named: String?, near: List<MessageHead>?): MessageHead? {
+    internal suspend fun findParent(conversationId: String, child: MessageHead?, named: String?, near: List<MessageHead>?, isAmong: (MessageHead) -> Boolean = { true }): MessageHead? {
         val missing = MissingParent(child, named)
-        near?.forEach(missing::offer)
-        if (near == null || near.size >= NEWEST_MESSAGES && missing.prompt == null) messageHeads(conversationId, usageOf = "").collect(missing::offer)
+        fun offer(head: MessageHead) { if (isAmong(head)) missing.offer(head) }
+        near?.forEach(::offer)
+        if (near == null || near.size >= NEWEST_MESSAGES && missing.prompt == null) messageHeads(conversationId, usageOf = "").collect { offer(it) }
         return missing.found
     }
 
@@ -1405,6 +1416,12 @@ class ConversationRepository(
     /** Every message of the conversation without its content, in no order to rely on ([MessageSequenceIndex.heads]), or those numbered [from] on; usage only on [usageOf]'s replies. */
     fun messageHeads(conversationId: String, usageOf: String, from: Int? = null): Flow<MessageHead> = sequenceIndex.heads(conversationId, usageOf, from)
 
+    /** [messageHeads] a page at a time, up to the message numbered [to], with everyone's usage. */
+    fun messageHeadPages(conversationId: String, from: Int? = null, to: Int? = null): Flow<MessageSequenceIndex.Page> = sequenceIndex.pages(conversationId, usageOf = null, from, to)
+
+    /** The totals kept of a chat's oldest turns. */
+    val chatTotals = ChatTotalsRepository(dynamoDbClient)
+
     /**
      * The conversation's newest messages without their content, in its order, [NEWEST_MESSAGES] at least while it has as many: the end of
      * the message index, and those its row names ([recent], [ConversationHead.recentMessageIds]) that the index doesn't list yet. As many rows are read
@@ -1439,6 +1456,10 @@ class ConversationRepository(
     /** The heads of [messageIds], read from the table as they are now; one that is gone is absent. */
     suspend fun getMessageHeads(conversationId: String, messageIds: List<String>, usageOf: String): List<MessageHead> =
         rowsById(conversationId, messageIds, MessageHead.ATTRIBUTES, consistent = true).rows.mapNotNull { MessageHead.of(it, usageOf) }
+
+    /** The head of [messageId]; null only when the table, read as it is now, has no such message. */
+    suspend fun getMessageHead(conversationId: String, messageId: String, usageOf: String): MessageHead? =
+        rowsById(conversationId, listOf(messageId), MessageHead.ATTRIBUTES).rows.firstNotNullOfOrNull { MessageHead.of(it, usageOf) }
 
     /** A message as opening its conversation shows it, and the bytes those parts of it take in the table. */
     class MessageToOpen(val message: Message, val storedBytes: Long)
@@ -1815,13 +1836,15 @@ class ConversationRepository(
     suspend fun createMessage(
         message: Message,
         preserveCreatedAt: Boolean = false,
-        owner: String? = null
+        owner: String? = null,
+        /** The message is stored already, in another place of its conversation that totals kept of it may count. */
+        moves: Boolean = false
     ) = withContext(Dispatchers.IO) {
         try {
             val stored = try {
                 val item = messageItem(message, preserveCreatedAt)
-                putInLiveConversation(item, owner ?: message.customerId, message.conversationId) ||
-                    (owner == null && otherOwnerOf(message)?.let { putInLiveConversation(item, it, message.conversationId) } == true)
+                putInLiveConversation(item, owner ?: message.customerId, message.conversationId, moves) ||
+                    (owner == null && otherOwnerOf(message)?.let { putInLiveConversation(item, it, message.conversationId, moves) } == true)
             } finally {
                 // Skipped for preserveCreatedAt copies (conversation forks) —
                 // those replay an already-counted historical message, so counting
@@ -1894,8 +1917,8 @@ class ConversationRepository(
         }
     }
 
-    /** Writes the message [item] if [owner]'s row of [conversationId] is live, both in one transaction; false if it isn't. */
-    private fun putInLiveConversation(item: Map<String, AttributeValue>, owner: String, conversationId: String): Boolean {
+    /** Writes the message [item] if [owner]'s row of [conversationId] is live, both in one transaction, and with it ends the chat's totals if it [moves]; false if it isn't. */
+    private fun putInLiveConversation(item: Map<String, AttributeValue>, owner: String, conversationId: String, moves: Boolean): Boolean {
         val live = ConditionCheck.builder()
             .tableName(CONVERSATION_TABLE)
             .key(conversationKey(owner, conversationId))
@@ -1907,8 +1930,11 @@ class ConversationRepository(
             dynamoDbClient.transactWriteItems(
                 TransactWriteItemsRequest.builder()
                     .transactItems(
-                        TransactWriteItem.builder().conditionCheck(live).build(),
-                        TransactWriteItem.builder().put(put).build()
+                        listOfNotNull(
+                            TransactWriteItem.builder().conditionCheck(live).build(),
+                            TransactWriteItem.builder().put(put).build(),
+                            if (moves) chatTotals.resetItem(owner, conversationId) else null
+                        )
                     )
                     .build()
             )

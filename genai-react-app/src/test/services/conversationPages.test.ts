@@ -73,9 +73,23 @@ describe('reading a chat in parts', () => {
         const turns = [{ promptMessageId: 'p-1', responseMessageIds: ['r-1'], preview: 'Go on' }]
         answer({ turns })
         expect(await getConversationOutline('tok', 'c1')).toEqual(turns)
-        expect(Object.fromEntries(askedFor().searchParams)).toEqual({ conversationId: 'c1', view: 'outline' })
+        expect(Object.fromEntries(askedFor().searchParams)).toEqual({ conversationId: 'c1', view: 'outline', limit: '200' })
 
         answer({ promptAndResponseList: [turn(1)] })
         expect(await getConversationOutline('tok', 'c1')).toBeNull()
+    })
+
+    test('a long outline is asked for page by page and reads from the first turn on', async () => {
+        const line = (n: number) => ({ promptMessageId: `p-${n}`, responseMessageIds: [`r-${n}`], preview: `Question ${n}` })
+        const reply = (body: unknown) => ({ ok: true, json: async () => body })
+        mockFetch.mockReset()
+        mockFetch
+            .mockResolvedValueOnce(reply({ turns: [line(3)], older: { cursor: 'a+b', turns: 2 } }))
+            .mockResolvedValueOnce(reply({ turns: [line(1), line(2)] }))
+        expect(await getConversationOutline('tok', 'c1')).toEqual([line(1), line(2), line(3)])
+        expect(mockFetch.mock.calls.map(([url]) => new URL(url, 'http://localhost').searchParams.get('cursor'))).toEqual([null, 'a+b'])
+
+        answer({ turns: [line(3)], older: { cursor: 'a+b', turns: 2 } })
+        await expect(getConversationOutline('tok', 'c1')).rejects.toThrow('no older turns')
     })
 })

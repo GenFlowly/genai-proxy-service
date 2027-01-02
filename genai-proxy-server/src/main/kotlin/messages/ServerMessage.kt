@@ -151,8 +151,6 @@ class ConversationRefusedException private constructor(
 
     companion object {
         fun tooLarge() = ConversationRefusedException(HttpStatusCode.PayloadTooLarge, ConversationMessage.CONVERSATION_TOO_LARGE)
-        fun full() = ConversationRefusedException(HttpStatusCode.PayloadTooLarge, ConversationMessage.CONVERSATION_FULL)
-        fun turnFull() = ConversationRefusedException(HttpStatusCode.PayloadTooLarge, ConversationMessage.CONVERSATION_TURN_FULL)
         /** 403, the status whose text every app shows on the turn it refuses. */
         fun deleted() = ConversationRefusedException(HttpStatusCode.Forbidden, ConversationMessage.CONVERSATION_DELETED)
         fun busy(retryAfterSeconds: Long) =

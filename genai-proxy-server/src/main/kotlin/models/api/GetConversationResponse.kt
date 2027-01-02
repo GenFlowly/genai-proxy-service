@@ -46,9 +46,13 @@ data class OlderTurns(
 @Serializable
 data class InstructionRef(val instructionId: String, val instructionVersion: String)
 
-/** Every turn of a conversation as one line, oldest first. */
+/** A conversation's turns as one line each, oldest first: all of them, or a page of them. */
 @Serializable
-data class ConversationOutlineResponse(val turns: List<OutlineTurn>)
+data class ConversationOutlineResponse(
+    val turns: List<OutlineTurn>,
+    /** What lies before a page's turns, without its usage; absent when nothing does. */
+    val older: OlderTurns? = null,
+)
 
 @Serializable
 data class OutlineTurn(
@@ -64,12 +68,12 @@ data class OutlineTurn(
 @Serializable
 data class VendorUsageTotals(
     val aiVendor: String,
-    val inputTokens: Int,
-    val outputTokens: Int,
-    val totalTokens: Int,
-    val tokensReadFromCache: Int,
+    val inputTokens: Long,
+    val outputTokens: Long,
+    val totalTokens: Long,
+    val tokensReadFromCache: Long,
     /** Reasoning/thinking tokens — a subset of outputTokens, not additional to it. */
-    val reasoningTokens: Int = 0,
+    val reasoningTokens: Long = 0,
     /** Sum of per-message exact costs; null when no message has a computed cost. */
     val costUsd: Double? = null,
     /** Sum of per-message reasoning costs — already included in costUsd, never add the two. */

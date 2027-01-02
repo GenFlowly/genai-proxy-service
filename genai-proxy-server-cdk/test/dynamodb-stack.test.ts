@@ -37,6 +37,12 @@ test('content reports expire on their expiresAt, which the proxy sets from CONTE
   assert.deepEqual(reports.Properties.TimeToLiveSpecification, { AttributeName: 'expiresAt', Enabled: true });
 });
 
+test('finished deletion jobs expire on their expiresAt (UA-927)', () => {
+  const jobs = table('PurgeJobs');
+  assert.ok(jobs, 'no PurgeJobs table');
+  assert.deepEqual(jobs.Properties.TimeToLiveSpecification, { AttributeName: 'expiresAt', Enabled: true });
+});
+
 // What a chat's order, turns and usage need. The index is read whole for every opened page, so an attribute that
 // holds content (text, attachments, tool data, prompts, facts, errors, activity) or grows with it stays out.
 const MESSAGE_INDEX_ATTRIBUTES = [

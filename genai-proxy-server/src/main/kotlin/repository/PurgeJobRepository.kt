@@ -1,6 +1,7 @@
 package com.genflowly.repository
 
 import com.genflowly.DynamoDBConstants
+import java.time.Duration
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -290,15 +291,28 @@ class PurgeJobRepository(private val dynamoDbClient: DynamoDbClient) {
     /**
      * Marks the job done: it leaves the pending index, and the login and
      * username it no longer needs are removed from the row. `state` and `sub`
-     * are DynamoDB reserved words, so both go through aliases.
+     * are DynamoDB reserved words, so both go through aliases. The row expires [KEPT_AFTER_DONE] later,
+     * unless it is the record of an account's deletion or of an admin's waiver.
      */
-    suspend fun complete(job: PurgeJob, at: Instant) =
-        if (job.type == PurgeJobType.INDEX_EVENT) remove(job) else update(
+    suspend fun complete(job: PurgeJob, at: Instant) {
+        if (job.type == PurgeJobType.INDEX_EVENT) return remove(job)
+        val expires = expires(job)
+        update(
             job,
-            "SET #state = :done, $COMPLETED_AT = :at REMOVE $PENDING_SHARD, $DUE_AT, #sub, $CLIENT, $USERNAME, $LAST_ERROR",
-            mapOf(":done" to s(STATE_DONE), ":at" to s(at.toString())),
+            "SET #state = :done, $COMPLETED_AT = :at${if (expires) ", $EXPIRES_AT = :expires" else ""} " +
+                "REMOVE $PENDING_SHARD, $DUE_AT, #sub, $CLIENT, $USERNAME, $LAST_ERROR",
+            buildMap {
+                put(":done", s(STATE_DONE))
+                put(":at", s(at.toString()))
+                if (expires) put(":expires", AttributeValue.fromN(at.plus(KEPT_AFTER_DONE).epochSecond.toString()))
+            },
             mapOf("#state" to STATE, "#sub" to SUB),
         )
+    }
+
+    /** An admin may have waived the vectors since [job] was read. */
+    private suspend fun expires(job: PurgeJob): Boolean = job.type != PurgeJobType.ACCOUNT &&
+        withContext(Dispatchers.IO) { row(job.jobKey)?.get(VECTORS_WAIVED_AT) == null }
 
     /** Deletes the row of [job], while it is still that request's. */
     private suspend fun remove(job: PurgeJob): Unit = withContext(Dispatchers.IO) {
@@ -376,7 +390,7 @@ class PurgeJobRepository(private val dynamoDbClient: DynamoDbClient) {
          */
         fun put(job: PurgeJob, dueAt: Instant): TransactWriteItem {
             val row = newRow(job, dueAt) - JOB_KEY
-            val dropped = WAIVER + setOf(STATE, COMPLETED_AT, STEPS, WARNINGS, LAST_ERROR)
+            val dropped = WAIVER + setOf(STATE, COMPLETED_AT, EXPIRES_AT, STEPS, WARNINGS, LAST_ERROR)
             return TransactWriteItem.builder().update(
                 Update.builder()
                     .tableName(TABLE)
@@ -437,6 +451,9 @@ class PurgeJobRepository(private val dynamoDbClient: DynamoDbClient) {
         private const val STATE = "state"
         private const val STATE_DONE = "DONE"
         private const val COMPLETED_AT = "completedAt"
+        /** The table's TTL attribute, in epoch seconds: only a finished job may have it. */
+        private const val EXPIRES_AT = "expiresAt"
+        val KEPT_AFTER_DONE: Duration = Duration.ofDays(90)
         private const val MAX_ERROR_CHARS = 500
 
         /** "ACCOUNT#{customerId}", or "{TYPE}#{customerId}#{itemId}" for one item. */

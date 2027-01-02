@@ -34,6 +34,9 @@ enum ConversationService {
     /// Messages asked for at a time. A page holds whole turns, so it can come back with fewer.
     static let pageSize = 50
 
+    /// The turns one page of an outline holds: the server's most.
+    static let outlinePageTurns = 200
+
     /// GET /api/v1/chat?conversationId={id} — one page of the conversation (query param, not a path
     /// segment): its newest turns, or with a cursor the turns before it. A server that doesn't know
     /// pages answers with the whole conversation.
@@ -45,12 +48,35 @@ enum ConversationService {
         return result(conversationId: conversationId, backend: backend)
     }
 
-    /// Every turn of the conversation, by its ids and the start of its prompt. Nil from a server
-    /// that doesn't know the view and answers with the conversation itself.
+    /// Every turn of the conversation, by its ids and the start of its prompt, asked for page by
+    /// page. Nil from a server that doesn't know the view and answers with the conversation itself.
     static func getOutline(token: String, conversationId: String) async throws -> [OutlineTurn]? {
-        struct Answer: Decodable { let turns: [OutlineTurn]? }
-        let (data, _) = try await APIClient.request(outlineURL(conversationId), token: token.isEmpty ? nil : token)
-        return try JSONDecoder().decode(Answer.self, from: data).turns
+        try await wholeOutline { cursor in
+            let (data, _) = try await APIClient.request(outlineURL(conversationId, cursor: cursor), token: token.isEmpty ? nil : token)
+            return try JSONDecoder().decode(OutlinePage.self, from: data)
+        }
+    }
+
+    struct OutlinePage: Decodable {
+        struct Older: Decodable { let cursor: String, turns: Int }
+        let turns: [OutlineTurn]?
+        let older: Older?
+    }
+
+    /// The pages `page` answers, from the newest back, as one list from the oldest turn on.
+    static func wholeOutline(page: (_ cursor: String?) async throws -> OutlinePage) async throws -> [OutlineTurn]? {
+        var pages: [[OutlineTurn]] = []
+        var older: OutlinePage.Older?
+        repeat {
+            try Task.checkCancellation()
+            let answer = try await page(older?.cursor)
+            guard let turns = answer.turns else { return nil }
+            pages.append(turns)
+            // A page that leads no further back would be asked for forever.
+            if let next = answer.older, let older, next.turns >= older.turns { throw APIError(status: -1, message: "Outline page doesn't advance") }
+            older = answer.older
+        } while older != nil
+        return pages.reversed().flatMap { $0 }
     }
 
     static func pageURL(_ conversationId: String, cursor: String?) -> URL {
@@ -59,8 +85,10 @@ enum ConversationService {
         return chatURL(conversationId, query)
     }
 
-    static func outlineURL(_ conversationId: String) -> URL {
-        chatURL(conversationId, [URLQueryItem(name: "view", value: "outline")])
+    static func outlineURL(_ conversationId: String, cursor: String? = nil) -> URL {
+        var query = [URLQueryItem(name: "view", value: "outline"), URLQueryItem(name: "limit", value: String(outlinePageTurns))]
+        if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
+        return chatURL(conversationId, query)
     }
 
     private static func chatURL(_ conversationId: String, _ query: [URLQueryItem]) -> URL {

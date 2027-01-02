@@ -49,22 +49,16 @@ data class ConversationLimits(
      */
     val wait: KDuration = DEFAULT_WAIT,
 
-    /** CONVERSATION_MAX_MESSAGES: a conversation with as many messages takes no more (413 CONVERSATION_FULL), whatever they store. */
-    val messages: Int = DEFAULT_MESSAGES,
     /** SYNC_PULL_PAGE_READ_BYTES: a Mac's pull page ends once it has read this much, whatever part of it the page carries. */
     val pullPageReadBytes: Long = DEFAULT_PULL_PAGE_READ_BYTES,
-    /** CONVERSATION_FORK_BYTES_PER_HOUR: how much one customer may copy into forks; past it a fork is 429 CONVERSATION_FORK_LIMIT. */
+    /** CONVERSATION_FORK_BYTES_PER_HOUR: how much one customer may copy into forks; past it a fork is 429 CONVERSATION_FORK_LIMIT. One larger than this goes while none of it is used. */
     val forkBytesPerHour: Long = DEFAULT_FORK_BYTES_PER_HOUR,
 ) {
     /**
-     * How much one turn may store and still take another reply (413 CONVERSATION_TURN_FULL): a page holds whole turns, so nobody could
-     * open one larger than a read may answer. The worst content weighs [HeapWeight.OPENED_PER_STORED_BYTE] times what it stores; a
-     * quarter of [readHeapBytes] stays free for the replies still on their way.
+     * The largest conversation the engine is given to read for a turn it runs itself: it holds all of it. The worst content weighs
+     * [HeapWeight.OPENED_PER_STORED_BYTE] times what it stores.
      */
-    val turnBytes: Long get() = readHeapBytes * 3 / 4 / HeapWeight.OPENED_PER_STORED_BYTE
-
-    /** Whether a conversation whose newest message has the number [newest] (null: it has none) takes another. The numbers count its messages from 0. */
-    fun takesAnother(newest: Int?): Boolean = newest == null || newest + 1 < messages
+    val engineThreadBytes: Long get() = readHeapBytes * 3 / 4 / HeapWeight.OPENED_PER_STORED_BYTE
 
     companion object {
         private const val MIB = 1024L * 1024
@@ -73,9 +67,8 @@ data class ConversationLimits(
         const val DEFAULT_CLIENT_BUDGET_BYTES = 72 * MIB
         const val DEFAULT_THREAD_BUDGET_BYTES = 48 * MIB
         const val DEFAULT_PULL_PAGE_HEAP_BYTES = 24 * MIB
-        const val DEFAULT_MESSAGES = 20_000
         const val DEFAULT_PULL_PAGE_READ_BYTES = 32 * MIB
-        const val DEFAULT_FORK_BYTES_PER_HOUR = 128 * MIB
+        const val DEFAULT_FORK_BYTES_PER_HOUR = 100 * MIB
         val DEFAULT_WAIT = 3.seconds
     }
 }

@@ -231,8 +231,8 @@ class ResearchChatTest {
     }
 
     @Test
-    fun `a turn on the engine's path passes the same check of the chat's length`() = runBlocking<Unit> {
-        val instance = Instance(ConversationLimits(messages = 80, readHeapBytes = 1_000_000))
+    fun `a long chat's turn goes past the engine, which would read all of it, and is answered`() = runBlocking<Unit> {
+        val instance = Instance(ConversationLimits(readHeapBytes = 1_000_000))
         val last = instance.chat("full", 40, null).last()
         instance.chat("short", 2, null)
         instance.chat("long", 39, null)
@@ -241,8 +241,8 @@ class ResearchChatTest {
             val outcome = outcome { engine = instance.orchestrator.validateCallerInput(customer, vendors.map { AIConfig(it, "m") }, emptyList(), emptyList(), emptyList(), null, null, chat) }
             return if (engine) outcome else "not on the engine"
         }
-        assertEquals("CONVERSATION_FULL", check("full", ada))
-        assertEquals(listOf("CONVERSATION_FULL"), instance.turn("full", last, vendors.take(1)))
+        assertEquals("not on the engine", check("full", ada))
+        assertEquals(listOf("ok"), instance.turn("full", last, vendors.take(1)))
         assertEquals("ok", check("short", ada))
         assertEquals("not on the engine", check("long", ada), "which would read all of it")
         for (chat in listOf("full", "short", "long")) assertEquals(

@@ -1525,7 +1525,8 @@
             "ProjectionType": "ALL"
           }
         }
-      ]
+      ],
+      "TimeToLiveAttribute": "expiresAt"
     },
     {
       "TableName": "RequestAgentMap",

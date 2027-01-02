@@ -18,6 +18,9 @@ export type ConversationRole = 'OWNER' | 'EDIT' | 'VIEW';
 /** Messages asked for in one page of a chat; the server sends whole turns, so a page can hold fewer. */
 export const PAGE_MESSAGES = 50;
 
+/** The turns one page of an outline holds: the server's most. */
+const OUTLINE_PAGE_TURNS = 200;
+
 // Backend types matching Kotlin data classes
 interface BackendPrompt {
     instructionId: string;
@@ -139,12 +142,23 @@ async function readChat(token: string, url: string): Promise<unknown> {
 }
 
 /**
- * Every turn of a chat as one line, oldest first; null from a server that has no such view and
- * answers with the chat itself.
+ * Every turn of a chat as one line, oldest first, asked for page by page; null from a server that has
+ * no such view and answers with the chat itself.
  */
 export async function getConversationOutline(token: string, conversationId: string): Promise<OutlineTurn[] | null> {
-    const data = await readChat(token, endpoints.getConversationOutline(conversationId)) as { turns?: OutlineTurn[] | null };
-    return Array.isArray(data.turns) ? data.turns : null;
+    const pages: OutlineTurn[][] = [];
+    let older: Pick<OlderTurns, 'cursor' | 'turns'> | null = null;
+    do {
+        const before: number = older?.turns ?? Infinity;
+        const data = await readChat(token, endpoints.getConversationOutline(conversationId, OUTLINE_PAGE_TURNS, older?.cursor)) as
+            { turns?: OutlineTurn[] | null; older?: Pick<OlderTurns, 'cursor' | 'turns'> | null };
+        if (!Array.isArray(data.turns)) return null;
+        pages.unshift(data.turns);
+        older = data.older ?? null;
+        // A page that leads no further back would be asked for again and again
+        if (older && older.turns >= before) throw new Error('The outline page brought no older turns');
+    } while (older);
+    return pages.flat();
 }
 
 /**

@@ -217,7 +217,7 @@ class ConversationSharedViewTest {
         assertEquals("", owners.prompt.instructionId)
         assertEquals("", owners.prompt.attachments.single().s3Key)
         assertNull(owners.responses!!.single().costUsd)
-        assertEquals(listOf(30), response.vendorTotals.map { it.totalTokens })
+        assertEquals(listOf(30L), response.vendorTotals.map { it.totalTokens })
         assertFalse(owner in json(response))
     }
 

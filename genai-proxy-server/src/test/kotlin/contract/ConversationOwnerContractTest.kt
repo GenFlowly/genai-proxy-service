@@ -231,9 +231,7 @@ class ConversationOwnerContractTest {
             if (!reads) assertEquals("CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED", code { service.pendingRunIdsIfAccessible(id, who.name) }, at)
             if (!reads) assertEquals("CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED", code { management.forkConversation(id, "any", who.name) }, at)
 
-            for (toStoredPrompt in listOf(false, true)) {
-                assertEquals("CONVERSATION_WRITE_FORBIDDEN", code { service.mayEngineRunTurn(id, who.name, toStoredPrompt) }, at)
-            }
+            assertEquals("CONVERSATION_WRITE_FORBIDDEN", code { service.mayEngineRunTurn(id, who.name) }, at)
             assertEquals("CONVERSATION_WRITE_FORBIDDEN", code { service.resolveWritableConversationId(who.name, "REACT_APP", id, space = space) }, at)
             assertEquals("CONVERSATION_RENAME_FORBIDDEN", code { management.updateConversationTitle(id, who.name, "Theirs now") }, at)
             assertEquals("CONVERSATION_PIN_FORBIDDEN", code { management.pinConversation(id, who.name) }, at)
@@ -267,6 +265,8 @@ class ConversationOwnerContractTest {
                 "a page" to { service.getConversationPage(id, who.name) },
                 "the page before" to { service.getConversationPage(id, who.name, cursor = cursor) },
                 "the outline" to { service.getConversationOutline(id, who.name) },
+                "a page of the outline" to { service.getConversationOutlinePage(id, who.name) },
+                "the outline before a page" to { service.getConversationOutlinePage(id, who.name, cursor = cursor) },
                 "a fork" to { management.forkConversation(id, last, who.name) },
             )
             if (who == Outsider.STRANGER || who == Outsider.REMOVED_EDITOR) {
@@ -301,16 +301,14 @@ class ConversationOwnerContractTest {
                     else page.toBuilder().items(page.items().filter { it.getValue("messageId").s() in listed }).build()
                 }
             }
-            val lagging = service(ConversationRepository(behind, logger, mockk(relaxed = true), sequence, ConversationReads(ConversationLimits(messages = 3))))
-            assertTrue(lagging.mayEngineRunTurn(id, eve, toStoredPrompt = false), "$space")
+            val lagging = service(ConversationRepository(behind, logger, mockk(relaxed = true), sequence))
+            assertTrue(lagging.mayEngineRunTurn(id, eve), "$space")
 
             val added = lagging.addMessageInConversation(message(id, eve, "user", "the editor's turn"))
             assertEquals(hers, conversations.getConversationRow(eve, id), "$space")
             for (who in listOf(ada, eve)) {
                 assertEquals(added, lagging.getLatestMessageId(id, who), "$space $who")
                 assertEquals("the editor's turn", lagging.getConversationPage(id, who, limit = 1).promptAndResponseList.single().prompt.prompt, "$space $who")
-                assertEquals("CONVERSATION_FULL", code { lagging.mayEngineRunTurn(id, who, toStoredPrompt = false) }, "$space $who")
-                assertEquals("CONVERSATION_FULL", code { lagging.resolveWritableConversationId(who, "REACT_APP", id, space = space) }, "$space $who")
             }
         }
     }
@@ -430,13 +428,13 @@ class ConversationOwnerContractTest {
         shares.shareConversationWithCustomer(id, "CU-editor", ada, ShareRole.EDIT)
         for (who in listOf(ada, "CU-editor")) {
             assertEquals(id, instance().resolveWritableConversationId(who, "REACT_APP", id, prompt = "one more"), who)
-            assertTrue(instance().mayEngineRunTurn(id, who, toStoredPrompt = false), who)
+            assertTrue(instance().mayEngineRunTurn(id, who), who)
         }
         for (reader in listOf(ada, "CU-editor", "CU-anyone")) assertEquals(ADAS_TITLE, instance().getConversationPage(id, reader, limit = 1).title, reader)
         // Its owner isn't remembered yet, so the last question of whose it is takes a read as well.
         val young = adasChat(Space.CHAT, Outsider.STRANGER)
         ownRow(young, "CU-eve", Space.CHAT)
-        assertEquals("CONVERSATION_WRITE_FORBIDDEN", code { instance().mayEngineRunTurn(young, "CU-eve", toStoredPrompt = false) })
+        assertEquals("CONVERSATION_WRITE_FORBIDDEN", code { instance().mayEngineRunTurn(young, "CU-eve") })
         done.complete(Unit)
         crowd.join()
 
@@ -553,7 +551,7 @@ class ConversationOwnerContractTest {
             assertEquals(emptyList(), sync.push(eve, push(hers, space)).rejected)
 
             shares.shareConversationWithCustomer(own, eve, ada, ShareRole.EDIT)
-            assertTrue(service.mayEngineRunTurn(own, eve, toStoredPrompt = false))
+            assertTrue(service.mayEngineRunTurn(own, eve))
             assertEquals(own, service.resolveWritableConversationId(eve, "REACT_APP", own, space = space))
             service.addMessageInConversation(
                 message(own, eve, "user", "the editor's turn").copy(
@@ -571,7 +569,7 @@ class ConversationOwnerContractTest {
             assertTrue("copied from Ada" in pulled(eve).getValue("messages").toString())
         }
         // A turn in a conversation the index doesn't list yet is left to whoever keeps its row.
-        assertTrue(service.mayEngineRunTurn(UUID.randomUUID().toString(), ada, toStoredPrompt = false))
+        assertTrue(service.mayEngineRunTurn(UUID.randomUUID().toString(), ada))
     }
 
     @Test

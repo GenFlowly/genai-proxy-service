@@ -103,6 +103,44 @@ class PurgeJobWarningsContractTest {
         }
     }
 
+    private fun expiry(of: PurgeJob): Long? = ddb.getItem {
+        it.tableName(PURGE_JOBS_TABLE).key(mapOf("jobKey" to AttributeValue.fromS(of.jobKey)))
+    }.item()["expiresAt"]?.n()?.toLong()
+
+    @Test
+    fun `a finished job expires, and one that starts again doesn't`() = runTest {
+        val at = Instant.parse("2026-11-05T12:00:00Z")
+        val memory = PurgeJob(PurgeJobType.MEMORY, "CU1", "MEM#1", at)
+        jobs.store(memory, at)
+        assertEquals(null, expiry(memory))
+
+        jobs.complete(memory, at)
+        assertEquals(at.plus(PurgeJobRepository.KEPT_AFTER_DONE).epochSecond, expiry(memory))
+
+        jobs.store(memory.copy(requestedAt = at.plusSeconds(1)), at)
+        assertEquals(null, expiry(memory))
+
+        val chat = PurgeJob(PurgeJobType.CONVERSATION, "CU1", "CONV1", at)
+        jobs.createIfAbsent(chat, at)
+        jobs.complete(chat, at)
+        assertTrue(jobs.createOrRestart(chat.copy(requestedAt = at.plusSeconds(1)), at))
+        assertEquals(null, expiry(chat))
+    }
+
+    @Test
+    fun `the record of an account's deletion and of a waiver stays`() = runTest {
+        jobs.createIfAbsent(job, Instant.now())
+        jobs.complete(job, Instant.now())
+        assertEquals(null, expiry(job))
+
+        val chat = PurgeJob(PurgeJobType.CONVERSATION, "CU1", "CONV1", Instant.now())
+        jobs.createIfAbsent(chat, Instant.now())
+        jobs.addWarningOnce(chat, unreachable)
+        assertTrue(jobs.waiveVectors(chat.jobKey, listOf(unreachable), "CU-admin", "gone", Instant.now()))
+        jobs.complete(chat, Instant.now())
+        assertEquals(null, expiry(chat), "waived while this attempt ran")
+    }
+
     @Test
     fun `a job that is gone takes no warning`() = runTest {
         assertFalse(jobs.addWarningOnce(job, unreachable))

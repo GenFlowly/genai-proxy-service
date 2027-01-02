@@ -339,7 +339,7 @@ class GenerationOrchestrator(
         validateAgentAccess(agentId, customerId)
         paygoCaps?.requireWithinCaps(customerId)
         if (conversationId.isNullOrBlank()) return true
-        return conversationService.mayEngineRunTurn(conversationId, customerId, toStoredPrompt = !regenerateMessageId.isNullOrBlank())
+        return conversationService.mayEngineRunTurn(conversationId, customerId)
     }
 
     private fun requireShortFields(aiConfig: List<AIConfig>, instructionId: String?, instructionVersion: String?, selectedResponseId: String?) =
@@ -869,7 +869,6 @@ class GenerationOrchestrator(
             // lands in that turn's response group instead of starting a new one.
             existingUserMessage = conversationService.getMessage(activeConversationId, regenerateMessageId.orEmpty())
                 ?.takeIf { it.role == "user" }
-                ?.also { conversationService.requireRoomForReply(activeConversationId, customerId) }
             if (existingUserMessage == null) conversationService.requireStorable(draft)
             actualPreviousMessageId = existingUserMessage?.previousMessageId ?: actualPreviousMessageId
         } else if (actualPreviousMessageId.isNullOrBlank() && !conversationId.isNullOrBlank()) {
