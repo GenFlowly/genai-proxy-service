@@ -2,6 +2,7 @@ package com.genflowly.service
 
 import com.genflowly.config.ConversationReads
 import com.genflowly.utils.HeapWeight
+import com.genflowly.models.api.CodingInstruction
 import com.genflowly.models.api.ResolvedCodingPreference
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -305,6 +306,9 @@ class GenerationOrchestrator(
         if (instructionId.isBlank()) return null
         return instructionService.getInstructionVersion(customerId, instructionId, instructionVersion.toIntOrNull() ?: 1)
     }
+
+    private fun codingInstructionOf(picked: InstructionResponse?): CodingInstruction? =
+        picked?.takeIf { it.instruction.isNotBlank() }?.let { CodingInstruction(it.id, it.name, it.version.toString(), it.instruction) }
 
     /**
      * The checks every turn passes before any work, for a turn the engine path takes (UA-718),
@@ -1131,6 +1135,7 @@ class GenerationOrchestrator(
                                 graphSnapshot = if (testRun) draftToRun(customerId, agentId) else null,
                                 runnerId = runnerId,
                                 codingPreference = runnerId?.let { codingPreferenceOf(customerId, activeConversationId, agentId, testRun) },
+                                codingInstruction = runnerId?.let { codingInstructionOf(instructionResp) },
                                 platformKeyId = key.platformKeyId,
                                 contextWindow = turnThread.context,
                             )

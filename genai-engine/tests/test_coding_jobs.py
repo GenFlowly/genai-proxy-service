@@ -141,6 +141,14 @@ class CodingJobTablesTest(unittest.IsolatedAsyncioTestCase):
                 f"UPDATE {coding_jobs.JOBS_TABLE} SET created_at = now() - make_interval(secs => %s)"
                 " WHERE customer_id = %s", (seconds, self.customer))
 
+    async def test_the_runner_gets_the_instruction_the_turn_was_picked_with(self):
+        picked = {"id": "INS-1", "name": "Reviewer", "version": "2", "text": "Cite\x00 every source."}
+        await coding_jobs.create_job(self.customer, "run_1", "code", self.runner, {}, "p", instructions=picked)
+        claimed = await coding_jobs.claim_next_job(self.customer, self.runner)
+        self.assertEqual(claimed["instructions"], {**picked, "text": "Cite\ufffd every source."})
+        await coding_jobs.create_job(self.customer, "run_2", "code", self.runner, {}, "p")
+        self.assertIsNone((await coding_jobs.claim_next_job(self.customer, self.runner))["instructions"])
+
     async def test_setup_twice_is_harmless(self):
         await coding_jobs.setup(self.pool)
         await coding_jobs.setup(self.pool)

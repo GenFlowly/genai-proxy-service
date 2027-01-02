@@ -149,7 +149,7 @@ def _unfinished_turns() -> list:
             row["run_id"], row["account_id"], row["conversation_id"], row["message_id"], reply_id or
             row["response_message_id"], vendor, model, user.get("client") or turns.CLIENT_REACT_APP,
             user.get("previousMessageId"), str(user.get("instructionId") or ""),
-            str(user.get("instructionVersion") or ""), sequence=int(user.get("sequence") or 0) + 1,
+            str(user.get("instructionVersion") or ""), system_prompt=str(user.get("systemPrompt") or ""), sequence=int(user.get("sequence") or 0) + 1,
             pending_entry=entry, ai_config=ai_config if isinstance(ai_config, dict) else {}))
     return out
 

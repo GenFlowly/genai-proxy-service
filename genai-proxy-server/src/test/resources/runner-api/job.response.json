@@ -38,6 +38,12 @@
       }
     ]
   },
+  "instructions": {
+    "id": "INS-1",
+    "name": "Reviewer",
+    "version": "2",
+    "text": "Cite every source."
+  },
   "lastSeq": 0,
   "createdAt": "2026-12-12T10:00:00+00:00",
   "startedAt": "2026-12-12T10:00:01+00:00",

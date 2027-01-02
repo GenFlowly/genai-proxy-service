@@ -8,6 +8,7 @@ import unittest
 from unittest import mock
 
 from hosts.mac import sync
+from hosts.mac.sync import jobs
 from hosts.mac.tests import sandbox
 from hosts.mac.tests.test_sync import P, Harness, new_id
 from hosts.mac.tests.test_sync_items import ItemsHarness, text
@@ -156,6 +157,17 @@ class JobsTest(unittest.IsolatedAsyncioTestCase):
         record = h.server.jobs[failed]["record"]
         self.assertEqual((record["status"], record["errorCode"]), ("failed", "CODING_AGENT_CLI_MISSING"))
         self.assertEqual(h.server.jobs[finished]["record"]["status"], "finished")
+
+    async def test_a_jobs_instruction_goes_up_by_its_id_and_not_its_text(self):
+        h = self.h
+        h.sign_in()
+        await h.synced()
+        with mock.patch.object(h.coding, "_send_to_runner", mock.AsyncMock()), mock.patch.object(h.coding, "_watch"):
+            await h.coding.create_job(P, "run-2", "n1", "mac", {}, "fix it", job_id="job_2",
+                                      instructions={"id": "INS-1", "name": "Reviewer", "version": "2", "text": "Cite every source."})
+        record = jobs.record_of(h.database, P, "job_2")
+        self.assertEqual((record["instructionId"], record["instructionVersion"]), ("INS-1", "2"))
+        self.assertNotIn("Cite every source.", json.dumps(record))
 
     async def test_a_job_naming_an_instruction_takes_the_servers_id_for_it(self):
         h = self.h

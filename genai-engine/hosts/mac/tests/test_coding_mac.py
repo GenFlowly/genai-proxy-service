@@ -97,10 +97,12 @@ class CodingOnTheMacTest(unittest.IsolatedAsyncioTestCase):
         from ports import partition
 
         with partition.use(P):
-            record = await coding.create_job(P, "run-1", "code", "runner-1", {"agent": "codex"}, "Fix it", job_id="job_local_1")
+            record = await coding.create_job(P, "run-1", "code", "runner-1", {"agent": "codex"}, "Fix it", job_id="job_local_1",
+                                             instructions={"id": "INS-1", "name": "Reviewer", "version": "2", "text": "Cite every source."})
 
         self.assertEqual(self.electron.posts, [("/coding/jobs", record)], "the record goes to Electron's runner, nothing else")
         self.assertEqual((record["jobId"], record["status"], record["prompt"]), ("job_local_1", "queued", "Fix it"))
+        self.assertEqual(record["instructions"]["text"], "Cite every source.")
         self.assertTrue(await coding.is_online(P, "runner-1"), "the runner is this Mac's own: online whenever the sidecar is")
 
         await coding._watchers["job_local_1"]
