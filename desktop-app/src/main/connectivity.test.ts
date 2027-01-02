@@ -112,6 +112,32 @@ describe('Connectivity', () => {
     h.probe.stop();
   });
 
+  it('a call to our cloud: at once yes while it answers and no without internet; with our cloud alone silent, the feed is asked now', async () => {
+    const h = harness();
+    h.probe.start();
+    await advance(0);
+    await expect(h.probe.reachesCloud()).resolves.toBe(true);
+    expect(h.head).toHaveBeenCalledTimes(1);
+
+    h.net.feed = false;
+    h.probe.probeNow();
+    await advance(CONFIRM_MS);
+    await advance(0);
+    expect(h.probe.state).toEqual({ internet: true, cloud: false });
+    const asked = h.head.mock.calls.length;
+    await expect(Promise.all([h.probe.reachesCloud(), h.probe.reachesCloud()])).resolves.toEqual([false, false]);
+    expect(h.head).toHaveBeenCalledTimes(asked + 1);
+    h.net.feed = true;
+    await expect(h.probe.reachesCloud()).resolves.toBe(true);
+
+    h.net.online = false;
+    await advance(WATCH_MS);
+    const before = h.head.mock.calls.length;
+    await expect(h.probe.reachesCloud()).resolves.toBe(false);
+    expect(h.head).toHaveBeenCalledTimes(before);
+    h.probe.stop();
+  });
+
   it('a probe target named by its address has no DNS to fall back on: silent is no internet', async () => {
     const h = harness({ probeUrl: 'http://127.0.0.1:1/api/v1/desktop/releases' });
     h.net.feed = false;

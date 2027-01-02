@@ -555,6 +555,7 @@ interface Started {
   /** The engine sidecar (P-UA-43); null in a build without one. */
   engine: EngineApp | null;
   online: () => boolean;
+  reachesCloud: () => Promise<boolean>;
 }
 
 /**
@@ -1420,7 +1421,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     server: serverCall({ apiOrigin: config.apiOrigin, fetch: appFetch, userAgent: desktopMarker(app.getVersion(), runnerId), token: (account) => identityService.accountToken(account), online }),
     log: (event, fields) => log.write(event, fields),
   };
-  return { updates, showUpdateRequired, identity: identityService, facadeLog: (event, fields) => log.write(event, fields), connectors, connectorDrafts, items, buildStore: store, catalog, orchestrator, engine, online };
+  return { updates, showUpdateRequired, identity: identityService, facadeLog: (event, fields) => log.write(event, fields), connectors, connectorDrafts, items, buildStore: store, catalog, orchestrator, engine, online, reachesCloud: () => connectivity.reachesCloud() };
 }
 
 function createMainWindow(config: AppConfig, url = config.startUrl): BrowserWindow {
@@ -1559,7 +1560,7 @@ async function start(sessionsLeft: string | null): Promise<void> {
   void adapters.models();
   const started = startRunner(config, runnerId, adapters);
   if (!started) return;
-  const { updates, showUpdateRequired, identity: who, facadeLog, connectors, connectorDrafts, items, buildStore: store, catalog, orchestrator, engine, online } = started;
+  const { updates, showUpdateRequired, identity: who, facadeLog, connectors, connectorDrafts, items, buildStore: store, catalog, orchestrator, engine, online, reachesCloud } = started;
   pageLog = facadeLog;
   if (sessionsLeft) facadeLog('page sessions not cleared', { reason: sessionsLeft });
   app.on('will-quit', () => store.close());
@@ -1579,6 +1580,7 @@ async function start(sessionsLeft: string | null): Promise<void> {
       onboardClaims: () => who.claims(),
       apiOrigin: config.apiOrigin,
       online,
+      reachesCloud,
       fetch: appFetch,
       userAgent: desktopMarker(app.getVersion(), runnerId),
       accountGone: (account) => who.accountGone(account),

@@ -1,6 +1,6 @@
 import { RunnerApi } from '../runner/api';
 import { Runner } from '../runner/runner';
-import { Harness, harness, settle, synced, USER } from '../../test/sync/harness';
+import { Harness, harness, settle, synced, USER, waitFor } from '../../test/sync/harness';
 import { offlineLine } from '../main/menu';
 import { PROBE_MS } from './syncEngine';
 import { PUSHED_TABLES } from '../store/buildStore';
@@ -37,13 +37,12 @@ describe('signed in but offline: the cached account (UA-460)', () => {
     h.online.value = false;
     const mine = h.store.createConversation(P, { title: 'Written offline' });
     h.engine.start();
-    await settle();
+    await waitFor(() => h.timers.pending().includes(PROBE_MS), 'the first probe to be due');
 
     expect(h.engine.status()).toMatchObject({ account: P, phase: 'offline', online: false, pendingCount: 1 });
-    expect(h.timers.pending()).toContain(PROBE_MS);
     await h.timers.advance(PROBE_MS);
+    await waitFor(() => h.timers.pending().includes(PROBE_MS), 'the next probe to be due');
     expect(h.identity.reconnect).not.toHaveBeenCalled();
-    expect(h.timers.pending()).toContain(PROBE_MS);
 
     h.online.value = true;
     await h.timers.advance(PROBE_MS);
@@ -60,10 +59,10 @@ describe('signed in but offline: the cached account (UA-460)', () => {
     h = await harness({ identity: CACHED });
     h.identity.reconnect.mockImplementation(async () => undefined);
     h.engine.start();
-    await settle();
+    await waitFor(() => h.timers.pending().includes(PROBE_MS), 'the first probe to be due');
     await h.timers.advance(PROBE_MS);
+    await waitFor(() => h.timers.pending().includes(PROBE_MS), 'the next probe to be due');
     expect(h.identity.reconnect).toHaveBeenCalledTimes(1);
-    expect(h.timers.pending()).toContain(PROBE_MS);
     expect(h.server.pushes).toHaveLength(0);
     expect(h.server.pulls).toHaveLength(0);
   });

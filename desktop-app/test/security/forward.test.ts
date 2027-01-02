@@ -36,6 +36,7 @@ function setup(options: { identity?: HostIdentity; reply?: (call: Call) => Respo
     token: async () => token,
     apiOrigin: API,
     online: () => true,
+    reachesCloud: async () => true,
     fetch,
     userAgent: 'GenflowlyDesktop/0.0.0 runner/r',
     log,

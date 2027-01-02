@@ -537,6 +537,7 @@ async def start(store: TurnStore, ident: Identity, body: dict, ai_config: dict, 
             raise TurnRefused(400, "GENERATION_MESSAGE_TOO_LARGE_FOR_MODEL", model=model)
 
     project_id = body.get("projectId") or None
+    pending = ()
     if test_run:
         conversation_id = ""
     elif conversation_id:
@@ -546,6 +547,7 @@ async def start(store: TurnStore, ident: Identity, body: dict, ai_config: dict, 
         if row.get("archivedAt"):
             raise conversation_deleted()
         project_id = row.get("projectId") or None
+        pending = row.get("pendingRuns") or ()  # read before the messages: a reply that is in neither doesn't exist
     else:
         conversation_id = str(uuid.uuid4())
         stamp = now_iso()
@@ -608,7 +610,10 @@ async def start(store: TurnStore, ident: Identity, body: dict, ai_config: dict, 
                            context.budget(max_in, max_tokens, persona, 0, _budget_cap()),
                            by_id.get, lambda reply_id: None, load_before=parents.before) if not test_run else context.Window([user_message])
     response_message_id = (str(uuid.uuid4()) if test_run else ids.response_message_id(message_id, vendor))
-    if existing_user is not None and (response_message_id in by_id or beside is not None and beside.response_message_id == response_message_id):
+    # A reply's run can be told as ended before the reply is stored: until then its id is in the pending runs.
+    due = {str(entry).split("\u001f", 1)[0] for entry in pending} if body.get("regenerateMessageId") else set()
+    if existing_user is not None and (response_message_id in by_id or response_message_id in due
+                                      or beside is not None and beside.response_message_id == response_message_id):
         # Another reply of the vendor to the same prompt: insert-only, the earlier one kept under its own id.
         response_message_id = str(uuid.uuid4())
     run_id = run_id or f"run_{uuid.uuid4().hex}"

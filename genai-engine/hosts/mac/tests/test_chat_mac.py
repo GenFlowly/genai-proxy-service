@@ -258,7 +258,11 @@ class ChatToolsMacTest(unittest.TestCase):
         self.assertEqual(len(users), 1)
         # The regenerate forked a sibling: both replies follow the one prompt, the first kept as it was.
         self.assertNotEqual(again.headers["x-response-message-id"], first.headers["x-response-message-id"])
-        replies = [m for m in _rows(self.sidecar, "Message") if m["conversationId"] == conversation and m["role"] == "assistant"]
+        # A reply is stored just after its stream ends.
+        until = time.time() + 30
+        while len(replies := [m for m in _rows(self.sidecar, "Message")
+                              if m["conversationId"] == conversation and m["role"] == "assistant"]) < 2 and time.time() < until:
+            time.sleep(0.05)
         self.assertEqual(sorted(m["text"] for m in replies), ["Blue.", "Green."])
         self.assertEqual({m["previousMessageId"] for m in replies}, {user})
 

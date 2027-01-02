@@ -173,6 +173,7 @@ describe('the relay to the engine sidecar (UA-610)', () => {
     onboardClaims: () => ({ sub: 'auth0|cus_1', name: 'Neel' }),
     apiOrigin,
     online: () => true,
+    reachesCloud: async () => true,
     fetch: (url, init) => fetch(url, init),
     log: (event, fields) => logged.push({ event, fields: fields as Record<string, unknown> }),
     relay: link(),
