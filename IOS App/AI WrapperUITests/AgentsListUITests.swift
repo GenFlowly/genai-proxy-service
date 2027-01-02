@@ -99,10 +99,11 @@ final class AgentsListUITests: XCTestCase {
         }
         XCTAssertTrue(sheet.staticTexts["1,284"].exists)
         XCTAssertTrue(sheet.staticTexts["Test runs from the editor aren’t counted."].exists)
-        XCTAssertTrue(sheet.staticTexts["Editing and Try it need a desktop screen. Open this link on a desktop:"].exists)
+        XCTAssertTrue(sheet.staticTexts["Try it needs a desktop screen. Open this link on a desktop:"].exists)
 
         let url = sheet.staticTexts["agent-details-url"]
-        XCTAssertTrue(url.label.hasSuffix("/agents/\(Self.systemAgent)"), url.label)
+        XCTAssertEqual(url.label, "Link to this agent")
+        XCTAssertTrue((url.value as? String ?? "").hasSuffix("/agents/\(Self.systemAgent)"), "\(String(describing: url.value))")
         let copy = app.buttons["agent-details-copy"]
         let useInChat = app.buttons["agent-details-use-in-chat"]
         let window = app.windows.firstMatch.frame

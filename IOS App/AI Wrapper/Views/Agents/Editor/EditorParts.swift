@@ -75,8 +75,9 @@ struct VariableTagView: View {
     var body: some View {
         Text(label)
             .webText(12.5, 600)
-            .foregroundStyle(error ? AppTheme.danger : color)
+            .foregroundStyle(AppTheme.tagText(error ? AppTheme.danger : color))
             .lineLimit(1)
+            .webTextAccessibilityFrame()
             .padding(.horizontal, 7)
             .padding(.vertical, 2.5)
             .background((error ? AppTheme.danger : color).opacity(0.12), in: RoundedRectangle(cornerRadius: 5))
@@ -105,7 +106,7 @@ struct TaggedText: View {
             case .variable(let key):
                 let (label, tint) = tag(key)
                 var piece = AttributedString("\u{2009}\(label)\u{2009}")
-                piece.foregroundColor = tint
+                piece.foregroundColor = AppTheme.tagText(tint)
                 piece.backgroundColor = tint.opacity(0.13)
                 piece.font = .system(size: size, weight: .semibold)
                 out += piece
@@ -131,7 +132,7 @@ struct NameField: View {
     var body: some View {
         TextField("", text: $text)
             .webText(13, 600)
-            .foregroundStyle(color)
+            .foregroundStyle(AppTheme.tagText(color))
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .submitLabel(.done)

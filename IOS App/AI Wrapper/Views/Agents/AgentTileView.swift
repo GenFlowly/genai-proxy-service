@@ -572,6 +572,8 @@ struct AgentDetailsSheet: View {
                 .background(AppTheme.surfaceInset)
                 .clipShape(RoundedRectangle(cornerRadius: 6))
                 .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(AppTheme.border, lineWidth: 1))
+                .accessibilityLabel(L("agentsPage.detailsSheet.link"))
+                .accessibilityValue(url)
                 .accessibilityIdentifier("agent-details-url")
             // At the accessibility sizes the two buttons go one above the other: side by side, their
             // labels wrap a word a line.

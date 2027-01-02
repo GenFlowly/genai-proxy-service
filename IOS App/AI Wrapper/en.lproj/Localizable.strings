@@ -3287,6 +3287,7 @@
 /* The agent editor's Steps view: the component library's AgentEditor labels (AgentStepsWidget DEFAULT_*_LABELS). */
 "agentsPage.detailsSheet.editSteps" = "Edit steps";
 "agentsPage.detailsSheet.viewSteps" = "View steps";
+"agentsPage.detailsSheet.link" = "Link to this agent";
 "agentsPage.detailsSheet.desktopBodyTryIt" = "Try it needs a desktop screen. Open this link on a desktop:";
 "agentEditor.title" = "Edit agent";
 "agentEditor.back" = "Agents";
