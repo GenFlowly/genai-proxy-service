@@ -13,7 +13,6 @@ const mockShowToast = jest.fn()
 const mockAuth = { customerId: 'user123', isAuthenticated: true, isSessionAuthenticated: true, getAccessTokenSilently: async () => 'token' }
 const mockAI = {
     config: [{ aiVendor: 'OPENAI', model: 'gpt-4' }],
-    setSupplementalText: () => undefined,
     customerInstructions: [],
     systemPrompt: '',
     setSystemPrompt: () => undefined,

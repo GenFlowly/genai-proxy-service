@@ -21,7 +21,6 @@ jest.mock('../../context/AuthContext', () => ({
 jest.mock('../../context/AIContext', () => ({
     useAI: () => ({
         config: [{ aiVendor: 'OPENAI', model: 'gpt-4o' }],
-        setSupplementalText: jest.fn(),
         systemPrompt: '',
         setSystemPrompt: jest.fn(),
         selectedInstructionId: 'instr-1',

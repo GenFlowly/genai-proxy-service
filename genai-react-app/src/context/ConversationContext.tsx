@@ -243,7 +243,6 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
 
     const {
         config,
-        setSupplementalText,
         systemPrompt,
         setSystemPrompt,
         selectedInstructionId,
@@ -416,31 +415,6 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
     const getSelectedResponseForBlock = useCallback((blockId: string) => {
         return selectedResponseByBlock[blockId] ?? null
     }, [selectedResponseByBlock])
-
-    // Sync Supplemental Text Effect
-    useEffect(() => {
-        if (!activeBlockId) {
-            setSupplementalText('')
-            return
-        }
-
-        // 1. Get Supplemental Text (Previous Response)
-        let currentSupplementalText = ''
-        const index = conversationBlockList.findIndex(b => b.conversationBlockId === activeBlockId)
-        if (index > 0) {
-            const prevBlock = conversationBlockList[index - 1]
-            if (prevBlock && prevBlock.responseMessages.length > 0) {
-                const selectedId = getSelectedResponseForBlock(prevBlock.conversationBlockId)
-                const selectedMsg = prevBlock.responseMessages.find(m => m.messageId === selectedId)
-                const finalMsg = selectedMsg || prevBlock.responseMessages[0]
-                currentSupplementalText = finalMsg?.text || ''
-            }
-        }
-
-        // Sync to AIContext
-        setSupplementalText(currentSupplementalText)
-
-    }, [activeBlockId, conversationBlockList, getSelectedResponseForBlock, setSupplementalText])
 
     const updateConversationBlock = useCallback((conversationBlockId: string, updater: Partial<ConversationBlock>) => {
         setConversationBlockList(prev =>
@@ -1230,45 +1204,26 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
         }
         const replaced = replacedRepliesRef.current.get(cardKey) ?? []
 
-        // Ensure we conditionally scope message injections (avoid overriding siblings)
-        let initialResponseMessages: Message[] = []
-        
+        // Made before the state update, which React may run only after the requests below have started.
+        const initialResponseMessages: Message[] = aiConfigs.map((config, index) => ({
+            aiVendor: config.aiVendor,
+            model: config.model ?? null,
+            text: '',
+            messageId: vendorToRegenerate ? `resp-${timestamp}-regen` : `resp-${timestamp}-${index}`,
+            // The turn keeps the id of its prompt when this try fails too
+            ...(vendorToRegenerate && { previousMessageId: regenerateMessageId }),
+            isLoading: true,
+        }))
+
         setConversationBlockList(prev => prev.map(block => {
-             if (block.conversationBlockId === id) {
-                 let newMsgs = [...block.responseMessages]
-                 
-                 if (vendorToRegenerate) {
-                     const existingIndex = newMsgs.findIndex(m => m.aiVendor === vendorToRegenerate)
-                     const newMsg: Message = {
-                         aiVendor: vendorToRegenerate,
-                         model: aiConfigs[0]?.model ?? null,
-                         text: '',
-                         messageId: `resp-${timestamp}-regen`,
-                         // The turn keeps the id of its prompt when this try fails too
-                         previousMessageId: regenerateMessageId,
-                         isLoading: true
-                     }
-                     if (existingIndex !== -1) {
-                         newMsgs[existingIndex] = newMsg
-                     } else {
-                         newMsgs.push(newMsg)
-                     }
-                     initialResponseMessages = [newMsg] // RunStream only gets this element
-                 } else {
-                     newMsgs = aiConfigs.map((config, index) => ({
-                         aiVendor: config.aiVendor,
-                         model: config.model ?? null,
-                         text: '',
-                         messageId: `resp-${timestamp}-${index}`,
-                         isLoading: true
-                     }))
-                     initialResponseMessages = newMsgs
-                 }
-                 
-                 // Regenerating a single vendor re-uses the original send time
-                 return { ...block, isLoading: true, prompt: promptToUse, attachments: attachmentsToUse, responseMessages: newMsgs, sentAt: vendorToRegenerate ? block.sentAt : timestamp }
-             }
-             return block
+            if (block.conversationBlockId !== id) return block
+            const [madeAgain] = initialResponseMessages
+            const isShown = block.responseMessages.some(m => m.aiVendor === vendorToRegenerate)
+            const responseMessages = !vendorToRegenerate ? initialResponseMessages
+                : isShown ? block.responseMessages.map(m => m.aiVendor === vendorToRegenerate ? madeAgain : m)
+                : [...block.responseMessages, madeAgain]
+            // Regenerating a single vendor re-uses the original send time
+            return { ...block, isLoading: true, prompt: promptToUse, attachments: attachmentsToUse, responseMessages, sentAt: vendorToRegenerate ? block.sentAt : timestamp }
         }))
 
         // The chat it was sent in; empty for the first message of a new one. Another chat can be on screen soon.

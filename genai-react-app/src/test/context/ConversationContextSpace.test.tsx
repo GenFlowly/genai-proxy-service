@@ -25,7 +25,6 @@ const mockPicks = { selectedAgentId: 'GRP_CHAT' as string | null, selectedCodeAg
 jest.mock('../../context/AIContext', () => ({
     useAI: () => ({
         config: [{ aiVendor: 'OPENAI', model: 'gpt-5.4-nano' }],
-        setSupplementalText: jest.fn(),
         customerInstructions: [],
         systemPrompt: '',
         setSystemPrompt: jest.fn(),
