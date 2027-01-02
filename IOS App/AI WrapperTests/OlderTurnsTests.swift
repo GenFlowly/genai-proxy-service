@@ -11,6 +11,8 @@ final class PagedServer {
     var pageSize = 25
     /// What every answer says before its number.
     var words = ""
+    /// And after it.
+    var rest = ""
     /// Every page asked for, with the cursor it was asked with.
     private(set) var asked: [(chat: String, cursor: String?)] = []
     /// The token of each of them; empty for a guest.
@@ -36,14 +38,14 @@ final class PagedServer {
         tokens.append(token)
         if isHolding { await withCheckedContinuation { held.append($0) } }
         if !failures.isEmpty { throw failures.removeFirst() }
-        return try Self.answer(chat, turns: chats[chat] ?? 0, pageSize: pageSize, cursor: cursor, words: words)
+        return try Self.answer(chat, turns: chats[chat] ?? 0, pageSize: pageSize, cursor: cursor, words: words, rest: rest)
     }
 
-    static func answer(_ chat: String, turns: Int, pageSize: Int, cursor: String?, words: String = "") throws -> GetConversationResult {
+    static func answer(_ chat: String, turns: Int, pageSize: Int, cursor: String?, words: String = "", rest: String = "") throws -> GetConversationResult {
         let end = cursor.map { Int($0)! } ?? turns
         let start = max(0, end - pageSize)
         let items = (start..<end).map { index in
-            #"{"prompt":{"prompt":"Question \#(index + 1)","instructionId":"\#(index == 0 ? "ins-first" : "")"},"promptMessageId":"\#(chat)-p\#(index + 1)","responses":[{"text":"\#(words)Answer \#(index + 1)","aiVendor":"OPENAI","messageId":"\#(chat)-r\#(index + 1)","inputTokens":10,"outputTokens":1,"totalTokens":11,"costUsd":0.5}]}"#
+            #"{"prompt":{"prompt":"Question \#(index + 1)","instructionId":"\#(index == 0 ? "ins-first" : "")"},"promptMessageId":"\#(chat)-p\#(index + 1)","responses":[{"text":"\#(words)Answer \#(index + 1)\#(rest)","aiVendor":"OPENAI","messageId":"\#(chat)-r\#(index + 1)","inputTokens":10,"outputTokens":1,"totalTokens":11,"costUsd":0.5}]}"#
         }
         let older = start == 0 ? "null" : #"{"cursor":"\#(start)","turns":\#(start),"usage":[{"aiVendor":"OPENAI","inputTokens":\#(start * 10),"outputTokens":\#(start),"totalTokens":\#(start * 11),"tokensReadFromCache":0,"reasoningTokens":0,"costUsd":\#(Double(start) * 0.5),"reasoningCostUsd":null}],"instruction":{"instructionId":"ins-first","instructionVersion":"1"}}"#
         return try result(#"{"title":"\#(chat) from \#(start)","role":"\#(cursor == nil ? "OWNER" : "VIEW")","promptAndResponseList":[\#(items.joined(separator: ","))],"older":\#(older)}"#, chat: chat)

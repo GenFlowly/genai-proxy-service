@@ -146,6 +146,39 @@ class EngineTurnCase(unittest.IsolatedAsyncioTestCase):
         return self.storage.get_item("cust-1", "Conversation", {"conversationId": conversation_id})
 
 
+class PickedInstructionTest(EngineTurnCase):
+    DONE = [{"content": "Ok."}, {"status": "completed", "run_id": "r", "generated_response": "Ok."}]
+
+    def _picked(self, version="2"):
+        request = body("Review the README")
+        request["prompt"].update(instructionId="INS-1", instructionVersion=version)
+        return request
+
+    async def test_the_model_and_the_coding_step_get_its_text_and_the_messages_keep_it(self):
+        with patch("graph.instruction_loader.get_instruction_text", return_value="Cite every source.") as read:
+            self.run.add("r", self.DONE)
+            started = await turns.start(self.store, turns.Identity("cust-1", runner_id="mac"), self._picked(),
+                                        self._picked()["aiConfig"], run_id="r", rates=rates)
+            await turns.finalized(self.store, started)
+        read.assert_called_once_with("INS-1", 2, "cust-1")
+        sent = self.started[0][1]
+        self.assertEqual(sent["system_prompt"], "Cite every source.")
+        self.assertEqual(sent["coding_instruction"], {"id": "INS-1", "name": None, "version": "2", "text": "Cite every source."})
+        for message_id in (started.message_id, started.response_message_id):
+            self.assertEqual(self._message(message_id)["systemPrompt"], "Cite every source.")
+
+    async def test_without_a_mac_to_run_on_only_the_model_gets_it(self):
+        with patch("graph.instruction_loader.get_instruction_text", return_value="Cite every source."):
+            await self._turn(self._picked(), self.DONE, "r")
+        self.assertEqual(self.started[0][1]["system_prompt"], "Cite every source.")
+        self.assertIsNone(self.started[0][1]["coding_instruction"])
+
+    async def test_one_the_account_may_not_read_is_left_out(self):
+        with patch("graph.instruction_loader.get_instruction_text", return_value=None):
+            await self._turn(self._picked(), self.DONE, "r")
+        self.assertIsNone(self.started[0][1]["system_prompt"])
+
+
 class EngineTurnTest(EngineTurnCase):
     async def test_a_new_conversation_gets_the_proxys_ids_rows_and_title(self):
         events = [{"activity": {"v": 2, "at": 0, "type": "turn.start"}}, {"content": "Lisbon."},

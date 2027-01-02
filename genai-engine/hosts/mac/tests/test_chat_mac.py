@@ -90,6 +90,29 @@ class ChatMacTest(unittest.TestCase):
         self.assertEqual(set(by_default[1]), {agents.seeded_id("NOD", "system-agent", "chat#memory"),
                                               agents.seeded_id("NOD", "system-agent", "chat#agent")})
 
+    def test_a_picked_instruction_reaches_the_model_and_another_accounts_does_not(self):
+        made = self.sidecar.post("/api/v1/instruction", json={"name": "Reviewer", "instruction": "Cite every source."})
+        self.assertEqual(made.status_code, 200, made.text)
+        mine = made.json()["id"]
+        conn = sqlite3.connect(f"{self.sidecar.data_dir}/engine.sqlite", timeout=30)
+        with conn:
+            conn.execute("INSERT INTO items (account_id, tbl, pk, body) VALUES ('CU_other', 'Instructions', ?, ?)",
+                         ("INS-other#0000000001", json.dumps({"instructionId": "INS-other", "version": 1, "instructions": "Not yours.",
+                                                              "instructionKey": "INS-other#0000000001", "customerId": "CU_other"})))
+        conn.close()
+        self.script.answers["Name one hill"] = "Munamagi."
+
+        def asked_with(instruction_id):
+            before = len(self.script.calls)
+            _, frames = stream_turn(self.sidecar, {
+                "aiConfig": {"aiVendor": "OPENAI", "model": "gpt-test"}, "conversationId": "", "client": "REACT_APP",
+                "prompt": {"prompt": "Name one hill.", "instructionId": instruction_id, "instructionVersion": "1"}})
+            self.assertEqual(frames[-1]["status"], "ok", frames)
+            return json.dumps(next(c for c in self.script.calls[before:] if c["prompt"].startswith("Name one hill"))["messages"])
+
+        self.assertIn("Cite every source.", asked_with(mine))
+        self.assertNotIn("Not yours.", asked_with("INS-other"))
+
     def test_with_a_key_the_model_titles_a_new_conversation_once_the_reply_is_in(self):
         self.script.answers["What is the capital of Portugal"] = "Lisbon."
         self.script.answers["Title for this conversation"] = "Capital of Portugal"

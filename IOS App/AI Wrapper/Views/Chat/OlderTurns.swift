@@ -29,6 +29,9 @@ final class TurnRows {
 
     var isWaiting: Bool { rows.values.contains { !$0.isLaidOut } }
 
+    /// The long texts of the turns laid out. The next turn waits for them.
+    private(set) lazy var longTexts = LongTexts { [weak self] in self?.layOutWaiting() }
+
     /// How many of the newest turns a chat opens with. `layOutMore` adds to them where they don't fill the page.
     static let openingTurns = 3
 
@@ -47,11 +50,11 @@ final class TurnRows {
 
     /// `update` runs while the page is evaluated, so the page is told only once that is over.
     private func layOutWaiting() {
-        guard task == nil, isWaiting else { return }
+        guard task == nil, isWaiting || longTexts.isGrowing else { return }
         task = Task { [weak self] in
             self?.onWaiting(true)
-            while let self, let next = next(to: goal ?? reading()) {
-                if !isPaused() { rows[next]?.isLaidOut = true }
+            while let self, isWaiting || longTexts.isGrowing {
+                if !isPaused(), !longTexts.isGrowing, let next = next(to: goal ?? reading()) { rows[next]?.isLaidOut = true }
                 // The first sleep can pass while the turn is being laid out, the second can't.
                 for _ in 0..<2 { try? await Task.sleep(for: .milliseconds(16)) }
             }
@@ -80,6 +83,29 @@ final class TurnRows {
             .min { (abs($0 - place), -$0) < (abs($1 - place), -$1) }
             .map { order[$0] }
     }
+}
+
+/// The texts that go on the page part by part (`MarkdownView`). Those above the reader move the page's
+/// content as a turn that comes in does, so the page holds its place until they are whole.
+@MainActor
+final class LongTexts {
+    private var growing = 0
+    private let onGrowing: () -> Void
+    var isGrowing: Bool { growing > 0 }
+
+    init(onGrowing: @escaping () -> Void) { self.onGrowing = onGrowing }
+
+    func began() {
+        growing += 1
+        onGrowing()
+    }
+
+    func ended() { growing -= 1 }
+}
+
+extension EnvironmentValues {
+    /// Where texts may go on the page part by part; nil where each is laid out whole at once.
+    @Entry var longTexts: LongTexts?
 }
 
 // MARK: - Position

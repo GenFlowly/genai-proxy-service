@@ -165,6 +165,14 @@ class Entitlements(BaseModel):
     is_web_search_enabled: bool = False
 
 
+class CodingInstruction(BaseModel):
+    """An instruction as a coding job carries it (desktop-app/src/runner/job.ts, Job.instructions)."""
+    id: str
+    name: Optional[str] = None
+    version: str
+    text: str
+
+
 class RetrieveRequest(BaseModel):
     customer_id: str
     client: str
@@ -231,10 +239,11 @@ class RetrieveRequest(BaseModel):
     # [<node>, ...]} in the shape of its stored rows, instead of graph_id's
     # published agent. The proxy sends it only for the draft's author.
     graph_snapshot: Optional[dict] = None
-    # Same semantics as RunRequest.runner_id and RunRequest.coding_preference:
+    # Same semantics as RunRequest.runner_id, RunRequest.coding_preference and RunRequest.coding_instruction:
     # durable runs only, so the Coding agent step can pause.
     runner_id: Optional[str] = None
     coding_preference: Optional[dict] = None
+    coding_instruction: Optional[CodingInstruction] = None
     # The proxy's SystemApiKeys row the turn runs on, when a customer without
     # a key of their own runs on a platform key: an id, never a secret.
     # Steps that resolve credentials themselves (a helper's child run on the
@@ -292,6 +301,8 @@ class RunRequest(BaseModel):
     # With a runner: the level its Coding agent steps start from, and where it came from
     # ({level, source, conversationId, projectId, agentId}); see coding_jobs.capped_preference.
     coding_preference: Optional[dict] = None
+    # With a runner: the instruction the turn was picked with, which its Coding agent steps give the CLI.
+    coding_instruction: Optional[CodingInstruction] = None
     # The proxy's SystemApiKeys row the run's LLM calls on llm_provider use,
     # for a customer without a key of their own. Only the id travels and is
     # checkpointed; each call resolves the key (graph.credentials

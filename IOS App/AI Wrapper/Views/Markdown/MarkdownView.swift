@@ -8,10 +8,34 @@ struct MarkdownView: View {
     var onSelectionChange: ((String?) -> Void)?
 
     @State private var width: CGFloat = 0
+    @State private var parts = 1
+    @State private var shown = Shown()
+    @Environment(\.longTexts) private var longTexts
     @ObservedObject private var katex = KaTeXRenderer.shared
 
+    /// A text that has been whole stays so: what a reply writes shows at once.
+    private final class Shown { var isWhole = false }
+
+    /// At least this much of a long text, in points, goes on the page at first: more than any page is tall.
+    /// Each further part is smaller, with frames in between, so that the phone goes on answering.
+    private static let firstPart: CGFloat = 1_500
+    private static let nextPart: CGFloat = 600
+
+    /// How many segments the first `parts` parts hold.
+    static func count(of segments: [MarkdownSegment], inParts parts: Int) -> Int {
+        var left = firstPart + CGFloat(parts - 1) * nextPart
+        for (index, segment) in segments.enumerated() {
+            guard left > 0 else { return index }
+            left -= segment.leastHeight
+        }
+        return segments.count
+    }
+
     var body: some View {
-        let segments = MarkdownParser.segments(for: text, options: options, mathRevision: katex.revision)
+        let all = MarkdownParser.segments(for: text, options: options, mathRevision: katex.revision)
+        let count = longTexts == nil || shown.isWhole ? all.count : Self.count(of: all, inParts: parts)
+        let _ = { if count == all.count { shown.isWhole = true } }()
+        let segments = all.prefix(count)
         let typography = MarkdownParser.Typography(options)
         VStack(alignment: .leading, spacing: 0) {
             ForEach(segments) { segment in
@@ -38,6 +62,28 @@ struct MarkdownView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .task(id: count < all.count) {
+            guard count < all.count, let longTexts else { return }
+            longTexts.began()
+            defer { longTexts.ended() }
+            while !shown.isWhole, !Task.isCancelled {
+                // The first sleep can pass while a part is being laid out, the second can't.
+                for _ in 0..<2 { try? await Task.sleep(for: .milliseconds(16)) }
+                parts += 1
+            }
+        }
+    }
+}
+
+extension MarkdownSegment {
+    /// What it takes on the widest page at least.
+    var leastHeight: CGFloat {
+        switch self {
+        case .text(_, let attributed, _, _): max(1, CGFloat(attributed.length) / 120) * 20
+        case .code(_, _, let code, _, _): CGFloat(code.split(separator: "\n", omittingEmptySubsequences: false).count) * 20
+        case .table(_, let table, _, _): CGFloat(table.rows.count + 1) * 20
+        case .math: 20
+        }
     }
 }
 

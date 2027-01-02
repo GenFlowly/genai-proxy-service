@@ -111,6 +111,10 @@ _CREATE_STATEMENTS = (
     f"""
     CREATE UNIQUE INDEX IF NOT EXISTS {JOBS_TABLE}_turn_key ON {JOBS_TABLE} (customer_id, turn_key) WHERE turn_key IS NOT NULL
     """,
+    # The instruction the turn was picked with, {id, name, version, text}.
+    f"""
+    ALTER TABLE {JOBS_TABLE} ADD COLUMN IF NOT EXISTS instructions JSONB
+    """,
     # Deleting a chat deletes its jobs, and the run cleanup deletes a run's jobs with it.
     f"""
     CREATE INDEX IF NOT EXISTS {JOBS_TABLE}_conversation ON {JOBS_TABLE} ((preferences->>'conversationId'))
@@ -255,6 +259,7 @@ def job_view(row: dict) -> dict:
         "settings": row.get("settings") or {},
         "prompt": row.get("prompt") or "",
         "preferences": row.get("preferences"),
+        "instructions": row.get("instructions"),
         "lastSeq": int(row.get("last_seq") or 0),
         "createdAt": _iso(row.get("created_at")),
         "startedAt": _iso(row.get("started_at")),
@@ -360,7 +365,7 @@ async def is_online(customer_id: str, runner_id: Optional[str]) -> bool:
 
 async def create_job(customer_id: str, run_id: str, node_id: str, runner_id: str, settings: dict,
                      prompt: str, preferences: Optional[dict] = None, job_id: Optional[str] = None,
-                     turn_key: Optional[str] = None) -> dict:
+                     turn_key: Optional[str] = None, instructions: Optional[dict] = None) -> dict:
     """A queued job for the run's runner. A durable run replays its node after a crash, so
     the node passes a job_id derived from the run and step: creating it twice is harmless.
     `turn_key` names the chat turn, step and pass; when another run (another model) already holds
@@ -369,11 +374,12 @@ async def create_job(customer_id: str, run_id: str, node_id: str, runner_id: str
     async with _pool.connection() as conn:
         cur = await conn.execute(
             f"""
-            INSERT INTO {JOBS_TABLE} (job_id, customer_id, run_id, node_id, runner_id, status, settings, prompt, preferences, turn_key)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            INSERT INTO {JOBS_TABLE} (job_id, customer_id, run_id, node_id, runner_id, status, settings, prompt, preferences, turn_key, instructions)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT DO NOTHING
             """,
-            (job_id, customer_id, run_id, node_id, runner_id, QUEUED, Json(settings or {}), prompt, Json(preferences), turn_key),
+            (job_id, customer_id, run_id, node_id, runner_id, QUEUED, Json(settings or {}), prompt, Json(preferences), turn_key,
+             Json(storable(instructions)) if instructions else None),
         )
         cur = await conn.execute(f"SELECT * FROM {JOBS_TABLE} WHERE job_id = %s", (job_id,))
         row = await cur.fetchone()

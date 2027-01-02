@@ -122,7 +122,7 @@ async def is_online(customer_id: str, runner_id: Optional[str]) -> bool:
 
 async def create_job(customer_id: str, run_id: str, node_id: str, runner_id: str, settings: dict,
                      prompt: str, preferences: Optional[dict] = None, job_id: Optional[str] = None,
-                     turn_key: Optional[str] = None) -> dict:
+                     turn_key: Optional[str] = None, instructions: Optional[dict] = None) -> dict:
     import uuid
 
     job_id = job_id or f"job_{uuid.uuid4().hex}"
@@ -130,6 +130,8 @@ async def create_job(customer_id: str, run_id: str, node_id: str, runner_id: str
         "jobId": job_id, "runId": run_id, "nodeId": node_id, "status": QUEUED, "settings": settings or {},
         "prompt": prompt or "", "preferences": preferences, "lastSeq": 0, "createdAt": clock.now_iso(),
         "startedAt": None, "endedAt": None, "errorCode": None,
+        # Only named: the app reads its text from the store, so a job can't bring one of its own.
+        **({"instructionId": instructions["id"], "instructionVersion": instructions["version"]} if instructions else {}),
     }
 
     def insert(conn):

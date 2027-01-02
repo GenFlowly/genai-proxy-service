@@ -188,13 +188,17 @@ class RunsClientTest {
 
         runs.startRun(customerId = "c", client = "x", query = "q", llmProvider = "openai", llmModel = "m",
             runnerId = "7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
-            codingPreference = com.genflowly.models.api.ResolvedCodingPreference("edit", "chat", conversationId = "C1", projectId = "P1"))
+            codingPreference = com.genflowly.models.api.ResolvedCodingPreference("edit", "chat", conversationId = "C1", projectId = "P1"),
+            codingInstruction = com.genflowly.models.api.CodingInstruction("INS-1", "Reviewer", "2", "Cite every source."))
         runs.startRun(customerId = "c", client = "x", query = "q", llmProvider = "openai", llmModel = "m")
 
         val sent = kotlinx.serialization.json.Json.parseToJsonElement((captured[0].body as TextContent).text).jsonObject["coding_preference"]!!.jsonObject
         assertEquals("edit", sent["level"]!!.jsonPrimitive.content)
         assertEquals("chat", sent["source"]!!.jsonPrimitive.content)
         assertEquals("C1", sent["conversationId"]!!.jsonPrimitive.content)
+        val instruction = kotlinx.serialization.json.Json.parseToJsonElement((captured[0].body as TextContent).text).jsonObject["coding_instruction"]!!.jsonObject
+        assertEquals(mapOf("id" to "INS-1", "name" to "Reviewer", "version" to "2", "text" to "Cite every source."),
+            instruction.mapValues { it.value.jsonPrimitive.content })
         assertTrue(!(captured[1].body as TextContent).text.contains("coding_preference\":{"))
     }
 

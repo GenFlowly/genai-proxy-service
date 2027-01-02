@@ -226,6 +226,7 @@ struct ChatView: View {
                 .background(ScrollViewReporter { readingPlace.scrollView = $0 })
                 .environment(\.conversationScroll, turnScroll)
                 .environment(\.readingPlace, readingPlace)
+                .environment(\.longTexts, turnRows.longTexts)
                 .environment(\.trailingEditorHeight, trailingEditorHeight)
                 .environment(\.conversationTopInset, headerInset)
             }

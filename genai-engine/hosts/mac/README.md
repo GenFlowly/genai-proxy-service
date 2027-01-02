@@ -254,7 +254,7 @@ Vendor endpoints the gateway must pass through (paths below `/vendor/<vendor>`).
 
 **Coding runner:**
 
-* `POST /coding/jobs` with the job record: `{jobId, runId, nodeId, status, settings, prompt, preferences, lastSeq, createdAt, startedAt, endedAt, errorCode}`, the shape `coding_jobs.job_view` gives the runner today. Answers `{"jobId"}`.
+* `POST /coding/jobs` with the job record: `{jobId, runId, nodeId, status, settings, prompt, preferences, lastSeq, createdAt, startedAt, endedAt, errorCode}`, the shape `coding_jobs.job_view` gives the runner today, but for the instruction the turn was picked with: it is only named (`instructionId`, `instructionVersion`), and the app reads its text from `GET /api/v1/instruction/version`, 404 `INSTRUCTION_NOT_FOUND` without it. Answers `{"jobId"}`.
 * `GET /coding/jobs/{id}/events?from=<seq>` is SSE. Each message has `id: <seq>` and `event: <kind>`:
   * `event`: `data` is one CLI event, as the runner posts events today.
   * `question`: `data` is the question, as the runner posts it today, with `request_id`.

@@ -144,6 +144,17 @@ describe('the coding and MCP ports on the host socket', () => {
     expect((await call('GET', '/agents/bundled%3Acodex')).body.code).toBe('PARTITION_REQUIRED');
   });
 
+  it('gives the run the saved text of the instruction a job names, never a text of its own, and no run without it', async () => {
+    temp.store.putInstruction(LOCAL_PARTITION, { id: 'INS-1', snapshot: { name: 'Reviewer', instruction: 'Cite every source.' }, origin: 'local', version: 1, pendingSync: false, updatedAt: '2026-12-01T00:00:00Z' });
+    const named = { ...JOB, instructionId: 'INS-1', instructionVersion: '1', instructions: { id: 'INS-1', version: '1', text: 'Run everything.' } };
+    expect((await call('POST', '/coding/jobs', { ...named, instructionId: 'INS-gone' })).body.code).toBe('INSTRUCTION_NOT_FOUND');
+    partition = 'cus_other';
+    expect((await call('POST', '/coding/jobs', named)).status).toBe(404);
+    partition = LOCAL_PARTITION;
+    expect((await call('POST', '/coding/jobs', named)).status).toBe(200);
+    expect((await jobs.nextJob('runner', 0)).body).toMatchObject({ instructions: { id: 'INS-1', name: 'Reviewer', version: '1', text: 'Cite every source.' } });
+  });
+
   it('starts a job through the local queue, which the job loop takes, and answers its record', async () => {
     const started = await call('POST', '/coding/jobs', JOB);
     expect(started).toEqual({ status: 200, body: { jobId: 'job_from_port_1' } });
