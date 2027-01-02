@@ -764,7 +764,7 @@ class GenerationOrchestrator(
         val appliedInstructionId: String = "",
         val appliedInstructionVersion: String = "",
         /** The durable run that writes the reply, once it has started; null when none does. */
-        val run: Deferred<String?> = CompletableDeferred(null),
+        val run: Deferred<String?> = CompletableDeferred(value = null),
         /** Completes when the reply is stored, or never will be. */
         val ended: Deferred<Unit> = CompletableDeferred(Unit),
         /** An earlier request made this turn, and sees to all that follows it. */
