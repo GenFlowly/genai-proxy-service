@@ -1357,10 +1357,10 @@ class ConversationRepository(
     suspend fun getThreadMessageBefore(conversationId: String, child: Message): Message? =
         getParentBefore(conversationId, MessageHead.of(child, usageOf = ""))?.let { getThreadMessage(conversationId, it.messageId) }
 
-    /** The message [child] follows when the one it names isn't stored ([MissingParent]), without its content. */
-    suspend fun getParentBefore(conversationId: String, child: MessageHead): MessageHead? {
+    /** The message [child] follows when the one it names isn't stored ([MissingParent]), without its content; only one that [isAmong] those it may follow. */
+    suspend fun getParentBefore(conversationId: String, child: MessageHead, isAmong: (MessageHead) -> Boolean = { true }): MessageHead? {
         val near = if (child.sequence > 0) sequenceIndex.newest(conversationId, NEWEST_MESSAGES, before = child.sequence) else null
-        return findParent(conversationId, child, child.previousMessageId, near)
+        return findParent(conversationId, child, child.previousMessageId, near, isAmong)
     }
 
     /** About as many heads as one read of the message index lists, those numbered just below [before], in no order to rely on. */
@@ -1371,10 +1371,11 @@ class ConversationRepository(
      * among [near], the newest [NEWEST_MESSAGES] messages it can follow, and in the whole conversation when that is longer and they don't
      * have the prompt that [named] answered. Without [near], as for a child without a number, in the whole conversation.
      */
-    internal suspend fun findParent(conversationId: String, child: MessageHead?, named: String?, near: List<MessageHead>?): MessageHead? {
+    internal suspend fun findParent(conversationId: String, child: MessageHead?, named: String?, near: List<MessageHead>?, isAmong: (MessageHead) -> Boolean = { true }): MessageHead? {
         val missing = MissingParent(child, named)
-        near?.forEach(missing::offer)
-        if (near == null || near.size >= NEWEST_MESSAGES && missing.prompt == null) messageHeads(conversationId, usageOf = "").collect(missing::offer)
+        fun offer(head: MessageHead) { if (isAmong(head)) missing.offer(head) }
+        near?.forEach(::offer)
+        if (near == null || near.size >= NEWEST_MESSAGES && missing.prompt == null) messageHeads(conversationId, usageOf = "").collect { offer(it) }
         return missing.found
     }
 

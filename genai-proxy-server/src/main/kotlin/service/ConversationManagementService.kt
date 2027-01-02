@@ -356,7 +356,7 @@ class ConversationManagementService(
             if (messageId in copied) UUID.nameUUIDFromBytes("${fork.conversationId}:$messageId".toByteArray()).toString() else null
         suspend fun parentOf(message: Message): String? {
             val named = message.previousMessageId?.takeIf { it.isNotBlank() } ?: return null
-            return newIdOf(named) ?: conversationRepository.getParentBefore(conversationId, MessageHead.of(message, usageOf = ""))?.let { newIdOf(it.messageId) }
+            return newIdOf(named) ?: conversationRepository.getParentBefore(conversationId, MessageHead.of(message, usageOf = "")) { newIdOf(it.messageId) != null }?.let { newIdOf(it.messageId) }
         }
         val withinReach = snapshotReach(content.batches)
         val snapshotReplies = mutableListOf<String>()
