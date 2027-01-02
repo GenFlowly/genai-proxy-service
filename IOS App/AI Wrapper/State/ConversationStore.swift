@@ -285,7 +285,8 @@ final class ConversationStore: ObservableObject {
         for key in keys {
             stopRequested.insert(key)
             guard let generationId = generationIds[key] else { continue }
-            idsToCancel.append(generationId)
+            // A reply that hasn't started is cancelled once it has (`awaitStart`).
+            if !generationId.hasPrefix(Self.awaitedPrefix) { idsToCancel.append(generationId) }
             if blockId == nil || headersReceived.contains(key) {
                 streamTasks[key]?.cancel()
             } else {
@@ -378,6 +379,7 @@ final class ConversationStore: ObservableObject {
             ai?.selectedInstructionId = data.instructionId
             if data.role == .owner, !token.isEmpty { markRead(data.conversationId, token: token) }
             reattachRuns(data, token: token)
+            awaitStart(data, auth: auth)
             await loadBackToCitedReply()
         } catch let error as APIError where error.status == 403 {
             guard openRequest == request else { return }
@@ -481,9 +483,9 @@ final class ConversationStore: ObservableObject {
 
     /// Durable runs still generating the latest reply: reattach to each so the responses continue
     /// live. A multi-vendor turn has one run per vendor.
-    private func reattachRuns(_ data: GetConversationResult, token: String) {
+    private func reattachRuns(_ data: GetConversationResult, token: String, in shownBlockId: String? = nil) {
         guard let lastBlock = data.blocks.last else { return }
-        let blockId = lastBlock.conversationBlockId
+        let blockId = shownBlockId ?? lastBlock.conversationBlockId
         if !data.pendingRuns.isEmpty {
             for run in data.pendingRuns {
                 reattach(blockId: blockId, messageId: run.messageId, runId: run.runId, synthetic: false, token: token, conversationId: data.conversationId)
@@ -499,6 +501,70 @@ final class ConversationStore: ObservableObject {
                 updateBlock(blockId) { $0.isLoading = true; $0.responseMessages.append(placeholder) }
             }
             reattach(blockId: blockId, messageId: targetId, runId: runId, synthetic: existing == nil, token: token, conversationId: data.conversationId)
+        }
+    }
+
+    /// How long after it was sent a message without a reply may have one on the way that the server doesn't list yet.
+    static let replyStartsWithin: TimeInterval = 30
+    /// How long the chat waits before each look for it.
+    static let lookAgainDelay: TimeInterval = 2
+    private static let awaitedPrefix = "awaited-"
+
+    /// The server lists a reply only once its run has started. A chat opened before that gets a card
+    /// that waits for it. Stop waits too: only then is there a run to cancel.
+    private func awaitStart(_ data: GetConversationResult, auth: AuthStore) {
+        guard data.pendingRuns.isEmpty, data.pendingRunId == nil,
+              let last = data.blocks.last, last.responseMessages.isEmpty, let turnId = last.turnId, let sentAt = last.sentAt else { return }
+        let left = Self.replyStartsWithin - max(0, Date().timeIntervalSince(sentAt))
+        guard left > 0 else { return }
+        let blockId = last.conversationBlockId
+        let before = data.blocks.reversed().lazy.compactMap(\.responseMessages.last).first
+        let vendor = before?.aiVendor ?? ai?.config.first?.aiVendor ?? .openai
+        let cardId = Self.awaitedPrefix + turnId
+        let key = "\(blockId)-\(vendor.rawValue)"
+        let session = streamSession
+        let signIn = auth.session
+        updateBlock(blockId) {
+            $0.isLoading = true
+            $0.responseMessages = [Message(aiVendor: vendor, text: "", messageId: cardId, previousMessageId: turnId, isLoading: true, model: before?.model)]
+        }
+        generationIds[key] = cardId
+        stopRequested.remove(key)
+        streamTasks[key] = Task<Void, Error> { [weak self] in
+            var found: (data: GetConversationResult, turn: ConversationBlock, token: String)?
+            for _ in 0..<Int((left / Self.lookAgainDelay).rounded(.up)) {
+                guard let self else { return }
+                do { try await self.retrySleep(.seconds(Self.lookAgainDelay)) } catch { break }
+                let isWanted = { auth.session == signIn && (self.streamSession == session || self.stopRequested.contains(key)) }
+                guard isWanted() else { break }
+                guard let token = try? await self.token(auth, while: isWanted),
+                      let data = try? await self.fetchPage(token, data.conversationId, nil),
+                      let turn = data.blocks.first(where: { $0.turnId == turnId }), !turn.responseMessages.isEmpty else { continue }
+                found = (data, turn, token)
+                break
+            }
+            guard let self, self.generationIds[key] == cardId else { return }
+            let isStopped = self.stopRequested.contains(key)
+            self.generationIds.removeValue(forKey: key)
+            self.stopRequested.remove(key)
+            if isStopped, auth.session == signIn, let found {
+                await self.cancelOnServer(found.turn.responseMessages.filter(\.isLoading).map(\.messageId))
+            }
+            guard self.streamSession == session else { return }
+            self.streamTasks.removeValue(forKey: key)
+            self.updateBlock(blockId) { block in
+                block.responseMessages = found?.turn.responseMessages ?? []
+                if isStopped {
+                    for index in block.responseMessages.indices where block.responseMessages[index].isLoading {
+                        Self.markStopped(&block.responseMessages[index])
+                        block.responseMessages[index].isLoading = false
+                    }
+                }
+                block.isLoading = block.responseMessages.contains { $0.isLoading }
+            }
+            if let found, !isStopped, found.data.blocks.last?.turnId == turnId {
+                self.reattachRuns(found.data, token: found.token, in: blockId)
+            }
         }
     }
 

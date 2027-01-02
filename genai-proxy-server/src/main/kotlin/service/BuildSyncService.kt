@@ -552,7 +552,7 @@ class BuildSyncService(
         }
     }
 
-    private fun unreadable(on: String) = Metrics.count("build_sync_agent_unreadable_total", 1.0, "on" to on)
+    private fun unreadable(on: String) = Metrics.count("build_sync_agent_unreadable_total", 1.0, "operation" to on)
 
     /** A row's `snapshot`: an object, or a string holding one; null otherwise. */
     private fun snapshotOf(row: JsonObject): JsonObject? = when (val value = row["snapshot"]) {

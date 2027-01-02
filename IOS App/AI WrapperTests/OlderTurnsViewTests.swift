@@ -40,11 +40,9 @@ private final class HostedChat {
 
     /// The first page's turns go in one after the other, above the newest ones.
     private func waitUntilLaidOut() async {
-        var height: CGFloat = 0
-        while height != scroll.contentSize.height {
-            height = scroll.contentSize.height
-            try? await Task.sleep(for: .milliseconds(400))
-        }
+        let answers = chat.store.blocks.compactMap { $0.responseMessages.last?.text.split(separator: " ").last.flatMap { Int($0) } }
+        await wait { answers.allSatisfy(self.isLaidOut) }
+        try? await Task.sleep(for: .milliseconds(100))
     }
 
     func close() { window.isHidden = true }

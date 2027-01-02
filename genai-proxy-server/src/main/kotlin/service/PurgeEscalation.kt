@@ -61,7 +61,7 @@ class PurgeEscalation(
             return
         }
         logger.warn("Deletion job {}: {} for {} day(s)", job.jobKey, kind.name.lowercase(), after.toDays())
-        Metrics.count("purge_job_total", 1.0, "type" to job.type.name.lowercase(), "status" to "${kind.name.lowercase()}_overdue")
+        Metrics.count("purge_job_total", 1.0, "kind" to job.type.name.lowercase(), "status" to "${kind.name.lowercase()}_overdue")
         try {
             support?.notifySupport(kind.subject, message(job, kind))
         } catch (e: CancellationException) {
