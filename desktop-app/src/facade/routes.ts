@@ -60,14 +60,12 @@ const VERSIONING_HANDLERS = ['versioning.draftGet', 'versioning.draftPut', 'vers
 
 /**
  * What the engine sidecar leaves to the app while it runs (UA-610, hosts/mac/README.md "Item
- * routes"): what reaches the network, the parts the cloud lists, memories' versions, the default
+ * routes"): the parts the cloud lists, memories' versions, the default
  * actions' edits, the account's usage, the blocked people, and the coding job records the runner
  * keeps here. These and the `cloud: true` lines are answered by the route table without a relay;
  * every other call goes to the sidecar, and only these lines' handlers are registered then.
  */
 export const LEFT_TO_APP: readonly LeftToApp[] = [
-  { methods: ['POST'], pattern: '/v1/connectors/mcp/discover', handlers: ['connectors.mcpDiscover'] },
-  { methods: ['POST'], pattern: '/v1/connectors/openapi/preview', handlers: ['connectors.openapiPreview'] },
   { methods: ['GET'], pattern: '/v1/parts', when: (request) => SERVER_PART_SCOPES.includes((request.query.get('scope') ?? '').trim().toLowerCase()), handlers: [] },
   { methods: ['*'], pattern: '/v1/versioning/memories/*', handlers: VERSIONING_HANDLERS },
   { methods: ['PUT', 'DELETE'], pattern: '/v1/request-agents/:type', handlers: [] },
@@ -75,6 +73,8 @@ export const LEFT_TO_APP: readonly LeftToApp[] = [
   { methods: ['GET'], pattern: '/v1/blocks', handlers: ['empties.blocks'] },
   { methods: ['GET'], pattern: '/v1/coding-jobs/:jobId', handlers: ['jobs.record'] },
   { methods: ['GET'], pattern: '/v1/coding-jobs/:jobId/diff', handlers: ['jobs.diff'] },
+  // The popular connectors are the cloud's one list (UA-949): the account's call goes on to it; This Mac has none.
+  { methods: ['GET'], pattern: '/v1/connectors/catalog', handlers: [] },
 ];
 
 /** The handlers registered while the engine runs: the lines it leaves to the app, and the relay of the engine's own lines. */
@@ -421,13 +421,10 @@ export function buildRoutes(known: KnownIds = NOTHING_KNOWN): Route[] {
     cloud('*', '/v1/memories/*', 'memory'),
     // Connectors (P-UA-41): as This Mac and cached, the store's and the vault's; signed in, the cloud's list with this Mac's laid over
     // it, a removal of what this Mac holds, and a key kept here too and sealed before it goes. As This Mac and cached the tool list is the
-    // OpenAPI connectors' operations, read-only; hand-written tools are the cloud's.
+    // OpenAPI connectors' operations, read-only; hand-written tools are the cloud's. A discovery, a preview, a connect and an import are
+    // the engine's (the cloud's own code through the connector gateway, UA-963): without one they are the cloud's.
     local('GET', '/v1/connectors', 'connectors.list'),
     local('DELETE', '/v1/connectors/:id', 'connectors.delete'),
-    local('POST', '/v1/connectors/mcp/discover', 'connectors.mcpDiscover', hostOnly),
-    local('POST', '/v1/connectors/mcp/connect', 'connectors.mcpConnect', hostOnly),
-    local('POST', '/v1/connectors/openapi/preview', 'connectors.openapiPreview', hostOnly),
-    local('POST', '/v1/connectors/openapi/import', 'connectors.openapiImport', hostOnly),
     forward('*', '/v1/connectors', 'connectors'),
     forward('*', '/v1/connectors/*', 'connectors'),
     local('GET', '/v1/tools', 'connectors.tools', hostOnly),

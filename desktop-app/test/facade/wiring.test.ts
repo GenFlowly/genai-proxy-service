@@ -78,7 +78,7 @@ describe('wireBuildHandlers', () => {
     const withEngine = new HandlerRegistry();
     const names = wireBuildHandlers(withEngine, t.store, { ...localRuns(t.store), engine: async () => new Response('{}') });
     expect(names).toEqual([...ENGINE_APP_HANDLERS].sort());
-    expect(names).toEqual(expect.arrayContaining(['engine.relay', 'connectors.mcpDiscover', 'connectors.openapiPreview', 'jobs.record', 'empties.usage', 'versioning.draftGet']));
+    expect(names).toEqual(expect.arrayContaining(['engine.relay', 'jobs.record', 'empties.usage', 'versioning.draftGet']));
     for (const name of ['conversations.list', 'generate.stream', 'agents.update', 'mcp.create', 'credentials.store', 'connectors.list']) expect(withEngine.has(name)).toBe(false);
     // Every handler LEFT_TO_APP names is one the table names.
     const named = new Set(routes.filter((r) => r.class === 'local' && r.handlerName).map((r) => r.handlerName!));

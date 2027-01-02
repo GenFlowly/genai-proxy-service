@@ -149,7 +149,7 @@ interface Routed {
  * OpenAI Realtime and Gemini Live upgrade to a WebSocket and are piped both ways. The log has the
  * vendor, the method, the status, the time and the byte counts, never a path, a query, a header or a
  * body; an error answer has the key taken out of it, and the gateway's own refusals are codes. The
- * sidecar never holds a key. A connector's call doesn't come this way (connectorCalls.ts).
+ * sidecar never holds a key. A connector's call doesn't come this way (connectorGateway.ts).
  */
 export class VendorGateway {
   private readonly bases: Record<string, URL>;

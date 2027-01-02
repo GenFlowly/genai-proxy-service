@@ -175,8 +175,16 @@ export function createFacade(options: FacadeOptions): (raw: Request) => Promise<
         options.relayed?.(request.method, route, 'app');
       } else {
         const prepared: Prepared = options.vault ? await options.vault.before(request, await request.bytes()) : { body: await request.bytes(), headers: request.headers };
-        if (prepared instanceof Response) return { response: prepared, routeClass: 'engine' };
-        const relayedAnswer = await relay(options.relay, { method: request.method, url: request.url, headers: prepared.headers, identity: request.identity, body: prepared.body, refused: changed, commit: prepared.commit }, options.relayWaitMs);
+        if (prepared instanceof Response) {
+          options.vault?.settled(request);
+          return { response: prepared, routeClass: 'engine' };
+        }
+        let relayedAnswer: Awaited<ReturnType<typeof relay>>;
+        try {
+          relayedAnswer = await relay(options.relay, { method: request.method, url: request.url, headers: prepared.headers, identity: request.identity, body: prepared.body, refused: changed, commit: prepared.commit }, options.relayWaitMs);
+        } finally {
+          if (options.vault) options.vault.settled(request);
+        }
         options.relayed?.(request.method, route, relayedAnswer === 'unknown' ? 'table' : 'engine');
         if (relayedAnswer !== 'unknown') return { response: options.vault ? await options.vault.after(request, relayedAnswer) : relayedAnswer, routeClass: 'engine' };
         // The sidecar answers every call but LEFT_TO_APP's: one it doesn't is a gap in it, answered by the table meanwhile.

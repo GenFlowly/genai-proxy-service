@@ -81,6 +81,11 @@ test.describe('Signed-in sync (UA-466), CI mode', () => {
         store.appendMessage('local', { conversationId: made.id, role: 'user', content: prompt });
         untitled.push(made.id);
       }
+      // A remote connector of This Mac's, as the engine keeps it in the Build store: adding one is the engine's (UA-962), which this suite doesn't run.
+      store.putConnector('local', {
+        id: 'e2e_remote', kind: 'mcp', label: 'E2E remote', ref: REMOTE_URL, credentialRef: 'E2E_REMOTE',
+        headers: { Authorization: 'Bearer {{credential.token}}' }, tools: [{ name: 'echo', description: 'Echoes.' }],
+      });
     } finally {
       store.close();
     }
@@ -92,10 +97,7 @@ test.describe('Signed-in sync (UA-466), CI mode', () => {
     // As This Mac: a remote connector with its key in the vault, and a server that runs on this Mac.
     expect((await api('POST', '/v1/tool-credentials', { toolType: 'E2E_REMOTE', authType: 'api_key', credentials: { token: decoys.token }, addresses: [REMOTE_URL] })).status).toBe(200);
     expect(vaultNames()).toEqual(['local/E2E_REMOTE']);
-    const connected = await api('POST', '/v1/connectors/mcp/connect', {
-      serverUrl: REMOTE_URL, label: 'E2E remote', credentialRef: 'E2E_REMOTE', headers: { Authorization: 'Bearer {{credential.token}}' }, tools: [{ name: 'echo', description: 'Echoes.' }],
-    });
-    expect(connected).toMatchObject({ status: 200, body: { connector: { id: 'e2e_remote', cloud: false } } });
+    expect(((await api('GET', '/v1/connectors')).body as { connectors: { id: string; cloud: boolean }[] }).connectors).toContainEqual(expect.objectContaining({ id: 'e2e_remote', cloud: false }));
     const made = await api('POST', '/v1/local-mcp-servers', { name: 'E2E local', command: process.execPath, args: [path.join(__dirname, '../fake-mcp/server.js')], secretNames: [] });
     expect(made.status).toBe(201);
     localServerId = (made.body as { id: string }).id;

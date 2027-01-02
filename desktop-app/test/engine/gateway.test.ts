@@ -24,7 +24,7 @@ interface Seen {
 const noCoding: CodingPort = {
   start: () => ({ status: 400, code: 'INVALID_INPUT' }), get: () => null, events: () => null, ended: () => null, questions: () => [], watch: () => () => undefined, answer: () => false, stop: () => false,
 };
-const noMcp: McpPort = { call: async () => null, connector: async () => null };
+const noMcp: McpPort = { call: async () => null };
 
 /** A vendor on this Mac's loopback: records each call, streams SSE, fails with the key echoed, and upgrades /v1/realtime. */
 const upgraded = new Set<{ destroy(): void }>();
@@ -263,7 +263,7 @@ describe('the vendor gateway (UA-607)', () => {
     expect(gateway.keysSeen()).toContain(KEY);
   });
 
-  it('a connector is no vendor: its key is added to a call of one of its tools only (connectorCalls.ts), never to a request the sidecar put together', async () => {
+  it('a connector is no vendor: its key is added by the connector gateway only (connectorGateway.ts), never to a request the sidecar put together', async () => {
     const reply = await call('POST', '/vendor/connector:notion/tools?key={{credential.token}}', '{}', { authorization: 'Bearer {{credential.token}}' });
     expect([reply.status, JSON.parse(reply.body.toString()).code]).toEqual([404, 'VENDOR_UNKNOWN']);
     expect(seen).toEqual([]);

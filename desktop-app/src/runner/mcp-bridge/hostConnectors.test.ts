@@ -1,4 +1,6 @@
 import fs from 'fs';
+import http from 'http';
+import https from 'https';
 import os from 'os';
 import path from 'path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -13,14 +15,13 @@ import { plant, scan } from '../../../test/helpers/secretScan';
 import { addressGate, keyAddresses } from '../../../test/helpers/addressGate';
 import { connectorKeys } from '../../../test/helpers/connectorKeys';
 import { answeringGate } from '../../../test/helpers/localServerGate';
-import { NAS, NAS_ADDRESS, PrivateMcp, startPrivateMcp } from '../../../test/helpers/privateServer';
+import { gatewaySidecar } from '../../../test/helpers/gatewaySidecar';
+import { certificateFor, NAS, NAS_ADDRESS, PrivateMcp, startPrivateMcp } from '../../../test/helpers/privateServer';
 import type { ApiReply } from '../api';
 import type { JobMcpServer } from '../job';
 import { MemorySecrets, MemoryVault } from '../secrets';
-import { importOperations, previewSpec } from '../../connectors/openapi';
-import { fakeFetch, lookup } from '../../../test/connectors/fakeNetwork';
 import { ConnectorAddressGate } from './addressApproval';
-import { leftOutText, McpHost, McpHostOptions } from './host';
+import { ENGINE_WAIT_MS, leftOutText, McpHost, McpHostOptions } from './host';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { startFakeMcpHttp } = require('../../../test/fake-mcp/http-server.js') as { startFakeMcpHttp(options?: { token?: string }): Promise<{ url: string; calls: { tool: string; arguments: unknown }[]; headers: Record<string, string>[]; close(): Promise<void> }> };
@@ -40,6 +41,27 @@ async function connect(server: McpStdioServer): Promise<Client> {
 
 const textOf = (result: unknown) => ((result as { content: { text: string }[] }).content ?? []).map((c) => c.text).join('');
 
+/** An API over TLS for `name`, which the tests' DNS gives a public address: what it was sent, and its answer. */
+async function startApi(name: string, answer: (req: http.IncomingMessage, res: http.ServerResponse) => void = (_req, res) => { res.writeHead(200, { 'content-type': 'application/json' }).end('{"ok": true}'); }) {
+  const { key, cert } = certificateFor(name);
+  const sent: { url: string; headers: http.IncomingHttpHeaders }[] = [];
+  const server = https.createServer({ key, cert }, (req, res) => {
+    sent.push({ url: `https://${name}${req.url}`, headers: req.headers });
+    answer(req, res);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const { port } = server.address() as { port: number };
+  return {
+    origin: `https://${name}:${port}`, cert, sent,
+    close: () => new Promise<void>((resolve) => { server.closeAllConnections(); server.close(() => resolve()); }),
+  };
+}
+
+/** How the engine and its gateway reach public APIs in these tests: their certificates, a public address in DNS, the loopback dialled. */
+const publicApis = (...apis: { cert: string }[]): { ca: string; lookup: (host: string) => Promise<string[]>; dial: () => string; timeoutMs: number } => ({
+  ca: apis.map((api) => api.cert).join('\n'), lookup: async () => ['93.184.216.34'], dial: () => '127.0.0.1', timeoutMs: 5_000,
+});
+
 function setup(overrides: Partial<McpHostOptions> = {}) {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hc-'));
   const storeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'host-store-'));
@@ -54,18 +76,22 @@ function setup(overrides: Partial<McpHostOptions> = {}) {
   };
   const recorded: Record<string, unknown>[] = [];
   const log = jest.fn();
+  const held = new HeldConnectors(store, keys);
+  // The engine's call through the real connector gateway: the run's connectors' own gate and remote, whatever a test sets them to.
+  const sidecar = gatewaySidecar({ store, keys, held, addressGate: () => options.connectors!.addressGate, remote: () => options.connectors!.remote ?? {} });
   const options: McpHostOptions = {
     runnerId: RUNNER, jobId: 'job_1', servers: [], api, secrets,
     askSecret: jest.fn(async () => null),
     reported: { has: () => true, add: () => undefined },
     env: { PATH: process.env.PATH ?? '' }, log, tempDir, gate: answeringGate().gate,
-    connectors: { held: new HeldConnectors(store, keys), partition: 'local', addressGate: addressGate(['deny'], true, keys).gate, remote: { allowLoopbackHttp: true, timeoutMs: 5_000 } },
+    connectors: { held, partition: 'local', addressGate: addressGate(['deny'], true, keys).gate, remote: { allowLoopbackHttp: true, timeoutMs: 5_000 }, engine: sidecar.engine },
     recordCall: (record) => recorded.push(record),
     ...overrides,
   };
   return {
-    options, store, keys, secrets, api, recorded, log, tempDir,
+    options, store, keys, secrets, api, recorded, log, tempDir, sidecar,
     cleanup: () => {
+      void sidecar.close();
       store.close();
       fs.rmSync(storeDir, { recursive: true, force: true });
       fs.rmSync(tempDir, { recursive: true, force: true });
@@ -122,7 +148,7 @@ describe("McpHost and this Mac's connectors (UA-570)", () => {
     ]);
     // The key is in the app's process only: not in the CLI's setup, its folder, the record or a log line.
     const folder = fs.readdirSync(host.dir).map((name) => fs.statSync(path.join(host!.dir, name)).isFile() ? fs.readFileSync(path.join(host!.dir, name), 'utf8') : '').join('\n');
-    expect(scan(decoys, { captures: { servers: JSON.stringify(host.servers), folder, recorded: JSON.stringify(t.recorded), log: JSON.stringify(t.log.mock.calls) } })).toEqual([]);
+    expect(scan(decoys, { captures: { servers: JSON.stringify(host.servers), folder, recorded: JSON.stringify(t.recorded), log: JSON.stringify(t.log.mock.calls), gateway: t.sidecar.lines.join('\n') } })).toEqual([]);
   });
 
   it("says why a call didn't go through when the key is gone or the server is down, and tries again on the next call", async () => {
@@ -151,28 +177,75 @@ describe("McpHost and this Mac's connectors (UA-570)", () => {
     expect(host.servers[0]).toMatchObject({ kind: 'local' });
   });
 
-  it('serves an OpenAPI connector\'s operations as the cloud offers them, each call sent from the app with the key, and leaves it out without a way to send', async () => {
-    const specUrl = 'https://raw.githubusercontent.com/OAI/learn.openapis.org/main/examples/v3.0/petstore-expanded.yaml';
-    const { fetch: specFetch } = fakeFetch({ status: 200, headers: { 'content-type': 'application/yaml' }, file: 'specs/petstore-expanded.yaml' });
-    const { operations } = await previewSpec(specUrl, { fetch: specFetch, lookup });
-    const imported = importOperations(specUrl, 'PETS', JSON.parse(JSON.stringify(operations.filter((o) => o.name === 'find_pet_by_id'))));
-    t = setup({ servers: [{ kind: 'connector', id: imported.connectorId, name: 'Pets' }] });
-    t.store.putConnector('local', { id: imported.connectorId, kind: 'openapi', label: 'Pets', ref: specUrl, credentialRef: 'PETS', operations: imported.rows.map((row) => ({ ...row, status: 'active' })) });
-    await t.keys.set('local', 'PETS', { api_key: decoys.key }, ['https://petstore.swagger.io']);
-    host = await McpHost.start(t.options);
-    expect(host.servers).toEqual([]);
-    expect(host.skipped).toEqual([{ name: 'Pets', reason: "this Mac app can't call it yet" }]);
-    await host.close();
+  it("serves an OpenAPI connector's operations as the cloud offers them, each call made by the engine with the key added by the gateway", async () => {
+    const pets = await startApi('petstore.swagger.io', (_req, res) => { res.writeHead(200, { 'content-type': 'application/json' }).end('{"id": 7, "name": "Rex"}'); });
+    try {
+      t = setup({ servers: [{ kind: 'connector', id: 'petstore', name: 'Pets' }] });
+      t.options.connectors!.remote = publicApis(pets);
+      t.store.putConnector('local', { id: 'petstore', kind: 'openapi', label: 'Pets', ref: `${pets.origin}/openapi.yaml`, credentialRef: 'PETS', operations: [{
+        name: 'find_pet_by_id', description: 'Returns a pet by its id.', status: 'active', credentialRef: 'PETS',
+        parameters: JSON.stringify({ type: 'object', properties: { id: { type: 'integer' } }, required: ['id'] }),
+        request: JSON.stringify({ method: 'GET', url: `${pets.origin}/v2/pets/{{args.id}}`, headers: { api_key: '{{credential.api_key}}' }, query: {}, body: null, bodyType: 'json' }),
+        responseTransform: JSON.stringify({ mode: 'json', maxChars: 8000 }),
+      }] });
+      await t.keys.set('local', 'PETS', { api_key: decoys.key }, [pets.origin]);
+      host = await McpHost.start(t.options);
+      const cli = await connect(host.servers[0]);
+      clients.push(cli);
+      expect((await cli.listTools()).tools).toEqual([expect.objectContaining({ name: 'find_pet_by_id', inputSchema: expect.objectContaining({ required: ['id'] }) })]);
+      expect(textOf(await cli.callTool({ name: 'find_pet_by_id', arguments: { id: 7 } }))).toBe('{\n  "id": 7,\n  "name": "Rex"\n}');
+      expect(pets.sent.map((r) => [r.url, r.headers.api_key])).toEqual([[`https://petstore.swagger.io/v2/pets/7`, decoys.key]]);
+      expect(t.recorded).toEqual([expect.objectContaining({ connector: 'petstore', tool: 'find_pet_by_id', status: 'used' })]);
+      expect(scan(decoys, { captures: { servers: JSON.stringify(host.servers), recorded: JSON.stringify(t.recorded), log: JSON.stringify(t.log.mock.calls), gateway: t.sidecar.lines.join('\n') } })).toEqual([]);
+    } finally {
+      await pets.close();
+    }
+  });
 
-    const { fetch, sent } = fakeFetch({ status: 200, headers: { 'content-type': 'application/json' }, text: '{"id": 7, "name": "Rex"}' });
-    host = await McpHost.start({ ...t.options, connectors: { ...t.options.connectors!, fetch: { fetch, lookup: async () => ['93.184.216.34'] } } });
+  it.each([['runs none', null], ["isn't ready in time", false]] as const)('leaves a held connector out, saying why, when the engine on this Mac %s, and never calls it another way (UA-964)', async (_when, ready) => {
+    t = setup({ servers: [{ kind: 'connector', id: 'fake_remote', name: 'Fake remote' }] });
+    connectFake();
+    await t.keys.set('local', 'FAKE', { token: decoys.token }, [new URL(remote.url).origin]);
+    const asked: number[] = [];
+    const engine = ready === null ? null : { ...t.sidecar.engine, ready: async (ms: number) => { asked.push(ms); return false; } };
+    host = await McpHost.start({ ...t.options, connectors: { ...t.options.connectors!, engine } });
+    expect(host.servers).toEqual([]);
+    expect(host.skipped).toEqual([{
+      name: 'Fake remote', reason: "the engine on this Mac isn't running",
+      message: { code: 'CONNECTOR_LEFT_OUT_ENGINE', params: { name: 'Fake remote' }, text: "Fake remote is left out of this run: the engine on this Mac isn't running yet. Run it again once it has started." },
+    }]);
+    expect(asked).toEqual(ready === null ? [] : [ENGINE_WAIT_MS]);
+    expect([remote.headers, t.api.mcpCall.mock.calls, t.api.mcpTools.mock.calls]).toEqual([[], [], []]);
+  });
+
+  it("says so when the engine stopped since the run began, and calls it no other way (UA-964)", async () => {
+    t = setup({ servers: [{ kind: 'connector', id: 'fake_remote', name: 'Fake remote' }] });
+    connectFake();
+    await t.keys.set('local', 'FAKE', { token: decoys.token }, [new URL(remote.url).origin]);
+    host = await McpHost.start({ ...t.options, connectors: { ...t.options.connectors!, engine: { ...t.sidecar.engine, call: async () => { throw new Error('The engine is not running.'); } } } });
     const cli = await connect(host.servers[0]);
     clients.push(cli);
-    expect((await cli.listTools()).tools.map((tool) => tool.name)).toEqual(['find_pet_by_id']);
-    expect(textOf(await cli.callTool({ name: 'find_pet_by_id', arguments: { id: 7 } }))).toBe('{\n  "id": 7,\n  "name": "Rex"\n}');
-    expect(sent.map((r) => r.url)).toEqual(['https://petstore.swagger.io/v2/pets/7']);
-    expect(t.recorded).toEqual([expect.objectContaining({ connector: imported.connectorId, tool: 'find_pet_by_id', status: 'used' })]);
-    expect(scan(decoys, { captures: { servers: JSON.stringify(host.servers), recorded: JSON.stringify(t.recorded), log: JSON.stringify(t.log.mock.calls) } })).toEqual([]);
+    const failed = await cli.callTool({ name: 'echo', arguments: { text: 'x' } });
+    expect([failed.isError, textOf(failed)]).toEqual([true, "The call to echo didn't go through: the engine on this Mac isn't running right now."]);
+    expect(t.recorded).toEqual([expect.objectContaining({ status: 'failed', code: 'CONNECTOR_ENGINE_NOT_RUNNING' })]);
+    expect([remote.headers, t.api.mcpCall.mock.calls]).toEqual([[], []]);
+  });
+
+  it('gives the engine a ticket for each call, single use, which the gateway asks the run\'s own question with', async () => {
+    t = setup({ servers: [{ kind: 'connector', id: 'fake_remote', name: 'Fake remote' }] });
+    connectFake();
+    await t.keys.set('local', 'FAKE', { token: decoys.token }, [new URL(remote.url).origin]);
+    const minted: { value: string; partition: string; connectorId: string }[] = [];
+    const engine = t.sidecar.engine;
+    const tickets = { mint: (ticket: Parameters<typeof engine.tickets.mint>[0]) => { const made = engine.tickets.mint(ticket); minted.push({ value: made.value, partition: ticket.partition, connectorId: ticket.connectorId }); return made; } };
+    const seen: string[] = [];
+    host = await McpHost.start({ ...t.options, connectors: { ...t.options.connectors!, engine: { ...engine, tickets, call: (...a) => { seen.push(a[4]); return engine.call(...a); } } } });
+    const cli = await connect(host.servers[0]);
+    clients.push(cli);
+    for (const text of ['one', 'two']) expect(textOf(await cli.callTool({ name: 'echo', arguments: { text } }))).toBe(text);
+    expect(minted.map((m) => [m.partition, m.connectorId])).toEqual([['local', 'fake_remote'], ['local', 'fake_remote']]);
+    expect(seen).toEqual(minted.map((m) => m.value));
+    expect(new Set(seen).size).toBe(2);
   });
 });
 
@@ -213,7 +286,7 @@ describe('a connector on a private network, in a coding run (UA-801)', () => {
   /** The Mac has the connector and its key; `gate` answers for the person. */
   async function withNas(gate: ReturnType<typeof addressGate>, ref = nas.url) {
     t = setup({ servers: [{ kind: 'connector', id: 'nas', name: 'NAS' }] });
-    t.options.connectors = { held: t.options.connectors!.held, partition: 'local', remote: nas.remote, addressGate: gate.gate };
+    t.options.connectors = { held: t.options.connectors!.held, partition: 'local', remote: nas.remote, addressGate: gate.gate, engine: t.sidecar.engine };
     t.store.putConnector('local', { id: 'nas', kind: 'mcp', label: 'NAS', ref, credentialRef: 'NAS_KEY', headers: { Authorization: 'Bearer {{credential.token}}' }, tools: [{ name: 'echo', description: '' }] });
     await t.keys.set('local', 'NAS_KEY', { token: decoys.token });
   }
@@ -358,7 +431,7 @@ describe('a connector on a private network, in a coding run (UA-801)', () => {
     await withNas(gate);
     const host = await start();
     nas.resolvesTo(['169.254.169.254']);
-    expect(await call(host, 'x')).toEqual([true, `The call to echo didn't go through: Host '${NAS}' resolves to a non-public address and cannot be called`]);
+    expect(await call(host, 'x')).toEqual([true, "'echo' could not be called: UNSAFE_REQUEST_HOST_NOT_PUBLIC"]);
     expect(t.recorded).toEqual([expect.objectContaining({ status: 'failed', code: 'UNSAFE_REQUEST_HOST_NOT_PUBLIC' })]);
     expect(nas.dialed).toEqual([]);
   });
@@ -407,7 +480,7 @@ describe('a connector on a private network, in a coding run (UA-801)', () => {
     await withNas(gate, 'https://away.home.arpa/mcp');
     const host = await start();
     expect(host.skipped).toEqual([]);
-    expect(await call(host, 'x')).toEqual([true, "The call to echo didn't go through: Could not resolve host 'away.home.arpa'"]);
+    expect(await call(host, 'x')).toEqual([true, "'echo' could not be called: UNSAFE_REQUEST_HOST_UNRESOLVED"]);
     expect(gate.asked).toEqual([]);
   });
 });
@@ -513,7 +586,7 @@ describe("a connector's key, in a coding run (UA-663)", () => {
     await t.keys.set('local', 'WIKI', { token: 'the one before' });
     const host = await start();
     await t.keys.set('local', 'WIKI', { token: decoys.token });
-    expect(await call(host, 'x')).toEqual([true, `The call to echo didn't go through: The connector's key wasn't sent to ${originOf(remote)}, because that wasn't allowed on this Mac. Try again, and choose Allow in the window the Mac app opens.`]);
+    expect(await call(host, 'x')).toEqual([true, "'echo' could not be called: CONNECTOR_KEY_NOT_ALLOWED"]);
     expect(gate.asked).toHaveLength(2);
     expect(remote.headers).toEqual([]);
   });
@@ -533,37 +606,44 @@ describe("a connector's key, in a coding run (UA-663)", () => {
     };
     const host = await start();
     await t.keys.set('local', 'WIKI', { token: 'the one before' });
-    expect(await call(host, 'x')).toEqual([true, "Wiki's key isn't on this Mac."]);
+    expect(await call(host, 'x')).toEqual([true, "'echo' could not be called: CONNECTOR_KEY_NOT_ON_MAC"]);
     expect([asked, remote.headers]).toEqual([2, []]);
   });
 });
 
 describe("an API connector's key, in a coding run (UA-663)", () => {
   const decoys = plant('api key');
-  const op = (name: string, url: string) => ({
+  const op = (name: string, origin: string, pathname: string) => ({
     name, description: name, parameters: { type: 'object', properties: {} }, status: 'active' as const, credentialRef: 'API',
-    request: { method: 'GET', url, headers: { Authorization: 'Bearer {{credential.token}}' }, query: {}, body: null, bodyType: 'json' },
+    request: { method: 'GET', url: `${origin}${pathname}`, headers: { Authorization: 'Bearer {{credential.token}}' }, query: {}, body: null, bodyType: 'json' },
   });
   let t: ReturnType<typeof setup>;
   const hosts: McpHost[] = [];
   const clients: Client[] = [];
-  beforeEach(() => { t = setup({ servers: [{ kind: 'connector', id: 'api', name: 'API' }] }); });
+  let items: Awaited<ReturnType<typeof startApi>>;
+  let files: Awaited<ReturnType<typeof startApi>>;
+  beforeEach(async () => {
+    [items, files] = [await startApi('api.example.com'), await startApi('files.example.net')];
+    t = setup({ servers: [{ kind: 'connector', id: 'api', name: 'API' }] });
+    t.options.connectors!.remote = publicApis(items, files);
+  });
   afterEach(async () => {
     await Promise.all(clients.splice(0).map((c) => c.close().catch(() => undefined)));
     await Promise.all(hosts.splice(0).map((h) => h.close()));
+    await Promise.all([items.close(), files.close()]);
     t.cleanup();
   });
 
   it('is asked about for each origin its operations call, and goes to none that was denied', async () => {
-    const { fetch, sent } = fakeFetch({ status: 200, headers: { 'content-type': 'application/json' }, text: '{"ok": true}' });
-    t.store.putConnector('local', { id: 'api', kind: 'openapi', label: 'API', ref: 'https://docs.example.com/openapi.json', credentialRef: 'API', operations: [op('items', 'https://api.example.com/items'), op('files', 'https://files.example.net/files')] });
-    await t.keys.set('local', 'API', { token: decoys.token }, ['https://api.example.com']);
+    t.store.putConnector('local', { id: 'api', kind: 'openapi', label: 'API', ref: 'https://docs.example.com/openapi.json', credentialRef: 'API', operations: [op('items', items.origin, '/items'), op('files', files.origin, '/files')] });
+    await t.keys.set('local', 'API', { token: decoys.token }, [items.origin]);
+    const sent = () => [...items.sent, ...files.sent].map((r) => r.url);
     const run = async (answer: 'deny' | 'once') => {
       const gate = addressGate([answer], true, t.keys);
-      t.options.connectors = { ...t.options.connectors!, addressGate: gate.gate, fetch: { fetch, lookup: async () => ['93.184.216.34'] } };
+      t.options.connectors = { ...t.options.connectors!, addressGate: gate.gate };
       const host = await McpHost.start(t.options);
       hosts.push(host);
-      sent.length = 0;
+      items.sent.length = files.sent.length = 0;
       const results: unknown[] = [];
       if (host.servers.length) {
         const cli = await connect(host.servers[0]);
@@ -573,28 +653,22 @@ describe("an API connector's key, in a coding run (UA-663)", () => {
           results.push(result.isError === true ? textOf(result) : 'sent');
         }
       }
-      return { asked: gate.asked.map((asked) => asked.origin), results, skipped: host.skipped.map((one) => one.message), sent: sent.map((r) => r.url) };
+      return { asked: gate.asked.map((asked) => asked.origin), results, skipped: host.skipped.map((one) => one.message), sent: sent() };
     };
-    const refused = "The call to files didn't go through: The connector's key wasn't sent to https://files.example.net, because that wasn't allowed on this Mac. Try again, and choose Allow in the window the Mac app opens.";
-    expect(await run('deny')).toEqual({ asked: ['https://files.example.net'], results: ['sent', refused], skipped: [], sent: ['https://api.example.com/items'] });
-    expect(await run('once')).toEqual({ asked: ['https://files.example.net'], results: ['sent', 'sent'], skipped: [], sent: ['https://api.example.com/items', 'https://files.example.net/files'] });
+    const refused = "'files' could not be called: CONNECTOR_KEY_NOT_ALLOWED";
+    expect(await run('deny')).toEqual({ asked: [files.origin], results: ['sent', refused], skipped: [], sent: ['https://api.example.com/items'] });
+    expect(await run('once')).toEqual({ asked: [files.origin], results: ['sent', 'sent'], skipped: [], sent: ['https://api.example.com/items', 'https://files.example.net/files'] });
+    expect([...items.sent, ...files.sent].every((r) => r.headers.authorization === `Bearer ${decoys.token}`)).toBe(true);
     // With no address left that may get the key it is no use to the run.
     await t.keys.set('local', 'API', { token: decoys.token });
-    expect(await run('deny')).toMatchObject({ asked: ['https://api.example.com', 'https://files.example.net'], results: [], sent: [], skipped: [{ code: 'CONNECTOR_LEFT_OUT_KEY_NOT_ALLOWED', params: { name: 'API', address: 'https://api.example.com' } }] });
+    expect(await run('deny')).toMatchObject({ asked: [items.origin, files.origin], results: [], sent: [], skipped: [{ code: 'CONNECTOR_LEFT_OUT_KEY_NOT_ALLOWED', params: { name: 'API', address: items.origin } }] });
   });
-});
 
-describe("an API connector's key that changes, in a coding run (UA-663)", () => {
-  it('while the question about it is open: neither it nor the one that takes its place is sent on that answer', async () => {
-    const t = setup({ servers: [{ kind: 'connector', id: 'api', name: 'API' }] });
-    const { fetch, sent } = fakeFetch({ status: 200, headers: { 'content-type': 'application/json' }, text: '{"ok": true}' });
-    t.store.putConnector('local', { id: 'api', kind: 'openapi', label: 'API', ref: 'https://docs.example.com/openapi.json', credentialRef: 'API', operations: [{
-      name: 'items', description: 'items', parameters: { type: 'object', properties: {} }, status: 'active', credentialRef: 'API',
-      request: { method: 'GET', url: 'https://api.example.com/items', headers: { Authorization: 'Bearer {{credential.token}}' }, query: {}, body: null, bodyType: 'json' },
-    }] });
+  it('that changes while the question about it is open: neither it nor the one that takes its place is sent on that answer', async () => {
+    t.store.putConnector('local', { id: 'api', kind: 'openapi', label: 'API', ref: 'https://docs.example.com/openapi.json', credentialRef: 'API', operations: [op('items', items.origin, '/items')] });
     await t.keys.set('local', 'API', { token: 'the first one' });
     let asked = 0;
-    t.options.connectors = { ...t.options.connectors!, fetch: { fetch, lookup: async () => ['93.184.216.34'] }, addressGate: {
+    t.options.connectors = { ...t.options.connectors!, addressGate: {
       allow: async () => {
         asked += 1;
         if (asked === 2) await t.keys.set('local', 'API', { token: 'the one after' });
@@ -602,18 +676,14 @@ describe("an API connector's key that changes, in a coding run (UA-663)", () => 
       },
     } };
     const host = await McpHost.start(t.options);
+    hosts.push(host);
     const cli = await connect(host.servers[0]);
-    try {
-      await t.keys.set('local', 'API', { token: 'the one before' });
-      const result = await cli.callTool({ name: 'items', arguments: {} });
-      expect([result.isError, textOf(result), asked, sent]).toEqual([true, "API's key isn't on this Mac.", 2, []]);
-      expect((await cli.callTool({ name: 'items', arguments: {} })).isError).not.toBe(true);
-      expect(sent).toHaveLength(1);
-    } finally {
-      await cli.close();
-      await host.close();
-      t.cleanup();
-    }
+    clients.push(cli);
+    await t.keys.set('local', 'API', { token: 'the one before' });
+    const result = await cli.callTool({ name: 'items', arguments: {} });
+    expect([result.isError, textOf(result), asked, items.sent]).toEqual([true, "'items' could not be called: CONNECTOR_KEY_NOT_ON_MAC", 2, []]);
+    expect((await cli.callTool({ name: 'items', arguments: {} })).isError).not.toBe(true);
+    expect(items.sent).toHaveLength(1);
   });
 });
 

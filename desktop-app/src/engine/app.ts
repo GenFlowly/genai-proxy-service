@@ -1,8 +1,8 @@
 import fs from 'fs';
 import path from 'path';
 import type { HeldConnectors } from '../connectors/held';
+import type { ConnectorKeys } from '../connectors/keys';
 import { MCP_TIMEOUT_MS, type RemoteOptions } from '../connectors/mcpRemote';
-import type { FetchDeps } from '../connectors/safeClient';
 import type { EngineGate } from '../facade/facade';
 import type { EngineLink } from '../facade/relay';
 import { LogFields, RunnerLog } from '../runner/log';
@@ -17,7 +17,7 @@ import { buildStoreImported, snapshotBuildStoreOnce } from './buildImport';
 import { exportDiagnostics } from './diagnostics';
 import { engineOutput } from './engineLog';
 import { CloudGateway, type CloudGatewayOptions } from './cloud';
-import { connectorCalls } from './connectorCalls';
+import { ConnectorDrafts, ConnectorGateway, ConnectorTickets, TICKET_HEADER } from './connectorGateway';
 import { VendorGateway, vendorBases } from './gateway';
 import { VendorKeyUploader } from '../sync/vendorKeyUpload';
 import { wrappedKeysPort } from './deviceKeys';
@@ -28,9 +28,26 @@ import { EnginePackages, EnginePin, readPin } from './package';
 import { AfterLoad, EngineItems, type ListedConnector } from './items';
 import { localCodingPort, localMcpPort, vaultKeysPort } from './ports';
 import { sandboxed } from './sandbox';
+import type { EngineRequest } from './unixHttp';
 import { EngineState, EngineSupervisor, PowerSave } from './supervisor';
 
 /** Where the app keeps the pin it was built with: resources/engine/engine.json, inside app.asar once packaged. */
+/**
+ * `/host/connector-keys`: the names of the partition's connector keys and of their credentials, never a value.
+ * Only for the partition the app works for now, as every gateway route (UA-962): a signed-out account's stay unsaid.
+ */
+export function heldKeyNames(keys: Pick<ConnectorKeys, 'read' | 'refs'>, inUse: (partition: string) => boolean): (partition: string) => Promise<Record<string, string[]>> {
+  return async (partition) => {
+    if (!inUse(partition)) return {};
+    const held: Record<string, string[]> = {};
+    for (const ref of keys.refs(partition)) {
+      const key = await keys.read(partition, ref);
+      if (key && Object.keys(key.credentials).length) held[ref] = Object.keys(key.credentials);
+    }
+    return held;
+  };
+}
+
 export const PIN_FILE = path.join('resources', 'engine', 'engine.json');
 
 export interface EngineAppDeps {
@@ -85,11 +102,16 @@ export interface EngineAppDeps {
   serverEnv(): Promise<Record<string, string>>;
   /** Whether a Mac-run server's command line may start: the person's approval on this Mac (UA-681). */
   localServerGate: Pick<LocalServerGate, 'allow'>;
-  /** Whether an MCP connector may reach a server at a private address: the person's approval on this Mac (UA-801). */
+  /** The partition's connector keys in the vault (UA-663), for the gateway's drafts and the sidecar's list of them. */
+  connectorKeys: Pick<ConnectorKeys, 'read' | 'refs'>;
+  /** Whether a connector may reach a server at a private address, and its key its address: the person's approval on this Mac (UA-801, UA-663). */
   addressGate: Pick<ConnectorAddressGate, 'allow'>;
   /** How a remote connector is reached, for an MCP server and for an API's operations. */
   connectorRemote: RemoteOptions;
-  connectorFetch: FetchDeps;
+  /** The discoveries and previews the page started (the facade's vaultHalf mints them). */
+  connectorDrafts: ConnectorDrafts;
+  /** The calls coding runs have in flight (runner/mcp-bridge/host.ts mints them). */
+  connectorTickets: ConnectorTickets;
   powerSave: PowerSave;
   /** Whether the Mac is online now (Electron's net.isOnline). */
   online?(): boolean;
@@ -119,9 +141,33 @@ export interface EngineApp {
   vendorKeysInCloud: VendorKeysInCloudOf;
   /** Every secret the engine side holds now: the launch's token and the keys the gateway has read. */
   secrets(): string[];
+  /**
+   * A coding run's call of a connector the sidecar holds (UA-964): `POST /engine/partitions/{p}/connectors/{id}/call` on its api
+   * socket, the run's ticket for the gateway's questions; the answer's text, whether it is an error and, when no answer came, why.
+   */
+  connectorCall(partition: string, connectorId: string, tool: string, args: Record<string, unknown>, ticket: string, signal: AbortSignal): Promise<EngineConnectorAnswer>;
   /** Writes the diagnostics zip to the file given (the save panel's); returns it. */
   exportDiagnostics(file: string): Promise<string>;
   stop(): Promise<void>;
+}
+
+/** What the sidecar answers for a coding run's connector call: the text the run gets, whether it is an error, and why no answer came. */
+export interface EngineConnectorAnswer {
+  text: string;
+  isError: boolean;
+  code: string | null;
+}
+
+/**
+ * A coding run's connector call as the sidecar's api socket takes it: signed as every
+ * `/engine/partitions/{id}/…` route is, with no X-Engine-Partition (the socket takes one only beside a
+ * matching X-Identity); the partition is the path's.
+ */
+export function connectorCallRequest(partition: string, connectorId: string, tool: string, args: Record<string, unknown>, ticket: string): EngineRequest {
+  return {
+    method: 'POST', path: `/engine/partitions/${encodeURIComponent(partition)}/connectors/${encodeURIComponent(connectorId)}/call`,
+    headers: { 'content-type': 'application/json', [TICKET_HEADER]: ticket }, body: JSON.stringify({ tool, arguments: args }),
+  };
 }
 
 /** The facade's gate for a sidecar state: nothing while ready, ENGINE_FAILED once it can't run, else ENGINE_STARTING. */
@@ -233,11 +279,16 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
     bases: vendorBases(deps.env, !deps.isPackaged),
     allowLoopbackHttp: testHttp,
   });
-  const connector = connectorCalls({ items, connectors: deps.connectors, addressGate: deps.addressGate, remote: deps.connectorRemote, fetch: deps.connectorFetch, inUse: deps.inUse, kept: (value) => gateway.scrubAlso(value) });
+  const connectorGateway = new ConnectorGateway({
+    items, held: deps.connectors, keys: deps.connectorKeys, addressGate: deps.addressGate, drafts: deps.connectorDrafts, tickets: deps.connectorTickets,
+    remote: deps.connectorRemote, inUse: deps.inUse, kept: (value) => gateway.scrubAlso(value), busy: () => holder.supervisor?.callStarted() ?? (() => undefined), log: deps.log,
+  });
   const host = new EngineHost({
     gateway,
+    connectorGateway,
+    connectorKeys: heldKeyNames(deps.connectorKeys, deps.inUse),
     coding: localCodingPort({ jobs: deps.localJobs, store: deps.store, items, connectors: deps.connectors, stopJob: deps.stopJob }),
-    mcp: { connector, ...localMcpPort({
+    mcp: localMcpPort({
       items,
       secrets: deps.mcpSecrets,
       env: deps.serverEnv,
@@ -255,7 +306,7 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
           await client.close().catch(() => undefined);
         }
       },
-    }) },
+    }),
     keys: vaultKeysPort(vault, (value) => gateway.scrubAlso(value)),
     ...(deps.deviceKey && deps.runnerId && {
       wrappedKeys: wrappedKeysPort({
@@ -330,6 +381,17 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
     partitions,
     vendorKeysInCloud: vendorKeysInCloud({ link, request: (request) => supervisor.request(request), log: deps.log }),
     secrets,
+    connectorCall: async (partition, connectorId, tool, args, ticket, signal) => {
+      const ended = supervisor.callStarted();
+      try {
+        const reply = await supervisor.request({ ...connectorCallRequest(partition, connectorId, tool, args, ticket), signal });
+        const body = JSON.parse(reply.body.toString('utf8') || 'null') as Partial<EngineConnectorAnswer> & { code?: unknown } | null;
+        if (reply.status !== 200 || !body || typeof body.text !== 'string') return { text: '', isError: true, code: typeof body?.code === 'string' ? body.code : 'MCP_UNREACHABLE' };
+        return { text: body.text, isError: body.isError === true, code: typeof body.code === 'string' ? body.code : null };
+      } finally {
+        ended();
+      }
+    },
     exportDiagnostics: async (file) => exportDiagnostics({
       file,
       logsDir: deps.logsDir,

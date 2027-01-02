@@ -2,9 +2,6 @@ import http from 'http';
 import https from 'https';
 import net from 'net';
 import zlib from 'zlib';
-import { callRemoteTool, checkServer, connectRemote, MAX_ANSWER_BYTES } from '../../src/connectors/mcpRemote';
-import { runOperation } from '../../src/connectors/httpTool';
-import { previewSpec } from '../../src/connectors/openapi';
 import { pinnedFetch, type PinnedOptions } from '../../src/connectors/pinned';
 import { certificateFor } from '../helpers/privateServer';
 
@@ -43,52 +40,10 @@ const until = async (check: () => boolean) => {
 };
 const fetchFrom = (url: URL, options: PinnedOptions = {}) => pinnedFetch({ url, addresses: ['127.0.0.1'] }, options);
 
-/** The first answer of a server that speaks MCP, and what it does with everything after. */
-const initialized = (after: Handler): Handler => (req, res, body) => {
-  const message = JSON.parse(body || '{}') as { id?: number; method?: string; params?: { protocolVersion: string } };
-  if (message.method !== 'initialize') return after(req, res, body);
-  res.writeHead(200, { 'content-type': 'application/json' });
-  res.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { protocolVersion: message.params!.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'x', version: '1' } } }));
-};
-const checked = (url: URL) => checkServer(url.href, null, { allowLoopbackHttp: true });
-
 describe('a server that stalls holds nothing up (UA-801)', () => {
   it('is given up when its answer has not begun in time, and its connection ends', async () => {
     const { url, seen } = await serve(() => undefined);
     await expect(fetchFrom(url, { answerWithinMs: 100 })(url)).rejects.toThrow('timed out');
-    await until(() => seen.open === 0);
-  });
-
-  it('that answers the first message and no other: connecting ends at its deadline, every connection with it', async () => {
-    const { url, seen } = await serve(initialized(() => undefined));
-    const started = Date.now();
-    await expect(connectRemote(await checked(url), {}, { timeoutMs: 300 })).rejects.toThrow('timed out');
-    expect(Date.now() - started).toBeLessThan(2_000);
-    await until(() => seen.open === 0);
-  });
-
-  it.each([
-    ['refuses the second message with an answer that never ends', (res: http.ServerResponse) => res.writeHead(500, { 'content-type': 'text/plain' }).write('x')],
-    ['takes most of the time for each message', (res: http.ServerResponse) => void setTimeout(() => res.writeHead(202).end(), 400)],
-  ])('that %s: connecting has one deadline, not one for each step', async (_what, second) => {
-    const first = initialized((_req, res) => void second(res));
-    const { url, seen } = await serve((req, res, body) => {
-      if (body.includes('"initialize"')) setTimeout(() => first(req, res, body), 200);
-      else first(req, res, body);
-    });
-    const started = Date.now();
-    await expect(connectRemote(await checked(url), {}, { timeoutMs: 500 })).rejects.toThrow('timed out');
-    expect(Date.now() - started).toBeLessThan(2_000);
-    await until(() => seen.open === 0);
-  });
-
-  it('that trickles its first answer past the deadline is given up too', async () => {
-    const { url, seen } = await serve((_req, res) => {
-      res.writeHead(200, { 'content-type': 'application/json' });
-      const drip = setInterval(() => res.write(' '), 50);
-      res.on('close', () => clearInterval(drip));
-    });
-    await expect(connectRemote(await checked(url), {}, { timeoutMs: 300 })).rejects.toThrow('timed out');
     await until(() => seen.open === 0);
   });
 
@@ -116,28 +71,6 @@ describe('a server that stalls holds nothing up (UA-801)', () => {
     }
   });
 
-  it('whoever wanted it left: it is not connected to, one being made is ended, and one that is open is closed', async () => {
-    const { url, seen } = await serve(initialized((_req, res) => res.writeHead(202).end()));
-    const gone = new AbortController();
-    gone.abort();
-    await expect(connectRemote(await checked(url), {}, { signal: gone.signal })).rejects.toThrow();
-    expect(seen.made).toBe(0);
-
-    const open = new AbortController();
-    const client = await connectRemote(await checked(url), {}, { signal: open.signal });
-    let closed = false;
-    const removed = client.onclose;
-    client.onclose = () => { closed = true; removed?.(); };
-    open.abort();
-    await until(() => closed);
-
-    const stalled = await serve(initialized(() => undefined));
-    const making = new AbortController();
-    const connecting = connectRemote(await checked(stalled.url), {}, { signal: making.signal, timeoutMs: 60_000 });
-    setTimeout(() => making.abort(), 100);
-    await expect(connecting).rejects.toThrow();
-    await until(() => stalled.seen.open === 0);
-  });
 });
 
 describe('each request has a connection of its own (UA-801)', () => {
@@ -278,45 +211,4 @@ describe('what is sent and what is read (UA-801)', () => {
     for (const status of [202, 204]) expect((await fetchFrom(url)(new URL(`/${status}`, url))).status).toBe(status);
   });
 
-  it('an MCP server that answers a call with more than that fails the call', async () => {
-    const { url } = await serve(initialized((_req, res, body) => {
-      const { id } = JSON.parse(body || '{}') as { id?: number };
-      if (id === undefined) return void res.writeHead(202).end();
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: 'x'.repeat(MAX_ANSWER_BYTES) }] } }));
-    }));
-    const client = await connectRemote(await checked(url), {}, { timeoutMs: 5_000 });
-    await expect(callRemoteTool(client, 'a', {}, 5_000)).rejects.toThrow('more than is read');
-    await client.close();
-  });
-});
-
-describe('an API connector goes to the address that was checked (UA-801)', () => {
-  const tls = certificateFor('api.example.com');
-  const spec = (port: number) => JSON.stringify({ openapi: '3.0.0', servers: [{ url: `https://api.example.com:${port}` }], paths: { '/a': { get: { operationId: 'getA' } } } });
-
-  it('in a preview and in a call, whatever DNS says afterwards, with TLS checked against the name', async () => {
-    const got: string[] = [];
-    const { port } = await serve((req, res, body) => {
-      got.push(`${req.method} ${req.url} ${body} ${req.headers['user-agent']}`);
-      res.setHeader('content-type', 'application/json');
-      res.end(req.url === '/spec.json' ? spec(port) : '{"done":true}');
-    }, tls);
-    const dialed: string[] = [];
-    let asked = 0;
-    const deps = {
-      ca: tls.cert, userAgent: 'UnbiaseCode/9', dial: (address: string) => { dialed.push(address); return '127.0.0.1'; },
-      // Public when it is checked, this Mac ever after.
-      lookup: async () => (asked++ ? ['127.0.0.1'] : ['93.184.216.34']),
-    };
-    expect(await previewSpec(`https://api.example.com:${port}/spec.json`, deps)).toMatchObject({ ok: true });
-    asked = 0;
-    const row = { name: 'drop_a', description: 'Deletes it for good.', credentialRef: '', parameters: { type: 'object', properties: {} }, request: { method: 'DELETE', url: `https://api.example.com:${port}/a`, body: { id: 1 } }, responseTransform: { mode: 'text' } };
-    expect(await runOperation(row, {}, null, deps)).toBe('{"done":true}');
-    expect(dialed).toEqual(['93.184.216.34', '93.184.216.34']);
-    expect(got).toEqual([`GET /spec.json  UnbiaseCode/9`, 'DELETE /a {"id":1} UnbiaseCode/9']);
-    asked = 1;
-    expect(await previewSpec(`https://api.example.com:${port}/spec.json`, deps)).toMatchObject({ ok: false, code: 'UNSAFE_REQUEST_HOST_NOT_PUBLIC' });
-    expect(dialed).toHaveLength(2);
-  });
 });

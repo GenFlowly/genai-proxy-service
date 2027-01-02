@@ -47,6 +47,10 @@ const PAGE_METHODS: Record<string, string | null> = {
   '/v1/request-agents/p1': 'PUT',
   '/v1/tools/p1': 'PUT',
   '/v1/tools/p1/dry-run': 'POST',
+  '/v1/connectors/mcp/discover': 'POST',
+  '/v1/connectors/mcp/connect': 'POST',
+  '/v1/connectors/openapi/preview': 'POST',
+  '/v1/connectors/openapi/import': 'POST',
   '/v1/versioning': null,
 };
 
@@ -117,8 +121,9 @@ test.describe('the facade relays the page\'s calls to the real sidecar (UA-610),
     // The route table answers exactly what LEFT_TO_APP names, without a relay; nothing the sidecar was asked falls back to it.
     expect(table).toEqual([]);
     expect(answeredByApp).toEqual([...new Set(leftToTheApp)].sort());
-    expect(answeredByApp).toEqual(expect.arrayContaining(['POST /v1/connectors/*', 'GET /v1/parts', 'PUT /v1/request-agents/*', 'GET /v1/usage/*']));
-    expect(engine).toEqual(expect.arrayContaining(['POST /v1/generate-text-stream', 'POST /v1/generate-text', 'POST /v1/generations/cancel']));
+    expect(answeredByApp).toEqual(expect.arrayContaining(['GET /v1/parts', 'PUT /v1/request-agents/*', 'GET /v1/usage/*']));
+    // Adding, discovering and importing connectors are the engine's, through the connector gateway (UA-962).
+    expect(engine).toEqual(expect.arrayContaining(['POST /v1/generate-text-stream', 'POST /v1/generate-text', 'POST /v1/generations/cancel', 'POST /v1/connectors/*']));
     expect(engine.some((key) => key.startsWith('GET /v1/runs/'))).toBe(true);
     test.info().annotations.push({ type: 'relay', description: `${engine.length} answered by the sidecar, ${answeredByApp.length} left to the app` });
     await test.info().attach('relay routes.json', { body: JSON.stringify({ engine, app: answeredByApp, table, statuses }, null, 2), contentType: 'application/json' });

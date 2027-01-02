@@ -1,4 +1,6 @@
 import type { Device } from '../connectors/device';
+import { holdsPlainSecret, PLACEHOLDER_PREFIX } from '../connectors/credentialHeaders';
+import { type ConnectorDrafts, DRAFT_HEADER } from '../engine/connectorGateway';
 import { BUILT_IN_TOOL_TYPES, type ConnectorKeys, savedOrigins, typedKeyName } from '../connectors/keys';
 import type { ItemSource } from '../engine/items';
 import type { ConnectorAddressGate } from '../runner/mcp-bridge/addressApproval';
@@ -11,6 +13,8 @@ export interface VaultHalfDeps {
   keys: Pick<ConnectorKeys, 'set' | 'delete' | 'has' | 'addressesOf'>;
   /** The partition's connectors, read afresh: which one a saved key is for, and whether another still uses a removed one's. */
   items: Pick<ItemSource, 'load' | 'connector' | 'connectors'>;
+  /** The discoveries and previews the page starts: where each goes, kept here, the sidecar given only its id (UA-962). */
+  drafts: Pick<ConnectorDrafts, 'mint' | 'revoke'>;
   /** Resolves once the partition has the keys an earlier version kept for it (connectors/oldKeys.ts). */
   keysReady?: (partition: string) => Promise<void>;
   localSecrets: Pick<SecretStore, 'has'>;
@@ -20,6 +24,21 @@ export interface VaultHalfDeps {
   /** The private addresses connectors may reach from this Mac (UA-801): an added connector gets what was allowed while adding it, a removed one's is forgotten. */
   addressGate?: Pick<ConnectorAddressGate, 'connected' | 'forget'>;
   log?: (event: string, fields: Record<string, string | number | boolean>) => void;
+}
+
+/** The page's calls that reach a server it names, before anything is kept: an MCP server's discovery and an API description's preview. */
+const DISCOVER = '/v1/connectors/mcp/discover';
+const PREVIEW = '/v1/connectors/openapi/preview';
+/** CredentialHeaders.PLACEHOLDER_EXAMPLE, the literal the plain-key refusal suggests. */
+const PLACEHOLDER_EXAMPLE = `${PLACEHOLDER_PREFIX}some_key}}`;
+
+/** The host a draft's dialog names it by, until it has a name of its own. */
+function hostOf(url: string): string {
+  try {
+    return new URL(url).host || url;
+  } catch {
+    return url;
+  }
 }
 
 /** A removal of one connector or Mac-run server, by its id. */
@@ -66,6 +85,8 @@ const builtIn = (toolType: string) => BUILT_IN_TOOL_TYPES.has(toolType);
 export function vaultHalf(deps: VaultHalfDeps) {
   /** The key a connector the page removes names, until the sidecar says that it is gone. */
   const removing = new WeakMap<FacadeRequest, string>();
+  /** The draft a discovery or a preview goes by, until the sidecar answered it. */
+  const drafting = new WeakMap<FacadeRequest, string>();
   const here = (holds: boolean): Device[] => (holds && deps.device.id ? [deps.device] : []);
 
   /** A connector as the page gets it: "Connected on this Mac" from what the vault holds, the other Macs as the sidecar named them. */
@@ -85,6 +106,23 @@ export function vaultHalf(deps: VaultHalfDeps) {
     async before(request: FacadeRequest, bytes: Buffer | null): Promise<Prepared> {
       const headers = new Headers(request.headers);
       headers.delete('x-device');
+      headers.delete(DRAFT_HEADER);
+      if (request.method === 'POST' && (request.path === DISCOVER || request.path === PREVIEW)) {
+        const body = bodyObject(bytes);
+        if (!body) return message(400, 'INVALID_REQUEST_FORMAT');
+        const discover = request.path === DISCOVER;
+        const url = isString(discover ? body.serverUrl : body.specUrl) ? String(discover ? body.serverUrl : body.specUrl).trim() : '';
+        const templates = discover ? stringMap(body.headers) : {};
+        if (!templates) return message(400, 'INVALID_REQUEST_FORMAT');
+        const plain = Object.entries(templates).find(([name, value]) => holdsPlainSecret(name, value))?.[0];
+        if (plain !== undefined) return message(400, 'CONNECTOR_HEADER_PLAIN_TEXT_KEY', { header: plain, credentialExample: PLACEHOLDER_EXAMPLE });
+        const credentialRef = discover ? typedKeyName(body.credentialRef) : '';
+        if (credentialRef === null) return message(400, FACADE_CODES.KEY_NAME_INVALID);
+        const id = deps.drafts.mint({ partition: request.partition, kind: discover ? 'mcp' : 'spec', url, headers: templates, credentialRef, name: hostOf(url) });
+        drafting.set(request, id);
+        headers.set(DRAFT_HEADER, id);
+        return { body: bytes, headers };
+      }
       if (CONNECTOR_PATHS.includes(request.path)) headers.set('x-device', JSON.stringify(deps.device));
       const removed = request.method === 'DELETE' ? REMOVAL.exec(request.path) : null;
       if (removed) {
@@ -134,6 +172,12 @@ export function vaultHalf(deps: VaultHalfDeps) {
       const metadata = { toolType, authType, ...(Object.keys(settings).length && { settings }) };
       headers.set('content-type', 'application/json');
       return { body: Buffer.from(JSON.stringify(metadata), 'utf8'), headers, ...(typed && { commit }) };
+    },
+
+    /** Ends the call's draft, whatever became of the call: a relay that threw or went unanswered leaves none usable (UA-962). */
+    settled(request: FacadeRequest): void {
+      const draft = drafting.get(request);
+      if (draft) deps.drafts.revoke(draft);
     },
 
     /** The sidecar's answer as the page gets it: a connector list or a new connector with this Mac's part laid over. */

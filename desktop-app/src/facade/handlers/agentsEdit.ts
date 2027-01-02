@@ -177,7 +177,11 @@ export function agentsEditHandlers(store: BuildStore, deps: AgentsEditDeps): Rec
     partition: Partition, graphId: string, snapshot: EditorGraph, meta: { isDefault: boolean; createdAt: string | null; version: number },
     record: Omit<VersionRecord, 'snapshot'>,
   ): Required<AgentSpec> => {
-    const now = new Date().toISOString();
+    // A later version never carries an earlier or equal time than the one it follows, even inside one millisecond or
+    // with the clock set back: the time says which of two versions came last.
+    const before = store.agent(partition, graphId)?.updatedAt;
+    const clock = Date.now();
+    const now = new Date(before && Date.parse(before) >= clock ? Date.parse(before) + 1 : clock).toISOString();
     const version = meta.version;
     const agent = agentOf(snapshot, { graphId, isDefault: meta.isDefault, createdAt: meta.createdAt ?? now, updatedAt: now, version });
     store.putAgent(partition, { id: graphId, spec: agent, origin: 'local', updatedAt: now });
