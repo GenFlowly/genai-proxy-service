@@ -473,12 +473,12 @@ class ConversationLimitsTest {
         // Someone who may not write to it hears the same of either.
         for (id in listOf("full", "room")) assertEquals(
             ConversationMessage.CONVERSATION_WRITE_FORBIDDEN,
-            assertFailsWith<ConversationAccessDeniedException> { limited.service.mayEngineRunTurn(id, "CU-stranger", toStoredPrompt = false) }.serverMessage,
+            assertFailsWith<ConversationAccessDeniedException> { limited.service.mayEngineRunTurn(id, "CU-stranger") }.serverMessage,
         )
         assertEquals("room", limited.service.resolveWritableConversationId(ada, "REACT_APP", "room", prompt = "hi"), "whatever it stores")
-        assertFalse(limited.service.mayEngineRunTurn("room", ada, toStoredPrompt = false), "which is more than the engine may read")
+        assertFalse(limited.service.mayEngineRunTurn("room", ada), "which is more than the engine may read")
         conversation("small", 9, size = 10)
-        assertTrue(limited.service.mayEngineRunTurn("small", ada, toStoredPrompt = false))
+        assertTrue(limited.service.mayEngineRunTurn("small", ada))
     }
 
     @Test

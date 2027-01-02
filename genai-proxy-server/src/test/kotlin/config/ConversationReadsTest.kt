@@ -304,8 +304,6 @@ class ConversationReadsTest {
     fun `each refusal says what it is`() {
         val tooLarge = ConversationRefusedException.tooLarge()
         assertEquals(HttpStatusCode.PayloadTooLarge to ConversationMessage.CONVERSATION_TOO_LARGE, tooLarge.status to tooLarge.serverMessage)
-        val turnFull = ConversationRefusedException.turnFull()
-        assertEquals(HttpStatusCode.PayloadTooLarge to ConversationMessage.CONVERSATION_TURN_FULL, turnFull.status to turnFull.serverMessage)
         val forks = ConversationRefusedException.forkLimit(61)
         assertEquals(HttpStatusCode.TooManyRequests to mapOf("minutes" to "2"), forks.status to forks.params)
         assertEquals(61L, forks.retryAfterSeconds)

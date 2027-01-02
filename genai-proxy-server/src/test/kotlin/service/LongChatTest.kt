@@ -163,11 +163,6 @@ class LongChatTest {
 
     private suspend fun numbersOf(chat: String): Map<String, Int> = Instance().conversations.storedMessages(chat).associate { it.messageId to it.sequence!! }
 
-    private fun refusal(expected: ConversationMessage, block: suspend () -> Unit) {
-        val e = assertFailsWith<ConversationRefusedException> { runBlocking { block() } }
-        assertEquals(expected to 413, e.serverMessage to e.status.value)
-    }
-
     // ─── Rows read ────────────────────────────────────────────────────────────
 
     /** Counts the rows and the bytes of text of the message table that come back from it. */
@@ -200,7 +195,6 @@ class LongChatTest {
                 of { it.service.getLatestMessageId(chat, ada) },
                 of { it.service.resolveWritableConversationId(ada, "REACT_APP", chat, prompt = "hi") },
                 of { it.service.findActiveTurnUserMessage(chat, ada, "another") },
-                of { it.service.requireRoomForReply(chat, ada) },
                 of { assertEquals(emptyList(), it.sync.push(ada, pushed(chat, id(chat, "mac") to last)).rejected) },
             ).also { assertEquals(2 * turns + 4, numbersOf(chat).size) }
         }
@@ -325,7 +319,7 @@ class LongChatTest {
         instance.turn("many", "late-r")
         assertEquals(44, numbersOf("many").size)
         assertTrue(numbersOf("many").values.max() > 1_000_001)
-        assertTrue(instance.service.mayEngineRunTurn("many", ada, toStoredPrompt = false))
+        assertTrue(instance.service.mayEngineRunTurn("many", ada))
 
         chat("large", 40, size = 100_000)
         // 8 MB.
@@ -442,54 +436,42 @@ class LongChatTest {
         processTextGenerateStreamRequest(openai, "", "", "", chat, null, "REACT_APP", ada, regenerateMessageId = prompt).flow.toList()
 
     @Test
-    fun `a turn past what one page brings takes no more replies on any path, and a new prompt goes`() = runBlocking<Unit> {
+    fun `one question takes replies without end, on every path, and the chat opens`() = runBlocking<Unit> {
         val instance = Instance(limits = small)
-        val many = wideTurn(uuid("replies"), 49)
-        val heavy = wideTurn(uuid("bytes"), 2, size = 390_000)
-        wideTurn("almost", 48)
+        val many = wideTurn(uuid("replies"), 120)
+        val heavy = wideTurn(uuid("bytes"), 8, size = 390_000)
         for (chat in listOf(many, heavy)) {
             val prompt = id(chat, "p1")
             val before = numbersOf(chat).size
-            val last = numbersOf(chat).maxBy { it.value }.key
-            refusal(ConversationMessage.CONVERSATION_TURN_FULL) { instance.orchestrator.regenerate(chat, prompt) }
-            refusal(ConversationMessage.CONVERSATION_TURN_FULL) { instance.orchestrator.regenerate(chat, id(chat, "p0")) }
-            refusal(ConversationMessage.CONVERSATION_TURN_FULL) { instance.service.mayEngineRunTurn(chat, ada, toStoredPrompt = true) }
-            // The same prompt in answer to itself would join the turn.
-            refusal(ConversationMessage.CONVERSATION_TURN_FULL) { instance.turn(chat, prompt, prompt = "question") }
+            instance.service.mayEngineRunTurn(chat, ada)
+            instance.orchestrator.regenerate(chat, prompt)
+            // The same prompt in answer to itself joins the turn.
+            instance.turn(chat, prompt, prompt = "question")
             val pushed = instance.sync.push(ada, Json.parseToJsonElement(
-                """{"conversations":[],"messages":[${pushedMessage(chat, uuid("$chat-mac"), prompt, "assistant")},${pushedMessage(chat, uuid("$chat-next"), last, "user")}]}"""
+                """{"conversations":[],"messages":[${pushedMessage(chat, uuid("$chat-mac"), prompt, "assistant")}]}"""
             ).jsonObject)
-            assertEquals(listOf(uuid("$chat-mac") to SyncMessage.SYNC_CONVERSATION_FULL), pushed.rejected.map { it.id to it.code })
-            assertEquals(before + 1, numbersOf(chat).size, "the pushed prompt only")
-            instance.service.mayEngineRunTurn(chat, ada, toStoredPrompt = false)
-            instance.turn(chat, last, prompt = "question")
-            instance.orchestrator.regenerate(chat, numbersOf(chat).entries.sortedBy { it.value }.takeLast(2).first().key)
-        }
-        instance.service.requireRoomForReply("almost", ada)
-        assertTrue(instance.service.mayEngineRunTurn("almost", ada, toStoredPrompt = true))
-        wideTurn("wider", 120)
-        refusal(ConversationMessage.CONVERSATION_TURN_FULL) { instance.service.requireRoomForReply("wider", ada) }
+            assertEquals(emptyList(), pushed.rejected)
+            assertTrue(uuid("$chat-mac") in numbersOf(chat))
+            assertTrue(numbersOf(chat).size > before + 1)
 
-        // And what they hold opens.
-        for ((chat, replies) in mapOf(many to 49, "almost" to 48)) {
-            val pairs = instance.service.getConversationHistory(chat, ada).promptAndResponseList
-            assertEquals(replies, pairs[1].responses!!.size, chat)
+            val page = instance.service.getConversationPage(chat, ada)
+            val replies = page.promptAndResponseList.last().responses!!
+            assertEquals(prompt, page.promptAndResponseList.last().promptMessageId)
+            assertTrue(replies.size > if (chat == many) 120 else 8, "every reply has its place: ${replies.size}")
+            assertTrue(replies.any { it.messageId == uuid("$chat-mac") && it.error == null }, "and the newest say what they said")
+            assertEquals(chat == heavy, replies.any { "CONVERSATION_REPLY_TOO_LARGE" in it.error.toString() }, "$chat")
+            val older = page.older?.let { instance.service.getConversationPage(chat, ada, cursor = it.cursor) }
+            assertEquals(id(chat, "p0"), (older ?: page).promptAndResponseList.first().promptMessageId)
         }
     }
 
     @Test
-    fun `what follows a pushed reply its turn has no room for is told the same, in that push and in a later one`() = runBlocking<Unit> {
-        val instance = Instance(limits = small)
-        val full = wideTurn(uuid("replies"), 49)
-        val open = wideTurn(uuid("open"), 2)
-        suspend fun codes(chat: String, vararg messages: Triple<String, String, String>) = instance.sync.push(ada, Json.parseToJsonElement(
-            messages.joinToString(",", prefix = """{"conversations":[],"messages":[""", postfix = "]}") { (name, parent, role) -> pushedMessage(chat, uuid(name), parent, role) }
-        ).jsonObject).rejected.associate { it.id to it.code }
-
-        val left = codes(full, Triple("mac-3", uuid("mac-2"), "assistant"), Triple("mac-2", uuid("mac-1"), "user"), Triple("mac-1", id(full, "p1"), "assistant"))
-        assertEquals((1..3).associate { uuid("mac-$it") to SyncMessage.SYNC_CONVERSATION_FULL }, left)
-        assertEquals(mapOf(uuid("mac-4") to SyncMessage.SYNC_CONVERSATION_FULL), codes(full, Triple("mac-4", uuid("mac-3"), "user")))
-        assertEquals(mapOf(uuid("early") to SyncMessage.SYNC_UNKNOWN_PARENT), codes(open, Triple("early", uuid("not yet"), "user")))
+    fun `a pushed message that names one the server doesn't have is told so`() = runBlocking<Unit> {
+        val chat = wideTurn(uuid("open"), 60)
+        val pushed = Instance(limits = small).sync.push(ada, Json.parseToJsonElement(
+            """{"conversations":[],"messages":[${pushedMessage(chat, uuid("early"), uuid("not yet"), "user")}]}"""
+        ).jsonObject)
+        assertEquals(listOf(uuid("early") to SyncMessage.SYNC_UNKNOWN_PARENT), pushed.rejected.map { it.id to it.code })
     }
 
     private fun pushedMessage(chat: String, id: String, parent: String, role: String) =
@@ -594,7 +576,7 @@ class LongChatTest {
         assertFailsWith<ConversationAccessDeniedException> { watched.orchestrator.processTextGenerateStreamRequest(openai, "", "", "", "ada", null, "REACT_APP", stranger, regenerateMessageId = "ada-p2") }
         assertFailsWith<ConversationAccessDeniedException> { watched.management.forkConversation("ada", "ada-r2", stranger) }
         assertEquals(listOf(SyncMessage.SYNC_UNKNOWN_CONVERSATION), watched.sync.push(stranger, pushed(synced, uuid("x") to id(synced, "r2"))).rejected.map { it.code })
-        assertFailsWith<ConversationAccessDeniedException> { watched.service.mayEngineRunTurn("ada", stranger, toStoredPrompt = true) }
+        assertFailsWith<ConversationAccessDeniedException> { watched.service.mayEngineRunTurn("ada", stranger) }
         assertEquals(0, counting.rows, "none of it is read")
     }
 

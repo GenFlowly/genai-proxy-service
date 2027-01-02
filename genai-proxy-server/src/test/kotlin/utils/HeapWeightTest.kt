@@ -51,11 +51,11 @@ class HeapWeightTest {
     }
 
     @Test
-    fun `a turn that takes another reply weighs at most three quarters of what may be opened`() {
+    fun `a conversation the engine reads weighs at most three quarters of what may be opened`() {
         for (limits in listOf(ConversationLimits(), ConversationLimits(readHeapBytes = 1 shl 20)))
-            assertTrue(limits.turnBytes * HeapWeight.OPENED_PER_STORED_BYTE <= limits.readHeapBytes * 3 / 4, "$limits")
+            assertTrue(limits.engineThreadBytes * HeapWeight.OPENED_PER_STORED_BYTE <= limits.readHeapBytes * 3 / 4, "$limits")
         val limits = ConversationLimits()
-        assertEquals(6L * 1024 * 1024, limits.turnBytes)
+        assertEquals(6L * 1024 * 1024, limits.engineThreadBytes)
         assertTrue(limits.readHeapBytes + ConversationReads.PAGE_HEAP_BYTES <= limits.clientBudgetBytes, "one client's share fits the largest")
         assertTrue(2 * limits.clientBudgetBytes <= limits.budgetBytes, "and the whole fits two, so public links leave room for a customer")
     }

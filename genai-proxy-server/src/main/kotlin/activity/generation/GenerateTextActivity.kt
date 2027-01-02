@@ -79,10 +79,6 @@ fun Route.registerGenerateTextRoutes(
                     description = "Authenticated user has no customer profile (not onboarded), or can't write to the conversation (CONVERSATION_WRITE_FORBIDDEN)"
                     body<ErrorResponse>()
                 }
-                code(HttpStatusCode.PayloadTooLarge) {
-                    description = "CONVERSATION_TURN_FULL: this turn takes no more replies, a new prompt does"
-                    body<ErrorResponse>()
-                }
                 code(HttpStatusCode.ServiceUnavailable) {
                     description = "SERVER_BUSY: try again after Retry-After seconds"
                     body<ErrorResponse>()

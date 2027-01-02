@@ -2727,7 +2727,6 @@
 "serverMessages.SPACE_INVALID" = "Unknown space {{space}}. Use chat or build.";
 "serverMessages.AGENT_NOT_IN_CONVERSATION_SPACE" = "This agent can't be used in this chat. Code agents run on the Build page in Unbiase Code; other agents run in Chat.";
 "serverMessages.CONVERSATION_TOO_LARGE" = "This chat is too long to open here. If it's yours, it still opens in Unbiase Code on your Mac. To keep going, start a new chat.";
-"serverMessages.CONVERSATION_TURN_FULL" = "This message can't take another reply. Send it again as a new message.";
 "serverMessages.CONVERSATION_REPLY_TOO_LARGE" = "This part of the chat is too large to show.";
 "serverMessages.CONVERSATION_FORK_TOO_LARGE" = "This chat is too long to fork from here. Fork it from an earlier response instead.";
 "serverMessages.CONVERSATION_DELETED" = "This chat was deleted. Start a new chat to keep going.";
@@ -2818,7 +2817,6 @@
 "serverMessages.SYNC_BAD_ROW" = "A {{table}} row is missing {{field}} or carries it in a shape the server doesn't read.";
 "serverMessages.SYNC_UNKNOWN_PARENT" = "Message '{{id}}' names a parent the server doesn't have yet. Pull first, then push it again.";
 "serverMessages.SYNC_UNKNOWN_CONVERSATION" = "Message '{{id}}' belongs to a conversation the server doesn't have.";
-"serverMessages.SYNC_CONVERSATION_FULL" = "Message '{{id}}' stays on this Mac: its conversation has reached its maximum length.";
 "serverMessages.SYNC_ROW_TOO_LARGE" = "'{{id}}' in {{table}} stays on this Mac: it is larger than the cloud can store.";
 "serverMessages.SYNC_UNKNOWN_AGENT" = "Conversation '{{id}}' names an agent the server doesn't know.";
 "serverMessages.SYNC_AGENT_INVALID" = "Agent '{{id}}' can't be imported: {{detail}}";

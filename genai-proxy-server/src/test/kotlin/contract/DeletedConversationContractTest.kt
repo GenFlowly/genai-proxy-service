@@ -290,12 +290,10 @@ class DeletedConversationContractTest {
     @Test
     fun `so is a turn the engine would run`() = runBlocking<Unit> {
         val chat = turn(null).conversationId
-        for (toStoredPrompt in listOf(false, true)) assertTrue(service.mayEngineRunTurn(chat, ada, toStoredPrompt))
+        assertTrue(service.mayEngineRunTurn(chat, ada))
         delete(chat)
-        for (toStoredPrompt in listOf(false, true)) {
-            assertRefused { service.mayEngineRunTurn(chat, ada, toStoredPrompt) }
-            assertFailsWith<ConversationAccessDeniedException> { service.mayEngineRunTurn(chat, stranger, toStoredPrompt) }
-        }
+        assertRefused { service.mayEngineRunTurn(chat, ada) }
+        assertFailsWith<ConversationAccessDeniedException> { service.mayEngineRunTurn(chat, stranger) }
     }
 
     @Test

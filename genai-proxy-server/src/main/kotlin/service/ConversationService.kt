@@ -819,23 +819,13 @@ class ConversationService(
     private suspend fun newestOf(conversationId: String, owner: String): List<MessageHead> =
         conversationRepository.getNewestMessages(conversationId, conversationRepository.getConversationHead(owner, conversationId).recentMessageIds)
 
-    /** Refuses another reply (CONVERSATION_TURN_FULL) to the conversation's newest turn, which a new reply joins whatever prompt it answers. */
-    private suspend fun requireRoomInTurn(conversationId: String, newest: List<MessageHead>) {
-        if (TurnRoom(conversationRepository).isFull(conversationId, newest)) throw ConversationRefusedException.turnFull()
-    }
-
-    /** [requireRoomInTurn] for whoever may add to the conversation. */
-    suspend fun requireRoomForReply(conversationId: String, customerId: String) =
-        requireRoomInTurn(conversationId, newestMessages(conversationId, customerId))
-
     /**
      * Whether the engine may run and store a turn itself: it reads the whole conversation for it, so not in one that stores more than
-     * [com.genflowly.config.ConversationLimits.turnBytes]. Refuses what [resolveWritableConversationId] does for want of room or
-     * because it was deleted, and for a turn that answers a stored prompt ([toStoredPrompt]) what [requireRoomForReply] does. Another account's conversation that
+     * [com.genflowly.config.ConversationLimits.engineThreadBytes]. Refuses one that was deleted. Another account's conversation that
      * [customerId] may not write to is refused (CONVERSATION_WRITE_FORBIDDEN); any other they have no role in is left to the engine,
      * which takes it only from the account that has its row.
      */
-    suspend fun mayEngineRunTurn(conversationId: String, customerId: String, toStoredPrompt: Boolean): Boolean {
+    suspend fun mayEngineRunTurn(conversationId: String, customerId: String): Boolean {
         val conversation = conversationRepository.getConversationById(conversationId, customerId)
         if (conversation == null || roleOn(conversationId, conversation, customerId)?.canEdit != true) {
             val anothers = conversationRepository.isAnotherAccounts(customerId, conversationId)
@@ -843,9 +833,7 @@ class ConversationService(
             return true
         }
         if (conversation.deleted) throw ConversationRefusedException.deleted()
-        val newest = newestOf(conversationId, conversation.customerId)
-        if (toStoredPrompt) requireRoomInTurn(conversationId, newest)
-        return !conversationRepository.storesMoreThan(conversationId, conversationRepository.reads.limits.turnBytes)
+        return !conversationRepository.storesMoreThan(conversationId, conversationRepository.reads.limits.engineThreadBytes)
     }
 
     private fun writeForbidden(customerId: String, conversationId: String) = ConversationAccessDeniedException(
@@ -985,8 +973,7 @@ class ConversationService(
         requireInput(conversationRepository.storedBytes(prompt) <= LARGEST_ROW_BYTES - reserve, GenerationMessage.GENERATION_MESSAGE_TOO_LONG)
 
     /**
-     * Stores [message] as the conversation's newest and returns its id. A prompt that repeats the newest turn's joins it, and is
-     * refused (CONVERSATION_TURN_FULL) when that takes no more. Throws [ConversationRefusedException.deleted], with nothing
+     * Stores [message] as the conversation's newest and returns its id. Throws [ConversationRefusedException.deleted], with nothing
      * stored, when the conversation was deleted before or while the message was made (typically a
      * reply still generating): a prompt then reaches no model, and a reply leaves nothing behind. Any
      * other exception means that [message] is not stored; its usage is counted all the same.
@@ -1106,7 +1093,6 @@ class ConversationService(
         }
         if (message.role == MessageHead.USER) message.previousMessageId = parentOf(message, newest)
         val latest = newest.lastOrNull() ?: return !isEndKnown
-        if (message.role == MessageHead.USER && TurnRoom(conversationRepository).joins(message, newest)) requireRoomInTurn(message.conversationId, newest)
         message.sequence = latest.sequence + 1
         if (!isEndKnown) return true
         if (newest.size < NEWEST_MESSAGES || newest.any { it.messageId == message.messageId }) return false

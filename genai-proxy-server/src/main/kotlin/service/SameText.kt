@@ -1,8 +1,6 @@
 package com.genflowly.service
 
-import com.genflowly.models.Message
 import com.genflowly.repository.ConversationRepository
-import com.genflowly.repository.LARGEST_ROW_BYTES
 import com.genflowly.repository.MessageHead
 import java.security.MessageDigest
 import java.util.HexFormat
@@ -66,33 +64,4 @@ private suspend fun printsInOnePass(
     // Reading through is eventually consistent: a prompt sent a moment ago can be missing.
     if (readBytes < COMPARED_READ_BYTES) prompts.takeLast(READ_BATCH).filter { it.messageId !in prints }.ifEmpty { null }?.let { prints += byId(it) }
     return prints
-}
-
-/**
- * Whether a conversation's newest turn takes more. A page of a conversation holds whole turns ([turnsOf]), so a turn that outgrows one
- * read could never be opened, nor anything before it. It takes no more once it has [PAGE_MESSAGES] messages, or stores
- * [com.genflowly.config.ConversationLimits.turnBytes]: a turn has one reply per vendor, so neither is reached by using the apps.
- */
-internal class TurnRoom(private val conversations: ConversationRepository) {
-    /** [newest]: the end of the conversation, in its order ([ConversationRepository.getNewestMessages]). */
-    suspend fun isFull(conversationId: String, newest: List<MessageHead>): Boolean {
-        // The turn began before all of these.
-        if (newest.none { it.role == MessageHead.USER }) return newest.size >= PAGE_MESSAGES
-        val most = conversations.reads.limits.turnBytes
-        fun mayBeFull(turn: ChatTurn) = turn.messages.size >= PAGE_MESSAGES || turn.messages.size * LARGEST_ROW_BYTES > most
-        // As large as it can be, were every prompt that answers another a copy of it: no text is read to rule out most turns.
-        if (turnsOf(newest) { _, _ -> true }.lastOrNull()?.let(::mayBeFull) != true) return false
-        val turn = newestTurn(conversationId, newest)?.takeIf(::mayBeFull)?.messages ?: return false
-        return turn.size >= PAGE_MESSAGES || conversations.getStoredBytes(conversationId, turn.map { it.messageId }) > most
-    }
-
-    /** Whether [prompt] repeats the newest turn's prompt in answer to it, and so belongs to that turn and begins none. */
-    suspend fun joins(prompt: Message, newest: List<MessageHead>): Boolean {
-        val answered = newest.firstOrNull { it.messageId == prompt.previousMessageId && it.role == MessageHead.USER } ?: return false
-        if (conversations.getTexts(prompt.conversationId, listOf(answered.messageId)).byId[answered.messageId] != prompt.text) return false
-        return newestTurn(prompt.conversationId, newest)?.messages.orEmpty().any { it.messageId == answered.messageId }
-    }
-
-    private suspend fun newestTurn(conversationId: String, newest: List<MessageHead>): ChatTurn? =
-        turnsOf(newest, sameTextIn(conversations, conversationId, promptsToCompare(newest))).lastOrNull()
 }

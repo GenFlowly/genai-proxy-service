@@ -55,12 +55,10 @@ data class ConversationLimits(
     val forkBytesPerHour: Long = DEFAULT_FORK_BYTES_PER_HOUR,
 ) {
     /**
-     * How much one turn may store and still take another reply (413 CONVERSATION_TURN_FULL): a page holds whole turns, so nobody could
-     * open one larger than a read may answer. The worst content weighs [HeapWeight.OPENED_PER_STORED_BYTE] times what it stores; a
-     * quarter of [readHeapBytes] stays free for the replies still on their way.
+     * The largest conversation the engine is given to read for a turn it runs itself: it holds all of it. The worst content weighs
+     * [HeapWeight.OPENED_PER_STORED_BYTE] times what it stores.
      */
-    val turnBytes: Long get() = readHeapBytes * 3 / 4 / HeapWeight.OPENED_PER_STORED_BYTE
-
+    val engineThreadBytes: Long get() = readHeapBytes * 3 / 4 / HeapWeight.OPENED_PER_STORED_BYTE
 
     companion object {
         private const val MIB = 1024L * 1024
