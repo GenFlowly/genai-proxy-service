@@ -314,16 +314,15 @@ class MemoryStore:
             self._remove(account_id, target)
             self.storage.put_item(account_id, TABLE, row)
             return True
+        if (text is None) if kind == "SET_TEXT" else (not placements):
+            return False
         if kind == "SET_TEXT":
-            if text is None:
-                return False
-            changes = {"text": text}
             row.setdefault("previousText", memory.get("text"))
-        else:
-            if not placements:
-                return False
+        # The operation carries the whole memory as the cloud keeps it: a change made here that the cloud took as beaten goes too.
+        changes = {"text": text} if text is not None else {}
+        if placements:
             stored = placement_map(placements)
-            changes = {"placements": stored, "kind": stored.get(PROFILE) or placements[0]["kind"]}
+            changes.update(placements=stored, kind=stored.get(PROFILE) or placements[0]["kind"])
         if later:
             self.storage.update_item(account_id, TABLE, {"memoryId": target}, {**changes, "updatedAt": created_at, "version": version})
         self.storage.put_item(account_id, TABLE, row)

@@ -91,7 +91,7 @@ class ContextSnapshotService(
         threadRoom: ThreadRoom,
         hasRoom: (Message) -> Boolean = { true },
     ): ContextWindow = ContextWindowBuilder(
-        loadMessage = { id -> conversations.getThreadMessage(conversationId, id) },
+        loadMessage = ThreadReader(conversations, conversationId)::message,
         loadSnapshot = { replyId -> snapshots.get(conversationId, replyId) },
         hasRoom = hasRoom,
         loadBefore = { child -> conversations.getThreadMessageBefore(conversationId, child) },

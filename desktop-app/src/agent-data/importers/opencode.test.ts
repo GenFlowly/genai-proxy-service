@@ -7,7 +7,8 @@ import { FakeHome } from '../../../test/agent-data/fakeHomes';
 import { addSession, addTurn, FAKE_SESSIONS, layOpenCodeHome, PLANTED_SECRETS } from '../../../test/agent-data/fakeOpenCodeHome';
 import { fakeContext } from '../../../test/agent-data/fakeStore';
 import { NEVER_READ } from '../neverRead';
-import { folderId, vendorHomes } from '../paths';
+import { folderId } from '../paths';
+import { agentHomes } from '../../agentHomes';
 
 const FIXTURE = path.join(__dirname, '..', '..', '..', 'test', 'fixtures', 'agent-data', 'opencode', '2.5.1');
 
@@ -322,7 +323,7 @@ describe('the OpenCode config', () => {
   });
 
   it('is found through the homes the app computes', () => {
-    const homes = vendorHomes({ XDG_DATA_HOME: '/xdg/data', XDG_CONFIG_HOME: '/xdg/config' }, '/home/p');
+    const homes = agentHomes({ XDG_DATA_HOME: '/xdg/data', XDG_CONFIG_HOME: '/xdg/config' }, '/home/p');
     expect(homes.opencodeData).toBe('/xdg/data/opencode');
     expect(homes.opencodeConfig).toBe('/xdg/config/opencode');
   });

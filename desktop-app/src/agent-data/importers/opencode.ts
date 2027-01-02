@@ -4,10 +4,13 @@ import path from 'path';
 import type { DatabaseSync } from 'node:sqlite';
 import { emptyCounts, McpProposal, SourceInfo } from '../model';
 import { guardedFs, GuardedFs, mayRead, NeverReadError } from '../neverRead';
-import type { VendorHomes } from '../paths';
+import type { AgentHomes } from '../../agentHomes';
 import { withSqliteCopy } from '../sqliteCopy';
 import { convertSession, countSessions, exportSession, readProjects, readSessionRows, readSessions, SessionRow } from './opencodeSessions';
 import { ImportContext, Importer, ImportTally } from './types';
+import { parseJsonc } from '../../agentConnections/jsonc';
+
+export { parseJsonc };
 
 const VENDOR = 'opencode';
 const DB_FILE = 'opencode.db';
@@ -15,53 +18,6 @@ const DB_FILE = 'opencode.db';
 const CONFIG_FILES = ['opencode.json', 'opencode.jsonc'];
 const GLOB = /[*?[\]{}]/;
 const URL_LIKE = /^[a-z][a-z0-9+.-]*:\/\//i;
-
-/** JSON as OpenCode accepts it: comments and trailing commas allowed. */
-export function parseJsonc(text: string): unknown {
-  let out = '';
-  let i = 0;
-  let inString = false;
-  while (i < text.length) {
-    const c = text[i];
-    if (inString) {
-      out += c;
-      if (c === '\\') {
-        out += text[i + 1] ?? '';
-        i += 2;
-        continue;
-      }
-      if (c === '"') inString = false;
-      i++;
-      continue;
-    }
-    if (c === '"') {
-      inString = true;
-      out += c;
-      i++;
-      continue;
-    }
-    if (c === '/' && text[i + 1] === '/') {
-      while (i < text.length && text[i] !== '\n') i++;
-      continue;
-    }
-    if (c === '/' && text[i + 1] === '*') {
-      const end = text.indexOf('*/', i + 2);
-      i = end < 0 ? text.length : end + 2;
-      continue;
-    }
-    if (c === ',') {
-      let j = i + 1;
-      while (j < text.length && /\s/.test(text[j])) j++;
-      if (text[j] === '}' || text[j] === ']') {
-        i++;
-        continue;
-      }
-    }
-    out += c;
-    i++;
-  }
-  return JSON.parse(out);
-}
 
 /** What the importer takes from opencode.json: the instructions, the MCP servers and the skill folders. Nothing else there is read. */
 export interface OpenCodeConfig {
@@ -197,7 +153,7 @@ export function createOpenCodeImporter(): Importer {
   return {
     vendor: VENDOR,
 
-    async detect(homes: VendorHomes): Promise<SourceInfo> {
+    async detect(homes: AgentHomes): Promise<SourceInfo> {
       const dbPath = path.join(homes.opencodeData, DB_FILE);
       const counts = emptyCounts();
       if (!fs.existsSync(dbPath)) return { vendor: VENDOR, found: false, path: homes.opencodeData, counts };

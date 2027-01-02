@@ -3,7 +3,7 @@ import os from 'os';
 import path from 'path';
 import { ImportJob, WorkerHandle } from './importJob';
 import type { ImportSummary, Vendor } from './model';
-import { vendorHomes } from './paths';
+import { agentHomes } from '../agentHomes';
 import { AgentDataStore } from './store';
 import type { FromWorker, ToWorker } from './workerProtocol';
 
@@ -52,7 +52,7 @@ describe('the import job', () => {
     log = jest.fn();
     job = new ImportJob({
       store,
-      homes: () => vendorHomes({}, '/Users/someone'),
+      homes: () => agentHomes({}, '/Users/someone'),
       spawn: (vendor) => {
         const worker = new FakeWorker();
         workers.set(vendor, worker);
@@ -72,7 +72,7 @@ describe('the import job', () => {
     job.onChange((status) => changes.push(`${status.running}:${status.progress.map((p) => `${p.vendor}=${p.phase}/${p.done}`).join(',')}`));
     const done = job.start(['claude-code', 'codex', 'codex']);
     expect([...workers.keys()]).toEqual(['claude-code', 'codex']);
-    expect(workers.get('codex')!.sent).toEqual([{ type: 'start', vendor: 'codex', storeRoot: store.paths.root, homes: vendorHomes({}, '/Users/someone') }]);
+    expect(workers.get('codex')!.sent).toEqual([{ type: 'start', vendor: 'codex', storeRoot: store.paths.root, homes: agentHomes({}, '/Users/someone') }]);
     expect(job.status()).toMatchObject({ running: true, vendors: ['claude-code', 'codex'] });
     workers.get('claude-code')!.emit({ type: 'progress', progress: { vendor: 'claude-code', phase: 'transcripts', done: 3, total: 10, bytes: 100 } });
     expect(job.status().progress[0]).toEqual({ vendor: 'claude-code', phase: 'transcripts', done: 3, total: 10, bytes: 100 });
@@ -125,7 +125,7 @@ describe('the import job', () => {
   it('marks the vendors running in the store, and records an import a quit cut off as cancelled', () => {
     job.start(['claude-code']);
     expect(store.read().importing).toEqual(['claude-code']);
-    const later = new ImportJob({ store, homes: () => vendorHomes({}, '/x'), spawn: () => new FakeWorker(), log });
+    const later = new ImportJob({ store, homes: () => agentHomes({}, '/x'), spawn: () => new FakeWorker(), log });
     expect(later.status().lastSummaries).toEqual([expect.objectContaining({ vendor: 'claude-code', cancelled: true })]);
     expect(store.read().importing).toEqual([]);
     expect(log).toHaveBeenCalledWith('import cut off by the last quit', { vendor: 'claude-code' });
@@ -133,7 +133,7 @@ describe('the import job', () => {
 
   it('starts with the summaries the store remembers', () => {
     store.recordImport(summary('opencode'));
-    const later = new ImportJob({ store, homes: () => vendorHomes({}, '/x'), spawn: () => new FakeWorker(), log });
+    const later = new ImportJob({ store, homes: () => agentHomes({}, '/x'), spawn: () => new FakeWorker(), log });
     expect(later.status().lastSummaries.map((s) => s.vendor)).toEqual(['opencode']);
   });
 });

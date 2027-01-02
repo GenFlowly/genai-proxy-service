@@ -61,12 +61,12 @@ test.describe('Mac app shell, CI mode', () => {
     expect(bridge).toEqual({
       version: 3,
       calls: [
-        'addTerminalSwitchToShell', 'adoptProposalSecrets', 'agentDataSources', 'agentDataSummary', 'agentDataVersion', 'agentDenials', 'askAgain', 'attachLocalData', 'cancelImport', 'cancelModelDownload',
+        'addTerminalSwitchToShell', 'adoptProposalSecrets', 'agentConnections', 'agentDataSources', 'agentDataSummary', 'agentDataVersion', 'agentDenials', 'askAgain', 'attachLocalData', 'cancelImport', 'cancelModelDownload',
         'changeFolder', 'chooseFolder', 'codingModels', 'connectivity', 'connectorAddressApprovals', 'continueInBuild', 'crashReports', 'deleteNote', 'device', 'dismissAttachOffer', 'downloadModel', 'engineState', 'exportDiagnostics', 'folderNotes', 'folders',
         'forgetConnectorAddressApproval', 'forgetFolder', 'forgetLocalSecret', 'forgetLocalServerApproval', 'getEmbeddingSetting', 'identity', 'importAgentData', 'importStatus', 'importedConversation', 'importedConversations', 'indexNow',
         'localSecrets', 'localServerApprovals', 'mcpProposals', 'models', 'offerAttach', 'oldConnectorKeys', 'onAttachOffer', 'onConnectivity', 'onEngine', 'onIdentityChange', 'onModelDownload', 'onNotice', 'onSearchStatus', 'onSyncStatus',
         'onUpdate', 'partitions', 'pauseIndexing', 'planRemoveOriginals', 'recallSetting', 'removeAccountData', 'removeImported', 'removeModel',
-        'removeOldConnectorKeys', 'removeOriginals', 'removeTerminalSwitchFromShell', 'resumeIndexing', 'retryEngine', 'revealAgentData', 'reviewRuns', 'searchStatus', 'sendCrashReport', 'setActiveModel', 'setCrashReports', 'setEmbeddingSetting', 'setLocalSecret',
+        'removeOldConnectorKeys', 'removeOriginals', 'removeTerminalSwitchFromShell', 'resumeIndexing', 'retryEngine', 'revealAgentData', 'reviewRuns', 'searchStatus', 'sendCrashReport', 'setActiveModel', 'setAgentConnectionOn', 'setCrashReports', 'setEmbeddingSetting', 'setLocalSecret',
         'setRecallSetting', 'setReviewRuns', 'setTerminalSwitch', 'signIn', 'signOut', 'syncNow', 'syncStatus', 'takeHandoff',
         'terminalSwitch', 'testLocalServer', 'updateAction', 'updateState',
       ],
