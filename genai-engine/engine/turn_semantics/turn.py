@@ -13,8 +13,7 @@ written.
             A reply that isn't stored by then ends its streams with REPLY_NOT_SAVED.
 
 Not here yet, so a turn on this path still differs from the Kotlin one in
-these: personas and instructions are passed through by id only (no system
-prompt resolution), memory is the host's (memory_gate, turn_finished; the
+these: memory is the host's (memory_gate, turn_finished; the
 cloud's proxy keeps its own), snapshots are read but never folded (no
 CONTEXT_SNAPSHOT agent), titles fall back to the first prompt (no title
 agent), no memory extraction, no PAYGO cap or developer-key usage, and only
@@ -460,6 +459,38 @@ def _repeats(message: dict, draft: dict) -> bool:
             and (message.get("toolResultsJson") or None) == draft["toolResultsJson"])
 
 
+def _picked_instruction(account: str, prompt: dict) -> Optional[dict]:
+    """The instruction the turn was picked with, {id, name, version, text}, as the account may read it; None without
+    one, or when it can't be read, as in the proxy's flow. A version that isn't a number is the first, as there."""
+    import ports
+
+    instruction_id = prompt.get("instructionId")
+    if not isinstance(instruction_id, str) or not instruction_id.strip():
+        return None
+    try:
+        version = int(str(prompt.get("instructionVersion") or "").strip())
+    except ValueError:
+        version = 1
+    name = None
+    if (storage := ports.installed("storage")) is not None:
+        from items import instructions
+        from items.common import Refused
+
+        try:
+            found = instructions.get_version(storage, account, instruction_id, version)
+        except Refused:
+            found = {}
+        name, text = found.get("name"), found.get("instruction")
+    else:
+        from graph.instruction_loader import get_instruction_text
+
+        text = get_instruction_text(instruction_id, version, account)
+    if not text:
+        logger.warning("Instruction %s v%d can't be read for this turn", instruction_id, version)
+        return None
+    return {"id": instruction_id, "name": name, "version": str(version), "text": text}
+
+
 async def start(store: TurnStore, ident: Identity, body: dict, ai_config: dict, *,
                 run_id: Optional[str] = None, rates: Optional[cost.RateLookup] = None, beside: Optional[Turn] = None,
                 keeper: Optional[str] = None) -> Turn:
@@ -483,9 +514,11 @@ async def start(store: TurnStore, ident: Identity, body: dict, ai_config: dict, 
     max_in, model_max_out = _model_window(vendor, model)
     max_tokens = ai_config.get("maxTokens") or min(model_max_out or _DEFAULT_MAX_TOKENS, 16_000)
     conversation_id = body.get("conversationId") or ""
+    instruction = await asyncio.to_thread(_picked_instruction, account, prompt)
+    persona = instruction["text"] if instruction else ""
     draft = {
         "messageId": "", "conversationId": conversation_id, "customerId": account, "client": client,
-        "role": "user", "text": text, "systemPrompt": "", "previousMessageId": body.get("selectedResponseId") or None,
+        "role": "user", "text": text, "systemPrompt": persona, "previousMessageId": body.get("selectedResponseId") or None,
         "aiConfig": [{"aiVendor": vendor, "model": model, **({"maxTokens": ai_config["maxTokens"]} if ai_config.get("maxTokens") else {}),
                       **({"thinkingLevel": ai_config["thinkingLevel"]} if ai_config.get("thinkingLevel") else {})}],
         "instructionId": str(prompt.get("instructionId") or "") or None,
@@ -498,7 +531,7 @@ async def start(store: TurnStore, ident: Identity, body: dict, ai_config: dict, 
     if not test_run and not (body.get("regenerateMessageId") and conversation_id):
         _require_storable(store, draft)
     if text or tool_results:
-        fits = context.budget(max_in, max_tokens, "", 0, _budget_cap())
+        fits = context.budget(max_in, max_tokens, persona, 0, _budget_cap())
         if fits is not None and context.measurable(text, json.dumps(tool_results) if tool_results else None,
                                                    sum(1 for a in attachments if context._kind(a["mediaType"]) == "image")) > fits:
             raise TurnRefused(400, "GENERATION_MESSAGE_TOO_LARGE_FOR_MODEL", model=model)
@@ -572,7 +605,7 @@ async def start(store: TurnStore, ident: Identity, body: dict, ai_config: dict, 
         await asyncio.to_thread(store.put_message, account, rows.message_item(user_message))
 
     window = context.build(previous, user_message, context.Settings(),
-                           context.budget(max_in, max_tokens, "", 0, _budget_cap()),
+                           context.budget(max_in, max_tokens, persona, 0, _budget_cap()),
                            by_id.get, lambda reply_id: None, load_before=parents.before) if not test_run else context.Window([user_message])
     response_message_id = (str(uuid.uuid4()) if test_run else ids.response_message_id(message_id, vendor))
     if existing_user is not None and (response_message_id in by_id or beside is not None and beside.response_message_id == response_message_id):
@@ -588,7 +621,7 @@ async def start(store: TurnStore, ident: Identity, body: dict, ai_config: dict, 
         "customer_id": account, "client": client, "data_type": "text", "request_source": "conversation",
         "raw_data": {"query_data": text, "images": images, "files": files},
         "llm_provider": provider_of(vendor), "llm_model": model, "llm_max_tokens": max_tokens,
-        "conversation_history": _history(window),
+        "conversation_history": _history(window), "system_prompt": persona or None,
         "agentic": body.get("agentic", True), "graph_id": body.get("agentId") or None,
         "graph_snapshot": snapshot,
         "thinking_level": ai_config.get("thinkingLevel") or None, "memory_enabled": memory_on,
@@ -600,11 +633,12 @@ async def start(store: TurnStore, ident: Identity, body: dict, ai_config: dict, 
         "turn_id": None if (body.get("regenerateMessageId") or test_run) else message_id,
         "test_run": test_run, "runner_id": ident.runner_id,
         "coding_preference": coding_context(body, conversation_id) if ident.runner_id else None,
+        "coding_instruction": instruction if ident.runner_id else None,
         "context_window": None if test_run else window.payload(conversation_id),
     }
     turn = Turn(run_id, account, conversation_id, message_id, response_message_id, vendor, model, client,
                 previous, str(prompt.get("instructionId") or ""), str(prompt.get("instructionVersion") or ""),
-                sequence=sequence + 1, test_run=test_run, ai_config=user_message["aiConfig"][0],
+                system_prompt=persona, sequence=sequence + 1, test_run=test_run, ai_config=user_message["aiConfig"][0],
                 project_id=project_id, recorded=keeper is not None)
     if body.get("agentId") and not test_run:
         await asyncio.to_thread(_record_agent_use, account, body["agentId"])

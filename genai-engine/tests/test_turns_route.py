@@ -165,6 +165,7 @@ class TurnsRouteTest(unittest.TestCase):
                 store = turns.PortTurnStore(MemoryStorage())
                 store.catalog_rates = lambda *_model: None
                 with self.subTest(name, path=path), patch.object(route, "_ready", return_value=True), patch.object(route, "_store", store), \
+                        patch("graph.instruction_loader.get_instruction_text", return_value="Cite every source."), \
                         patch.object(runs, "start_run", start_run), patch.object(turns, "finalize", finalize), failing:
                     started.clear()
                     answer = signed_client(guarded_app(route.router), raise_server_exceptions=False).post(

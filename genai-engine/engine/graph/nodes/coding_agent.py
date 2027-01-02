@@ -114,7 +114,8 @@ def coding_agent(node_id: Optional[str] = None):
             try:
                 await coding_jobs.create_job(customer_id, run_id, node_id, runner_id, settings, prompt,
                                              preferences=preference, job_id=job_id,
-                                             turn_key=f"{turn_id}|{node_id}|{run_number}" if turn_id else None)
+                                             turn_key=f"{turn_id}|{node_id}|{run_number}" if turn_id else None,
+                                             instructions=state.get("coding_instruction"))
             except coding_jobs.TurnTaken:
                 raise CodingAgentError("CODING_AGENT_ONE_MODEL")
             logger.info("Node CODING_AGENT (%s): job %s for runner %s (level %s from %s)",

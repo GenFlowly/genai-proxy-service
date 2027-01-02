@@ -4,6 +4,7 @@ import com.genflowly.di.AppScope
 import com.genflowly.models.AIConfig
 import com.genflowly.models.AIVendor
 import com.genflowly.models.Message
+import com.genflowly.models.api.CodingInstruction
 import com.genflowly.models.api.InstructionResponse
 import com.genflowly.models.retrieval.RetrievalResult
 import com.genflowly.providers.RetrievalServerClient
@@ -87,7 +88,7 @@ class GenerationOrchestratorSystemPromptTest {
                 graphId = any(), thinkingLevel = any(), runId = any(),
                 memoryContext = any(),
                 entitlements = any(),
-                turnId = any(), testRun = any()
+                turnId = any(), testRun = any(), runnerId = any(), codingPreference = any(), codingInstruction = any()
             )
         } returns "run_1"
         every { runsClient.streamRun(any(), "run_1", any()) } returns flowOf()
@@ -114,6 +115,29 @@ class GenerationOrchestratorSystemPromptTest {
         coVerify { conversationService.addMessageInConversation(capture(persisted)) }
         assertTrue(persisted.size >= 2, "user + assistant messages persisted")
         persisted.forEach { assertEquals(instruction, it.systemPrompt) }
+    }
+
+    @Test
+    fun `a run from the Mac app carries the picked instruction as written, and a browser's has none`() = runTest {
+        for (runner in listOf("7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f", null)) {
+            orchestrator.processTextGenerateStreamRequest(
+                aiConfig, "i1", "1", "explain entropy", null, null, "REACT_APP", cust, runnerId = runner
+            ).flow.toList()
+        }
+
+        val sent = mutableListOf<CodingInstruction?>()
+        coVerify(exactly = 2) {
+            runsClient.startRun(
+                customerId = any(), client = any(), query = any(), llmProvider = any(), llmModel = any(),
+                llmMaxTokens = any(), conversationHistory = any(), systemPrompt = any(), agentic = any(),
+                queryImages = any(), queryFiles = any(), tools = any(), toolChoice = any(),
+                toolResults = any(), responseSchema = any(), memoryEnabled = any(), requestSource = any(),
+                graphId = any(), thinkingLevel = any(), runId = any(), memoryContext = any(),
+                entitlements = any(), turnId = any(), testRun = any(), runnerId = any(),
+                codingPreference = any(), codingInstruction = captureNullable(sent),
+            )
+        }
+        assertEquals(listOf(CodingInstruction("i1", "Coach", "1", instruction), null), sent)
     }
 
     @Test

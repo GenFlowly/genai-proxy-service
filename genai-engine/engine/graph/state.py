@@ -227,6 +227,8 @@ class RetrievalState(TypedDict):
     # (RunRequest.coding_preference). None for runs started anywhere else.
     runner_id: Optional[str]
     coding_preference: Optional[dict]
+    # The instruction the turn was picked with (RunRequest.coding_instruction), for the same steps.
+    coding_instruction: Optional[dict]
     # How many times each Coding agent step has finished this run: names the
     # job of its next run, so a resumed step finds its own job again.
     coding_runs: Annotated[dict, _merge_scratch]

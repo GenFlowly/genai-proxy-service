@@ -339,7 +339,6 @@ test.describe('Offline-first Build (UA-466), CI mode', () => {
   });
 
   test('as This Mac with the network gone: an instruction with a part, picked on its page with Use in a new chat; the Build turn hands the CLI its rendered text (UA-550)', async () => {
-    test.skip(WITH_ENGINE, "the sidecar's Coding agent step hands the job no instruction text yet: the CLI isn't given it (UA-614, open)");
     test.setTimeout(TURN_MS + 60_000);
     const record = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'unbiase-cli-input-')), 'starts.jsonl');
     try {
@@ -395,7 +394,6 @@ test.describe('Offline-first Build (UA-466), CI mode', () => {
   });
 
   test('after a relaunch the instruction and its part are there, and the Usage card lists the chat (UA-550)', async () => {
-    test.skip(WITH_ENGINE, "the sidecar's Coding agent step hands the job no instruction text yet: the CLI isn't given it (UA-614, open)");
     test.setTimeout(90_000);
     const { app, window } = await launch('codex', 'happy-path');
     await window.goto(`${APP_SCHEME_ORIGIN}/instructions/${encodeURIComponent(instruction.id)}`);
@@ -410,10 +408,10 @@ test.describe('Offline-first Build (UA-466), CI mode', () => {
     await splashGone(window);
     await screenshot(app, path.join(screenshotsDir(test.info()), '32-offline-instruction-usage.png'));
     if (WITH_ENGINE) {
-      const listed = await facadeJson<{ instructions: { instructionId: string; version: number }[] }>(app, 'GET', '/api/v1/instructions');
-      expect(listed.body.instructions.map((i) => [i.instructionId, Number(i.version)])).toEqual([[instruction.id, 1]]);
-      const parts = await facadeJson<{ parts: { partId: string }[] }>(app, 'GET', '/api/v1/parts');
-      expect(parts.body.parts.map((p) => p.partId)).toEqual([instruction.partId]);
+      const listed = await facadeJson<{ instructions: { id: string; version: number }[] }>(app, 'GET', '/api/v1/instructions');
+      expect(listed.body.instructions.map((i) => [i.id, Number(i.version)])).toEqual([[instruction.id, 1]]);
+      const parts = await facadeJson<{ parts: { id: string }[] }>(app, 'GET', '/api/v1/parts');
+      expect(parts.body.parts.map((p) => p.id)).toEqual([instruction.partId]);
     } else {
       expect(await rows(app, 'select id, version, account_id from build_instructions')).toEqual([{ id: instruction.id, version: 1, account_id: 'local' }]);
       expect(await rows(app, 'select id, account_id from build_parts')).toEqual([{ id: instruction.partId, account_id: 'local' }]);

@@ -81,3 +81,12 @@ data class ResolvedCodingPreference(
      */
     val mcpServers: List<kotlinx.serialization.json.JsonObject> = emptyList(),
 )
+
+/** The instruction a turn was picked with, as a Coding agent step's job carries it: [text] is that version's, whole. */
+@Serializable
+data class CodingInstruction(
+    val id: String,
+    val name: String?,
+    val version: String,
+    val text: String,
+)

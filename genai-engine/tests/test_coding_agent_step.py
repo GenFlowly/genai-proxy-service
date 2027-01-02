@@ -99,6 +99,13 @@ class NodeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.interrupts, [{"type": "coding_agent", "node": NODE,
                                             "job": kwargs["job_id"], "time_limit_sec": 1200}])
 
+    async def test_the_job_carries_the_instruction_the_turn_was_picked_with(self):
+        picked = {"id": "INS-1", "name": "Reviewer", "version": "2", "text": "Cite every source."}
+        await self._run(_state(coding_instruction=picked))
+        self.assertEqual(self.create.await_args.kwargs["instructions"], picked)
+        await self._run(_state())
+        self.assertIsNone(self.create.await_args.kwargs["instructions"])
+
     async def test_the_job_names_the_step_and_its_agent(self):
         configs = {NODE: dict(CONFIG), "NODLLM": {"input_template": "x"}}
         coding_agent.attach_names({"name": "Site fixer"}, {NODE: "CODING_AGENT", "NODLLM": "LLM"},

@@ -81,6 +81,8 @@ private data class RunStartPayload(
     val runner_id: String? = null,
     /** With a runner: the level its Coding agent steps start from (see CodingPreferenceService.resolve). */
     val coding_preference: com.genflowly.models.api.ResolvedCodingPreference? = null,
+    /** With a runner: the instruction the turn was picked with, which its Coding agent steps give the CLI. */
+    val coding_instruction: com.genflowly.models.api.CodingInstruction? = null,
     /**
      * The SystemApiKeys row the run's LLM calls on [llm_provider] use, for a
      * customer without a key of their own: an id, never the key.
@@ -165,6 +167,7 @@ class RunsClient(
         graphSnapshot: JsonObject? = null,
         runnerId: String? = null,
         codingPreference: com.genflowly.models.api.ResolvedCodingPreference? = null,
+        codingInstruction: com.genflowly.models.api.CodingInstruction? = null,
         platformKeyId: String? = null,
         contextWindow: ContextWindowPayload? = null,
     ): String? {
@@ -196,6 +199,7 @@ class RunsClient(
                 graph_snapshot = graphSnapshot,
                 runner_id = runnerId,
                 coding_preference = codingPreference,
+                coding_instruction = codingInstruction,
                 platform_key_id = platformKeyId,
                 context_window = contextWindow,
             )

@@ -66,6 +66,8 @@ private final class HostedChat {
     /// A text of a reply that is on the page.
     func shows(_ text: String) -> Bool { all(UITextView.self, in: window).contains { $0.text.contains(text) } }
 
+    func times(_ text: String) -> Int { all(UITextView.self, in: window).count { $0.text.contains(text) } }
+
     /// How far a row on the page reaches past the page's side.
     func overhang(in view: UIView? = nil) -> CGFloat {
         let view = view ?? window
@@ -451,6 +453,22 @@ struct OlderTurnsViewTests {
         let end = page.scroll.contentSize.height + page.scroll.adjustedContentInset.bottom - page.scroll.bounds.height
         #expect(page.scroll.contentOffset.y <= end + 1, "nothing is below the page's end")
         #expect(page.scroll.contentOffset.y > page.start + 1000)
+    }
+
+    /// Only the main thread can lay a text out, and a very long one takes it longer than many frames.
+    @Test func aLongAnswerGoesOnThePagePartByPart() async throws {
+        let page = try await HostedChat(["a": 40, "b": 2])
+        defer { page.close() }
+        page.chat.server.rest = (1...120).map { "\\n\\n| A | B |\\n|---|---|\\n| \($0) | two |\\n\\nParagraph \($0) of it." }.joined()
+        await page.chat.store.loadConversation("b")
+        await page.wait { page.isLaidOut(2) && page.scroll.contentOffset.y > page.start + 100 }
+        #expect(!page.shows("Paragraph 120 of"), "the first part is on the page before the rest")
+        try await Task.sleep(for: .milliseconds(200))
+        let places = try await page.places(of: 2) {
+            await page.wait { page.times("Paragraph 120 of") == 2 }
+        }
+        #expect(!places.isEmpty)
+        #expect(places.spread < 1, "the answer being read stays while it and the one above it grow")
     }
 
     @Test func aChatLoadedWholeIsLeftAlone() async throws {

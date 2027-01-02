@@ -78,7 +78,8 @@ export function workspaceFor(store: Pick<BuildStore, 'jobs'>, partition: string,
  * preference in the Build store, for the conversation, project or agent the body names (`context`,
  * or the ids in its `preferences`; the way
  * the local orchestrator resolves them, capped by the step's maximum), and with none saved the run
- * dialog asks. A body's own preferences, servers and instructions are ignored.
+ * dialog asks. A body's own preferences, servers and instruction text are ignored: it only names an
+ * instruction (`instructionId`, `instructionVersion`), whose text localCodingPort reads from the items.
  */
 export function jobFrom(body: unknown, partition: string, sources: JobSources, newId: () => string = () => crypto.randomUUID()): Job | null {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
@@ -152,6 +153,13 @@ export function localCodingPort(deps: { jobs: LocalJobApi; store: BuildStore; it
       const job = jobFrom(body, partition, { store, ...(deps.items && { items: deps.items }), connectors: deps.connectors }, deps.newId);
       if (!job) return { status: 400, code: 'INVALID_INPUT' };
       if (jobs.knows(job.jobId)) return { status: 409, code: 'CODING_JOB_EXISTS' };
+      const { instructionId, instructionVersion } = body as { instructionId?: unknown; instructionVersion?: unknown };
+      if (text(instructionId)) {
+        const instructions = await (deps.items ?? storeItems(store)).instruction(partition, text(instructionId)!, text(instructionVersion) ?? '');
+        // Never without the instruction the person picked.
+        if (!instructions) return { status: 404, code: 'INSTRUCTION_NOT_FOUND' };
+        job.instructions = instructions;
+      }
       jobs.enqueue(partition, job);
       return { jobId: job.jobId };
     },
