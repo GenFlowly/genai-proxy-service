@@ -406,7 +406,7 @@ describe('the context pack (UA-391)', () => {
 
   it("hands the run what it takes from the person's own coding agent, worked out for the run's CLI and folder, and its review pass nothing of theirs (P-UA-57)", async () => {
     const asked: [string, string][] = [];
-    const connections = { deniedServerNames: ['grafana'], chrome: true, folderTrusted: true };
+    const connections = { deniedServerNames: ['grafana'], chrome: true, folderTrusted: true, allowedTools: [], disallowedTools: [] };
     const t = setup([job()], {}, {}, {
       agentConnections: (agent, folder) => {
         asked.push([agent, folder]);
