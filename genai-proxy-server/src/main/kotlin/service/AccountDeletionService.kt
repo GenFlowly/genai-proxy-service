@@ -144,7 +144,7 @@ class AccountDeletionService(
         val created = purgeJobs.createIfAbsent(requested, dueAt = now.plus(PurgeJobRunner.LEASE))
         val job = purgeJobs.get(PurgeJobType.ACCOUNT, customerId) ?: requested
         if (created) {
-            Metrics.count("purge_job_total", 1.0, "type" to "account", "status" to "requested")
+            Metrics.count("purge_job_total", 1.0, "kind" to "account", "status" to "requested")
             logger.warn("Account deletion requested for customer {}", customerId)
         }
 

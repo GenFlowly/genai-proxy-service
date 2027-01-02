@@ -6,6 +6,7 @@ import com.genflowly.observability.metricVendor
 import io.micrometer.prometheusmetrics.PrometheusConfig
 import io.micrometer.prometheusmetrics.PrometheusMeterRegistry
 import kotlinx.coroutines.test.runTest
+import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
@@ -41,6 +42,23 @@ class MetricsTest {
         val scraped = registry.scrape()
         assertFalse(scraped.contains("customer_id"))
         assertContains(scraped, "status=\"ok\"")
+    }
+
+    /** A dropped one leaves the charts and alerts that ask for it empty, and nothing says so. */
+    @Test
+    fun `the code counts with allowed dimensions only`() {
+        val dropped = File("src/main/kotlin").walk().filter { it.extension == "kt" }.flatMap { file ->
+            val code = file.readText()
+            Regex("""Metrics\.(count|observe)\(""").findAll(code).flatMap { call ->
+                var depth = 1
+                val arguments = code.substring(call.range.last + 1).takeWhile { char ->
+                    if (char == '(') depth++ else if (char == ')') depth--
+                    depth > 0
+                }
+                Regex(""""(\w+)" to """).findAll(arguments).map { it.groupValues[1] }.filter { it !in Metrics.allowedDimensions }.map { "${file.name}: $it" }
+            }
+        }.toList()
+        assertEquals(emptyList(), dropped)
     }
 
     @Test

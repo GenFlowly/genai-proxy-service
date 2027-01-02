@@ -108,7 +108,7 @@ class ContentDeletionService(
             throw e
         }
         if (created) {
-            Metrics.count("purge_job_total", 1.0, "type" to job.type.name.lowercase(), "status" to "requested")
+            Metrics.count("purge_job_total", 1.0, "kind" to job.type.name.lowercase(), "status" to "requested")
             appScope.launch { runner.execute(job.copy(stage = STAGE_HIDDEN), this@ContentDeletionService) }
         }
     }

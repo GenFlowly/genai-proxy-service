@@ -78,7 +78,7 @@ class AgentResolutionService(
         }
         resolveScoped(SYSTEM_SCOPE, requestType)?.let { return it }
 
-        Metrics.count("request_agent_unresolved_total", 1.0, "requestType" to requestType.name)
+        Metrics.count("request_agent_unresolved_total", 1.0, "kind" to requestType.name)
         logger.error { "Request type ${requestType.name} has no enabled published agent — action disabled" }
         throw RequestAgentUnresolvedException(requestType)
     }

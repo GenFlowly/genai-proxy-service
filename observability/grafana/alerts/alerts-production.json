@@ -1400,5 +1400,92 @@
       "severity": "critical",
       "service": "retrieval-server"
     }
+  },
+  {
+    "uid": "deletion-jobs-failing-prod",
+    "title": "A deletion keeps failing",
+    "ruleGroup": "genflowly-production",
+    "folderUID": "genflowly-production",
+    "orgID": 1,
+    "condition": "C",
+    "data": [
+      {
+        "refId": "A",
+        "relativeTimeRange": {
+          "from": 46800,
+          "to": 0
+        },
+        "datasourceUid": "efxh0fxauccg0b",
+        "model": {
+          "refId": "A",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "intervalMs": 1000,
+          "maxDataPoints": 43200,
+          "expr": "sum by (kind) (increase(purge_job_total{app=\"genai-proxy-server-production\", status=~\"failed|.*overdue\"}[13h])) > 1.5"
+        }
+      },
+      {
+        "refId": "B",
+        "relativeTimeRange": {
+          "from": 0,
+          "to": 0
+        },
+        "datasourceUid": "__expr__",
+        "model": {
+          "refId": "B",
+          "type": "reduce",
+          "expression": "A",
+          "reducer": "last"
+        }
+      },
+      {
+        "refId": "C",
+        "relativeTimeRange": {
+          "from": 0,
+          "to": 0
+        },
+        "datasourceUid": "__expr__",
+        "model": {
+          "refId": "C",
+          "type": "threshold",
+          "expression": "B",
+          "conditions": [
+            {
+              "evaluator": {
+                "params": [
+                  -1e+308
+                ],
+                "type": "gt"
+              },
+              "operator": {
+                "type": "and"
+              },
+              "query": {
+                "params": [
+                  "C"
+                ]
+              },
+              "reducer": {
+                "type": "last",
+                "params": []
+              },
+              "type": "query"
+            }
+          ]
+        }
+      }
+    ],
+    "noDataState": "OK",
+    "execErrState": "Error",
+    "for": "0s",
+    "annotations": {
+      "summary": "A deletion job of the production proxy failed at least twice in 13 hours, so something a person deleted may still be stored. It tries again by itself, every 6 hours in the end. The proxy's log names the job and the reason: \"Deletion job ... failed\". Dashboard \"Backend Services\", row \"Deletions\"; genai-proxy-server/development.md on deletion jobs."
+    },
+    "labels": {
+      "severity": "warning",
+      "service": "genai-proxy-server"
+    }
   }
 ]
