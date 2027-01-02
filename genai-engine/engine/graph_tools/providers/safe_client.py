@@ -410,7 +410,7 @@ def _for_a_page(text: str, characters: str, digits: str) -> str:
 
 def _spellings(value: str) -> set[str]:
     """`value` as it is, and as a URL (or one inside another), JSON and HTML write it."""
-    quoted = {quote_plus(value), *(quote(value, safe=safe) for safe in ("", "/", "!'()*", ";,/?:@&=+$#!'()*"))}
+    quoted = {quote_plus(value, errors="replace"), *(quote(value, safe=safe, errors="replace") for safe in ("", "/", "!'()*", ";,/?:@&=+$#!'()*"))}
     quoted |= {quote(once, safe="") for once in quoted}
     quoted |= {re.sub("%[0-9A-F]{2}", lambda escape: escape.group().lower(), form) for form in quoted}
     escaped = {json.dumps(value)[1:-1], json.dumps(value, ensure_ascii=False)[1:-1]}
