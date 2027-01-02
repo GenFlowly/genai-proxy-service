@@ -503,6 +503,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
             agentId: spaceAgentId(),
             // Starting fresh inside a project: the new conversation is born in it
             projectId: conversationIdRef.current ? undefined : pendingProjectIdRef.current,
+            generationId: newGenerationId(),
         })
 
         // ✅ Extract conversationId from the first result if missing at root

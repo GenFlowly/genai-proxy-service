@@ -61,7 +61,7 @@ class ConversationSpaceTest {
     @Test
     fun `a Code agent's first message creates a build conversation, any other a chat one`() = runTest {
         val created = mutableListOf<Conversation>()
-        coEvery { conversationRepo.createConversation(capture(created)) } returns Unit
+        coEvery { conversationRepo.createConversation(capture(created), any()) } returns true
 
         service.resolveWritableConversationId(cust, client, space = Space.BUILD)
         service.resolveWritableConversationId(cust, client, space = Space.CHAT)
@@ -94,7 +94,7 @@ class ConversationSpaceTest {
         assertEquals("conv-chat", service.resolveWritableConversationId(cust, client, "conv-chat", space = Space.CHAT))
         assertEquals("conv-build", service.resolveWritableConversationId(cust, client, "conv-build", space = Space.BUILD))
         coVerify(exactly = 1) { conversationRepo.getConversationById("conv-chat", any()) }
-        coVerify(exactly = 0) { conversationRepo.createConversation(any()) }
+        coVerify(exactly = 0) { conversationRepo.createConversation(any(), any()) }
     }
 
     @Test
@@ -113,7 +113,7 @@ class ConversationSpaceTest {
         coEvery { projectRepo.getProject(cust, "PRJ-build") } returns project("PRJ-build", Space.BUILD)
         coEvery { projectRepo.getProject(cust, "PRJ-chat") } returns project("PRJ-chat", Space.CHAT)
         val created = slot<Conversation>()
-        coEvery { conversationRepo.createConversation(capture(created)) } returns Unit
+        coEvery { conversationRepo.createConversation(capture(created), any()) } returns true
 
         val e = assertFailsWith<InvalidInputException> {
             service.resolveWritableConversationId(cust, client, projectId = "PRJ-build", space = Space.CHAT)
@@ -122,7 +122,7 @@ class ConversationSpaceTest {
         assertFailsWith<InvalidInputException> {
             service.resolveWritableConversationId(cust, client, projectId = "PRJ-chat", space = Space.BUILD)
         }
-        coVerify(exactly = 0) { conversationRepo.createConversation(any()) }
+        coVerify(exactly = 0) { conversationRepo.createConversation(any(), any()) }
 
         service.resolveWritableConversationId(cust, client, projectId = "PRJ-build", space = Space.BUILD)
         assertEquals("PRJ-build", created.captured.projectId)

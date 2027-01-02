@@ -61,6 +61,7 @@ const NAMED: Record<string, string> = {
     'versioningService.saveDraft': 'draft-save',
     'cancelGenerationService.cancelGeneration': 'stop-reply',
     'attachmentService.uploadAttachment': 'file-upload',
+    'generateTextStreamService.repeatsOfTurn': 'turn',
 }
 
 /**
@@ -77,6 +78,7 @@ const ONE_WAY = [
     'connectorsService.previewSpecConnector',
     'conversationHistoryService.markConversationRead',
     'devicesService.revokeDevice',
+    'generateTextStreamService.repeatsOfTurn',
     'onboardUserService.onboardCustomer',
     'userService.acceptAiDataConsent',
     'userService.completeOnboarding',

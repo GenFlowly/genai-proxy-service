@@ -218,9 +218,10 @@ class ConversationRepository(
 
     private val firstMessages = TtlCache<String, FirstMessage>(Duration.ofMinutes(5), capacity = 10_000)
 
+    /** False, and nothing written, when the conversation is there already and it is to be [onlyNew]. */
     suspend fun createConversation(
-        conversation: Conversation
-    ) = withContext(Dispatchers.IO) {
+        conversation: Conversation, onlyNew: Boolean = false,
+    ): Boolean = withContext(Dispatchers.IO) {
         try {
             val base = mutableMapOf(
                 CUSTOMER_ID_KEY to AttributeValue.builder()
@@ -239,12 +240,18 @@ class ConversationRepository(
             val putReq = PutItemRequest.builder()
                 .tableName(CONVERSATION_TABLE)
                 .item(item)
+                .apply { if (onlyNew) conditionExpression("attribute_not_exists($CONVERSATION_ID_KEY)") }
                 .build()
 
-            dynamoDbClient.putItem(putReq)
+            try {
+                dynamoDbClient.putItem(putReq)
+            } catch (e: ConditionalCheckFailedException) {
+                return@withContext false
+            }
             if (conversation.space == Space.BUILD) stampBuildRow(conversation.customerId, conversation.conversationId, item)
             logger.info("Created Conversation for ${conversation
                 .customerId} to DynamoDB")
+            true
         } catch (e: Exception) {
             logger.error("Failed to Create Conversation in DynamoDB", e)
             throw e

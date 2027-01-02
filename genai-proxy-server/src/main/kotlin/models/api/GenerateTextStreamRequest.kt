@@ -70,7 +70,9 @@ data class GenerateTextStreamRequest(
      * from the moment the request is sent. The server-assigned
      * responseMessageId only reaches the client in the response headers, so a
      * Stop pressed before they arrive (the early "thinking" window) would
-     * otherwise have no id to cancel with.
+     * otherwise have no id to cancel with. The same request sent again with
+     * it, as after a lost connection, gets the first one's reply: no second
+     * message is stored, and no model runs twice.
      */
     val generationId: String? = null,
 

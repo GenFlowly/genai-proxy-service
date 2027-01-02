@@ -1,5 +1,7 @@
 package com.genflowly.activity.generation
 
+import com.genflowly.config.CLIENT_CLOSED_REQUEST
+import com.genflowly.service.SentTurn
 import com.genflowly.ResponseHeaders
 import com.genflowly.Routes
 import com.genflowly.service.CustomerProfileService
@@ -36,7 +38,6 @@ private val logger = LoggerFactory.getLogger("GenerateTextStreamRoute")
 internal val engineJson = kotlinx.serialization.json.Json { explicitNulls = false }
 
 /** nginx's status for a client that went away before the response finished. */
-private val CLIENT_CLOSED_REQUEST = HttpStatusCode(499, "Client Closed Request")
 
 fun Route.registerGenerateTextStreamRoutes(
     generationOrchestrator: GenerationOrchestrator,
@@ -126,12 +127,14 @@ fun Route.registerGenerateTextStreamRoutes(
                 call.response.header(HttpHeaders.Connection, "keep-alive")
                 call.response.header(ResponseHeaders.ACCEL_BUFFERING, "no")
 
+                val requestJson = engineJson.encodeToString(GenerateTextStreamRequest.serializer(), request)
+                val sent = SentTurn.of(customerId, request.generationId, requestJson)
+
                 // The engine path (UA-583); a turn the engine doesn't take runs on the Kotlin path.
                 val engineTurn = if (engineRelay != null && onEnginePath) {
                     engineRelay.start(
                         EngineIdentity(customerId, request.client, call.turnRunnerId()),
-                        engineJson.encodeToString(GenerateTextStreamRequest.serializer(), request),
-                        request.aiConfig, request.generationId,
+                        requestJson, request.aiConfig, request.generationId, sent?.engineRunId(customerId),
                     )
                 } else null
                 if (engineTurn != null) {
@@ -161,7 +164,7 @@ fun Route.registerGenerateTextStreamRoutes(
                     return@post
                 }
 
-                val streamResult = generationOrchestrator.processTextGenerateStreamRequest(
+                suspend fun start() = generationOrchestrator.processTextGenerateStreamRequest(
                     listOf(request.aiConfig),
                     request.prompt.instructionId,
                     request.prompt.instructionVersion,
@@ -185,7 +188,9 @@ fun Route.registerGenerateTextStreamRoutes(
                     testRun = request.testRun,
                     runnerId = call.turnRunnerId(),
                     adminPanel = customerProfileService.isAdminPanelToken(call.authenticatedAzp()),
+                    sent = sent,
                 )
+                val streamResult = if (sent == null) start() else generationOrchestrator.streamOnce(customerId, sent) { start() }
 
                 call.response.header(ResponseHeaders.CONVERSATION_ID, streamResult.conversationId)
                 call.response.header(ResponseHeaders.MESSAGE_ID, streamResult.messageId)
@@ -230,7 +235,7 @@ fun Route.registerGenerateTextStreamRoutes(
                     clientDisconnected = true
                 }
 
-                if (!request.testRun) exchangeSideEffects.launchAsync(
+                if (!request.testRun && !streamResult.isRepeat) exchangeSideEffects.launchAsync(
                     customerId = customerId,
                     conversationId = streamResult.conversationId,
                     responseMessageId = streamResult.responseMessageId,

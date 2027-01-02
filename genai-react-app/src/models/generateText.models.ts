@@ -19,6 +19,8 @@ export interface GenerateTextRequest {
     agentId?: string | null
     /** Project a brand-new conversation is created into; only read when conversationId is empty. */
     projectId?: string | null
+    /** The request's own id: sent again with it, it is answered with the first one's replies. */
+    generationId?: string
 }
 
 export interface GenerateTextStreamRequest {
@@ -41,7 +43,7 @@ export interface GenerateTextStreamRequest {
      * Client-generated id for this generation, usable with the cancel endpoint
      * from the moment the request is sent — the server's responseMessageId
      * only arrives in the response headers, too late for a Stop pressed while
-     * the model is still "thinking".
+     * the model is still "thinking". The same request sent again with it gets the first one's reply.
      */
     generationId?: string
     /**

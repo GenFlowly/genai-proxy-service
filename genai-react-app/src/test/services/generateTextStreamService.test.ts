@@ -1,5 +1,5 @@
 import { getHostRefusal } from '../../stores/hostRefusalStore';
-import { generateTextStream, readNdjsonStream, REPLY_NOT_SAVED, statusesToRepeatTurn, StreamGenerationError, StreamTruncatedError, STOP_REASON_CANCELLED } from '../../services/generateTextStreamService';
+import { generateTextStream, readNdjsonStream, repeatsOfTurn, REPLY_NOT_SAVED, StreamGenerationError, StreamTruncatedError, STOP_REASON_CANCELLED } from '../../services/generateTextStreamService';
 import { fetchWithRetry } from '../../utils/apiUtils';
 import { endpoints } from '../../config/endpoints';
 import { HttpMethod } from '../../constants/http';
@@ -624,16 +624,25 @@ describe('generateTextStreamService', () => {
 // Trigger coverage run
 // Trigger coverage run
 
-describe('statusesToRepeatTurn (UA-851)', () => {
-    test('a busy server has opened the chat of a first message, so that one is not sent again; every other turn is', () => {
-        expect(statusesToRepeatTurn({ conversationId: '' })).toEqual([429]);
-        expect(statusesToRepeatTurn({ conversationId: 'c1' })).toBeUndefined();
-        expect(statusesToRepeatTurn({ conversationId: '', testRun: true })).toBeUndefined();
+describe('repeatsOfTurn (UA-851, UA-855)', () => {
+    const ours = 'https://api.example.com/generate', mac = 'app://local/generate';
+
+    test('our server knows a repeat by its id, so a turn with one is sent again after any failure', () => {
+        expect(repeatsOfTurn(ours, { generationId: 'g1', conversationId: '' })).toEqual({ safeToRepeat: 'turn' });
+        expect(repeatsOfTurn(ours, { generationId: 'g1', conversationId: 'c1' })).toEqual({ safeToRepeat: 'turn' });
+    });
+
+    test('any other turn only when nothing was done of it: a busy engine has opened the chat of a first message', () => {
+        for (const [url, generationId] of [[mac, 'g1'], [ours, undefined]] as const) {
+            expect(repeatsOfTurn(url, { generationId, conversationId: '' })).toEqual({ retryOn: [429] });
+            expect(repeatsOfTurn(url, { generationId, conversationId: 'c1' })).toEqual({});
+            expect(repeatsOfTurn(url, { generationId, conversationId: '', testRun: true })).toEqual({});
+        }
     });
 
     test('a turn is sent with them', async () => {
         mockFetchWithRetry.mockResolvedValue({ ok: false, status: 503, headers: new Map(), text: async () => '{"code":"SERVER_BUSY"}' });
-        const request = { ...mockGenerateTextStreamRequest, conversationId: '' } as GenerateTextStreamRequest;
+        const request = { ...mockGenerateTextStreamRequest, conversationId: '', generationId: undefined } as GenerateTextStreamRequest;
         await expect(generateTextStream('token', request, jest.fn())).rejects.toMatchObject({ code: 'SERVER_BUSY' });
         expect(mockFetchWithRetry.mock.calls.pop()[1]).toMatchObject({ retryOn: [429], notice: false });
     });

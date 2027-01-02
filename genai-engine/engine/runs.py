@@ -829,6 +829,14 @@ async def record_of(run_id: str) -> dict:
     return await _attributes(run_id) if durable_runtime.is_ready() else {}
 
 
+async def require_free(run_id: str) -> None:
+    """Raises RunIdTaken when `run_id` has a row. One that is free now may be taken by the time of start_run."""
+    from dbos import DBOS
+
+    if durable_runtime.is_ready() and await DBOS.list_workflows_async(workflow_ids=[run_id], load_input=False, load_output=False):
+        raise RunIdTaken(run_id, False)
+
+
 async def _attributes(run_id: str) -> dict:
     from dbos import DBOS
 

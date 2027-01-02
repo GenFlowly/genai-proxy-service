@@ -69,19 +69,19 @@ class EngineTurnRelay(
     private val active = ConcurrentHashMap<String, Pair<String, String>>()
 
     /** Null when the engine didn't take the turn: the caller runs the Kotlin path. Throws when it did and its stream can't be had ([EngineTurnsClient.streamTurn]). */
-    suspend fun start(identity: EngineIdentity, requestJson: String, config: AIConfig, generationId: String?): Started? {
-        val opened = turns.streamTurn(identity, requestJson) ?: return fallback(identity)
+    suspend fun start(identity: EngineIdentity, requestJson: String, config: AIConfig, generationId: String?, runId: String? = null): Started? {
+        val opened = turns.streamTurn(identity, requestJson, runId) ?: return fallback(identity)
         fun header(name: String) = opened.headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
         val responseMessageId = header(RESPONSE_MESSAGE_ID).orEmpty()
-        val runId = header(RUN_ID)
+        val startedRunId = header(RUN_ID)
         val ids = listOfNotNull(responseMessageId.takeIf { it.isNotBlank() }, generationId?.takeIf { it.isNotBlank() })
-        if (runId != null) ids.forEach { active[it] = identity.customerId to runId }
+        if (startedRunId != null) ids.forEach { active[it] = identity.customerId to startedRunId }
         val relayed = Relayed(opened.body)
         return Started(
             conversationId = header(CONVERSATION_ID).orEmpty(),
             messageId = header(MESSAGE_ID).orEmpty(),
             responseMessageId = responseMessageId,
-            runId = runId.orEmpty(),
+            runId = startedRunId.orEmpty(),
             instructionId = header(INSTRUCTION_ID),
             instructionVersion = header(INSTRUCTION_VERSION),
             frames = counted(relayed, config) { ids.forEach(active::remove) },
@@ -90,8 +90,8 @@ class EngineTurnRelay(
     }
 
     /** The non-streaming turn's response body, or null when the engine didn't take it. Throws when it did and its answer is lost ([EngineTurnsClient.completeTurn]). */
-    suspend fun complete(identity: EngineIdentity, requestJson: String): String? =
-        turns.completeTurn(identity, requestJson) ?: run { fallback(identity); null }
+    suspend fun complete(identity: EngineIdentity, requestJson: String, runId: String? = null): String? =
+        turns.completeTurn(identity, requestJson, runId) ?: run { fallback(identity); null }
 
     /** Stops an engine-path turn the caller started; false when [id] names none. */
     suspend fun cancel(customerId: String, id: String): Boolean {
@@ -157,7 +157,9 @@ class EngineTurnRelay(
 object EngineRuns {
     private const val PREFIX = "eng_"
 
-    fun newRunId(customerId: String): String = "$PREFIX${customerId}_${UUID.randomUUID().toString().replace("-", "")}"
+    fun newRunId(customerId: String): String = runId(customerId, UUID.randomUUID().toString().replace("-", ""))
+
+    fun runId(customerId: String, hex: String): String = "$PREFIX${customerId}_$hex"
 
     fun isEngineRun(runId: String): Boolean = runId.startsWith(PREFIX)
 

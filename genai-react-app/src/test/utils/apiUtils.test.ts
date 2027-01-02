@@ -589,6 +589,21 @@ describe('a change is sent again only when the server did nothing of it (UA-851)
         expect(getHostRefusal()?.code).toBe('ANSWER_LOST');
     });
 
+    it('a message whose answer is lost is sent again, the same each time', async () => {
+        serve(breaks, says(502, {}), says(200));
+        expect((await fetchWithRetry(url, { ...change, safeToRepeat: 'turn', body: '{"generationId":"g1"}' })).status).toBe(200);
+        expect((global.fetch as jest.Mock).mock.calls.map(([, init]) => init.body)).toEqual(Array(3).fill('{"generationId":"g1"}'));
+        expect(getHostRefusal()).toBeNull();
+    });
+
+    it.each<[string, Parameters<typeof serve>[0]]>([['no answer', breaks], ["a gateway's answer", says(502, {})]])(
+        'a message with %s at its last try is lost, so the page looks for it', async (_what, ends) => {
+            serve(ends);
+            const response = await fetchWithRetry(url, { ...change, safeToRepeat: 'turn', notice: false });
+            expect(tries()).toBe(4);
+            expect((await response.json()).code).toBe('ANSWER_LOST');
+        });
+
     it('with no network the change never left: it is sent again, and fails as a network error', async () => {
         online.mockReturnValue(false);
         serve(breaks);

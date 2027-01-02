@@ -45,6 +45,12 @@ data class GenerateTextRequest(
      * failing the generation.
      */
     val projectId: String? = null,
+
+    /**
+     * The caller's own id for this request, e.g. a new UUID. The same request sent again with it, as after a lost
+     * connection, is answered with the replies of the first one: no model runs, and is paid, twice.
+     */
+    val generationId: String? = null,
 )
 
 /**

@@ -6,7 +6,7 @@ import {
 } from "../models/generateText.models";
 
 import { fetchWithRetry } from "../utils/apiUtils";
-import { statusesToRepeatTurn } from "./generateTextStreamService";
+import { repeatsOfTurn } from "./generateTextStreamService";
 import { serverMessageErrorFrom } from "../utils/serverMessage";
 
 export async function generateText(
@@ -20,7 +20,7 @@ export async function generateText(
             Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify(request),
-        retryOn: statusesToRepeatTurn(request),
+        ...repeatsOfTurn(endpoints.generateText, request),
     })
 
     if (!response.ok) {
