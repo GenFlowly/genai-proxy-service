@@ -67,8 +67,6 @@ class SentTurns<T : Any>(private val most: Int = MOST) {
         }
     }
 
-    fun forget(turn: SentTurn) = synchronized(turns) { turns.remove(turn) }
-
     private fun forget(turn: SentTurn, mine: CompletableDeferred<T>) = synchronized(turns) { turns.remove(turn, mine) }
 
     private companion object {

@@ -211,7 +211,6 @@ fun Route.registerGenerateTextRoutes(
     }
 }
 
-
 /** The JSON of a response, as `call.respond` writes it. */
 private val BATCH_JSON = DefaultJson
 

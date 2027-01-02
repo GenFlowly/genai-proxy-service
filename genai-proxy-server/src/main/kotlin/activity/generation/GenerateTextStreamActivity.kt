@@ -37,8 +37,6 @@ private val logger = LoggerFactory.getLogger("GenerateTextStreamRoute")
 /** The web app's body as the engine's turn route reads it. */
 internal val engineJson = kotlinx.serialization.json.Json { explicitNulls = false }
 
-/** nginx's status for a client that went away before the response finished. */
-
 fun Route.registerGenerateTextStreamRoutes(
     generationOrchestrator: GenerationOrchestrator,
     customerProfileService: CustomerProfileService,
