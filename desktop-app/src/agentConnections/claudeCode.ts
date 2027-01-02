@@ -4,7 +4,7 @@ import type { AgentConnectionsForRun } from '../adapters/types';
 import { isObject, namesOf, readJsonObject, stringList } from './files';
 import { AGENT_HOME_ENV, type AgentHomes } from '../agentHomes';
 import { commandLine, folderKey, redactedAddress } from './redact';
-import type { AgentConnection, ConnectionScope, ConnectionStatus, HarnessFiles, HarnessReader, HarnessStatus, ReaderErrorCode, StatusRunner } from './types';
+import type { AgentConnection, ConnectionScope, ConnectionStatus, HarnessFiles, HarnessReader, HarnessStatus, ReaderErrorCode, StatusRunner, ToolPermission } from './types';
 
 const HARNESS = 'claude-code';
 /** Where an administrator's policy for Claude Code lives on a Mac (managed-settings.json, managed-mcp.json). */
@@ -97,7 +97,47 @@ const PRECEDENCE: Record<ConnectionScope, number> = { folder: 0, project: 1, use
  * uses there (the deepest folder's, then by PRECEDENCE), denied when the person turned that entry
  * off. An account connector the files don't list yet is named by its id.
  */
-function deniedNames(connections: readonly AgentConnection[], folder: string, off: ReadonlySet<string>): string[] {
+/**
+ * Claude Code's name for an MCP server in its tools' names: `mcp__<server>__<tool>`, the server's name
+ * with every character but letters, digits, `_` and `-` as `_` (`claude.ai Gmail` → `claude_ai_Gmail`).
+ */
+export function toolPrefix(serverName: string): string {
+  return `mcp__${serverName.replace(/[^A-Za-z0-9_-]/g, '_')}__`;
+}
+
+/** The server name Claude Code gives Claude in Chrome's tools. */
+export const CHROME_SERVER = 'claude-in-chrome';
+
+/** A tool's name as the MCP specification allows one (the page keeps no other): no comma, the flag's separator, no space, no rule syntax. */
+const PLAIN_TOOL = /^[A-Za-z0-9_.-]{1,128}$/;
+
+/**
+ * The person's Allow and Off for the tools of the connections a run in `folder` has, as Claude Code's
+ * tool names. A connection turned off gives none (its server isn't there); Ask gives none (the agent asks).
+ */
+function toolRules(connections: readonly AgentConnection[], folder: string, off: ReadonlySet<string>, permissions: ReadonlyMap<string, Record<string, ToolPermission>>): { allowedTools: string[]; disallowedTools: string[] } {
+  const used = new Map([...applying(connections, folder).values()].map((c) => [c.id, c]));
+  const allowedTools = new Set<string>();
+  const disallowedTools = new Set<string>();
+  for (const [id, byTool] of permissions) {
+    if (off.has(id)) continue;
+    const connection = used.get(id) ?? connections.find((c) => c.id === id && (c.kind === 'account' || c.kind === 'chrome'));
+    // An account connector only the status run found is known by its id alone, as deniedNames reads it.
+    const accountName = id.startsWith(`${HARNESS}:account:`) ? id.slice(`${HARNESS}:account:`.length) : '';
+    const server = connection ? (connection.kind === 'chrome' ? CHROME_SERVER : connection.name) : (accountName.startsWith(ACCOUNT_PREFIX) ? accountName : '');
+    if (!server) continue;
+    const prefix = toolPrefix(server);
+    for (const [tool, permission] of Object.entries(byTool)) {
+      if (!PLAIN_TOOL.test(tool)) continue;
+      if (permission === 'allow') allowedTools.add(`${prefix}${tool}`);
+      else if (permission === 'off') disallowedTools.add(`${prefix}${tool}`);
+    }
+  }
+  return { allowedTools: [...allowedTools].sort(), disallowedTools: [...disallowedTools].sort() };
+}
+
+/** The entry of each name that a run in `folder` has: a folder's own over a user-level one, the nearest folder first. */
+function applying(connections: readonly AgentConnection[], folder: string): Map<string, AgentConnection> {
   const here = new Set(folderAndParents(folder));
   /** How deep the entry's folder is when it is the run's folder or one above it; -1 for an entry of no folder, null for another folder's. */
   const depth = (c: AgentConnection): number | null => {
@@ -110,6 +150,11 @@ function deniedNames(connections: readonly AgentConnection[], folder: string, of
   for (const c of [...applies].sort((a, b) => PRECEDENCE[a.scope] - PRECEDENCE[b.scope] || depth(b)! - depth(a)!)) {
     if (!used.has(c.name)) used.set(c.name, c);
   }
+  return used;
+}
+
+function deniedNames(connections: readonly AgentConnection[], folder: string, off: ReadonlySet<string>): string[] {
+  const used = applying(connections, folder);
   const names = [...used.values()].filter((c) => off.has(c.id)).map((c) => c.name);
   const accountPrefix = `${HARNESS}:account:`;
   for (const id of off) {
@@ -316,12 +361,13 @@ export function claudeCodeReader(homes: AgentHomes, managedDir = CLAUDE_CODE_MAN
      * turned off (`off`, by id), Claude in Chrome when it is on for them and not turned off, and the
      * folder's own settings only when Claude Code trusts it. Nothing of the files is kept or logged.
      */
-    forRun(folder, off): AgentConnectionsForRun {
+    forRun(folder, off, permissions = new Map()): AgentConnectionsForRun {
       const { files: { connections }, root } = readFiles([folder]);
       return {
         deniedServerNames: deniedNames(connections, folder, off),
         chrome: claudeCodeChromeOn(root) && !off.has(CHROME_ID),
         folderTrusted: folderTrusted(root, folder),
+        ...toolRules(connections, folder, off, permissions),
       };
     },
 

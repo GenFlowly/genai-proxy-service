@@ -1,6 +1,6 @@
 import type { WebPreferences } from 'electron';
 import type { CliModels } from '../adapters/models';
-import type { HarnessListing } from '../agentConnections/types';
+import type { HarnessListing, ToolPermission } from '../agentConnections/types';
 import path from 'path';
 import { ConversationVendor, isConversationVendor, isVendor, Vendor, VENDOR_NAMES } from '../agent-data/model';
 import type { Device } from '../connectors/device';
@@ -107,6 +107,7 @@ export const BRIDGE_CHANNELS = {
   sendCrashReport: 'unbiase:send-crash-report',
   agentConnections: 'unbiase:agent-connections',
   setAgentConnectionOn: 'unbiase:set-agent-connection-on',
+  setAgentConnectionPermission: 'unbiase:set-agent-connection-permission',
 } as const;
 
 /** An envelope the page sends is a few kilobytes; anything larger is dropped unread. */
@@ -269,6 +270,7 @@ export interface SettingsBridgeDeps {
     list(refresh: boolean): Promise<HarnessListing[]>;
     unbiase(): Promise<UnbiaseConnectors>;
     setOn(connectionId: unknown, on: unknown): Promise<{ id: string; on: boolean }>;
+    setPermission(connectionId: unknown, tool: unknown, permission: unknown): Promise<{ id: string; tool: string; permission: ToolPermission | null }>;
   };
   log(event: string, fields: LogFields): void;
 }
@@ -797,6 +799,12 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
       deps.log('agent connection set', { connection: changed.id, on: changed.on });
       return changed;
     },
+    setAgentConnectionPermission: async (connectionId, tool, permission) => {
+      if (!deps.agentConnections) throw new Error('Not a connection of a coding agent on this Mac.');
+      const changed = await deps.agentConnections.setPermission(connectionId, tool, permission);
+      deps.log('agent connection tool set', { connection: changed.id, tool: changed.tool, permission: changed.permission ?? 'default' });
+      return changed;
+    },
   };
 }
 
@@ -958,6 +966,7 @@ export const CALL_ROUTES: Partial<Record<BridgeCall, readonly string[]>> = {
   removeAccountData: [SETTINGS_ROUTE],
   agentConnections: [SETTINGS_ROUTE],
   setAgentConnectionOn: [SETTINGS_ROUTE],
+  setAgentConnectionPermission: [SETTINGS_ROUTE],
 };
 
 /** Whether the page at `frameUrl` may make `call`: its path is one of the call's routes, or a page under one. */

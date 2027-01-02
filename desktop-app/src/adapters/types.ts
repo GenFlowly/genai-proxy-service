@@ -102,6 +102,8 @@ export interface StartOptions {
    * their own connections; without it, none of the folder's own settings and no Claude in Chrome.
    */
   agentConnections?: AgentConnectionsForRun;
+  /** Told once, at the start, the MCP tools the agent loaded, by its names: the Mac learns each connection's tools from them. */
+  onAgentTools?: (tools: string[]) => void;
 }
 
 /** The person's own connections a run starts with (P-UA-57). */
@@ -112,6 +114,10 @@ export interface AgentConnectionsForRun {
   chrome: boolean;
   /** Whether the agent trusts the run's folder, so its own settings, hooks and MCP servers load. */
   folderTrusted: boolean;
+  /** The agent's own tools the person set to Allow, in the agent's names (`mcp__linear-server__list_issues`): they run without asking. */
+  allowedTools: string[];
+  /** The agent's own tools the person set to Off: the run doesn't have them. Ask, or no choice, leaves the agent's own behaviour. */
+  disallowedTools: string[];
 }
 
 /**

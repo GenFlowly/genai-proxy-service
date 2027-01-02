@@ -6,5 +6,5 @@
 export { claudeCodeReader, CLAUDE_CODE_MANAGED_DIR } from './claudeCode';
 export { codexReader } from './codex';
 export { openCodeReader } from './opencode';
-export { AgentConnections, type AgentConnectionsDeps } from './service';
+export { AGENT_TOOLS_FILE, AgentConnections, type AgentConnectionsDeps } from './service';
 export * from './types';

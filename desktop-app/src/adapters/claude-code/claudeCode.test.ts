@@ -435,4 +435,11 @@ describe('Claude Code: every recorded line', () => {
   it('allows any system notice, since they carry no work', () => {
     expect(new ClaudeCodeParser().line('{"type":"system","subtype":"something_new"}')).toEqual([]);
   });
+
+  it('keeps the MCP tools Claude Code loaded, by its names, and no other tool (P-UA-57)', () => {
+    const parser = new ClaudeCodeParser();
+    expect(parser.mcpTools).toBeUndefined();
+    parser.line(JSON.stringify({ type: 'system', subtype: 'init', mcp_servers: [], tools: ['Read', 'Bash', 'mcp__grafana__search', 'mcp__claude_ai_Gmail__send_email', 42, `mcp__x__${'y'.repeat(300)}`] }));
+    expect(parser.mcpTools).toEqual(['mcp__grafana__search', 'mcp__claude_ai_Gmail__send_email']);
+  });
 });
