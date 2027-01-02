@@ -75,6 +75,11 @@ struct EditAgentView: View {
             await ProviderCatalog.shared.load(auth: auth)
             await model.open(getToken: auth.tokenSource())
         }
+        .task {
+            await ai.fetchRequestAgents(version: auth.cacheVersions?["requestAgents"])
+            let entries = (ai.requestAgents?.entries ?? []).compactMap(\.entry)
+            model.missingModels = entries.filter { $0.graphId == model.agent.graphId }.compactMap(\.missingModel)
+        }
         .onChange(of: auth.aiVendorAPIKeyStatusList) { _, statuses in model.keyStatuses = statuses }
         .onDisappear {
             model.leave()

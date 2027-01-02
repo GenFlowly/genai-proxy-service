@@ -24,6 +24,18 @@ struct NewAgentAndTryItTests {
         #expect(request.edges.contains(#""to":"__end__""#))
     }
 
+    @Test func aStepSaysThatItsModelIsGoneUntilItNamesAnother() {
+        let model = AgentEditorModel(newAgentNamed: "New agent")
+        func step(_ name: String, _ vendor: String = "OPENAI") -> GraphNode {
+            GraphNode(nodeId: "a", nodeType: "GENERATION", name: "a", config: #"{"model_preference":{"vendor":"\#(vendor)","model":"\#(name)"}}"#)
+        }
+        #expect(model.modelNote(step("gpt-4")) == nil)
+        model.missingModels = [MissingModel(aiVendor: "OPENAI", model: "gpt-4", runsOn: "gpt-5.4-nano")]
+        #expect(model.modelNote(step("gpt-4"))?.hasSuffix("this step runs on gpt-5.4-nano.") == true)
+        #expect(model.modelNote(step("gpt-4", "CLAUDE")) == nil)
+        #expect(model.modelNote(step("gpt-5.4-nano")) == nil)
+    }
+
     @Test func theSavePayloadLeavesOutWhatIsntSet() throws {
         var graph = StepsModel.blankGraph("Ask")
         graph.inputName = ""

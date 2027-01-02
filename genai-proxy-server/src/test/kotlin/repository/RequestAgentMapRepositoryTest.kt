@@ -2,6 +2,8 @@ package com.genflowly.repository
 
 import com.genflowly.DynamoDBConstants
 import com.genflowly.SYSTEM_SCOPE
+import com.genflowly.models.AIVendor
+import com.genflowly.models.MissingModel
 import com.genflowly.models.RequestAgentMapEntry
 import io.mockk.every
 import io.mockk.mockk
@@ -9,6 +11,7 @@ import kotlinx.coroutines.test.runTest
 import mu.KLogger
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.GetItemResponse
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
@@ -84,6 +87,33 @@ class RequestAgentMapRepositoryTest {
             DynamoDBConstants.REQUEST_AGENT_SCOPE_KEY,
             query.expressionAttributeNames()["#scope"]
         )
+    }
+
+    @Test
+    fun `a missing model is noted on the customer's own row, while it still runs that agent`() = runTest {
+        val missing = MissingModel(AIVendor.OPENAI, "gpt-4", runsOn = "gpt-5.4-nano")
+        val updates = mutableListOf<UpdateItemRequest>()
+        every { client.updateItem(capture(updates)) } returns UpdateItemResponse.builder().build()
+
+        assertTrue(repository.saveMissingModel("CU1", "TITLE", "GRP1", missing))
+        assertTrue(repository.saveMissingModel("CU1", "TITLE", "GRP1", null))
+
+        updates.forEach {
+            assertEquals("CU1", it.key()[DynamoDBConstants.REQUEST_AGENT_SCOPE_KEY]?.s())
+            assertEquals("graphId = :graphId", it.conditionExpression())
+            assertEquals("GRP1", it.expressionAttributeValues()[":graphId"]?.s())
+        }
+        assertEquals("REMOVE missingModel", updates[1].updateExpression())
+        every { client.getItem(any<GetItemRequest>()) } returns GetItemResponse.builder().item(mapOf(
+            DynamoDBConstants.REQUEST_AGENT_SCOPE_KEY to s("CU1"),
+            DynamoDBConstants.REQUEST_AGENT_REQUEST_TYPE_KEY to s("TITLE"),
+            DynamoDBConstants.REQUEST_AGENT_GRAPH_ID_KEY to s("GRP1"),
+            DynamoDBConstants.REQUEST_AGENT_MISSING_MODEL_KEY to updates[0].expressionAttributeValues()[":missing"]!!,
+        )).build()
+        assertEquals(missing, repository.getMapEntry("CU1", "TITLE")?.missingModel)
+
+        every { client.updateItem(any<UpdateItemRequest>()) } throws ConditionalCheckFailedException.builder().build()
+        assertFalse(repository.saveMissingModel("CU1", "TITLE", "GRP1", missing))
     }
 
     @Test

@@ -247,6 +247,14 @@ final class AgentEditorModel: ObservableObject {
     var categoryChoices: [AgentCategory] { hasCodingStep ? [.code] : AgentCategory.allCases.filter { $0 != .code } }
 
     var issues: [GraphIssue] { GraphValidation.validate(graph) }
+
+    /// Said on a step that still names a missing model; the agent can be saved all the same.
+    func modelNote(_ node: GraphNode) -> String? {
+        guard !missingModels.isEmpty, let named = AgentGraph.config(of: node).object("model_preference") else { return nil }
+        let gone = missingModels.first { $0.model == named.string("model") && $0.aiVendor == named.string("vendor")?.uppercased() }
+        return gone.map { L("agentsPage.graphEditorPage.modelGone", ["model": $0.runsOn]) }
+    }
+
     var publishedVersion: Int { agent.version ?? 1 }
 
     /// The check's values with this session's renames, and the person's message under its name.
@@ -481,6 +489,8 @@ final class AgentEditorModel: ObservableObject {
 
     /// The account's key statuses, for the vendors a step may pick.
     @Published var keyStatuses: [AIVendorAPIKeyStatus] = []
+    /// The models that this agent names and their vendors no longer have, as its last background runs found out.
+    @Published var missingModels: [MissingModel] = []
 
     private var validKeyStatuses: [AIVendorAPIKeyStatus] {
         keyStatuses.filter { $0.status == APIKeyStatus.valid || $0.isAPIKeyValid == true }

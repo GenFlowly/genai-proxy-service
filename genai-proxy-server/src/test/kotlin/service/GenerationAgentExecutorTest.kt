@@ -9,6 +9,7 @@ import com.genflowly.models.CustomerAccount
 import com.genflowly.models.ModelCatalogEntry
 import com.genflowly.models.PrimaryAIProvider
 import com.genflowly.models.RequestType
+import com.genflowly.models.MissingModel
 import com.genflowly.models.ResolvedAgent
 import com.genflowly.models.SystemApiKey
 import com.genflowly.models.SystemKeyKind
@@ -65,9 +66,11 @@ class GenerationAgentExecutorTest {
             prices[secondArg<String>()]?.let { ModelCatalogEntry(secondArg(), null, null, inputCostPerMTok = it) }
         }
     }
+    private val missingModels = mockk<MissingModels>(relaxed = true)
     private val executor =
         GenerationAgentExecutor(
             credentials, RequestAgentSeeds(), pool, accounts, retrievalClient, keyUsage = keyUsage, holds = holds, catalog = catalog,
+            missingModels = missingModels,
         )
 
     private fun agent(
@@ -222,6 +225,33 @@ class GenerationAgentExecutorTest {
         assertEquals("gpt-5.6-sol", run(forked))
 
         assertEquals(listOf("gpt-4", "gpt-5.6-sol", "gpt-5.6-sol"), asked)
+    }
+
+    @Test
+    fun `the customer is told which model their own agent misses and which runs, until it answers again`() = runTest {
+        primary(AIVendor.OPENAI)
+        vendorWithout("gpt-4")
+        val forked = agent(AIConfig(AIVendor.OPENAI, "gpt-4"), customerOverride = true)
+        val missing = MissingModel(AIVendor.OPENAI, "gpt-4", runsOn = "gpt-5.6-sol")
+
+        run(forked)
+        run(forked)
+        coVerify(exactly = 2) { missingModels.note("CU1", forked, missing) }
+
+        vendorWithout()
+        holds.forget("CU1")
+        run(forked)
+        coVerify(exactly = 1) { missingModels.note("CU1", forked, null) }
+    }
+
+    @Test
+    fun `nobody is told of a System agent's model, nor of a run that didn't try the agent's`() = runTest {
+        primary(AIVendor.OPENAI)
+        vendorWithout("gpt-5.6-sol")
+        run(agent())
+        primary(AIVendor.CLAUDE)
+        run(agent(AIConfig(AIVendor.OPENAI, "gpt-4"), customerOverride = true))
+        coVerify(exactly = 0) { missingModels.note(any(), any(), any()) }
     }
 
     @Test

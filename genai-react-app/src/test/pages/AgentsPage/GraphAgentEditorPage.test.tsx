@@ -155,6 +155,13 @@ jest.mock('../../../hooks/queries/useOwnTools', () => ({
     useOwnTools: () => ({ data: mockOwnTools }),
 }));
 
+const mockRequestAgents = {
+    entries: [{ entry: { graphId: 'graph-001', missingModel: { aiVendor: 'OPENAI', model: 'gpt-4', runsOn: 'gpt-5.4-nano' } } }],
+};
+jest.mock('../../../hooks/queries/useRequestAgents', () => ({
+    useRequestAgents: () => ({ data: mockRequestAgents }),
+}));
+
 jest.mock('../../../hooks/queries/useProviderCatalog', () => ({
     useProviderCatalog: () => ({
         data: {
@@ -412,6 +419,22 @@ describe('GraphAgentEditorPage', () => {
     test('passes the account’s own tools to the Tools tab', async () => {
         await renderLoadedEditor();
         expect(mockEditorProps.ownTools).toEqual(mockOwnTools);
+    });
+
+    test('a step that names a retired model says so, and which model runs, until it names another', async () => {
+        await renderLoadedEditor();
+        expect(mockEditorProps.stepNotes).toEqual({});
+        const graph = emittedFrom(baseAgent);
+        const naming = (model: string) => ({
+            ...graph,
+            nodes: graph.nodes.map((n: { config: string }, i: number) => (i === 0
+                ? { ...n, config: JSON.stringify({ model_preference: { vendor: 'OPENAI', model } }) } : n)),
+        });
+        act(() => mockEditorProps.onDraftChange(naming('gpt-4')));
+        expect(Object.keys(mockEditorProps.stepNotes)).toEqual([graph.nodes[0].nodeId]);
+        expect(mockEditorProps.stepNotes[graph.nodes[0].nodeId]).toContain('this step runs on gpt-5.4-nano');
+        act(() => mockEditorProps.onDraftChange(naming('gpt-5.4-nano')));
+        expect(mockEditorProps.stepNotes).toEqual({});
     });
 
     test('saving a helper calls the helpers API and reloads the library; a helper in use comes back with its agents', async () => {

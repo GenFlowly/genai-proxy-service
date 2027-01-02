@@ -232,6 +232,7 @@
 "agentsPage.nodeTypes.resultRanker" = "Result Ranker";
 "agentsPage.nodeTypes.retrieval" = "Retrieval";
 "agentsPage.graphEditorPage.backToAgents" = "Back to Agents";
+"agentsPage.graphEditorPage.modelGone" = "This model is no longer available. Choose another one. Until then, this step runs on {{model}}.";
 "agentsPage.graphEditorPage.categoryLabel" = "Category";
 "agentsPage.graphEditorPage.conditions.needsRewrite" = "Needs rewrite";
 "agentsPage.graphEditorPage.conditions.needsMoreContext" = "Needs more context";

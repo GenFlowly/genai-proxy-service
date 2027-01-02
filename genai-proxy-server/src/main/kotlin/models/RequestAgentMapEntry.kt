@@ -7,6 +7,10 @@ import kotlinx.serialization.Serializable
 fun mapKeyFor(graphName: String?, requestType: RequestType): String =
     graphName?.takeIf { it.isNotBlank() } ?: "Custom${requestType.name}"
 
+/** A model that its vendor no longer has for the account, and the one that answers instead. */
+@Serializable
+data class MissingModel(val aiVendor: AIVendor, val model: String, val runsOn: String)
+
 /** One row of the RequestAgentMap table: (scope, requestType) → agent graph. */
 @Serializable
 data class RequestAgentMapEntry(
@@ -17,7 +21,9 @@ data class RequestAgentMapEntry(
     val enabled: Boolean = true,
     val updatedBy: String? = null,
     val createdAt: String? = null,
-    val updatedAt: String? = null
+    val updatedAt: String? = null,
+    /** The model that the customer's agent names and their last run of the action didn't find. */
+    val missingModel: MissingModel? = null,
 )
 
 @Serializable
@@ -41,6 +47,8 @@ data class ResolvedAgent(
     val maxTokens: Int? = null,
     /** True when the customer pointed this action at their own agent, false for the SYSTEM default. */
     val customerOverride: Boolean = false,
+    /** What the mapping says of [modelPreference] so far. */
+    val missingModel: MissingModel? = null,
 )
 
 /**

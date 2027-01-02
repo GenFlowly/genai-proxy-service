@@ -4,16 +4,21 @@ import com.genflowly.DynamoDBConstants.REQUEST_AGENT_ENABLED_KEY
 import com.genflowly.DynamoDBConstants.REQUEST_AGENT_GRAPH_ID_KEY
 import com.genflowly.DynamoDBConstants.REQUEST_AGENT_MAP_KEY
 import com.genflowly.DynamoDBConstants.REQUEST_AGENT_MAP_TABLE
+import com.genflowly.DynamoDBConstants.REQUEST_AGENT_MISSING_MODEL_KEY
 import com.genflowly.DynamoDBConstants.REQUEST_AGENT_REQUEST_TYPE_KEY
 import com.genflowly.DynamoDBConstants.REQUEST_AGENT_SCOPE_KEY
 import com.genflowly.DynamoDBConstants.REQUEST_AGENT_UPDATED_BY_KEY
+import com.genflowly.models.MissingModel
 import com.genflowly.models.RequestAgentMapEntry
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import mu.KLogger
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException
 import software.amazon.awssdk.services.dynamodb.model.DeleteItemRequest
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
@@ -74,7 +79,8 @@ class RequestAgentMapRepository(
                                 "$REQUEST_AGENT_GRAPH_ID_KEY = :graphId, " +
                                 "$REQUEST_AGENT_ENABLED_KEY = :enabled, " +
                                 "$REQUEST_AGENT_UPDATED_BY_KEY = :by, " +
-                                "updatedAt = :now, createdAt = if_not_exists(createdAt, :now)"
+                                "updatedAt = :now, createdAt = if_not_exists(createdAt, :now) " +
+                                "REMOVE $REQUEST_AGENT_MISSING_MODEL_KEY"
                     )
                     .expressionAttributeValues(mapOf(
                         ":mapKey" to AttributeValue.builder().s(entry.mapKey).build(),
@@ -128,6 +134,26 @@ class RequestAgentMapRepository(
         }
     }
 
+    /** Notes on [scope]'s mapping what its agent's model came to. False when the action runs another agent by now. */
+    suspend fun saveMissingModel(scope: String, requestType: String, graphId: String, missing: MissingModel?): Boolean = withContext(Dispatchers.IO) {
+        val values = mutableMapOf(":graphId" to AttributeValue.builder().s(graphId).build())
+        missing?.let { values[":missing"] = AttributeValue.builder().s(Json.encodeToString(it)).build() }
+        try {
+            dynamoDbClient.updateItem(
+                UpdateItemRequest.builder()
+                    .tableName(REQUEST_AGENT_MAP_TABLE)
+                    .key(keyOf(scope, requestType))
+                    .updateExpression(if (missing == null) "REMOVE $REQUEST_AGENT_MISSING_MODEL_KEY" else "SET $REQUEST_AGENT_MISSING_MODEL_KEY = :missing")
+                    .conditionExpression("$REQUEST_AGENT_GRAPH_ID_KEY = :graphId")
+                    .expressionAttributeValues(values)
+                    .build()
+            )
+            true
+        } catch (e: ConditionalCheckFailedException) {
+            false
+        }
+    }
+
     suspend fun deleteMapEntry(scope: String, requestType: String) = withContext(Dispatchers.IO) {
         dynamoDbClient.deleteItem(
             DeleteItemRequest.builder()
@@ -155,7 +181,8 @@ class RequestAgentMapRepository(
             enabled = item[REQUEST_AGENT_ENABLED_KEY]?.bool() ?: true,
             updatedBy = item[REQUEST_AGENT_UPDATED_BY_KEY]?.s()?.takeIf { it.isNotBlank() },
             createdAt = item["createdAt"]?.s(),
-            updatedAt = item["updatedAt"]?.s()
+            updatedAt = item["updatedAt"]?.s(),
+            missingModel = item[REQUEST_AGENT_MISSING_MODEL_KEY]?.s()?.let { runCatching { Json.decodeFromString<MissingModel>(it) }.getOrNull() },
         )
     }
 }

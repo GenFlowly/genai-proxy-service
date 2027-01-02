@@ -23,6 +23,8 @@ export interface CustomerRequestAgentEntry {
     graphId: string
     enabled: boolean
     updatedAt?: string | null
+    /** The model that the account's own agent names and its vendor no longer has, and the one that runs instead. */
+    missingModel?: { aiVendor: string; model: string; runsOn: string } | null
 }
 
 export interface CustomerRequestAgentStatus {

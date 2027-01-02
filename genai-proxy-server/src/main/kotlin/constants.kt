@@ -495,6 +495,7 @@ object DynamoDBConstants {
     const val REQUEST_AGENT_GRAPH_ID_KEY = "graphId"
     const val REQUEST_AGENT_ENABLED_KEY = "enabled"
     const val REQUEST_AGENT_UPDATED_BY_KEY = "updatedBy"
+    const val REQUEST_AGENT_MISSING_MODEL_KEY = "missingModel"
 }
 
 // Custom response headers forming part of the API contract. Every header
