@@ -1284,6 +1284,11 @@ export class DynamoDBStack extends cdk.Stack {
             attributeName: 'expiresAt',
             enabled: true,
         };
+        // The proxy sets expiresAt on a finished deletion job only, and takes it off one that starts again.
+        (purgeJobsTable.node.defaultChild as dynamodb.CfnTable).timeToLiveSpecification = {
+            attributeName: 'expiresAt',
+            enabled: true,
+        };
         // The proxy sets each report's expiresAt (CONTENT_REPORT_RETENTION_DAYS after it was filed or resolved).
         (contentReportsTable.node.defaultChild as dynamodb.CfnTable).timeToLiveSpecification = {
             attributeName: 'expiresAt',
