@@ -174,10 +174,14 @@ export function vaultHalf(deps: VaultHalfDeps) {
       return { body: Buffer.from(JSON.stringify(metadata), 'utf8'), headers, ...(typed && { commit }) };
     },
 
-    /** The sidecar's answer as the page gets it: a connector list or a new connector with this Mac's part laid over. */
-    async after(request: FacadeRequest, response: Response): Promise<Response> {
+    /** Ends the call's draft, whatever became of the call: a relay that threw or went unanswered leaves none usable (UA-962). */
+    settled(request: FacadeRequest): void {
       const draft = drafting.get(request);
       if (draft) deps.drafts.revoke(draft);
+    },
+
+    /** The sidecar's answer as the page gets it: a connector list or a new connector with this Mac's part laid over. */
+    async after(request: FacadeRequest, response: Response): Promise<Response> {
       const removed = removing.get(request);
       if (response.ok && removed && !builtIn(removed)) {
         await deps.items.load(request.partition);

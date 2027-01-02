@@ -16,7 +16,6 @@ import com.genflowly.lane.InstructionsStack
 import com.genflowly.models.IndexEvent
 import com.genflowly.models.ShareRole
 import com.genflowly.providers.IndexEventQueue
-import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.repository.BuildSyncSequenceRepository
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.EntityVersionRepository
@@ -87,15 +86,14 @@ class SyncedItemsReachTheIndexContractTest {
         }
         private val events = IndexEvents(IndexSaves(on = true), queue, jobs, scope) { now }
         val items = InstructionsStack(ddb, events)
-        private val engine = mockk<RetrievalServerClient>(relaxed = true).also { coEvery { it.deleteMemoryVectors(any(), any()) } returns true }
         private val sequence = BuildSyncSequenceRepository(ddb, logger)
         private val conversations = ConversationRepository(ddb, logger, mockk(relaxed = true), sequence)
         private val chats = ConversationService(conversations, items.shares, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), ContentFilter(emptyList()))
         private val purge = PurgeRepository(ddb, logger)
-        private val deletions = ContentDeletionService(jobs, runner, purge, mockk(relaxed = true), engine, scope, index = events) { now }
+        private val deletions = ContentDeletionService(jobs, runner, purge, mockk(relaxed = true), scope, index = events) { now }
         private val log = MemoryOpLog(ddb, sequence)
         private val memoryRows = MemoryRepository(ddb, logger, EntityVersionRepository(ddb, logger), log)
-        private val cleanup = MemoryCleanup(jobs, runner, memoryRows, chats, purge, engine, scope, index = events) { now }
+        private val cleanup = MemoryCleanup(jobs, runner, memoryRows, chats, purge, scope, index = events) { now }
         private val fixture = AgentSpecFixture()
         private val sync = BuildSyncService(
             conversations, mockk(relaxed = true), mockk(relaxed = true),
@@ -243,14 +241,4 @@ class SyncedItemsReachTheIndexContractTest {
         }
     }
 
-    @Test
-    fun `a deleted part's and a deleted instruction's vectors go at once too, as their creator's`() = runBlocking {
-        with(Server()) {
-            val (partId, instructionId) = ids(pushAll())
-            push(ada, "tombstones" to listOf(tombstone("instructions", instructionId), tombstone("parts", partId)).joinToString(","))
-            coVerify(exactly = 1) { items.retrieval.deletePartVectors(ada, partId) }
-            coVerify(exactly = 1) { items.retrieval.deleteInstructionVectors(ada, instructionId) }
-            assertFalse(heard().isEmpty())
-        }
-    }
 }

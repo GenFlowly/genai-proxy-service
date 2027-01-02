@@ -5,7 +5,6 @@ import com.genflowly.messages.SearchMessage
 import com.genflowly.messages.refusal
 import com.genflowly.messages.respondMessage
 import com.genflowly.messages.respondRefusal
-import com.genflowly.models.api.DeleteIndexedChatsResponse
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.OlderItemsResponse
 import com.genflowly.models.api.StatusResponse
@@ -76,24 +75,24 @@ fun Route.registerIndexingRoutes(
         delete(Routes.INDEXED_CHATS, {
             tags("Indexing")
             summary = "Delete indexed chats"
-            description = "Removes every chat the customer's vector DB holds for search. " +
+            description = "Has the index remove every chat the customer's vector DB holds for search, within minutes. " +
                 "Whether new chats are indexed is the indexChats preference. " +
                 "Web-app only: requires an Auth0 JWT."
             response {
                 code(HttpStatusCode.OK) {
-                    description = "Indexed chats deleted"
-                    body<DeleteIndexedChatsResponse>()
+                    description = "They are being deleted, even while the vector DB can't be reached"
+                    body<StatusResponse>()
                 }
                 code(HttpStatusCode.InternalServerError) {
-                    description = "The vector DB could not be cleared"
+                    description = "The deletion could not be stored"
                     body<ErrorResponse>()
                 }
             }
         }) {
             try {
                 val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
-                val deleted = indexedChats.delete(customerId)
-                call.respond(HttpStatusCode.OK, DeleteIndexedChatsResponse(status = "success", deleted = deleted))
+                indexedChats.delete(customerId)
+                call.respond(HttpStatusCode.OK, StatusResponse("success"))
             } catch (e: Exception) {
                 e.refusal()?.let { return@delete call.respondRefusal(it) }
                 logger.error("Error deleting indexed chats", e.redactedForLog())

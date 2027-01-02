@@ -63,6 +63,7 @@ class ContextSnapshotServiceTest {
     init {
         coEvery { profiles.getContextSettings(cust) } answers { settings }
         coEvery { conversations.getThreadMessage(conv, any()) } answers { messages[secondArg()]?.forThread() }
+        coEvery { conversations.getThreadIdsBefore(conv, any()) } returns emptyList()
         coEvery { conversations.getThreadMessageBefore(conv, any()) } answers {
             // As the walk numbers them here: in the order they were made.
             val made = messages.keys.toList()

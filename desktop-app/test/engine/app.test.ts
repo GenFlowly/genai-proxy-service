@@ -1,7 +1,9 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { agentRecord, enginePin, gateFor, PIN_FILE, SOURCE_VENV_PYTHON } from '../../src/engine/app';
+import { agentRecord, enginePin, gateFor, heldKeyNames, PIN_FILE, SOURCE_VENV_PYTHON } from '../../src/engine/app';
+import { connectorKeys } from '../helpers/connectorKeys';
+import { MemoryVault } from '../../src/runner/secrets';
 import { execFileSync } from 'child_process';
 import { LOG_MARK } from '../../src/engine/contract';
 import { COUNTERS_FILE, counterLines, diagnosticsFileName, exportDiagnostics } from '../../src/engine/diagnostics';
@@ -207,5 +209,16 @@ describe('the engine in the app', () => {
       expect(cleaned).toBeGreaterThan(0);
       expect(cleaned).toBeLessThan(main.indexOf('new RunnerLog('));
     });
+  });
+
+  it("names a partition's connector keys only while the app works for that partition (UA-962)", async () => {
+    const keys = connectorKeys(new MemoryVault());
+    await keys.set('cus_a', 'GITHUB', { token: 'a-value-never-listed' }, []);
+    const inUse = new Set(['cus_a']);
+    const names = heldKeyNames(keys, (partition) => inUse.has(partition));
+    expect(await names('cus_a')).toEqual({ GITHUB: ['token'] });
+    inUse.clear();
+    expect(await names('cus_a')).toEqual({});
+    expect(JSON.stringify(await names('cus_a'))).not.toContain('a-value');
   });
 });

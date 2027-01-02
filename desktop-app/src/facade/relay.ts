@@ -136,7 +136,6 @@ export async function relay(link: EngineLink, call: RelayCall, waitMs = READY_WA
   const body = call.body && !reads ? call.body : null;
   const request: EngineRequest = {
     method: call.method,
-    ...(!reads && { fresh: true }),
     path: `${call.url.pathname}${call.url.search}`,
     // Node states no length for a DELETE's body, which the sidecar then reads as the next call.
     headers: { ...relayHeaders(call.headers, call.identity), ...(body && { 'content-length': String(body.length) }) },

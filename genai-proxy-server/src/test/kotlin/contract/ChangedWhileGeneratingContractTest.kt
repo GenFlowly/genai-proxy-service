@@ -174,7 +174,7 @@ class ChangedWhileGeneratingContractTest {
     private inner class Learning(withLog: Boolean) {
         val memories = MemoryRepository(ddb, logger, versions, if (withLog) MemoryOpLog(ddb, sequence) else null)
         private val jobs = PurgeJobRepository(ddb)
-        private val cleanup = MemoryCleanup(jobs, PurgeJobRunner(jobs), memories, mockk(relaxed = true), purge, mockk(relaxed = true), scope)
+        private val cleanup = MemoryCleanup(jobs, PurgeJobRunner(jobs), memories, mockk(relaxed = true), purge, scope)
         val service = MemoryService(
             memories, mockk { coEvery { getMemoryPreferences(any()) } returns StoredMemoryPreferences() }, cleanup,
             mockk(relaxed = true), mockk(relaxed = true), scope,

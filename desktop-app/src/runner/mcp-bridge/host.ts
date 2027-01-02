@@ -468,7 +468,7 @@ export class McpHost {
         if (this.connectorCalls >= MAX_CONNECTOR_CALLS) return refuse('CODING_MCP_CALL_LIMIT', `This run has made its ${MAX_CONNECTOR_CALLS} connector calls.`);
         this.connectorCalls++;
         const started = Date.now();
-        const ticket = engine.tickets.mint({ partition, connectorId: connector.id, permit, ...(this.options.by && { by: this.options.by }), signal: ended });
+        const ticket = engine.tickets.mint({ partition, connectorId: connector.id, credentialRef: connector.credentialRef ?? '', permit, ...(this.options.by && { by: this.options.by }), signal: ended });
         try {
           const answer = await engine.call(partition, connector.id, tool, args, ticket.value, ended).catch((): EngineConnectorAnswer => ({ text: '', isError: true, code: ENGINE_NOT_RUNNING }));
           if (answer.code) {

@@ -15,6 +15,7 @@ export type AdapterErrorCode =
   | 'CODING_AGENT_CLI_SIGNED_OUT'
   | 'CODING_AGENT_MODEL_UNKNOWN'
   | 'CODING_AGENT_UNSUPPORTED_VERSION'
+  | 'CODING_AGENT_APPROVAL_TOOL_BLOCKED'
   | 'CODING_AGENT_FAILED';
 
 export interface AdapterProblem {
@@ -59,7 +60,8 @@ export interface StartOptions {
   maxBudgetUsd?: number;
   /**
    * The MCP servers the job allows, and the job's temporary folder: the adapter writes the CLI's
-   * MCP setup there (the runner deletes the folder). The CLI's own MCP list stays off either way.
+   * MCP setup there (the runner deletes the folder). They are added to the CLI's own connections
+   * where the CLI takes its own (agentConnections).
    */
   mcp?: { dir: string; servers: McpStdioServer[] };
   /**
@@ -95,6 +97,27 @@ export interface StartOptions {
    * folder per skill, copied for the run, inside a plugin layout (`dir`'s parent is the plugin root).
    */
   skills?: { dir: string; names: string[] };
+  /**
+   * What the run takes from the person's own coding agent (P-UA-57), for the CLIs that start with
+   * their own connections; without it, none of the folder's own settings and no Claude in Chrome.
+   */
+  agentConnections?: AgentConnectionsForRun;
+  /** Told once, at the start, the MCP tools the agent loaded, by its names: the Mac learns each connection's tools from them. */
+  onAgentTools?: (tools: string[]) => void;
+}
+
+/** The person's own connections a run starts with (P-UA-57). */
+export interface AgentConnectionsForRun {
+  /** The agent's names of the connections turned off for Unbiase runs (`grafana`, `plugin:figma:figma`, `claude.ai Gmail`). */
+  deniedServerNames: string[];
+  /** Whether the person has Claude in Chrome on. */
+  chrome: boolean;
+  /** Whether the agent trusts the run's folder, so its own settings, hooks and MCP servers load. */
+  folderTrusted: boolean;
+  /** The agent's own tools the person set to Allow, in the agent's names (`mcp__linear-server__list_issues`): they run without asking. */
+  allowedTools: string[];
+  /** The agent's own tools the person set to Off: the run doesn't have them. Ask, or no choice, leaves the agent's own behaviour. */
+  disallowedTools: string[];
 }
 
 /**
@@ -126,7 +149,8 @@ export type AgentEvent =
   /** Any other tool (a search, a fetch), or a tool the CLI refused. */
   | { type: 'tool'; status: 'used' | 'refused' | 'failed'; tool: string; text?: string }
   /** A call to a local MCP server's tool: tool is mcp__<server>__<tool>. */
-  | { type: 'mcp_call'; status: 'used' | 'refused' | 'failed'; server: string; tool: string; arguments: string; text?: string; durationMs?: number }
+  /** `agentHeld`: the server is one of the agent's own connections, not one of the run's (UA-984): what it sent and read stays on this Mac. */
+  | { type: 'mcp_call'; status: 'used' | 'refused' | 'failed'; server: string; tool: string; arguments: string; text?: string; durationMs?: number; agentHeld?: true }
   /** A question to the person (UA-480): asked when the CLI calls for it, answered once the reply is in. */
   | { type: 'question'; status: 'asked' | 'answered'; text: string; answer?: string }
   | { type: 'error'; code: AdapterErrorCode; text: string }

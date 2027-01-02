@@ -130,7 +130,9 @@ export class ConnectorDrafts {
 export interface Ticket {
   partition: string;
   connectorId: string;
-  /** The run's answers about the connector's address and key, asked with purpose `run`. */
+  /** The key the run's answers are about: the connector's credentialRef when the run started. */
+  credentialRef: string;
+  /** The run's answers about the connector's address and that key, asked with purpose `run`. */
   permit: Permit;
   by?: AskedBy;
   signal?: AbortSignal;
@@ -233,14 +235,60 @@ const credentialsIn = (template: unknown): Set<string> =>
   new Set(typeof template === 'string' ? [...template.matchAll(PLACEHOLDER)].filter((m) => m[1] === 'credential').map((m) => m[2]) : []);
 
 /** Whether `path`, as the engine rendered it, is the saved template's: each placeholder one percent-encoded piece of one segment, no dot segment. */
+/** The longest path a rendered operation may have: the engine renders none near it, and a longer one is refused unread. */
+const MAX_PATH_CHARS = 8_192;
+
+/** WHATWG's path percent-encode set (C0 controls, space, " # < > ? ` { } and everything past ~): a literal of the template as the path carries it. */
+function encodedLike(literal: string): string {
+  let out = '';
+  for (const char of literal) {
+    const code = char.codePointAt(0)!;
+    out += code <= 0x20 || code > 0x7e || '"#<>?`{}'.includes(char)
+      ? [...new TextEncoder().encode(char)].map((byte) => `%${byte.toString(16).toUpperCase().padStart(2, '0')}`).join('')
+      : char;
+  }
+  return out;
+}
+
+/**
+ * Whether `segment` is `pieces` with anything but `/ ? #` between each two of them: a glob with `*` only,
+ * matched left to right in O(length × pieces), never backtracking (UA-962: a crafted template and path
+ * must not hold Electron's main thread).
+ */
+function segmentMatches(pieces: readonly string[], segment: string): boolean {
+  if (pieces.length === 1) return segment === pieces[0];
+  const first = pieces[0];
+  const last = pieces[pieces.length - 1];
+  if (segment.length < first.length + last.length || !segment.startsWith(first) || !segment.endsWith(last)) return false;
+  let at = first.length;
+  const end = segment.length - last.length;
+  for (const piece of pieces.slice(1, -1)) {
+    const found = segment.indexOf(piece, at);
+    if (found < 0 || found + piece.length > end) return false;
+    at = found + piece.length;
+  }
+  return true;
+}
+
 export function pathMatches(template: string, path: string): boolean {
-  if (/[?#\\]/.test(path) || path.split('/').some((segment) => /^(?:\.|%2e){1,2}$/i.test(segment))) return false;
-  const pattern = template.split(PLACEHOLDER).reduce<{ out: string; skip: number }>((acc, piece, i) => {
-    if (acc.skip) return { out: acc.out, skip: acc.skip - 1 };
-    if (i % 3 === 0) return { out: acc.out + piece.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), skip: 0 };
-    return { out: `${acc.out}[^/?#]*`, skip: 1 };
-  }, { out: '', skip: 0 }).out;
-  return new RegExp(`^${pattern}$`).test(path) || (template === '' && path === '/');
+  if (path.length > MAX_PATH_CHARS || /[?#\\]/.test(path) || path.split('/').some((segment) => /^(?:\.|%2e){1,2}$/i.test(segment))) return false;
+  if (template === '' && path === '/') return true;
+  // Each placeholder stands for what one segment's part may be: nothing with / ? # in it, so the segments line up one to one.
+  const literals = template.split(PLACEHOLDER).filter((_piece, i) => i % 3 === 0).map(encodedLike);
+  const segments = path.split('/');
+  const templateSegments: string[][] = [[]];
+  literals.forEach((literal, i) => {
+    const parts = literal.split('/');
+    if (i > 0) {
+      const current = templateSegments[templateSegments.length - 1];
+      current.push(parts[0]);
+    } else {
+      templateSegments[0].push(parts[0]);
+    }
+    for (const part of parts.slice(1)) templateSegments.push([part]);
+  });
+  if (templateSegments.length !== segments.length) return false;
+  return templateSegments.every((pieces, i) => segmentMatches(pieces, segments[i]));
 }
 
 const lower = (name: string) => name.toLowerCase();
@@ -311,7 +359,10 @@ export class ConnectorGateway {
     try {
       const subject = await this.subject(partition, route);
       fields = { route: subject.route, kind: subject.kind };
-      const ticket = route.draft ? null : this.ticket(req, partition, subject.connectorId!);
+      // A run's answers hold for the key they were given about. When the saved connector names another key now, the
+      // question is asked again, about the key this call would send (the key and the answer come from one copy).
+      const minted = route.draft ? null : this.ticket(req, partition, subject.connectorId!);
+      const ticket = minted && minted.credentialRef === subject.credentialRef ? minted : null;
       const by = ticket?.by ?? this.agent(req);
       const purpose: AddressPurpose = route.draft ? 'connect' : ticket ? 'run' : 'agent';
       const signal = ticket?.signal ? AbortSignal.any([ticket.signal, left.signal]) : left.signal;

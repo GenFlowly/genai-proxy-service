@@ -48,6 +48,15 @@
  * "appendSystemPrompt": <the --append-system-prompt-file's text, or null>, "mcpConfig": <the
  * --mcp-config file's text, or null>, "env": {...}}, so an end-to-end test can see what the CLI was
  * given after its run's folder is gone.
+ *
+ * Claude Code's init event lists the MCP servers it started with, and the fake lists them as Claude
+ * Code 2.1.352 does: the recorded ones, the --mcp-config servers, the person's own from
+ * FAKE_CLI_AGENT_SERVERS (a JSON list of {"name", "scope"}, scope user, local, project, plugin or
+ * account; none with --strict-mcp-config or --setting-sources "", only user, plugin and account
+ * with --setting-sources user) and claude-in-chrome with --chrome. deniedMcpServers and
+ * allowedMcpServers of the --settings and of FAKE_CLI_POLICY (the person's or an organization's
+ * settings, as JSON) leave servers out: only entries whose one key is serverName count, as in Claude
+ * Code. A server left out of the --mcp-config ones is said on stderr as Claude Code says it.
  */
 const { Buffer } = require('buffer');
 const fs = require('fs');
@@ -125,6 +134,50 @@ function write(step) {
 
 const argv = process.argv.slice(2);
 const flag = (name) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : undefined);
+
+/** A --settings value: inline JSON or a file. */
+function settingsFlag() {
+  const value = flag('--settings');
+  if (!value) return {};
+  try {
+    return JSON.parse(value.trim().startsWith('{') ? value : fs.readFileSync(value, 'utf8'));
+  } catch {
+    return {};
+  }
+}
+
+const SCOPES_OF_USER_SOURCE = new Set(['user', 'plugin', 'account']);
+const byName = (list) => (Array.isArray(list) ? list.filter((rule) => rule && typeof rule === 'object' && Object.keys(rule).length === 1 && typeof rule.serverName === 'string').map((rule) => rule.serverName) : []);
+
+/** The init event's mcp_servers as Claude Code would list them for this start. */
+function initServers(recorded) {
+  const settings = [settingsFlag(), JSON.parse(process.env.FAKE_CLI_POLICY || '{}')];
+  const denied = new Set(settings.flatMap((s) => byName(s.deniedMcpServers)));
+  const allowLists = settings.filter((s) => Array.isArray(s.allowedMcpServers)).map((s) => new Set(byName(s.allowedMcpServers)));
+  const loads = (name) => !denied.has(name) && allowLists.every((allowed) => allowed.has(name));
+  const config = flag('--mcp-config');
+  const dynamic = config && fs.existsSync(config) ? Object.keys(JSON.parse(fs.readFileSync(config, 'utf8')).mcpServers ?? {}) : [];
+  const sources = flag('--setting-sources');
+  const own = argv.includes('--strict-mcp-config') || sources === '' ? [] : JSON.parse(process.env.FAKE_CLI_AGENT_SERVERS || '[]')
+    .filter((server) => sources === undefined || (sources.split(',').includes('user') && SCOPES_OF_USER_SOURCE.has(server.scope)) || sources.split(',').includes(server.scope));
+  const listed = [...recorded];
+  for (const name of dynamic) {
+    if (!loads(name)) process.stderr.write(`MCP server blocked by enterprise policy: ${name}\n`);
+    else if (!listed.some((s) => s.name === name)) listed.push({ name, status: 'connected', source: 'dynamic' });
+  }
+  for (const server of own) {
+    if (loads(server.name) && !listed.some((s) => s.name === server.name)) listed.push({ name: server.name, status: 'connected', ...(server.scope && { source: server.scope }) });
+  }
+  if (argv.includes('--chrome')) listed.push({ name: 'claude-in-chrome', status: 'connected' });
+  return listed;
+}
+
+/** A recorded line, with Claude Code's init event listing this start's MCP servers. */
+function replayed(line) {
+  if (argv[0] !== '-p' || !line.startsWith('{"type":"system","subtype":"init"')) return line;
+  const event = JSON.parse(line);
+  return JSON.stringify({ ...event, mcp_servers: initServers(event.mcp_servers ?? []) });
+}
 const authorized = (request) => request.headers.authorization === `Basic ${Buffer.from(`opencode:${process.env.OPENCODE_PASSWORD}`).toString('base64')}`;
 
 /** OpenCode's server: does the client's writes and MCP calls, for the password only, until its input closes. */
@@ -209,7 +262,7 @@ async function main() {
       if (process.env.FAKE_CLI_SAY_ON_STOP) process.stderr.write(JSON.stringify({ onStop: true }) + '\n');
     }
     if (step.delayMs) await sleep(Math.min(step.delayMs, longestDelay));
-    if (step.stdout !== undefined) process.stdout.write(step.stdout + '\n');
+    if (step.stdout !== undefined) process.stdout.write(replayed(step.stdout) + '\n');
     if (step.stderr !== undefined) process.stderr.write(step.stderr + '\n');
     if (step.write) {
       if (viaServer) await onServer({ write: step.write });

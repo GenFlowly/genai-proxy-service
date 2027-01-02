@@ -6,7 +6,7 @@ import path from 'path';
 import { ConnectorKeys } from '../../src/connectors/keys';
 import { newToken } from '../../src/engine/auth';
 import { ConnectorDrafts, DRAFT_HEADER } from '../../src/engine/connectorGateway';
-import { authedServer, closeServer, listenOn, openRequest, requestPartition } from '../../src/engine/unixHttp';
+import { authedServer, closeServer, listenOn, needsOwnConnection, openRequest, requestPartition } from '../../src/engine/unixHttp';
 import { emptyHandlers } from '../../src/facade/empties';
 import { createFacade, EngineGate, FacadeOptions } from '../../src/facade/facade';
 import { HandlerRegistry } from '../../src/facade/registry';
@@ -294,7 +294,7 @@ describe('the relay to the engine sidecar (UA-610)', () => {
       expect(id).not.toBe('forged-by-the-page');
       expect(drafts.get(id, 'acct-1', 'mcp')).toEqual({ partition: 'acct-1', kind: 'mcp', url: 'https://mcp.example.com/mcp', headers: { Authorization: 'Bearer {{credential.token}}' }, credentialRef: 'KEY', name: 'mcp.example.com' });
       expect([drafts.get(id, 'local', 'mcp'), drafts.get(id, 'acct-1', 'spec')]).toEqual([null, null]);
-      await half.after(discover, new Response('{}'));
+      half.settled(discover);
       expect(drafts.get(id, 'acct-1', 'mcp')).toBeNull();
       const preview = request('/v1/connectors/openapi/preview', 'local');
       const spec = await half.before(preview, Buffer.from(JSON.stringify({ specUrl: 'https://api.example.com/openapi.json', credentialRef: 'KEY' })));
@@ -611,6 +611,20 @@ describe('the relay to the engine sidecar (UA-610)', () => {
     expect(sidecar.seen).toEqual([]);
   });
 
+  it("a discovery's draft ends with the call even when the sidecar never answers it, so the sidecar can't use it later (UA-962)", async () => {
+    const drafts = new ConnectorDrafts();
+    const revoked: string[] = [];
+    const revoke = drafts.revoke.bind(drafts);
+    drafts.revoke = (id: string) => { revoked.push(id); revoke(id); };
+    const half = vaultHalf({ drafts, keys: connectorKeys(new MemoryVault()), items: { load: async () => undefined, connectors: () => [], connector: () => null }, localSecrets: { has: async () => false }, device: { id: 'mac-1', name: 'Mine' } });
+    const gone: EngineLink = { gate: () => null, ready: async () => true, open: (request, onResponse) => openRequest(path.join(dir, 'gone.sock'), sidecar.token, request, onResponse) };
+    await createFacade({ ...options(), relay: gone, vault: half })(new Request(`${ORIGIN}/api/v1/connectors/mcp/discover`, {
+      method: 'POST', headers: { authorization: auth(), 'content-type': 'application/json' }, body: JSON.stringify({ serverUrl: 'https://mcp.example.com/mcp', credentialRef: 'KEY' }),
+    }));
+    expect(revoked).toHaveLength(1);
+    expect(drafts.get(revoked[0], 'local', 'mcp')).toBeNull();
+  });
+
   it('a sidecar socket that is gone answers ENGINE_STARTING, never a crash of the facade', async () => {
     const facade = createFacade({ ...options(), relay: { gate: () => null, ready: async () => true, open: (request, onResponse) => openRequest(path.join(dir, 'gone.sock'), sidecar.token, request, onResponse) } });
     const response = await facade(new Request(`${ORIGIN}/api/v1/conversations?space=build`, { headers: { authorization: auth() } }));
@@ -684,11 +698,11 @@ describe('the relay to the engine sidecar (UA-610)', () => {
     });
 
     it('a change goes on a connection of its own, so one the sidecar just closed is no change lost', async () => {
-      const agents: (boolean | undefined)[] = [];
-      const recording: EngineLink = { ...link(), open: (request, onResponse) => { agents.push(request.fresh); return link().open(request, onResponse); } };
+      const own: boolean[] = [];
+      const recording: EngineLink = { ...link(), open: (request, onResponse) => { own.push(needsOwnConnection(request.method)); return link().open(request, onResponse); } };
       await ask(recording, 'GET', '/v1/conversations?space=build');
       await ask(recording, 'POST', '/v1/projects');
-      expect(agents).toEqual([undefined, true]);
+      expect(own).toEqual([false, true]);
     });
   });
 

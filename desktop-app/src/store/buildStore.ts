@@ -5,6 +5,7 @@ import { DatabaseSync, SQLInputValue, SQLOutputValue } from 'node:sqlite';
 import { restrictSqliteFileModes } from './sqliteFileModes';
 import { migrateBuildStore } from './migrations';
 import { PARTITIONED_TABLES, SYNCED_TABLES, SyncedTable } from './schema';
+import type { ConnectionChange, ToolPermission } from '../agentConnections/types';
 
 /** The Build store's partition: `local` before any sign-in, else the customer id. */
 export type Partition = string;
@@ -809,6 +810,21 @@ function preferenceFrom(row: Row): CodingPreference {
   };
 }
 
+const TOOL_PERMISSIONS: readonly string[] = ['allow', 'ask', 'off'];
+
+function connectionChangeFrom(row: Row): ConnectionChange {
+  let permissions: Record<string, ToolPermission> = {};
+  try {
+    const parsed = JSON.parse(String(row.permissions_json)) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      permissions = Object.fromEntries(Object.entries(parsed).filter((entry): entry is [string, ToolPermission] => TOOL_PERMISSIONS.includes(entry[1] as string)));
+    }
+  } catch {
+    // An unreadable edit is no edit.
+  }
+  return { connectionId: String(row.connection_id), off: Number(row.off) === 1, permissions, updatedAt: String(row.updated_at) };
+}
+
 function askColumn(ask: boolean | undefined): number | null {
   return ask === undefined ? null : ask ? 1 : 0;
 }
@@ -1225,6 +1241,7 @@ export class BuildStore {
         this.db.prepare(`delete from ${drafts} where account_id = ? and ${idColumn} in (select ${idColumn} from ${drafts} where account_id = ?)`).run(from, to);
       }
       this.db.prepare('delete from build_sync_state where account_id = ? and exists (select 1 from build_sync_state where account_id = ?)').run(from, to);
+      this.db.prepare('delete from build_agent_connection_changes where account_id = ? and connection_id in (select connection_id from build_agent_connection_changes where account_id = ?)').run(from, to);
       const itemTables: string[] = Object.values(ITEM_TABLES).map((t) => t.items);
       for (const table of PARTITIONED_TABLES) {
         const settings = (SETTINGS_TABLES as readonly string[]).includes(table) ? ', sync_refused = null' : '';
@@ -1652,6 +1669,44 @@ export class BuildStore {
         .run(JSON.stringify(kept), now, partition, preference.scope, preference.id);
       this.touched(partition);
     }
+  }
+
+  // Coding agents' own connections (P-UA-57): only what the person changed
+
+  /** The person's changes to the agents' connections in this partition; a connection without one is on, with the agent's own permissions. */
+  agentConnectionChanges(partition: Partition): ConnectionChange[] {
+    return this.db.prepare('select * from build_agent_connection_changes where account_id = ? order by connection_id').all(partition).map(connectionChangeFrom);
+  }
+
+  /** Turns a connection off for Unbiase runs, or on again; a row left with no change goes. */
+  setAgentConnectionOff(partition: Partition, connectionId: string, off: boolean): ConnectionChange | null {
+    return this.saveConnectionChange(partition, connectionId, (change) => ({ ...change, off }));
+  }
+
+  /** One tool's permission for Unbiase runs; null takes the edit back, to the agent's own. */
+  setAgentConnectionPermission(partition: Partition, connectionId: string, tool: string, permission: ToolPermission | null): ConnectionChange | null {
+    return this.saveConnectionChange(partition, connectionId, (change) => {
+      const permissions = { ...change.permissions };
+      if (permission) permissions[tool] = permission;
+      else delete permissions[tool];
+      return { ...change, permissions };
+    });
+  }
+
+  private saveConnectionChange(partition: Partition, connectionId: string, edit: (change: ConnectionChange) => ConnectionChange): ConnectionChange | null {
+    return this.transaction(() => {
+      const row = this.db.prepare('select * from build_agent_connection_changes where account_id = ? and connection_id = ?').get(partition, connectionId);
+      const next = edit(row ? connectionChangeFrom(row) : { connectionId, off: false, permissions: {}, updatedAt: '' });
+      if (!next.off && !Object.keys(next.permissions).length) {
+        this.db.prepare('delete from build_agent_connection_changes where account_id = ? and connection_id = ?').run(partition, connectionId);
+        return null;
+      }
+      const now = this.stamp();
+      this.db.prepare(`insert into build_agent_connection_changes (account_id, connection_id, off, permissions_json, updated_at) values (?, ?, ?, ?, ?)
+        on conflict(account_id, connection_id) do update set off = excluded.off, permissions_json = excluded.permissions_json, updated_at = excluded.updated_at`)
+        .run(partition, connectionId, next.off ? 1 : 0, JSON.stringify(next.permissions), now);
+      return { ...next, updatedAt: now };
+    });
   }
 
   // Local MCP servers

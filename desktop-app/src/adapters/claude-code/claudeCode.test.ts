@@ -37,10 +37,10 @@ describe('Claude Code: the command line', () => {
   /** The deny rules a run gets: saved credentials and the app's data at every level, the folder's protected files at the levels that edit. */
   const deny = (folder: string, edits: boolean) => [...guardedPathRules(os.homedir()), ...(edits ? protectedFileRules(folder) : [])];
 
-  it("leaves out the person's own settings and MCP servers, and keeps no session", () => {
+  it("reads the person's user settings but not an untrusted folder's own, and keeps no session", () => {
     const args = adapter.args({ prompt: 'Do it.', folder: '/tmp', level: 'edit', model: 'haiku', maxTurns: 6, maxBudgetUsd: 0.5 });
     expect(args).toEqual(['-p', 'Do it.', '--output-format', 'stream-json', '--verbose',
-      '--setting-sources', '', '--strict-mcp-config', '--no-session-persistence',
+      '--setting-sources', 'user', '--no-session-persistence',
       ...LEVEL_FLAGS.edit, '--settings', JSON.stringify({ permissions: { deny: deny('/tmp', true) }, autoMemoryEnabled: false }), '--add-dir', '/tmp',
       '--append-system-prompt', LEVEL_NOTES.edit, '--model', 'haiku', '--max-turns', '6', '--max-budget-usd', '0.5']);
   });
@@ -159,9 +159,9 @@ describe('Claude Code: the command line', () => {
     expect(settings.sandbox.filesystem.allowRead).toEqual([shellSnapshots(os.homedir())]);
     // The only place outside the folder it may write is its own cache folder.
     expect(settings.sandbox.filesystem.allowWrite).toEqual([commandCacheFolder(os.homedir())]);
-    // It comes after the level's own flags, and the person's settings files stay unread.
+    // It comes after the level's own flags, and a folder Claude Code doesn't trust keeps its own settings out.
     expect(args.indexOf('--settings')).toBeGreaterThan(args.indexOf('--allowedTools'));
-    expect(args[args.indexOf('--setting-sources') + 1]).toBe('');
+    expect(args[args.indexOf('--setting-sources') + 1]).toBe('user');
   });
 
   it("denies cloud CLIs' sign-ins, shells' histories and the app's own data folders (its logs among them) to its file tools and its commands, at every level (round 3)", () => {
@@ -434,5 +434,12 @@ describe('Claude Code: every recorded line', () => {
 
   it('allows any system notice, since they carry no work', () => {
     expect(new ClaudeCodeParser().line('{"type":"system","subtype":"something_new"}')).toEqual([]);
+  });
+
+  it('keeps the MCP tools Claude Code loaded, by its names, and no other tool (P-UA-57)', () => {
+    const parser = new ClaudeCodeParser();
+    expect(parser.mcpTools).toBeUndefined();
+    parser.line(JSON.stringify({ type: 'system', subtype: 'init', mcp_servers: [], tools: ['Read', 'Bash', 'mcp__grafana__search', 'mcp__claude_ai_Gmail__send_email', 42, `mcp__x__${'y'.repeat(300)}`] }));
+    expect(parser.mcpTools).toEqual(['mcp__grafana__search', 'mcp__claude_ai_Gmail__send_email']);
   });
 });

@@ -35,6 +35,14 @@ private final class HostedChat {
         // It starts at the top.
         await wait { self.scroll.contentOffset.y > self.start }
         try await Task.sleep(for: .milliseconds(900))
+        await waitUntilLaidOut()
+    }
+
+    /// The first page's turns go in one after the other, above the newest ones.
+    private func waitUntilLaidOut() async {
+        let answers = chat.store.blocks.compactMap { $0.responseMessages.last?.text.split(separator: " ").last.flatMap { Int($0) } }
+        await wait { answers.allSatisfy(self.isLaidOut) }
+        try? await Task.sleep(for: .milliseconds(100))
     }
 
     func close() { window.isHidden = true }
@@ -420,6 +428,31 @@ struct OlderTurnsViewTests {
         }
     }
 
+    /// The turns above the newest answer go in once it is on the screen, and it doesn't move.
+    @Test(arguments: [40, 25]) func theFirstPageIsLaidOutTurnByTurnAboveTheNewestAnswer(turns: Int) async throws {
+        let page = try await HostedChat(["a": turns, "b": turns], words: String(repeating: "The boats came back a week later. ", count: 20))
+        defer { page.close() }
+        let first = turns - 24
+        await page.wait { page.isLaidOut(first) }
+        await page.chat.store.loadConversation("b")
+        await page.wait { !page.isLaidOut(first) }
+        var counts: [Int] = []
+        let places = try await page.places(of: turns) {
+            await page.wait {
+                let count = (first...turns).filter(page.isLaidOut).count
+                if count > 0, count != counts.last { counts.append(count) }
+                return page.isLaidOut(first)
+            }
+        }
+        #expect(counts.first.map { $0 < 10 } == true, "\(counts)")
+        #expect(counts.count > 8, "\(counts)")
+        let onScreen = places.drop { $0 > page.window.bounds.height || $0 < 0 }
+        #expect(Array(onScreen.suffix(10)).spread < 1, "\(places)")
+        let end = page.scroll.contentSize.height + page.scroll.adjustedContentInset.bottom - page.scroll.bounds.height
+        #expect(page.scroll.contentOffset.y <= end + 1, "nothing is below the page's end")
+        #expect(page.scroll.contentOffset.y > page.start + 1000)
+    }
+
     @Test func aChatLoadedWholeIsLeftAlone() async throws {
         let page = try await HostedChat(["a": 25])
         defer { page.close() }
@@ -449,6 +482,19 @@ struct TurnRowsTests {
         #expect(!rows.isWaiting)
         rows.update(["x", "y"])
         #expect(laidOut(rows, ["x", "y"]) == "xy", "another chat")
+    }
+
+    @Test func aChatOpensWithItsNewestTurnsAndTheOthersWait() async {
+        let rows = TurnRows()
+        let ids = "abcdefgh".map(String.init)
+        rows.isPaused = { true }
+        rows.update(ids)
+        #expect(laidOut(rows, ids) == "fgh")
+        rows.layOutMore()
+        #expect(laidOut(rows, ids) == "cdefgh", "they didn't fill the page")
+        rows.isPaused = { false }
+        await settle { !rows.isWaiting }
+        #expect(laidOut(rows, ids) == "abcdefgh")
     }
 
     /// The order the rows of "a" to "h" were laid out in, "f" to "h" being there from the start.

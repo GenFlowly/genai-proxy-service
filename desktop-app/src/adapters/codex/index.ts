@@ -9,6 +9,7 @@ import {
 } from '../commandRules';
 import { codexModelsFile, readCodexModels } from '../models';
 import { EventQueue } from '../queue';
+import { AGENT_HOME_ENV } from '../../agentHomes';
 import { resolveCli } from '../shellPath';
 import { Adapter, AdapterErrorCode, AgentEvent, AgentRun, CheckResult, McpStdioServer, PermissionLevel, RunResult, StartOptions, askUserNote } from '../types';
 import { CodexParser, UnsupportedOutput } from './parser';
@@ -462,6 +463,7 @@ const MESSAGES: Record<AdapterErrorCode, (params: Record<string, string>) => str
   CODING_AGENT_CLI_SIGNED_OUT: () => `${NAME} isn't signed in on this Mac. Run "codex login" in Terminal and sign in, then try again.`,
   CODING_AGENT_MODEL_UNKNOWN: (p) => `${NAME} doesn't know the model "${p.model}". Choose another model in the step.`,
   CODING_AGENT_UNSUPPORTED_VERSION: (p) => `This version of ${NAME}${p.version ? ` (${p.version})` : ''} isn't supported yet. Update Unbiase Code.`,
+  CODING_AGENT_APPROVAL_TOOL_BLOCKED: () => `${NAME}'s settings or a policy blocked Unbiase Code's own MCP server, so the run was stopped before it could act without asking you. Allow the unbiase server in ${NAME}, then try again.`,
   CODING_AGENT_FAILED: () => `${NAME} stopped with an error.`,
 };
 
@@ -490,7 +492,7 @@ function failedRun(code: AdapterErrorCode, params: Record<string, string>): Agen
  * Codex's own variables, which a person may set for it: where it keeps its settings and sign-in,
  * and the API key `codex exec` reads instead of a saved sign-in.
  */
-const OWN_ENV = ['CODEX_HOME', 'CODEX_API_KEY'];
+const OWN_ENV = [...AGENT_HOME_ENV.codex, 'CODEX_API_KEY'];
 
 /** `passEnv`: more variables the CLI gets, for tests (the fake CLI's fixture); `commandDomains`: where commands may connect, COMMAND_DOMAINS by default. */
 export function createCodexAdapter(options: { isPackaged: boolean; passEnv?: readonly string[]; commandDomains?: readonly string[]; appDirs?: readonly string[] }): Adapter {

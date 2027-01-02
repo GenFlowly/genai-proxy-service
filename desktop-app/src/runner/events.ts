@@ -22,6 +22,8 @@ export interface ServerEvent {
   server?: string;
   arguments?: string;
   durationMs?: number;
+  /** A call through one of the agent's own connections (UA-984): sent without its arguments and text, which stay in the run's record on this Mac. */
+  onThisMacOnly?: true;
 }
 
 /** A file the agent read or edited, relative to the workspace folder when it's inside it. */
@@ -29,6 +31,14 @@ export function inFolder(event: AgentEvent, folder: string): AgentEvent {
   if (event.type !== 'file_read' && event.type !== 'file_edit') return event;
   const relative = path.relative(folder, event.path);
   return relative && !relative.startsWith('..') && !path.isAbsolute(relative) ? { ...event, path: relative } : event;
+}
+
+/**
+ * Marks a call through a server that isn't one of the run's own (`ours`: the --mcp-config servers,
+ * our unbiase and the connectors Unbiase holds) as the agent's own connection's (UA-984).
+ */
+export function heldBy(event: AgentEvent, ours: ReadonlySet<string>): AgentEvent {
+  return event.type === 'mcp_call' && !ours.has(event.server) ? { ...event, agentHeld: true } : event;
 }
 
 /** Our adapter event in the server's shape. */
@@ -47,6 +57,14 @@ export function toServerEvent(event: AgentEvent): Omit<ServerEvent, 'seq' | 'at'
       return { type: 'tool', tool: event.tool, status: event.status, ...(event.text && { text: event.text }) };
     // The thinking panel shows it as a tool line named mcp__<server>__<tool>; the record keeps the rest.
     case 'mcp_call':
+      // A call through the agent's own connection leaves this Mac as its name, outcome and time only (UA-984): what it
+      // sent and read is in the run's record here, never in the event the cloud and the sync get.
+      if (event.agentHeld) {
+        return {
+          type: 'tool', tool: event.tool, status: event.status, server: event.server, arguments: '',
+          ...(event.durationMs !== undefined && { durationMs: event.durationMs }), onThisMacOnly: true,
+        };
+      }
       return {
         type: 'tool', tool: event.tool, status: event.status, server: event.server, arguments: event.arguments,
         ...(event.text && { text: event.text }), ...(event.durationMs !== undefined && { durationMs: event.durationMs }),

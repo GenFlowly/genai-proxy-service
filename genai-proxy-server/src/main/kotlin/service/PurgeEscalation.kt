@@ -11,8 +11,8 @@ import org.slf4j.LoggerFactory
 
 /**
  * What a deletion job does when a step it can't finish without keeps
- * failing: the customer's vector DB that can't be reached (their own cluster
- * may be gone or its credentials revoked), or an Auth0 login the management
+ * failing: an index that isn't done with the customer (their own cluster may
+ * be gone or its credentials revoked), or an Auth0 login the management
  * API won't delete (an expired client secret, a missing scope, throttling).
  * The job stays open and [PurgeJobRunner] retries it with backoff (every 6 h
  * at most) for as long as it takes. Once [after] has passed since the
@@ -29,12 +29,6 @@ class PurgeEscalation(
 
     /** What keeps failing, the warning it flags the job with and what support is told to do. */
     enum class Kind(val warning: String, val subject: String, val what: String, val next: String) {
-        VECTORS(
-            VECTORS_UNREACHABLE,
-            "Deletion waiting on an unreachable vector DB",
-            "can't delete the customer's vectors: their vector DB has not been reachable",
-            "The job keeps retrying every 6 hours and keeps the vector DB credentials until the vectors are gone. $HOW_TO_WAIVE",
-        ),
         LOGIN(
             LOGIN_NOT_DELETED,
             "Deletion waiting on the Auth0 login",
@@ -67,7 +61,7 @@ class PurgeEscalation(
             return
         }
         logger.warn("Deletion job {}: {} for {} day(s)", job.jobKey, kind.name.lowercase(), after.toDays())
-        Metrics.count("purge_job_total", 1.0, "type" to job.type.name.lowercase(), "status" to "${kind.name.lowercase()}_overdue")
+        Metrics.count("purge_job_total", 1.0, "kind" to job.type.name.lowercase(), "status" to "${kind.name.lowercase()}_overdue")
         try {
             support?.notifySupport(kind.subject, message(job, kind))
         } catch (e: CancellationException) {
@@ -76,12 +70,6 @@ class PurgeEscalation(
             logger.warn("Deletion job {}: could not tell support: {}", job.jobKey, e.message)
             runCatching { purgeJobs.removeWarning(job, kind.warning) }
         }
-    }
-
-    /** [overdue] for the vectors, then rethrows [cause]: nothing finishes without them. */
-    suspend fun failed(job: PurgeJob, cause: Exception): Nothing {
-        overdue(job, Kind.VECTORS)
-        throw cause
     }
 
     /** Ids and dates only: no names, no text of the customer's, no error detail that could carry a host or a key. */
@@ -100,13 +88,11 @@ class PurgeEscalation(
 
     companion object {
         private const val HOW_TO_WAIVE = "If the cluster is gone for good, an admin can waive the vectors: " +
-            "POST /api/v1/admin/customers/{customerId}/purge-jobs/{type}/waive-vectors (?itemId= for one conversation) with a reason."
+            "POST /api/v1/admin/customers/{customerId}/purge-jobs/{type}/waive-vectors with a reason."
         const val INDEX_NOT_DONE = "index_not_done: the search index has not finished deleting the customer; the job keeps asking and keeps the vector DB credentials"
 
         /** The warnings after which an admin may waive the vectors. */
-        val WAIVABLE = listOf(VECTORS_UNREACHABLE, INDEX_NOT_DONE)
-        const val VECTORS_UNREACHABLE =
-            "vectors_unreachable: the customer's vector DB could not be reached; the job keeps retrying and keeps its credentials"
+        val WAIVABLE = listOf(INDEX_NOT_DONE)
         const val LOGIN_NOT_DELETED =
             "auth0_login_pending: the Auth0 Management API refused to delete the login; the job keeps retrying it"
     }

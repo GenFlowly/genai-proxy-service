@@ -65,7 +65,7 @@ class RequestAgentSeeder(
                 // A single type's failure must not take down startup or the
                 // other types; the action stays unresolved (loud) until the
                 // next restart retries or an admin publishes by hand.
-                Metrics.count("request_agent_seed_total", 1.0, "status" to "error", "requestType" to requestType.name)
+                Metrics.count("request_agent_seed_total", 1.0, "status" to "error", "kind" to requestType.name)
                 logger.error(e) { "Seeding $requestType failed — action unresolved until retried/published" }
             }
         }
@@ -146,13 +146,13 @@ class RequestAgentSeeder(
         if (created) {
             agentResolutionService.invalidate(requestType)
             cacheVersionService.bumpSystem(CacheVersionRepository.Resource.REQUEST_AGENTS)
-            Metrics.count("request_agent_seed_total", 1.0, "status" to "seeded", "requestType" to requestType.name)
+            Metrics.count("request_agent_seed_total", 1.0, "status" to "seeded", "kind" to requestType.name)
             logger.info {
                 "Seeded $requestType → graph $graphId (instruction $instructionId, '${seed.mapKey}')"
             }
         } else {
             // Another instance finished first with the same deterministic graph.
-            Metrics.count("request_agent_seed_total", 1.0, "status" to "lost_race", "requestType" to requestType.name)
+            Metrics.count("request_agent_seed_total", 1.0, "status" to "lost_race", "kind" to requestType.name)
             logger.info { "Seeding $requestType lost a benign race — graph $graphId already mapped" }
         }
     }

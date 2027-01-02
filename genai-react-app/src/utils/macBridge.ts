@@ -41,6 +41,63 @@ export interface MacAgentDenial {
     until: string
 }
 
+/** A coding agent whose own connections an Unbiase run can use (desktop-app/src/agentConnections/types.ts). */
+export type MacHarness = 'claude-code' | 'codex' | 'opencode'
+
+/** Its status, as the agent's own status command says. */
+export type MacAgentConnectionStatus = 'connected' | 'needs_sign_in' | 'failed' | 'blocked_by_policy' | 'pending_approval' | 'off_in_agent' | 'not_checked'
+
+export type MacToolPermission = 'allow' | 'ask' | 'off'
+
+/** One tool a connection offers, as the server's own tools/list names it; `readOnly` is its read-only hint. */
+export interface MacAgentTool {
+    name: string
+    title?: string
+    description?: string
+    readOnly?: boolean
+}
+
+/**
+ * One connection a coding agent holds: the agent keeps its sign-in. A Mac-run server comes as its
+ * command line and the names of its variables, a remote one as its address; never a value.
+ */
+export interface MacAgentConnection {
+    id: string
+    holder: MacHarness
+    harness: MacHarness
+    name: string
+    kind: 'mac' | 'remote' | 'plugin' | 'account' | 'chrome'
+    scope: 'user' | 'folder' | 'project' | 'plugin' | 'account' | 'managed' | 'app'
+    folder?: string
+    plugin?: string
+    transport?: 'stdio' | 'http' | 'sse'
+    address?: string
+    command?: { program: string; args: string[] }
+    envNames: string[]
+    headerNames: string[]
+    status: MacAgentConnectionStatus
+    /** Whether Unbiase runs use it: on unless the person turned it off. */
+    on: boolean
+    permissions: Record<string, MacToolPermission>
+    /** Its tools, once the agent's status run names them; absent before. */
+    tools?: MacAgentTool[]
+}
+
+/** One installed agent's connections; `error` and `statusError` are message codes the page translates. */
+export interface MacHarnessConnections {
+    harness: MacHarness
+    name: string
+    connections: MacAgentConnection[]
+    error?: 'AGENT_CONNECTIONS_FILE_UNREADABLE' | 'AGENT_CONNECTIONS_FILE_TOO_LARGE'
+    statusError?: 'AGENT_CONNECTIONS_STATUS_FAILED' | 'AGENT_CONNECTIONS_STATUS_TIMED_OUT'
+}
+
+/** The Connectors page's one answer from the Mac app: Unbiase's connectors (GET /v1/connectors, or its code) and each installed agent's. */
+export interface MacAgentConnections {
+    unbiase: { connectors: unknown[] } | { error: string }
+    harnesses: MacHarnessConnections[]
+}
+
 /** Which folder on this Mac a workspace is, and whether that folder is still there. */
 export interface MacFolder {
     name: string
@@ -300,6 +357,16 @@ export interface MacBridge {
     removeOldConnectorKeys?(names: string[]): Promise<number>
     /** This Mac. Absent in a Mac app older than connectors that sync (P-UA-41). */
     device?(): Promise<MacDevice>
+    /**
+     * Unbiase's connectors and the coding agents' own connections, per agent, with their status
+     * (P-UA-57). `refresh` asks the agents again instead of using their answer of the last minute.
+     * Settings only. Absent in a Mac app older than that.
+     */
+    agentConnections?(options?: { refresh?: boolean }): Promise<MacAgentConnections>
+    /** Turns one of an agent's connections off for Unbiase runs, or on again, by its id. Settings only. */
+    setAgentConnectionOn?(connectionId: string, on: boolean): Promise<{ id: string; on: boolean }>
+    /** One tool's Allow, Ask or Off for Unbiase runs, by the connection's id and the tool's name; null takes the edit back. Settings only. */
+    setAgentConnectionPermission?(connectionId: string, tool: string, permission: MacToolPermission | null): Promise<{ id: string; tool: string; permission: MacToolPermission | null }>
     folders(): Promise<MacFolder[]>
     /** Opens the Mac's folder picker for that workspace; true when a folder was chosen. */
     changeFolder(name: string): Promise<boolean>
@@ -466,6 +533,17 @@ export interface MacChosenFolder {
 export function folderChooser(): (() => Promise<MacChosenFolder | null>) | null {
     const bridge = (window as { unbiaseCode?: Partial<MacAgentDataBridge> }).unbiaseCode
     return typeof bridge?.version === 'number' && typeof bridge.chooseFolder === 'function' ? () => bridge.chooseFolder!() : null
+}
+
+/** The agents' own connections and their switch, or null outside the Mac app and in one older than them; the permission edit only where the app has it. */
+export function agentConnectionsBridge(): (Required<Pick<MacBridge, 'agentConnections' | 'setAgentConnectionOn'>> & Pick<MacBridge, 'setAgentConnectionPermission'>) | null {
+    const bridge = macBridge()
+    if (!bridge || typeof bridge.agentConnections !== 'function' || typeof bridge.setAgentConnectionOn !== 'function') return null
+    return {
+        agentConnections: bridge.agentConnections.bind(bridge),
+        setAgentConnectionOn: bridge.setAgentConnectionOn.bind(bridge),
+        ...(typeof bridge.setAgentConnectionPermission === 'function' && { setAgentConnectionPermission: bridge.setAgentConnectionPermission.bind(bridge) }),
+    }
 }
 
 /** The coding CLIs' model lists on this Mac, or null outside the Mac app and in one without them: the step then keeps its built-in lists. */

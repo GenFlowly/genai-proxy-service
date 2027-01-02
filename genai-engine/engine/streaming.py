@@ -15,6 +15,7 @@ from content_logging import LOG_USER_CONTENT
 from encoding_library.observability import count, redact
 from encoding_library.utils.paygo import PaygoRefusal
 from graph import messages
+from graph.context_fit import TOO_LONG_MARKERS
 from graph.image_normalize import ImageNormalizationError
 from graph import approvals, for_each, parallel
 from graph.other_keys import OtherKeyUsage
@@ -71,15 +72,14 @@ def _cited_web_sources(sources: list, answer: str) -> Optional[list]:
 _LLM_ERROR_KINDS = [
     # The Mac's gateway answers 502 with these codes when the vendor can't be reached.
     (("vendor_unreachable", "vendor_tls"), "vendor_unreachable", "VENDOR_UNREACHABLE"),
+    # Before the ones matched by a status code: the token counts in the text can contain it.
+    (TOO_LONG_MARKERS, "context_length", "TURN_CONTEXT_TOO_LONG"),
     (("ratelimit", "rate limit", "resource_exhausted", "too many requests", "429",
       "quota", "insufficient balance", "exceeded_current_quota"),
      "rate_limit", "TURN_RATE_LIMIT"),
     (("authentication", "unauthorized", "invalid api key", "api key not valid",
       "invalid_api_key", "401", "permission denied", "403"),
      "auth", "TURN_KEY_REJECTED"),
-    (("context length", "context_length", "contextwindow", "maximum context",
-      "prompt is too long", "input is too long"),
-     "context_length", "TURN_CONTEXT_TOO_LONG"),
     (("not found", "does not exist", "model_not_found", "404", "decommissioned"),
      "model_not_found", "TURN_MODEL_NOT_FOUND"),
 ]

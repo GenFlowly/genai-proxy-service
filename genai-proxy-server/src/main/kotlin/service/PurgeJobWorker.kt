@@ -38,8 +38,8 @@ class PurgeJobRunner(
         try {
             when (val outcome = handler.run(job)) {
                 PurgeOutcome.Done -> {
-                    if (!purgeJobs.complete(job, clock())) return
-                    Metrics.count("purge_job_total", 1.0, "type" to type, "status" to "done")
+                    purgeJobs.complete(job, clock())
+                    Metrics.count("purge_job_total", 1.0, "kind" to type, "status" to "done")
                     if (job.type != PurgeJobType.INDEX_EVENT) logger.info("Deletion job {} finished", job.jobKey)
                 }
                 is PurgeOutcome.WaitUntil -> purgeJobs.reschedule(job, outcome.at)
@@ -50,7 +50,7 @@ class PurgeJobRunner(
             logger.info("{}; this attempt ends", e.message)
         } catch (e: Exception) {
             val retryAt = clock().plusSeconds(retryDelaySeconds(job.attempts))
-            Metrics.count("purge_job_total", 1.0, "type" to type, "status" to "failed")
+            Metrics.count("purge_job_total", 1.0, "kind" to type, "status" to "failed")
             logger.error("Deletion job {} failed; retrying at {}", job.jobKey, retryAt, e)
             try {
                 purgeJobs.recordError(job, e.message ?: e.javaClass.simpleName)

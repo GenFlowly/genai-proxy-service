@@ -352,6 +352,11 @@ class RedactionTests(unittest.TestCase):
     def test_a_non_string_message_is_handled(self):
         self.assertIn("boom", redact(RuntimeError("boom"), ["x" * 10]))
 
+    def test_a_value_that_is_no_valid_text_is_redacted_too(self):
+        secret = "sk-\ud800-abcdef"
+        for shown in (secret, json.dumps(secret)[1:-1]):
+            self.assertEqual(safe_client.redact(f"key {shown}.", [secret]), "key [redacted].")
+
     def test_very_short_values_are_not_redacted(self):
         # Scrubbing a 2-character value would mangle unrelated text.
         self.assertEqual(redact("abc def", ["ab"]), "abc def")

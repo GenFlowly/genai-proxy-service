@@ -17,7 +17,7 @@ import { HeldConnectors } from '../connectors/held';
 import { CONNECTOR_KEY_ADDRESSES_FILE, ConnectorKeys, keyUser } from '../connectors/keys';
 import { OLD_CONNECTOR_KEYS_FILE, OldConnectorKeys, oldKeyNames, OldKeysList, UnusedKeys } from '../connectors/oldKeys';
 import type { RemoteOptions } from '../connectors/mcpRemote';
-import { AgentDataPaths, vendorHomes } from '../agent-data/paths';
+import { AgentDataPaths } from '../agent-data/paths';
 import { AgentDataService, ExistingServer } from '../agent-data/service';
 import { AgentDataStore } from '../agent-data/store';
 import { TerminalSwitch } from '../agent-data/terminalSwitch';
@@ -66,7 +66,9 @@ import { testLocalServer } from '../runner/mcp-bridge/localServer';
 import { localServers, serverOptions } from '../runner/mcpServers';
 import { after, keychainOnly, LegacyKeychainSecrets, mcpSecretNames, mcpSecrets, MemorySecrets, moveLegacySecrets, SecretNames, Secrets, SECRETS_FILE, SecretStore, SecretVault, vendorKeysOf } from '../runner/secrets';
 import { cliEnv } from '../adapters/cliProcess';
-import { loginShellPath } from '../adapters/shellPath';
+import { loginShellPath, resolveCli } from '../adapters/shellPath';
+import { AGENT_TOOLS_FILE, AgentConnections, claudeCodeReader, codexReader, isHarness, type LearnedTools, openCodeReader } from '../agentConnections';
+import { agentHomes } from '../agentHomes';
 import { describeError, LogFields, RunnerLog } from '../runner/log';
 import { Runner, RunnerState, stateLabel } from '../runner/runner';
 import { TokenCapture } from '../runner/tokenCapture';
@@ -119,6 +121,15 @@ const BUNDLED_MODELS = app.isPackaged ? path.join(process.resourcesPath, 'models
 const BUILD_TARGET = readBuildTarget(path.join(__dirname, '..'), app.isPackaged);
 /** How long without a key press or a click before nobody counts as at this Mac to answer a run's dialog. */
 const ATTENDED_IDLE_SEC = 5 * 60;
+
+/** The fake home an unpackaged app under test reads the coding agents' files from (GENFLOWLY_AGENT_SOURCES_HOME). */
+const testAgentHome = (): string | undefined => (!app.isPackaged ? process.env.GENFLOWLY_AGENT_SOURCES_HOME : undefined);
+
+/** Where the coding agents keep their files on this Mac, for the import, the Terminal switch, the connection lists and the run start alike. */
+function realAgentHomes(): ReturnType<typeof agentHomes> {
+  const fake = testAgentHome();
+  return agentHomes(process.env, fake ?? os.homedir(), !!fake);
+}
 /** Hidden test mode (UA-466): nothing on screen, packaged or not. Every window, the Dock and the menu bar item go through it. */
 const presence = new Presence(readHidden(process.env, process.argv), app);
 
@@ -395,8 +406,7 @@ function startSearch(log: RunnerLog, agentData: AgentDataStore): { search: Engin
 function startAgentData(log: RunnerLog, existingServers: () => Promise<ExistingServer[]>, secrets: SecretStore, openPage: (path: string) => void): { service: AgentDataService; store: AgentDataStore; job: ImportJob; search: EngineSearch; feed: AgentDataFeed; useEngine(engine: () => EngineCaller | null): void } {
   const store = new AgentDataStore(AgentDataPaths.under(app.getPath('userData')).root);
   const { search, feed, useEngine } = startSearch(log, store);
-  const sourcesHome = !app.isPackaged ? process.env.GENFLOWLY_AGENT_SOURCES_HOME : undefined;
-  const realHomes = () => vendorHomes(process.env, os.homedir(), sourcesHome);
+  const realHomes = realAgentHomes;
   const write = (event: string, fields?: LogFields) => log.write(event, fields);
   // With the Terminal switch on, the vendor copies in the folder are the sources, and the watcher keeps them indexed.
   const terminalSwitch: TerminalSwitch = new TerminalSwitch({ store, homes: realHomes, importRunning: () => job.active, log: write });
@@ -668,6 +678,19 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     };
   };
   const workspaces = new Workspaces(path.join(app.getPath('userData'), 'workspaces.json'));
+  // The coding agents' own connections (P-UA-57). An unpackaged app under test reads a fake home (GENFLOWLY_AGENT_SOURCES_HOME) and gives the fake CLI its fixture.
+  const agentHome = testAgentHome();
+  const statusPassEnv = !app.isPackaged ? (process.env.GENFLOWLY_CLI_PASS_ENV ?? '').split(',').filter(Boolean) : [];
+  const homes = realAgentHomes();
+  const agentConnections = new AgentConnections({
+    readers: [claudeCodeReader(homes, agentHome && path.join(agentHome, 'managed')), codexReader(homes), openCodeReader(homes)],
+    locate: (reader) => resolveCli(reader.harness, reader.binary, app.isPackaged),
+    env: (reader, searchPath) => ({ ...cliEnv(searchPath, [...reader.ownEnv, ...statusPassEnv]), ...(agentHome && { HOME: agentHome }) }),
+    folders: () => workspaces.list().map((w) => w.folder),
+    changes: store,
+    learned: new JsonFile<LearnedTools>(path.join(app.getPath('userData'), AGENT_TOOLS_FILE), () => ({})),
+  });
+  const partitionNow = () => partitionOf(identityService.state) ?? LOCAL_PARTITION;
   const dialogs = new ElectronJobDialogs(presence, !app.isPackaged ? process.env.GENFLOWLY_TEST_FOLDER : undefined);
   // Whether someone is at this Mac to answer a dialog: not idle for the last minutes, not locked. Tests say it outright.
   const attendedTest = !app.isPackaged ? process.env.GENFLOWLY_TEST_ATTENDED : undefined;
@@ -787,6 +810,10 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       if (!running) updates.workEnded();
     },
     serverOptions: async () => serverOptions(...(await Promise.all([lists.listConnectors(), lists.listLocalServers()]))),
+    agentConnections: (agent, folder, jobId) => (isHarness(agent) ? agentConnections.forRun(jobPartition(jobId), agent, folder) : undefined),
+    agentTools: (agent, tools) => {
+      if (isHarness(agent)) agentConnections.learnTools(agent, tools);
+    },
     recall: (folder) => agentDataStore.recallOn(folder),
     contextPack: async (folder, budget, prompt, recallOn) => {
       const pack = await buildRankedContextPack(agentDataStore, agentDataStore.workspace(folder), budget, prompt, (p, workspaceIds) => search.rankNotes(p, workspaceIds), { recallOn });
@@ -1163,6 +1190,17 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       },
     }),
     connectivity: { state: () => connectivity.state },
+    agentConnections: {
+      list: (refresh) => agentConnections.list(partitionNow(), { refresh }),
+      unbiase: async () => {
+        const answer = await localCall('GET', '/v1/connectors');
+        const body = answer.body as { connectors?: unknown; code?: unknown } | null;
+        if (answer.status === 200 && Array.isArray(body?.connectors)) return { connectors: body.connectors };
+        return { error: typeof body?.code === 'string' ? body.code : 'CONNECTORS_UNAVAILABLE' };
+      },
+      setOn: (connectionId, on) => agentConnections.setOn(partitionNow(), connectionId, on),
+      setPermission: (connectionId, tool, permission) => agentConnections.setPermission(partitionNow(), connectionId, tool, permission),
+    },
     diagnostics: { export: exportDiagnosticsFile },
     crashReports: {
       on: () => crashReports.on,

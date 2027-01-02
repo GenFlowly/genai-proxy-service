@@ -1,41 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
-import os from 'os';
 import path from 'path';
 import type { Vendor } from './model';
-
-/** Where each vendor keeps its data on this Mac. */
-export interface VendorHomes {
-  home: string;
-  claudeCode: string;
-  claudeJson: string;
-  codex: string;
-  opencodeData: string;
-  opencodeConfig: string;
-  cursor: string;
-  cursorSupport: string;
-}
-
-/**
- * The vendors' folders: their defaults under the home folder, moved by the variables the CLIs
- * themselves honour. With a sources home (an unpackaged app under test), every folder is the
- * default one under it, and the variables are ignored.
- */
-export function vendorHomes(env: NodeJS.ProcessEnv = process.env, home = os.homedir(), sourcesHome?: string): VendorHomes {
-  const base = sourcesHome ?? home;
-  const moved = (name: string) => (sourcesHome ? undefined : env[name]);
-  const abs = (value: string | undefined) => (value && path.isAbsolute(value) ? value : undefined);
-  return {
-    home: base,
-    claudeCode: abs(moved('CLAUDE_CONFIG_DIR')) ?? path.join(base, '.claude'),
-    claudeJson: path.join(base, '.claude.json'),
-    codex: abs(moved('CODEX_HOME')) ?? path.join(base, '.codex'),
-    opencodeData: path.join(abs(moved('XDG_DATA_HOME')) ?? path.join(base, '.local', 'share'), 'opencode'),
-    opencodeConfig: path.join(abs(moved('XDG_CONFIG_HOME')) ?? path.join(base, '.config'), 'opencode'),
-    cursor: path.join(base, '.cursor'),
-    cursorSupport: path.join(base, 'Library', 'Application Support', 'Cursor', 'User'),
-  };
-}
 
 /** The workspace record for conversations whose folder is unknown or gone. */
 export const OTHER_FOLDER_ID = 'other';

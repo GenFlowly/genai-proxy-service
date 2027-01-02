@@ -213,6 +213,7 @@ const MESSAGES: Record<AdapterErrorCode, (params: Record<string, string>) => str
   CODING_AGENT_CLI_SIGNED_OUT: () => `${NAME} isn't signed in on this Mac. Run "opencode" in Terminal and sign in, then try again.`,
   CODING_AGENT_MODEL_UNKNOWN: (p) => `${NAME} can't use the model "${p.model ?? ''}". Choose one of OpenCode's free models in the step, or leave it blank.`,
   CODING_AGENT_UNSUPPORTED_VERSION: (p) => `This version of ${NAME}${p.version ? ` (${p.version})` : ''} isn't supported yet. Update Unbiase Code.`,
+  CODING_AGENT_APPROVAL_TOOL_BLOCKED: () => `${NAME}'s settings or a policy blocked Unbiase Code's own MCP server, so the run was stopped before it could act without asking you. Allow the unbiase server in ${NAME}, then try again.`,
   CODING_AGENT_FAILED: () => `${NAME} stopped with an error.`,
 };
 

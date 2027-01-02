@@ -3,7 +3,7 @@ import os from 'os';
 import path from 'path';
 import { ImportJob } from './importJob';
 import { importers } from './importers/registry';
-import { vendorHomes } from './paths';
+import { agentHomes } from '../agentHomes';
 import { AgentDataService, ExistingServer, ImportRunning } from './service';
 import { AgentDataStore } from './store';
 import { TerminalSwitch } from './terminalSwitch';
@@ -194,9 +194,12 @@ describe('the agent data service', () => {
   });
 
   it('points the sources at a test home when one is given', () => {
-    const homes = vendorHomes({ CLAUDE_CONFIG_DIR: '/elsewhere' }, '/Users/p', '/fixture');
+    const homes = agentHomes({ CLAUDE_CONFIG_DIR: '/elsewhere' }, '/fixture', true);
     expect(homes.claudeCode).toBe('/fixture/.claude');
-    expect(vendorHomes({ CLAUDE_CONFIG_DIR: '/elsewhere', CODEX_HOME: 'relative' }, '/Users/p')).toMatchObject({ claudeCode: '/elsewhere', codex: '/Users/p/.codex' });
+    expect(homes.claudeJson).toBe('/fixture/.claude.json');
+    expect(agentHomes({ CLAUDE_CONFIG_DIR: '/elsewhere', CODEX_HOME: 'relative' }, '/Users/p')).toMatchObject({ claudeCode: '/elsewhere', claudeJson: '/elsewhere/.claude.json', codex: '/Users/p/.codex' });
+    // Claude Code's global config moves with its folder, as Claude Code reads it (UA-993); a relative value is ignored.
+    expect(agentHomes({ CLAUDE_CONFIG_DIR: 'relative' }, '/Users/p').claudeJson).toBe('/Users/p/.claude.json');
     const store = new AgentDataStore(path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'svc-')), 'agent-data'));
     store.close();
   });

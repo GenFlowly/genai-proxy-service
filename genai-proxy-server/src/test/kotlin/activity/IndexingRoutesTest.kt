@@ -34,7 +34,7 @@ import kotlin.test.assertTrue
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 
-/** DELETE /indexing/chats over HTTP: it deletes the customer's indexed chats and says how many went. */
+/** DELETE /indexing/chats over HTTP: it has the customer's indexed chats deleted. */
 class IndexingRoutesTest {
 
     private val indexing = mockk<IndexedChats>()
@@ -50,20 +50,20 @@ class IndexingRoutesTest {
     }
 
     @Test
-    fun `deleting indexed chats reports how many vectors went`() = testApplication {
+    fun `deleting indexed chats asks for it as the account the token names`() = testApplication {
         setUpRoutes()
-        coEvery { indexing.delete("CU-1") } returns 12
+        coEvery { indexing.delete("CU-1") } returns Unit
 
         val response = client.delete(Routes.INDEXED_CHATS) { bearerAuth("CU-1") }
 
         assertEquals(HttpStatusCode.OK, response.status)
-        assertEquals("""{"status":"success","deleted":12}""", response.bodyAsText())
+        assertEquals("""{"status":"success"}""", response.bodyAsText())
     }
 
     @Test
-    fun `a vector DB that can't be cleared is a 500`() = testApplication {
+    fun `a deletion that can't be stored is a 500`() = testApplication {
         setUpRoutes()
-        coEvery { indexing.delete("CU-1") } throws IllegalStateException("Vector purge failed: 500")
+        coEvery { indexing.delete("CU-1") } throws IllegalStateException("throttled")
 
         assertEquals(HttpStatusCode.InternalServerError, client.delete(Routes.INDEXED_CHATS) { bearerAuth("CU-1") }.status)
     }

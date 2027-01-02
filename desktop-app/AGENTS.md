@@ -18,6 +18,11 @@ there, not here.
 - `adapters/` (claude-code, codex, opencode CLIs; `cliProcess.ts` `startCli`), `engine/` (the
   Python sidecar `supervisor.ts` and its Seatbelt `sandbox.ts`), `store/buildStore.ts` (SQLite,
   files mode 0600), `connectors/safeClient.ts`, `sync/`, `facade/`.
+- `agentConnections/`: the connections each coding agent already holds (P-UA-57), plain Node, one
+  reader per agent; status from the agent's own command with a time limit. Names, addresses,
+  command lines and variable names only: never a value, a token or a credential store (semgrep
+  `agent-credential-store-read`). The page names a connection by id; `AgentConnections.resolve`
+  checks it against what the readers found.
 
 ## Rules (F-04 and the cloud-to-Mac boundary)
 

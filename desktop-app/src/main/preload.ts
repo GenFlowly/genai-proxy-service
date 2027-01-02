@@ -80,6 +80,9 @@ export const PRELOAD_CHANNELS = {
   crashReports: 'unbiase:crash-reports',
   setCrashReports: 'unbiase:set-crash-reports',
   sendCrashReport: 'unbiase:send-crash-report',
+  agentConnections: 'unbiase:agent-connections',
+  setAgentConnectionOn: 'unbiase:set-agent-connection-on',
+  setAgentConnectionPermission: 'unbiase:set-agent-connection-permission',
 } as const;
 export const PRELOAD_VERSION = 3;
 export const PRELOAD_UPDATE_EVENT = 'unbiase:update';

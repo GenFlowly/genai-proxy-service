@@ -13,7 +13,6 @@ import com.genflowly.observability.Metrics
 import com.genflowly.providers.Auth0ManagementClient
 import com.genflowly.providers.CodingJobsClient
 import com.genflowly.providers.CustomerDocumentsPurger
-import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.S3Provider
 import com.genflowly.repository.PurgeRepository
 import com.genflowly.repository.ConversationRepository
@@ -52,17 +51,17 @@ class AccountDeletionRefusedException(
  * [PurgeJobWorker] re-runs any job that a restart or a failure interrupted,
  * with backoff.
  *
- * Everything that needs no vector DB goes first: the content (so the
- * encoding pipeline, which reloads text from the source rows, can't store
- * new vectors after the purge), the files and their versions, the Auth0
- * login, and every credential but the vector DB's. Then the vectors, and
- * last the credentials that reach them (the customer's vector DB row, and
- * the platform cluster assignment of a PAYGO customer, whose cluster gets
- * the customer back). A vector DB that can't be reached leaves only those
- * and the job open, retrying; an Auth0 login the management API won't
- * delete holds back nothing else, and the job retries it. [PurgeEscalation]
- * tells support about either after a while; an admin can waive the vectors
- * of a cluster that is gone for good ([PurgeJob.vectorsWaived]). A reply
+ * The content goes first (so the indexer, which reads the records, can't
+ * store anything of it again), then the files and their versions, the Auth0
+ * login, and every credential but the vector DB's. The index deletes the
+ * words and the vectors, and last go the credentials that reach them (the
+ * customer's vector DB row, and the platform cluster assignment of a PAYGO
+ * customer, whose cluster gets the customer back). A vector DB that can't
+ * be reached leaves only those and the job open; an Auth0 login the
+ * management API won't delete holds back nothing else, and the job retries
+ * it. [PurgeEscalation] tells support about either after a while; an admin
+ * can waive the vectors of a cluster that is gone for good
+ * ([PurgeJob.vectorsWaived]). A reply
  * still generating when deletion starts can write after the content stage,
  * so content, credentials and files are swept once more
  * [FINAL_SWEEP_DELAY] after the request.
@@ -94,7 +93,6 @@ class AccountDeletionService(
     private val customerProfileRepository: CustomerProfileRepository,
     private val s3Provider: S3Provider,
     private val documentsPurger: CustomerDocumentsPurger,
-    private val retrievalServerClient: RetrievalServerClient,
     private val auth0: Auth0ManagementClient,
     private val appScope: AppScope,
     /** The versioning system's history and drafts, deleted with the content. */
@@ -107,7 +105,7 @@ class AccountDeletionService(
     private val authCache: AuthCache? = null,
     /** The platform vector DB cluster assignment, given back once the customer's vectors are gone. */
     private val vectorDbAssignments: com.genflowly.repository.PlatformVectorDbAssignmentRepository? = null,
-    /** What an unreachable vector DB or a refused Auth0 login leads to; without it the job just keeps retrying. */
+    /** What an index that isn't done or a refused Auth0 login leads to; without it the job just keeps retrying. */
     private val escalation: PurgeEscalation? = null,
     /** Tells the people its instructions and parts were shared with, and their Macs, that they are gone; without it nobody hears. */
     private val readers: ItemReaders? = null,
@@ -146,7 +144,7 @@ class AccountDeletionService(
         val created = purgeJobs.createIfAbsent(requested, dueAt = now.plus(PurgeJobRunner.LEASE))
         val job = purgeJobs.get(PurgeJobType.ACCOUNT, customerId) ?: requested
         if (created) {
-            Metrics.count("purge_job_total", 1.0, "type" to "account", "status" to "requested")
+            Metrics.count("purge_job_total", 1.0, "kind" to "account", "status" to "requested")
             logger.warn("Account deletion requested for customer {}", customerId)
         }
 
@@ -192,9 +190,7 @@ class AccountDeletionService(
             if (index.keysAreOverdue(job) && STEP_KEYS !in steps) { deleteKeys(customerId); did(STEP_KEYS) }
             index.tell(job, steps)
         }
-        // What needs no vector DB, before the vectors. These are steps, not
-        // stages: the recorded stage stays CONTENT until the vectors are gone
-        // ([resume] says why).
+        // Steps, not stages: they are done in another order than the stages count.
         if (stage < STAGE_FILES && STEP_FILES !in steps) { deleteFiles(job); did(STEP_FILES) }
         var loginFailure: Exception? = null
         if (stage < STAGE_LOGIN && STEP_LOGIN !in steps) {
@@ -202,9 +198,7 @@ class AccountDeletionService(
             if (loginFailure == null) did(STEP_LOGIN)
         }
         if (stage < STAGE_CREDENTIALS && STEP_CREDENTIALS !in steps) { deleteCredentials(customerId); did(STEP_CREDENTIALS) }
-        if (stage < STAGE_VECTORS) { deleteVectors(job); completed(STAGE_VECTORS) }
         if (stage < STAGE_CREDENTIALS) {
-            deleteCredentials(customerId)
             if (index == null) deleteVectorCredentials(customerId)
             completed(STAGE_CREDENTIALS)
         }
@@ -235,7 +229,10 @@ class AccountDeletionService(
         }
         if (STEP_INDEX in steps) return null
         if (!index.isAskedAgain(steps)) finalSweep(job)
-        if (job.vectorsWaived) index.leaveVectorDb(job, steps)
+        if (job.vectorsWaived) {
+            warn(job, VECTORS_WAIVED)
+            index.leaveVectorDb(job, steps)
+        }
         index.askAgain(job, steps)
         index.lookAgainAt(job, steps)?.let {
             escalation?.overdue(job, PurgeEscalation.Kind.INDEX)
@@ -324,25 +321,6 @@ class AccountDeletionService(
 
     /** The account itself is told nothing: it is going, and its feed with it. */
     private suspend fun takingAway(itemId: String, remove: suspend () -> Unit) = readers?.takingAway(itemId, owner = null, remove) ?: remove()
-
-    /**
-     * The customer's vectors, before the credentials that reach them: a
-     * failure fails the attempt, so the job stays open and retries with
-     * backoff (every 6 h at most) until they are gone, and
-     * [PurgeEscalation] tells support once it has taken too long. Waived by
-     * an admin ([PurgeJob.vectorsWaived]), they are skipped with a warning.
-     */
-    private suspend fun deleteVectors(job: PurgeJob) {
-        if (job.vectorsWaived) return warn(job, VECTORS_WAIVED)
-        try {
-            val deleted = retrievalServerClient.deleteCustomerVectors(job.customerId)
-            logger.info("Deleted {} vector(s) of customer {}", deleted, job.customerId)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            escalation?.failed(job, e) ?: throw e
-        }
-    }
 
     /** Every key and connection setting but the vector DB's; where there is an index, its embedding keys are held for it. */
     private suspend fun deleteCredentials(customerId: String) {
@@ -448,16 +426,12 @@ class AccountDeletionService(
          * The stage numbers are stored in PurgeJobs (`stage`) and read by
          * every version of this class that resumes a job, older ones
          * included: each says the stages up to it are done, in this order.
-         * Code from before the files, login and credentials moved ahead of
-         * the vectors reads 3 and up as "the vectors are gone", so those
-         * moves are recorded as steps ([PurgeJob.steps]) and the stage only
-         * passes CONTENT once the vectors are deleted: rolled back, that
-         * code deletes the vectors again rather than leave them. Never
-         * renumber these; a new stage takes a new number above the last.
+         * What is done out of it is recorded as a step ([PurgeJob.steps]). 3
+         * was the vectors, which the index deletes; a stored job may say so.
+         * Never renumber these; a new stage takes a new number above the last.
          */
         const val STAGE_DISCONNECTED = 1
         const val STAGE_CONTENT = 2
-        const val STAGE_VECTORS = 3
         const val STAGE_CREDENTIALS = 4
         const val STAGE_FILES = 5
         const val STAGE_LOGIN = 6
@@ -478,7 +452,7 @@ class AccountDeletionService(
             7 -> STAGE_CONTENT to job.steps + STEP_FILES
             8 -> STAGE_CONTENT to job.steps + setOf(STEP_FILES, STEP_LOGIN)
             9 -> STAGE_CONTENT to job.steps + setOf(STEP_FILES, STEP_LOGIN, STEP_CREDENTIALS)
-            10 -> STAGE_VECTORS to job.steps + setOf(STEP_FILES, STEP_LOGIN, STEP_CREDENTIALS)
+            10 -> STAGE_CONTENT to job.steps + setOf(STEP_FILES, STEP_LOGIN, STEP_CREDENTIALS)
             11 -> STAGE_LOGIN to job.steps + setOf(STEP_FILES, STEP_LOGIN, STEP_CREDENTIALS)
             else -> job.stage to job.steps
         }
@@ -517,9 +491,9 @@ class AccountDeletionService(
         )
 
         /**
-         * Keys and settings deleted before the vectors: deleting the vectors
-         * reads only the vector DB row (CUSTOMER_VECTOR_DB_CONFIG_TABLE) and
-         * the platform cluster assignment, which go after them. The vendor
+         * Keys and settings the index doesn't need. It needs the vector DB row
+         * (CUSTOMER_VECTOR_DB_CONFIG_TABLE) and the platform cluster
+         * assignment, which go once it is done. The vendor
          * keys go with these too ([deleteKeys]) where there is no index.
          */
         private val CREDENTIAL_PARTITIONS = listOf(

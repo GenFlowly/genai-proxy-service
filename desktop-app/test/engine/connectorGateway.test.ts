@@ -716,17 +716,34 @@ describe('the connector gateway on the host socket (UA-962)', () => {
       saved('notes', server.url);
       await keys.set('local', 'KEY', { token: KEY }, []);
       const asked: string[] = [];
-      const ticket = tickets.mint({ partition: 'local', connectorId: 'notes', permit: async (found) => { asked.push(found.origin); return true; } });
+      const ticket = tickets.mint({ partition: 'local', connectorId: 'notes', credentialRef: 'KEY', permit: async (found) => { asked.push(found.origin); return true; } });
       expect((await check('notes', 'local', { 'x-engine-ticket': ticket.value })).status).toBe(200);
       expect([asked, gate.asked]).toEqual([[new URL(server.url).origin], []]);
       ask([null]);
-      for (const forged of ['made-up', tickets.mint({ partition: 'local', connectorId: 'other', permit: async () => true }).value]) {
+      for (const forged of ['made-up', tickets.mint({ partition: 'local', connectorId: 'other', credentialRef: 'KEY', permit: async () => true }).value]) {
         expect((await check('notes', 'local', { 'x-engine-ticket': forged })).code).toBe('CONNECTOR_KEY_NOT_ALLOWED');
       }
       expect(gate.asked.map((a) => a.purpose)).toEqual(['agent', 'agent']);
       ticket.drop();
       expect((await check('notes', 'local', { 'x-engine-ticket': ticket.value })).code).toBe('CONNECTOR_KEY_NOT_ALLOWED');
     });
+  });
+
+  it("asks again when the connector names another key than the one a run's ticket was given about: the answer and the key sent are one copy's", async () => {
+    saved('notes', server.url, { credentialRef: '' });
+    await keys.set('local', 'github_token', { token: KEY }, []);
+    const asked: string[] = [];
+    // The run started with the connector keyless, and its answer was about no key at all.
+    const ticket = tickets.mint({ partition: 'local', connectorId: 'notes', credentialRef: '', permit: async (found) => { asked.push(found.origin); return true; } });
+    // The saved row now names a key the run was never asked about (a compromised sidecar, or the person mid-run).
+    saved('notes', server.url, { credentialRef: 'github_token' });
+    ask([null]);
+    const call = await check('notes', 'local', { 'x-engine-ticket': ticket.value });
+    expect(call.code).toBe('CONNECTOR_KEY_NOT_ALLOWED');
+    expect(asked).toEqual([]);
+    expect(gate.asked.map((a) => a.purpose)).toEqual(['agent']);
+    expect([server.calls, server.headers]).toEqual([[], []]);
+    ticket.drop();
   });
 
   it('logs one line per request with neither which connector, where it is, what was asked, nor the key', async () => {
@@ -748,5 +765,23 @@ describe('the connector gateway on the host socket (UA-962)', () => {
     expect(pathMatches('/v1/items', '/v1/items')).toBe(true);
     expect(pathMatches('', '')).toBe(true);
     expect(pathMatches('/v1/items/{{args.id}}', '/v1/items/x?y')).toBe(false);
+    expect(pathMatches('/v1/{{args.a}}{{args.b}}', '/v1/')).toBe(true);
+    expect(pathMatches('/v1/{{args.a}}.json', '/v1/x.jsonx')).toBe(false);
+    expect(pathMatches('/v1/a{{args.a}}a', '/v1/a')).toBe(false);
+  });
+
+  it('matches a literal of the template as the path carries it: a space or an ü percent-encoded (UA-962)', () => {
+    expect(pathMatches('/v1/my items/{{args.id}}', '/v1/my%20items/7')).toBe(true);
+    expect(pathMatches('/v1/grüße/{{args.id}}', '/v1/gr%C3%BC%C3%9Fe/7')).toBe(true);
+    expect(pathMatches('/v1/my items/{{args.id}}', '/v1/my items/7')).toBe(false);
+  });
+
+  it("answers a path that doesn't match a template with many placeholders at once, and refuses a huge path unread (UA-962)", () => {
+    const template = `/v1/${Array.from({ length: 8 }, (_v, i) => `{{args.a${i}}}`).join('-')}-`;
+    const started = Date.now();
+    expect(pathMatches(template, `/v1/${'-'.repeat(5_000)}x`)).toBe(false);
+    expect(pathMatches(template, `/v1/${'-'.repeat(200)}x`)).toBe(false);
+    expect(Date.now() - started).toBeLessThan(200);
+    expect(pathMatches('/v1/{{args.id}}', `/v1/${'a'.repeat(9_000)}`)).toBe(false);
   });
 });

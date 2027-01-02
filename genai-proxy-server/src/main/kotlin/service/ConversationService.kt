@@ -924,7 +924,7 @@ class ConversationService(
     suspend fun getThread(
         conversationId: String, messageId: String?, current: Message?, threadRoom: ThreadRoom, hasRoom: (Message) -> Boolean = { true },
     ): ContextWindow = ContextWindowBuilder(
-        loadMessage = { id -> conversationRepository.getThreadMessage(conversationId, id) }, hasRoom = hasRoom,
+        loadMessage = ThreadReader(conversationRepository, conversationId)::message, hasRoom = hasRoom,
         loadBefore = { child -> conversationRepository.getThreadMessageBefore(conversationId, child) },
     ).build(messageId, current, ContextSettings(enabled = false), threadRoom)
 

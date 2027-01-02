@@ -1,5 +1,6 @@
 import type { WebPreferences } from 'electron';
 import type { CliModels } from '../adapters/models';
+import type { HarnessListing, ToolPermission } from '../agentConnections/types';
 import path from 'path';
 import { ConversationVendor, isConversationVendor, isVendor, Vendor, VENDOR_NAMES } from '../agent-data/model';
 import type { Device } from '../connectors/device';
@@ -104,6 +105,9 @@ export const BRIDGE_CHANNELS = {
   crashReports: 'unbiase:crash-reports',
   setCrashReports: 'unbiase:set-crash-reports',
   sendCrashReport: 'unbiase:send-crash-report',
+  agentConnections: 'unbiase:agent-connections',
+  setAgentConnectionOn: 'unbiase:set-agent-connection-on',
+  setAgentConnectionPermission: 'unbiase:set-agent-connection-permission',
 } as const;
 
 /** An envelope the page sends is a few kilobytes; anything larger is dropped unread. */
@@ -257,7 +261,27 @@ export interface SettingsBridgeDeps {
   /** Settings › Privacy › Send crash reports, and the page's own reports, sent on through the app (UA-627). */
   crashReports?: { on(): boolean; set(on: boolean): boolean; send(envelope: string): number };
   connectivity?: { state(): ConnectivityState };
+  /**
+   * The connections the coding agents on this Mac hold (P-UA-57, UA-943), in the partition of whoever
+   * the app is now: `unbiase` is the connectors list as the page has it (GET /v1/connectors). The page
+   * names a connection by id only; the app resolves it against what the agents' files hold.
+   */
+  agentConnections?: {
+    list(refresh: boolean): Promise<HarnessListing[]>;
+    unbiase(): Promise<UnbiaseConnectors>;
+    setOn(connectionId: unknown, on: unknown): Promise<{ id: string; on: boolean }>;
+    setPermission(connectionId: unknown, tool: unknown, permission: unknown): Promise<{ id: string; tool: string; permission: ToolPermission | null }>;
+  };
   log(event: string, fields: LogFields): void;
+}
+
+/** The connectors Unbiase holds, as GET /v1/connectors answers the page, or the code it answered with instead. */
+export type UnbiaseConnectors = { connectors: unknown[] } | { error: string };
+
+/** One answer for the Connectors page: Unbiase's connectors and each installed coding agent's own connections. */
+export interface AgentConnectionsAnswer {
+  unbiase: UnbiaseConnectors;
+  harnesses: HarnessListing[];
 }
 
 /** What the page sees of the embedding models: installed ones, downloadable ones, and the downloads under way. */
@@ -763,6 +787,24 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
       await deps.engine?.retry();
     },
     connectivity: async () => deps.connectivity?.state() ?? { internet: true, cloud: true },
+    agentConnections: async (options): Promise<AgentConnectionsAnswer> => {
+      const refresh = !!options && typeof options === 'object' && (options as { refresh?: unknown }).refresh === true;
+      if (!deps.agentConnections) return { unbiase: { connectors: [] }, harnesses: [] };
+      const [unbiase, harnesses] = await Promise.all([deps.agentConnections.unbiase(), deps.agentConnections.list(refresh)]);
+      return { unbiase, harnesses };
+    },
+    setAgentConnectionOn: async (connectionId, on) => {
+      if (!deps.agentConnections) throw new Error('Not a connection of a coding agent on this Mac.');
+      const changed = await deps.agentConnections.setOn(connectionId, on);
+      deps.log('agent connection set', { connection: changed.id, on: changed.on });
+      return changed;
+    },
+    setAgentConnectionPermission: async (connectionId, tool, permission) => {
+      if (!deps.agentConnections) throw new Error('Not a connection of a coding agent on this Mac.');
+      const changed = await deps.agentConnections.setPermission(connectionId, tool, permission);
+      deps.log('agent connection tool set', { connection: changed.id, tool: changed.tool, permission: changed.permission ?? 'default' });
+      return changed;
+    },
   };
 }
 
@@ -922,6 +964,9 @@ export const CALL_ROUTES: Partial<Record<BridgeCall, readonly string[]>> = {
   offerAttach: [SETTINGS_ROUTE],
   attachLocalData: [SETTINGS_ROUTE],
   removeAccountData: [SETTINGS_ROUTE],
+  agentConnections: [SETTINGS_ROUTE],
+  setAgentConnectionOn: [SETTINGS_ROUTE],
+  setAgentConnectionPermission: [SETTINGS_ROUTE],
 };
 
 /** Whether the page at `frameUrl` may make `call`: its path is one of the call's routes, or a page under one. */

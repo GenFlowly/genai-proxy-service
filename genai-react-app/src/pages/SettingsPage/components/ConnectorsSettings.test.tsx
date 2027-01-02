@@ -15,6 +15,7 @@ import {
     connectMcpConnector,
     disconnectConnector,
     discoverMcpConnector,
+    getConnectorCatalog,
     importSpecConnector,
     listConnectors,
     previewSpecConnector,
@@ -33,6 +34,7 @@ jest.mock('../../../services/customerToolsService', () => ({
 jest.mock('../../../services/connectorsService', () => ({
     ...jest.requireActual('../../../services/connectorsService'),
     listConnectors: jest.fn(),
+    getConnectorCatalog: jest.fn(),
     previewSpecConnector: jest.fn(),
     importSpecConnector: jest.fn(),
     discoverMcpConnector: jest.fn(),
@@ -79,16 +81,52 @@ jest.mock('@genflowly/component-library', () => ({
         </div>
     ),
     Modal: ({ isOpen, title, children }: any) => (isOpen ? <div role="dialog" aria-label={title}>{children}</div> : null),
+    Grid: ({ children, 'data-testid': testId }: any) => <div data-testid={testId}>{children}</div>,
+    GridCol: ({ children }: any) => <div>{children}</div>,
+    Icon: ({ src, 'data-testid': testId }: any) => <img alt="" src={src} data-testid={testId} />,
     ToggleRow: ({ label, checked, onChange, disabled, 'data-testid': testId }: any) => (
         <button role="switch" aria-checked={checked} onClick={() => onChange(!checked)} disabled={disabled} data-testid={testId}>
             {label}
         </button>
+    ),
+    Switch: ({ label, checked, onChange, disabled, 'data-testid': testId }: any) => (
+        <button role="switch" aria-label={label} aria-checked={checked} onClick={() => onChange(!checked)} disabled={disabled} data-testid={testId} />
+    ),
+    SettingsCard: ({ title, hint, children, 'data-testid': testId }: any) => (
+        <section aria-label={title} data-testid={testId}>
+            {title && <h4>{title}</h4>}
+            {hint && <span>{hint}</span>}
+            {children}
+        </section>
+    ),
+    Breadcrumbs: ({ items, 'data-testid': testId }: any) => (
+        <nav data-testid={testId}>
+            {items.map((item: any) => (item.onClick
+                ? <button key={item.label} type="button" onClick={item.onClick}>{item.label}</button>
+                : <span key={item.label}>{item.label}</span>))}
+        </nav>
+    ),
+    RadioButtonGroup: ({ options, selectedValues, onChange, 'aria-label': ariaLabel, 'data-testid': testId }: any) => (
+        <div role="radiogroup" aria-label={ariaLabel} data-testid={testId}>
+            {options.map((option: any) => (
+                <button
+                    key={option.id}
+                    role="radio"
+                    aria-checked={selectedValues.includes(option.id)}
+                    onClick={() => onChange([option.id])}
+                    data-testid={`${testId}-option-${option.id}`}
+                >
+                    {option.label}
+                </button>
+            ))}
+        </div>
     ),
 }))
 
 const mockUseAuth = useAuth as jest.Mock
 const mockUseToast = useToast as jest.Mock
 const mockList = listConnectors as jest.Mock
+const mockCatalog = getConnectorCatalog as jest.Mock
 const mockPreview = previewSpecConnector as jest.Mock
 const mockImport = importSpecConnector as jest.Mock
 const mockDiscover = discoverMcpConnector as jest.Mock
@@ -111,6 +149,26 @@ const render = (ui: React.ReactElement, path = CONNECTORS_PATH) => renderInDom(
 
 const SPEC_URL = 'https://api.example.com/openapi.json'
 const SERVER_URL = 'https://mcp.notion.com/mcp'
+
+const DEEPWIKI_ENTRY = {
+    id: 'deepwiki',
+    name: 'DeepWiki',
+    descriptionKey: 'connectorCatalog.deepwiki',
+    logo: 'deepwiki',
+    address: 'https://mcp.deepwiki.com/mcp',
+    connects: 'none',
+}
+
+const GITHUB_ENTRY = {
+    id: 'github',
+    name: 'GitHub',
+    descriptionKey: 'connectorCatalog.github',
+    logo: 'github',
+    address: 'https://api.githubcopilot.com/mcp/',
+    connects: 'key',
+}
+
+const CATALOG = [GITHUB_ENTRY, DEEPWIKI_ENTRY]
 
 const EXAMPLE_CONNECTOR = {
     id: 'api-example-com-openapi-json',
@@ -247,6 +305,25 @@ const fillLocalForm = async (fields: { name?: string, command?: string, args?: s
     if (fields.secretNames) await userEvent.type(screen.getByTestId('local-secret-names'), fields.secretNames)
 }
 
+/** Opens one connector from the list, as a click on its row does; its view comes back. */
+const openConnector = async (id: string) => {
+    await userEvent.click(await screen.findByTestId(`connector-row-${id}-open`))
+    return within(await screen.findByTestId(`connector-view-${id}`))
+}
+
+/** Back from an open connection to the list, through its breadcrumb. */
+const backToList = async () => {
+    await userEvent.click(within(screen.getByTestId('connection-crumbs')).getByRole('button'))
+    await screen.findByTestId('connector-list')
+}
+
+/** Remove, then the dialog's own Remove. */
+const removeThroughDialog = async (id: string) => {
+    await userEvent.click(await screen.findByTestId(`remove-connector-${id}`))
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    await userEvent.click(screen.getByTestId('remove-dialog-confirm'))
+}
+
 describe('ConnectorsSettings', () => {
     const mockShowToast = jest.fn()
     const mockGetAccessTokenSilently = jest.fn()
@@ -261,6 +338,7 @@ describe('ConnectorsSettings', () => {
             getAccessTokenSilently: mockGetAccessTokenSilently,
         })
         mockList.mockResolvedValue({ connectors: [] })
+        mockCatalog.mockResolvedValue({ entries: CATALOG })
         mockStoreCredentials.mockResolvedValue({})
         mockCredentialStatuses.mockResolvedValue({ toolCredentialStatuses: [] })
         mockListTools.mockResolvedValue({ tools: [] })
@@ -282,12 +360,12 @@ describe('ConnectorsSettings', () => {
 
         const card = within(await screen.findByTestId('connector-row-notion'))
         expect(card.getByText('Notion')).toBeInTheDocument()
-        expect(card.getByText(SERVER_URL)).toBeInTheDocument()
+        expect(card.getByText('mcp.notion.com/mcp')).toBeInTheDocument()
         expect(card.getByTestId('connector-cloud-notion')).toHaveTextContent('Synced with cloud')
         expect(card.getByTestId('connector-cloud-notion')).toHaveAttribute('data-kind', 'ok')
         expect(card.getByTestId('connector-tools-notion')).toHaveTextContent('7 tools')
-        expect(card.getByTestId('change-key-notion')).toHaveTextContent('Change key')
-        expect(card.getByTestId('remove-connector-notion')).toHaveTextContent('Remove')
+        // The buttons are on the open connection, not the list
+        expect(card.queryByTestId('change-key-notion')).not.toBeInTheDocument()
 
         const spec = within(screen.getByTestId('connector-row-api-example-com-openapi-json'))
         expect(spec.getByText('Example API')).toBeInTheDocument()
@@ -295,6 +373,14 @@ describe('ConnectorsSettings', () => {
         for (const kind of ['MCP server', 'API', 'Runs on your Mac']) {
             expect(screen.queryByText(kind)).not.toBeInTheDocument()
         }
+
+        const view = await openConnector('notion')
+        expect(view.getByTestId('connector-address-row-notion')).toHaveTextContent(SERVER_URL)
+        expect(view.getByTestId('connector-used-in-notion')).toHaveTextContent('Every agent, the website and your iPhone')
+        expect(view.getByTestId('change-key-notion')).toHaveTextContent('Change key')
+        expect(view.getByTestId('remove-connector-notion')).toHaveTextContent('Remove')
+        await backToList()
+        expect(screen.getByTestId('connector-row-api-example-com-openapi-json')).toBeInTheDocument()
         // Once with the page, for the versions of the keys
         expect(mockCredentialStatuses).toHaveBeenCalledTimes(1)
     })
@@ -303,7 +389,8 @@ describe('ConnectorsSettings', () => {
         mockList.mockResolvedValue({ connectors: [NOTION_CONNECTOR] })
         mockCredentialStatuses.mockRejectedValue(new Error('down'))
         render(<ConnectorsSettings />)
-        expect(await screen.findByTestId('change-key-notion')).toBeInTheDocument()
+        expect(await screen.findByTestId('connector-cloud-notion')).toBeInTheDocument()
+        expect((await openConnector('notion')).getByTestId('change-key-notion')).toBeInTheDocument()
         await waitFor(() => expect(mockCredentialStatuses).toHaveBeenCalledTimes(1))
         expect(mockShowToast).not.toHaveBeenCalled()
     })
@@ -314,6 +401,7 @@ describe('ConnectorsSettings', () => {
         render(<ConnectorsSettings />)
 
         expect(await screen.findByTestId('connector-cloud-notion')).toBeInTheDocument()
+        await openConnector('notion')
         expect(screen.queryByTestId('change-key-notion')).not.toBeInTheDocument()
         expect(screen.getByTestId('remove-connector-notion')).toBeInTheDocument()
     })
@@ -323,6 +411,8 @@ describe('ConnectorsSettings', () => {
 
         render(<ConnectorsSettings />)
 
+        expect(await screen.findByTestId('connector-nowhere-notion')).toHaveTextContent('Key needed')
+        await openConnector('notion')
         const needsKey = await screen.findByTestId('connector-needs-key-notion')
         expect(needsKey).toHaveTextContent('Add the key to use Notion')
         expect(within(needsKey).getByTestId('add-key-notion')).toHaveTextContent('Add key')
@@ -346,6 +436,7 @@ describe('ConnectorsSettings', () => {
 
         expect(await screen.findByTestId('connector-cloud-notion')).toHaveTextContent('Synced with cloud')
         expect(screen.getByTestId('connector-cloud-deepwiki')).toBeInTheDocument()
+        await openConnector('api-example-com-openapi-json')
         expect(screen.getByTestId('connector-needs-key-api-example-com-openapi-json')).toHaveTextContent('Add the key to use Example API')
         expect(mockCredentialStatuses).toHaveBeenCalledWith('test-token')
     })
@@ -591,6 +682,106 @@ describe('ConnectorsSettings', () => {
         expect(screen.getByLabelText('What to call this connection')).toHaveValue('Docs')
     })
 
+    describe('popular connectors', () => {
+        const cleanups: (() => void)[] = []
+        const afterTest = (cleanup: () => void) => cleanups.push(cleanup)
+        afterEach(() => cleanups.splice(0).forEach(cleanup => cleanup()))
+
+        const openChooser = async () => {
+            render(<ConnectorsSettings />)
+            await waitFor(() => expect(screen.getByTestId('add-connector')).toBeInTheDocument())
+            await userEvent.click(screen.getByTestId('add-connector'))
+        }
+
+        test('the chooser shows a tile per catalog entry, then the three other ways under Something else', async () => {
+            await openChooser()
+
+            const github = within(await screen.findByTestId('catalog-tile-github'))
+            expect(github.getByText('GitHub')).toBeInTheDocument()
+            expect(github.getByText('Repositories, issues and pull requests.')).toBeInTheDocument()
+            expect(github.getByTestId('catalog-connects-github')).toHaveTextContent('Key')
+            expect(github.getByTestId('catalog-logo-github').getAttribute('src')).toMatch(/^data:image\/svg\+xml/)
+
+            const deepWiki = within(screen.getByTestId('catalog-tile-deepwiki'))
+            expect(deepWiki.getByTestId('catalog-connects-deepwiki')).toHaveTextContent('No key needed')
+            expect(mockCatalog).toHaveBeenCalledWith('test-token')
+
+            expect(screen.getByText('Something else')).toBeInTheDocument()
+            for (const choice of ['choose-api-spec', 'choose-mcp-server', 'choose-local-server']) {
+                expect(screen.getByTestId(choice)).toBeInTheDocument()
+            }
+        })
+
+        test('a brand without a logo shows its first letter', async () => {
+            await openChooser()
+
+            expect(await screen.findByTestId('catalog-letter-deepwiki')).toHaveTextContent('D')
+            expect(screen.queryByTestId('catalog-logo-deepwiki')).not.toBeInTheDocument()
+        })
+
+        test('a tile opens the server form with its address and name filled in, and saves nothing', async () => {
+            mockDiscover.mockResolvedValue({ ...DISCOVERY, server_name: 'DeepWiki' })
+            await openChooser()
+
+            await userEvent.click(await screen.findByTestId('catalog-tile-deepwiki'))
+
+            expect(await screen.findByTestId('mcp-connector-form')).toBeInTheDocument()
+            expect(screen.queryByTestId('connector-chooser')).not.toBeInTheDocument()
+            expect(screen.getByPlaceholderText('https://mcp.example.com/mcp')).toHaveValue('https://mcp.deepwiki.com/mcp')
+            expect(screen.getByTestId('connector-key')).toHaveValue('')
+            expect(mockConnect).not.toHaveBeenCalled()
+            expect(mockStoreCredentials).not.toHaveBeenCalled()
+
+            await userEvent.click(screen.getByTestId('discover-mcp'))
+            expect(await screen.findByTestId('mcp-approval')).toBeInTheDocument()
+            expect(mockDiscover).toHaveBeenCalledWith('test-token', {
+                serverUrl: 'https://mcp.deepwiki.com/mcp',
+                credentialRef: '',
+                headers: {},
+            })
+            expect(screen.getByLabelText('What to call this connection')).toHaveValue('DeepWiki')
+        })
+
+        test('an entry already connected shows as connected and opens its connection', async () => {
+            mockList.mockResolvedValue({
+                connectors: [{ ...NOTION_CONNECTOR, id: 'deepwiki', label: 'DeepWiki', ref: 'https://MCP.deepwiki.com/mcp/', credentialRef: '' }],
+            })
+            await openChooser()
+
+            expect(await screen.findByTestId('catalog-connected-deepwiki')).toHaveTextContent('Connected')
+            expect(screen.queryByTestId('catalog-connects-deepwiki')).not.toBeInTheDocument()
+            expect(screen.getByTestId('catalog-connects-github')).toHaveTextContent('Key')
+
+            await userEvent.click(screen.getByTestId('catalog-tile-deepwiki'))
+
+            expect(screen.queryByTestId('connector-chooser')).not.toBeInTheDocument()
+            expect(screen.queryByTestId('mcp-connector-form')).not.toBeInTheDocument()
+            expect(await screen.findByTestId('connector-view-deepwiki')).toBeInTheDocument()
+        })
+
+        test('when the list cannot be read, the page says so and the other ways still work', async () => {
+            mockCatalog.mockRejectedValue(new Error('offline'))
+            await openChooser()
+
+            expect(await screen.findByTestId('connector-catalog-failed'))
+                .toHaveTextContent('The popular connectors could not be loaded. You can still add one below.')
+            expect(screen.queryByTestId('connector-catalog')).not.toBeInTheDocument()
+            expect(mockShowToast).not.toHaveBeenCalled()
+
+            await userEvent.click(screen.getByTestId('choose-mcp-server'))
+            expect(screen.getByTestId('mcp-connector-form')).toBeInTheDocument()
+        })
+
+        test('Cancel closes the chooser', async () => {
+            await openChooser()
+            expect(await screen.findByTestId('catalog-tile-github')).toBeInTheDocument()
+
+            await userEvent.click(screen.getByTestId('cancel-connector-form'))
+
+            expect(screen.queryByTestId('connector-chooser')).not.toBeInTheDocument()
+        })
+    })
+
     test('shows the error a server reports instead of an approval list', async () => {
         mockDiscover.mockResolvedValue({
             ok: false,
@@ -759,42 +950,69 @@ describe('ConnectorsSettings', () => {
         expect(mockPreview).not.toHaveBeenCalled()
     })
 
-    test('Remove asks once and removes it everywhere', async () => {
+    test('Remove asks once, in the page\'s own dialog, and removes it everywhere', async () => {
         mockList.mockResolvedValue({ connectors: [NOTION_CONNECTOR] })
         mockDisconnect.mockResolvedValue(undefined)
-        const confirmSpy = jest.spyOn(window, 'confirm').mockReturnValue(true)
 
         render(<ConnectorsSettings />)
+        await openConnector('notion')
         await userEvent.click(await screen.findByTestId('remove-connector-notion'))
 
-        expect(confirmSpy).toHaveBeenCalledTimes(1)
-        expect(confirmSpy).toHaveBeenCalledWith('Remove Notion everywhere?')
+        const dialog = screen.getByRole('dialog', { name: 'Remove Notion everywhere?' })
+        expect(dialog).toHaveTextContent('Agents can no longer use Notion. Its key is deleted from the cloud and from every Mac.')
+        expect(mockDisconnect).not.toHaveBeenCalled()
+        await userEvent.click(screen.getByTestId('remove-dialog-confirm'))
         await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith('Removed Notion.'))
+        expect(mockDisconnect).toHaveBeenCalledTimes(1)
         expect(mockDisconnect).toHaveBeenCalledWith('test-token', 'notion')
-        confirmSpy.mockRestore()
+        expect(await screen.findByTestId('connector-list')).toBeInTheDocument()
     })
 
     test('does not remove when the question is declined', async () => {
         mockList.mockResolvedValue({ connectors: [NOTION_CONNECTOR] })
-        const confirmSpy = jest.spyOn(window, 'confirm').mockReturnValue(false)
 
         render(<ConnectorsSettings />)
+        await openConnector('notion')
         await userEvent.click(await screen.findByTestId('remove-connector-notion'))
+        await userEvent.click(screen.getByTestId('remove-dialog-cancel'))
 
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
         expect(mockDisconnect).not.toHaveBeenCalled()
-        confirmSpy.mockRestore()
+        expect(screen.getByTestId('connector-view-notion')).toBeInTheDocument()
     })
 
     test('shows a toast when removing fails', async () => {
         mockList.mockResolvedValue({ connectors: [NOTION_CONNECTOR] })
         mockDisconnect.mockRejectedValue(new Error('remove failed'))
-        const confirmSpy = jest.spyOn(window, 'confirm').mockReturnValue(true)
 
         render(<ConnectorsSettings />)
-        await userEvent.click(await screen.findByTestId('remove-connector-notion'))
+        await openConnector('notion')
+        await removeThroughDialog('notion')
 
         await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith('remove failed'))
-        confirmSpy.mockRestore()
+    })
+
+    test('never asks through the browser\'s own boxes', async () => {
+        const confirmSpy = jest.spyOn(window, 'confirm').mockReturnValue(true)
+        const alertSpy = jest.spyOn(window, 'alert').mockImplementation(() => {})
+        const promptSpy = jest.spyOn(window, 'prompt').mockReturnValue(null)
+        try {
+            mockList.mockResolvedValue({ connectors: [NOTION_CONNECTOR] })
+            mockDisconnect.mockResolvedValue(undefined)
+
+            render(<ConnectorsSettings />)
+            await openConnector('notion')
+            await removeThroughDialog('notion')
+            await waitFor(() => expect(mockDisconnect).toHaveBeenCalled())
+
+            expect(confirmSpy).not.toHaveBeenCalled()
+            expect(alertSpy).not.toHaveBeenCalled()
+            expect(promptSpy).not.toHaveBeenCalled()
+        } finally {
+            confirmSpy.mockRestore()
+            alertSpy.mockRestore()
+            promptSpy.mockRestore()
+        }
     })
 
     describe('the key dialog', () => {
@@ -804,6 +1022,7 @@ describe('ConnectorsSettings', () => {
             mockList.mockResolvedValue({ connectors: [NOTION_CONNECTOR] })
             render(<ConnectorsSettings />)
 
+            await openConnector('notion')
             await userEvent.click(await screen.findByTestId('change-key-notion'))
 
             expect(screen.getByRole('dialog', { name: 'Change key' })).toBeInTheDocument()
@@ -844,6 +1063,7 @@ describe('ConnectorsSettings', () => {
                     ],
                 })
                 render(<ConnectorsSettings />)
+                await openConnector('notion')
                 await userEvent.click(await screen.findByTestId('change-key-notion'))
 
                 expect(screen.getByTestId('connector-key-addresses')).toHaveTextContent('The key is sent only to mcp.notion.com.')
@@ -857,6 +1077,7 @@ describe('ConnectorsSettings', () => {
             test('one that is switched on gets it too, and the next key starts with none', async () => {
                 mockList.mockResolvedValue({ connectors: [AT_NOTION, other('second', 'https://eu.notion.com')] })
                 render(<ConnectorsSettings />)
+                await openConnector('notion')
                 await userEvent.click(await screen.findByTestId('change-key-notion'))
                 await userEvent.click(screen.getByRole('switch'))
                 await expect(saveKey()).resolves.toEqual(['https://mcp.notion.com', 'https://eu.notion.com'])
@@ -884,6 +1105,7 @@ describe('ConnectorsSettings', () => {
             })
             render(<ConnectorsSettings />)
 
+            await openConnector('api-example-com-openapi-json')
             await userEvent.click(await screen.findByTestId('add-key-api-example-com-openapi-json'))
             expect(screen.getByRole('dialog', { name: 'Add key' })).toBeInTheDocument()
             await userEvent.type(screen.getByTestId('connector-key-dialog-input'), NEW_KEY)
@@ -901,6 +1123,7 @@ describe('ConnectorsSettings', () => {
             mockList.mockResolvedValue({ connectors: [EXAMPLE_CONNECTOR] })
             render(<ConnectorsSettings />)
 
+            await openConnector('api-example-com-openapi-json')
             await userEvent.click(await screen.findByTestId('change-key-api-example-com-openapi-json'))
             await userEvent.type(screen.getByTestId('connector-key-dialog-input'), `${NEW_KEY}{enter}`)
 
@@ -913,6 +1136,7 @@ describe('ConnectorsSettings', () => {
             mockList.mockResolvedValue({ connectors: [NOTION_CONNECTOR] })
             render(<ConnectorsSettings />)
 
+            await openConnector('notion')
             await userEvent.click(await screen.findByTestId('change-key-notion'))
             await userEvent.type(screen.getByTestId('connector-key-dialog-input'), NEW_KEY)
             await userEvent.click(screen.getByTestId('connector-key-dialog-cancel'))
@@ -926,6 +1150,7 @@ describe('ConnectorsSettings', () => {
             mockStoreCredentials.mockRejectedValue(new Error('The key could not be saved.'))
             render(<ConnectorsSettings />)
 
+            await openConnector('notion')
             await userEvent.click(await screen.findByTestId('change-key-notion'))
             await userEvent.type(screen.getByTestId('connector-key-dialog-input'), NEW_KEY)
             await userEvent.click(screen.getByTestId('connector-key-dialog-save'))
@@ -940,6 +1165,7 @@ describe('ConnectorsSettings', () => {
             mockStoreCredentials.mockRejectedValue(new ServerMessageError('Another key for RAW_ID', 409, 'KEY_CHANGED_MEANWHILE', { name: 'RAW_ID' }))
             render(<ConnectorsSettings />)
 
+            await openConnector('notion')
             await userEvent.click(await screen.findByTestId('change-key-notion'))
             expect(mockCredentialStatuses).toHaveBeenCalledTimes(1)
             await userEvent.type(screen.getByTestId('connector-key-dialog-input'), NEW_KEY)
@@ -977,16 +1203,22 @@ describe('ConnectorsSettings', () => {
             expect(github.getByTestId('connector-tools-lms_github')).toHaveTextContent('0 tools')
             expect(github.queryByTestId('connector-cloud-lms_github')).not.toBeInTheDocument()
             expect(screen.getByTestId('connector-tools-lms_playwright')).toHaveTextContent('2 tools')
-            // Connected on another Mac: only that Mac's app can change or remove it
-            expect(screen.queryByTestId('remove-connector-lms_github')).not.toBeInTheDocument()
-            // Connected nowhere: Remove, so it can't get stuck
-            expect(screen.getByTestId('remove-connector-lms_playwright')).toBeInTheDocument()
-            for (const id of ['lms_github', 'lms_playwright']) {
+            const noButtons = (id: string) => {
                 expect(screen.queryByTestId(`change-key-${id}`)).not.toBeInTheDocument()
                 expect(screen.queryByTestId(`edit-connector-${id}`)).not.toBeInTheDocument()
                 expect(screen.queryByTestId(`test-local-${id}`)).not.toBeInTheDocument()
                 expect(screen.queryByTestId(`connector-needs-key-${id}`)).not.toBeInTheDocument()
             }
+            // Connected on another Mac: only that Mac's app can change or remove it
+            const githubView = await openConnector('lms_github')
+            expect(githubView.getByTestId('connector-address-row-lms_github')).toHaveTextContent('github-mcp-server stdio')
+            expect(screen.queryByTestId('remove-connector-lms_github')).not.toBeInTheDocument()
+            noButtons('lms_github')
+            await backToList()
+            // Connected nowhere: Remove, so it can't get stuck
+            await openConnector('lms_playwright')
+            expect(screen.getByTestId('remove-connector-lms_playwright')).toBeInTheDocument()
+            noButtons('lms_playwright')
             expect(screen.queryByText('Not started on a Mac yet')).not.toBeInTheDocument()
         })
 
@@ -1060,6 +1292,7 @@ describe('ConnectorsSettings', () => {
             mockChangeLocal.mockResolvedValue(GITHUB_CONNECTOR.local)
             render(<ConnectorsSettings />)
 
+            await openConnector('lms_github')
             await userEvent.click(await screen.findByTestId('edit-connector-lms_github'))
 
             expect(screen.getByText('Change a server that runs on your Mac')).toBeInTheDocument()
@@ -1089,6 +1322,7 @@ describe('ConnectorsSettings', () => {
             mockChangeLocal.mockResolvedValue({ ...asking.local, askBeforeAgentUse: false })
             render(<ConnectorsSettings />)
 
+            await openConnector('lms_github')
             const toggle = await screen.findByTestId('ask-before-lms_github')
             expect(toggle).toHaveAttribute('aria-checked', 'true')
             expect(screen.getByText('Ask before an agent uses its tools')).toBeInTheDocument()
@@ -1112,6 +1346,7 @@ describe('ConnectorsSettings', () => {
             render(<ConnectorsSettings />)
 
             await screen.findByTestId('connector-row-lms_github')
+            await openConnector('lms_github')
             expect(screen.queryByTestId('ask-before-lms_github')).not.toBeInTheDocument()
         })
 
@@ -1170,16 +1405,21 @@ describe('ConnectorsSettings', () => {
             const github = within(screen.getByTestId('connector-row-lms_github'))
             expect(await github.findByTestId('connector-mac-lms_github-run_this')).toHaveTextContent('mbp-pro')
             expect(github.getByTestId('connector-mac-lms_github-run_other')).toHaveTextContent('mac-mini')
+            expect(screen.getByTestId('connector-mac-lms_playwright-run_this')).toBeInTheDocument()
+            const githubView = await openConnector('lms_github')
             for (const button of ['test-local', 'edit-connector', 'change-key', 'remove-connector']) {
-                expect(github.getByTestId(`${button}-lms_github`)).toBeInTheDocument()
+                expect(githubView.getByTestId(`${button}-lms_github`)).toBeInTheDocument()
             }
-            expect(github.queryByTestId('connector-needs-key-lms_github')).not.toBeInTheDocument()
+            expect(githubView.queryByTestId('connector-needs-key-lms_github')).not.toBeInTheDocument()
+            expect(githubView.getByTestId('connector-used-in-lms_github')).toHaveTextContent('Agents on mbp-pro, mac-mini')
+            await backToList()
             // A server that needs no secret works here as it is, so it has no key to change
-            const playwright = within(screen.getByTestId('connector-row-lms_playwright'))
-            expect(playwright.getByTestId('connector-mac-lms_playwright-run_this')).toBeInTheDocument()
+            const playwright = await openConnector('lms_playwright')
             expect(playwright.getByTestId('test-local-lms_playwright')).toBeInTheDocument()
             expect(playwright.queryByTestId('change-key-lms_playwright')).not.toBeInTheDocument()
+            await backToList()
             // A remote connector synced with the cloud works on this Mac too, and is never tested here
+            await openConnector('notion')
             expect(screen.getByTestId('remove-connector-notion')).toBeInTheDocument()
             expect(screen.queryByTestId('test-local-notion')).not.toBeInTheDocument()
         })
@@ -1188,6 +1428,7 @@ describe('ConnectorsSettings', () => {
             installMacBridge({ localSecrets: jest.fn().mockResolvedValue(secrets(false)), device: device() })
             await renderLocal()
 
+            await openConnector('lms_github')
             const needsKey = await screen.findByTestId('connector-needs-key-lms_github')
             expect(needsKey).toHaveTextContent('Add the key to use GitHub on this Mac')
             expect(needsKey).not.toHaveTextContent('stays there')
@@ -1202,6 +1443,7 @@ describe('ConnectorsSettings', () => {
             mockList.mockResolvedValue({ connectors: [{ ...GITHUB_CONNECTOR, macs: [] }] })
             render(<ConnectorsSettings />)
 
+            await openConnector('lms_github')
             const needsKey = await screen.findByTestId('connector-needs-key-lms_github')
             expect(needsKey).toHaveTextContent('Add the key to use GitHub')
             expect(needsKey).not.toHaveTextContent('on this Mac')
@@ -1218,6 +1460,7 @@ describe('ConnectorsSettings', () => {
             })
             await renderLocal()
 
+            await openConnector('lms_github')
             await userEvent.click(await screen.findByTestId('add-key-lms_github'))
 
             expect(bridge.setLocalSecret).toHaveBeenCalledWith('lms_github', 'GITHUB_TOKEN')
@@ -1242,6 +1485,7 @@ describe('ConnectorsSettings', () => {
             mockList.mockResolvedValue({ connectors: [twoSecrets] })
             render(<ConnectorsSettings />)
 
+            await openConnector('lms_github')
             await userEvent.click(await screen.findByTestId('change-key-lms_github'))
 
             await waitFor(() => expect(bridge.localSecrets).toHaveBeenCalledTimes(2))
@@ -1257,6 +1501,7 @@ describe('ConnectorsSettings', () => {
             })
             await renderLocal()
 
+            await openConnector('lms_github')
             await userEvent.click(await screen.findByTestId('add-key-lms_github'))
 
             await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith("The Mac app couldn't do that. Please try again."))
@@ -1266,15 +1511,15 @@ describe('ConnectorsSettings', () => {
         test('Remove on a server takes it off every Mac, with the same one question', async () => {
             installMacBridge({ localSecrets: jest.fn().mockResolvedValue(secrets(true)), device: device() })
             mockDisconnect.mockResolvedValue(undefined)
-            const confirmSpy = jest.spyOn(window, 'confirm').mockReturnValue(true)
             await renderLocal()
 
+            await openConnector('lms_github')
             await userEvent.click(await screen.findByTestId('remove-connector-lms_github'))
 
-            expect(confirmSpy).toHaveBeenCalledWith('Remove GitHub everywhere?')
+            expect(screen.getByRole('dialog', { name: 'Remove GitHub everywhere?' })).toBeInTheDocument()
+            await userEvent.click(screen.getByTestId('remove-dialog-confirm'))
             await waitFor(() => expect(mockDisconnect).toHaveBeenCalledWith('test-token', 'lms_github'))
             expect(mockShowToast).toHaveBeenCalledWith('Removed GitHub.')
-            confirmSpy.mockRestore()
         })
 
         describe('"Always allow" on this Mac', () => {
@@ -1295,6 +1540,7 @@ describe('ConnectorsSettings', () => {
                 })
                 await renderLocal()
 
+                await openConnector('lms_github')
                 const row = await screen.findByTestId('connector-approval-lms_github')
                 expect(row).toHaveTextContent("Always allowed on this Mac: github-mcp-server stdio --toolsets 'repos issues'")
                 expect(within(row).getByTestId('forget-approval-lms_github')).toHaveTextContent('Remove')
@@ -1311,6 +1557,7 @@ describe('ConnectorsSettings', () => {
                 })
                 await renderLocal()
 
+                await openConnector('lms_github')
                 await userEvent.click(await screen.findByTestId('forget-approval-lms_github'))
 
                 expect(bridge.forgetLocalServerApproval).toHaveBeenCalledWith('lms_github')
@@ -1330,10 +1577,13 @@ describe('ConnectorsSettings', () => {
                 })
                 await renderLocal()
 
+                await openConnector('lms_github')
                 const github = await screen.findByTestId('connector-approval-lms_github')
                 expect(github).toHaveTextContent('Always allowed on this Mac')
                 expect(github).not.toHaveTextContent('Always allowed on this Mac:')
-                expect(screen.getByTestId('connector-approval-lms_playwright')).toHaveTextContent("Always allowed on this Mac: npx '@playwright/mcp\\u{200b}'")
+                await backToList()
+                await openConnector('lms_playwright')
+                expect(await screen.findByTestId('connector-approval-lms_playwright')).toHaveTextContent("Always allowed on this Mac: npx '@playwright/mcp\\u{200b}'")
             })
 
             test('a failed removal says so and reads the approvals again', async () => {
@@ -1345,6 +1595,7 @@ describe('ConnectorsSettings', () => {
                 })
                 await renderLocal()
 
+                await openConnector('lms_github')
                 await userEvent.click(await screen.findByTestId('forget-approval-lms_github'))
 
                 await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith("The Mac app couldn't do that. Please try again."))
@@ -1355,6 +1606,7 @@ describe('ConnectorsSettings', () => {
             test('outside the Mac app, or in a Mac app without approvals, nothing is shown', async () => {
                 installMacBridge({ localSecrets: jest.fn().mockResolvedValue(secrets(true)), device: device() })
                 await renderLocal()
+                await openConnector('lms_github')
                 await screen.findByTestId('test-local-lms_github')
                 expect(screen.queryByTestId('connector-approval-lms_github')).not.toBeInTheDocument()
 
@@ -1383,6 +1635,7 @@ describe('ConnectorsSettings', () => {
                 })
                 await renderNas()
 
+                await openConnector('nas')
                 expect(await screen.findByTestId('connector-address-nas')).toHaveTextContent('Always allowed to connect from this Mac: https://nas.local:8443')
                 expect(screen.queryByTestId('connector-address-notion')).not.toBeInTheDocument()
 
@@ -1401,6 +1654,7 @@ describe('ConnectorsSettings', () => {
                 })
                 await renderNas()
 
+                await openConnector('nas')
                 await userEvent.click(await screen.findByTestId('forget-address-nas'))
 
                 await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith("The Mac app couldn't do that. Please try again."))
@@ -1411,6 +1665,7 @@ describe('ConnectorsSettings', () => {
             test('in a Mac app without these calls, nothing is shown', async () => {
                 installMacBridge({ device: device() })
                 await renderNas()
+                await openConnector('nas')
                 expect(screen.queryByTestId('connector-address-nas')).not.toBeInTheDocument()
             })
         })
@@ -1429,6 +1684,7 @@ describe('ConnectorsSettings', () => {
                 })
                 await renderLocal()
 
+                await openConnector('lms_github')
                 expect(await screen.findByTestId('connector-denied-lms_github')).toHaveTextContent(`You chose Deny, so agents can't use it on this Mac until ${timeOf(until)}.`)
                 expect(screen.queryByTestId('connector-denied-lms_playwright')).not.toBeInTheDocument()
 
@@ -1449,12 +1705,16 @@ describe('ConnectorsSettings', () => {
                     device: device(),
                 })
                 await renderLocal()
-                await screen.findByTestId('test-local-lms_github')
+                await openConnector('lms_playwright')
+                await screen.findByTestId('test-local-lms_playwright')
                 expect(screen.queryByTestId(/^connector-denied-/)).not.toBeInTheDocument()
 
                 window.dispatchEvent(new Event('focus'))
 
                 expect(await screen.findByTestId('connector-denied-lms_playwright')).toBeInTheDocument()
+                await backToList()
+                await openConnector('lms_github')
+                await screen.findByTestId('test-local-lms_github')
                 expect(screen.queryByTestId('connector-denied-lms_github')).not.toBeInTheDocument()
             })
 
@@ -1468,6 +1728,7 @@ describe('ConnectorsSettings', () => {
                 })
                 await renderLocal()
 
+                await openConnector('lms_github')
                 await userEvent.click(await screen.findByTestId('ask-again-lms_github'))
 
                 await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith("The Mac app couldn't do that. Please try again."))
@@ -1513,6 +1774,7 @@ describe('ConnectorsSettings', () => {
             test('nothing is shown without any, or in a Mac app that has no such list', async () => {
                 installMacBridge({ localSecrets: jest.fn().mockResolvedValue(secrets(true)), oldConnectorKeys: jest.fn().mockResolvedValue([]), removeOldConnectorKeys: jest.fn(), device: device() })
                 await renderLocal()
+                await openConnector('lms_github')
                 await screen.findByTestId('test-local-lms_github')
                 expect(screen.queryByTestId('old-connector-keys')).not.toBeInTheDocument()
             })
@@ -1527,10 +1789,11 @@ describe('ConnectorsSettings', () => {
             await renderLocal()
             expect(mockList).toHaveBeenCalledTimes(1)
 
+            await openConnector('lms_github')
             await userEvent.click(await screen.findByTestId('test-local-lms_github'))
 
             expect(bridge.testLocalServer).toHaveBeenCalledWith('lms_github')
-            const message = await screen.findByTestId('connector-row-lms_github-message')
+            const message = await screen.findByTestId('connector-view-lms_github-message')
             expect(message).toHaveTextContent('Found 2 tools: get_issue, list_issues')
             expect(message).toHaveAttribute('data-kind', 'success')
             await waitFor(() => expect(mockList).toHaveBeenCalledTimes(2))
@@ -1544,12 +1807,13 @@ describe('ConnectorsSettings', () => {
             })
             await renderLocal()
 
+            await openConnector('lms_github')
             await userEvent.click(await screen.findByTestId('test-local-lms_github'))
 
-            const message = await screen.findByTestId('connector-row-lms_github-message')
+            const message = await screen.findByTestId('connector-view-lms_github-message')
             expect(message).toHaveTextContent('GITHUB_TOKEN is not set.')
             expect(message).toHaveAttribute('data-kind', 'error')
-            expect(screen.queryByTestId('connector-row-lms_playwright-message')).not.toBeInTheDocument()
+            expect(screen.queryByTestId('connector-view-lms_playwright-message')).not.toBeInTheDocument()
         })
 
         test('a remote connector whose key only another Mac holds has no Remove here', async () => {
@@ -1558,6 +1822,7 @@ describe('ConnectorsSettings', () => {
             render(<ConnectorsSettings />)
 
             expect(await screen.findByTestId('connector-mac-notion-run_other')).toHaveTextContent('mac-mini')
+            await openConnector('notion')
             expect(screen.getByTestId('connector-needs-key-notion')).toHaveTextContent('Add the key to use Notion')
             expect(screen.queryByTestId('remove-connector-notion')).not.toBeInTheDocument()
             expect(screen.queryByTestId('change-key-notion')).not.toBeInTheDocument()
@@ -1570,6 +1835,7 @@ describe('ConnectorsSettings', () => {
 
             expect(await screen.findByTestId('connector-mac-notion-run_this')).toHaveTextContent('mbp-pro')
             expect(screen.queryByTestId('connector-cloud-notion')).not.toBeInTheDocument()
+            await openConnector('notion')
             expect(screen.getByTestId('change-key-notion')).toBeInTheDocument()
             expect(screen.getByTestId('remove-connector-notion')).toBeInTheDocument()
         })
@@ -1578,15 +1844,18 @@ describe('ConnectorsSettings', () => {
             installMacBridge({ localSecrets: jest.fn().mockResolvedValue(secrets(true)) })
             await renderLocal()
 
-            expect(await screen.findByTestId('change-key-lms_github')).toBeInTheDocument()
             expect(screen.queryByTestId('connector-mac-lms_github-run_this')).not.toBeInTheDocument()
             expect(screen.getByTestId('connector-mac-lms_github-run_other')).toBeInTheDocument()
+            await openConnector('lms_github')
+            expect(await screen.findByTestId('change-key-lms_github')).toBeInTheDocument()
         })
 
         test('outside the Mac app, a local server shows no Test', async () => {
             await renderLocal()
 
+            await openConnector('lms_github')
             expect(screen.queryByTestId('test-local-lms_github')).not.toBeInTheDocument()
+            await backToList()
             await openLocalFlow()
             expect(screen.getByTestId('local-note')).toHaveTextContent(
                 'These servers run only in coding agent steps, started by the Mac app on your Mac.'

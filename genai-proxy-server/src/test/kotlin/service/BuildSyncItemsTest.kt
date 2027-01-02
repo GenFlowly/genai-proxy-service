@@ -110,7 +110,7 @@ class BuildSyncItemsTest {
     private lateinit var cascade: PartRenderCascade
     private val partService = PartService(
         parts.repo, parts.shareRepo, blocks, ContentFilter(emptyList()), profiles, store.repo,
-        followers = followers.repo, syncChanges = feed, appScope = scope,
+        followers = followers.repo, syncChanges = feed,
         users = object : PartUsers {
             override suspend fun of(customerId: String, instructionId: String) =
                 instructions.latestFor(customerId, instructionId)?.let { (row, role) -> row.name to role.canEdit }

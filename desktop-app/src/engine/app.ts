@@ -32,6 +32,22 @@ import type { EngineRequest } from './unixHttp';
 import { EngineState, EngineSupervisor, PowerSave } from './supervisor';
 
 /** Where the app keeps the pin it was built with: resources/engine/engine.json, inside app.asar once packaged. */
+/**
+ * `/host/connector-keys`: the names of the partition's connector keys and of their credentials, never a value.
+ * Only for the partition the app works for now, as every gateway route (UA-962): a signed-out account's stay unsaid.
+ */
+export function heldKeyNames(keys: Pick<ConnectorKeys, 'read' | 'refs'>, inUse: (partition: string) => boolean): (partition: string) => Promise<Record<string, string[]>> {
+  return async (partition) => {
+    if (!inUse(partition)) return {};
+    const held: Record<string, string[]> = {};
+    for (const ref of keys.refs(partition)) {
+      const key = await keys.read(partition, ref);
+      if (key && Object.keys(key.credentials).length) held[ref] = Object.keys(key.credentials);
+    }
+    return held;
+  };
+}
+
 export const PIN_FILE = path.join('resources', 'engine', 'engine.json');
 
 export interface EngineAppDeps {
@@ -270,14 +286,7 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
   const host = new EngineHost({
     gateway,
     connectorGateway,
-    connectorKeys: async (partition) => {
-      const held: Record<string, string[]> = {};
-      for (const ref of deps.connectorKeys.refs(partition)) {
-        const key = await deps.connectorKeys.read(partition, ref);
-        if (key && Object.keys(key.credentials).length) held[ref] = Object.keys(key.credentials);
-      }
-      return held;
-    },
+    connectorKeys: heldKeyNames(deps.connectorKeys, deps.inUse),
     coding: localCodingPort({ jobs: deps.localJobs, store: deps.store, items, connectors: deps.connectors, stopJob: deps.stopJob }),
     mcp: localMcpPort({
       items,

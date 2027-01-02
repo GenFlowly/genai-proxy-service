@@ -22,10 +22,10 @@ describe('chatIndexingService', () => {
         });
     };
 
-    test('deletes the indexed chats with bearer auth and returns how many went', async () => {
-        mockFetchResponse(200, { status: 'success', deleted: 9 });
+    test('deletes the indexed chats with bearer auth', async () => {
+        mockFetchResponse(200, { status: 'success' });
 
-        await expect(deleteIndexedChats('tok-1')).resolves.toBe(9);
+        await deleteIndexedChats('tok-1');
 
         expect(global.fetch).toHaveBeenCalledWith(
             expect.stringContaining('/api/v1/indexing/chats'),
@@ -37,18 +37,12 @@ describe('chatIndexingService', () => {
     });
 
     test('drops cached search results, which may hold deleted chats', async () => {
-        mockFetchResponse(200, { deleted: 1 });
+        mockFetchResponse(200, { status: 'success' });
         const removeQueries = jest.spyOn(queryClient, 'removeQueries');
 
         await deleteIndexedChats('tok-1');
 
         expect(removeQueries).toHaveBeenCalledWith({ queryKey: ['content-search'] });
-    });
-
-    test('a body without a count reads as zero', async () => {
-        mockFetchResponse(200, { status: 'success' });
-
-        await expect(deleteIndexedChats('tok-1')).resolves.toBe(0);
     });
 
     test('a failed delete throws and leaves the cache alone', async () => {

@@ -109,6 +109,22 @@ class MemorySyncTest(SyncTest):
         self.assertIn("Report due Wednesday.", {c["text"] for c in self.service.detail(P, theirs)["changes"]}, "but it is in the history")
         self.assertEqual(h.status()["phase"], "idle")
 
+    async def test_a_place_changed_here_before_a_later_edit_in_the_cloud_ends_as_the_cloud_has_it(self):
+        h = self.h
+        theirs = h.server.put_memory("Report due Friday.", at=real(-7200))
+        h.sign_in()
+        await h.synced()
+
+        self.service.move(P, theirs, {"toProjectId": "PROJ-1", "kind": "CORE"})
+        h.server.edit_memory(theirs, "Report due Tuesday.", at=real(60))
+        await h.client.sync_now()
+        await h.synced()
+
+        there, here = h.server.memories[theirs], self.service.list(P)
+        self.assertEqual((there["text"], there["placements"]), ("Report due Tuesday.", [{"projectId": None, "kind": "CORE"}]))
+        self.assertEqual({(m["text"], str(m["placements"])) for m in here}, {(there["text"], str(there["placements"]))})
+        self.assertIn("MOVED", {c["type"] for c in self.service.detail(P, theirs)["changes"]}, "the beaten move stays in the history")
+
     async def test_a_delete_crosses_either_way_and_an_edit_of_a_memory_the_cloud_deleted_is_dropped(self):
         h = self.h
         gone_here = h.server.put_memory("A", at=real(-7200))
