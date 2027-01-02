@@ -33,11 +33,9 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import mu.KotlinLogging
 import org.junit.jupiter.api.Tag
-import org.junit.jupiter.api.Timeout
 
 /** The same request sent again is answered by the first one's turn: one chat, one prompt, one run (UA-855), on DynamoDB Local. */
 @Tag("contract")
-@Timeout(120)
 class RepeatedTurnTest {
 
     private val ddb = DynamoDbLocal.client

@@ -145,6 +145,8 @@ tasks.test {
         }
     }))
     environment(testEnvironment)
+    // A test that hangs fails under its own name, before the CI step's limit ends the run without one.
+    systemProperty("junit.jupiter.execution.timeout.testable.method.default", "5 m")
     providers.gradleProperty("heapServerOptions").orNull?.let { systemProperty("heapServerOptions", it) }
 }
 
