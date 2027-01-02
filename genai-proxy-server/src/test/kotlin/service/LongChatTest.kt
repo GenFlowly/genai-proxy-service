@@ -61,6 +61,7 @@ import software.amazon.awssdk.awscore.exception.AwsErrorDetails
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.BatchGetItemRequest
+import software.amazon.awssdk.services.dynamodb.model.BatchGetItemResponse
 import software.amazon.awssdk.services.dynamodb.model.BatchWriteItemRequest
 import software.amazon.awssdk.services.dynamodb.model.BatchWriteItemResponse
 import software.amazon.awssdk.services.dynamodb.model.DescribeTableRequest
@@ -623,8 +624,9 @@ class LongChatTest {
             val asked = firstArg<BatchGetItemRequest>().requestItems().getValue(MESSAGE_TABLE)
             if (asked.projectionExpression() == null) current += asked.consistentRead()
             fun of(keys: List<Map<String, AttributeValue>>) = mapOf(MESSAGE_TABLE to asked.toBuilder().keys(keys).build())
-            ddb.batchGetItem(firstArg<BatchGetItemRequest>().toBuilder().requestItems(of(asked.keys().drop(1))).build())
-                .toBuilder().unprocessedKeys(of(asked.keys().take(1))).build()
+            val answered = if (asked.keys().size == 1) BatchGetItemResponse.builder().responses(emptyMap()).build()
+                else ddb.batchGetItem(firstArg<BatchGetItemRequest>().toBuilder().requestItems(of(asked.keys().drop(1))).build())
+            answered.toBuilder().unprocessedKeys(of(asked.keys().take(1))).build()
         }
         val fork = Instance(slow).management.forkConversation("c", "c-r44", ada).conversationId
         val copies = Instance().conversations.storedMessages(fork).sortedBy { it.sequence }

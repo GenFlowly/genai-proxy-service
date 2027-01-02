@@ -129,18 +129,18 @@ val onRequestTags = mapOf("budget" to "budgetTest", "walkthrough" to "walkthroug
 tasks.compileTestKotlin { compilerOptions { optIn.add("com.genflowly.providers.UncheckedHits") } }
 
 tasks.test {
-    // One JVM runs every class, and MockK keeps what its mocks were called with: 512 MB, the default, is about full.
-    maxHeapSize = "1g"
+    // One JVM runs every class, and MockK keeps what its mocks were called with. Out of memory, JUnit leaves out the classes still to run.
+    maxHeapSize = "2g"
     useJUnitPlatform { excludeTags(*onRequestTags.keys.toTypedArray()) }
     // A CI run keeps only its log, so the log names each failed test and says why.
     testLogging {
         events(TestLogEvent.FAILED)
         exceptionFormat = TestExceptionFormat.FULL
     }
-    // Gradle fails the task without a word when a suite fails and none of its tests did.
+    // Gradle doesn't say that a suite itself failed, which leaves out the tests it had still to run.
     afterSuite(KotlinClosure2<TestDescriptor, TestResult, Unit>({ suite, result ->
-        if (result.resultType == TestResult.ResultType.FAILURE && result.failedTestCount == 0L) {
-            logger.error("${suite.className ?: suite.name} FAILED, though none of its ${result.testCount} tests did")
+        if (result.resultType == TestResult.ResultType.FAILURE && (result.failedTestCount == 0L || result.exceptions.isNotEmpty())) {
+            logger.error("${suite.className ?: suite.name} FAILED itself, after ${result.testCount} tests: any it had still to run are left out")
             result.exceptions.forEach { logger.error(it.stackTraceToString()) }
         }
     }))

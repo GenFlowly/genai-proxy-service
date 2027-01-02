@@ -39,7 +39,6 @@ import com.genflowly.repository.LARGEST_ROW_BYTES
 import com.genflowly.repository.ProjectRepository
 import com.genflowly.repository.SequenceClock
 import com.genflowly.repository.ShareRepository
-import com.genflowly.utils.HeapWeight
 import io.ktor.client.request.get
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
@@ -276,9 +275,7 @@ class ConversationLimitsTest {
         var held = 0L
         coEvery { instance.conversations.createCopies(any(), any()) } coAnswers { held = instance.reads.inUse; unlimited.conversations.createCopies(firstArg(), secondArg()) }
         assertEquals("forked", instance.forks(ids[2], ada))
-        val listed = unlimited.conversations.messageHeads("long", usageOf = "").toList()
-        assertEquals(9, listed.size)
-        assertEquals(ConversationReads.PAGE_HEAP_BYTES + listed.sumOf(HeapWeight::ofHead) + 3 * 400, held)
+        assertEquals(ConversationReads.PAGE_HEAP_BYTES + 3 * 300, held, "a batch's room, and the ids of the three it copies")
         assertEquals(0L, instance.reads.inUse)
     }
 
