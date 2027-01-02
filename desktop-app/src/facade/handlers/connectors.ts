@@ -1,62 +1,21 @@
 import type { Device } from '../../connectors/device';
-import { holdsPlainSecret, PLACEHOLDER_PREFIX } from '../../connectors/credentialHeaders';
 import { HeldConnectors } from '../../connectors/held';
-import { BUILT_IN_TOOL_TYPES, type ConnectorKeys, type HeldKey, keyUser, mayLeave, savedOrigins, typedKeyName } from '../../connectors/keys';
-import { ADDRESS_NOT_ALLOWED, addressNotAllowedText, checkServer, checkServerUrl, ConnectorCallError, discoverTools, KEY_NOT_ALLOWED, keyNotAllowedText, MAX_TOOL_DESCRIPTION_CHARS, renderHeaders, type RemoteOptions } from '../../connectors/mcpRemote';
-import { ConnectorError, messageText } from '../../connectors/messages';
-import { availableId, CONNECTOR_NAME, connectorNameFrom } from '../../connectors/names';
-import { importOperations, labelFor, previewSpec } from '../../connectors/openapi';
-import type { FetchDeps } from '../../connectors/safeClient';
+import { BUILT_IN_TOOL_TYPES, type ConnectorKeys, keyUser, mayLeave, savedOrigins, typedKeyName } from '../../connectors/keys';
 import { refusedAddress, storeForAddresses } from '../../connectors/cloudAddresses';
 import { isSealingKey, seal, sealText, type SealingKey, vectorDbAad, vendorKeyAad } from '../../connectors/sealing';
 import type { SecretStore } from '../../runner/secrets';
-import type { BuildStore, ConnectorTool, LocalMcpServer, Partition, StoredConnector } from '../../store/buildStore';
+import type { BuildStore, LocalMcpServer, Partition, StoredConnector } from '../../store/buildStore';
 import type { ConnectorAddressGate } from '../../runner/mcp-bridge/addressApproval';
 import type { ServerCall } from '../forward';
-import { message, notImplementedLocally, offline } from '../respond';
+import { message, offline } from '../respond';
 import { hostOnly } from '../routes';
 import { FACADE_CODES, type FacadeRequest, type Handler } from '../types';
 import { forward } from './agentNeeds';
 import { serverOf } from './mcpServers';
 import { bodyOf, isString, json, noContent, refuse } from './replies';
 
-/** The most tools one MCP connector keeps (LocalMcpServerService's limit for a local server's). */
-const MAX_TOOLS = 500;
 /** The credential map's authType the pages send (Settings → Connectors). */
 const AUTH_TYPE = 'api_key';
-/** CredentialHeaders.PLACEHOLDER_EXAMPLE, the literal the plain-key refusal suggests. */
-const PLACEHOLDER_EXAMPLE = `${PLACEHOLDER_PREFIX}some_key}}`;
-
-/**
- * The retrieval server's words for a discovery that came to nothing (graph/messages.py,
- * graph_tools/messages.py): the apps translate by the code, the English is the fallback.
- */
-const DISCOVERY_ENGLISH: Record<string, string> = {
-  CONNECTOR_DISCOVER_NO_CREDENTIALS: 'No credentials are stored for this connector yet. Save the key first, then connect.',
-  CONNECTOR_DISCOVER_UNREACHABLE: 'Could not reach that MCP server, or it refused the credentials. Check the URL and the key.',
-  CONNECTOR_DISCOVER_NO_TOOLS: 'That server is reachable but offers no tools.',
-  UNSAFE_REQUEST_NOT_HTTPS: "Only https URLs are allowed (got '{scheme}')",
-  UNSAFE_REQUEST_NO_SCHEME: "Only https URLs are allowed (got 'no scheme')",
-  UNSAFE_REQUEST_URL_NO_HOST: 'URL has no host',
-  UNSAFE_REQUEST_HOST_UNRESOLVED: messageText('UNSAFE_REQUEST_HOST_UNRESOLVED'),
-  UNSAFE_REQUEST_HOST_NO_ADDRESSES: messageText('UNSAFE_REQUEST_HOST_NO_ADDRESSES'),
-  UNSAFE_REQUEST_HOST_NOT_PUBLIC: messageText('UNSAFE_REQUEST_HOST_NOT_PUBLIC'),
-  [ADDRESS_NOT_ALLOWED]: addressNotAllowedText('{address}'),
-  [KEY_NOT_ALLOWED]: keyNotAllowedText('{address}'),
-  UNSAFE_REQUEST_HEADER_NEWLINE: "Header '{header}' contains a newline and would allow header injection",
-  TEMPLATE_ARGUMENT_MISSING: "'{name}' is not present in the call arguments",
-  TEMPLATE_CREDENTIAL_MISSING: "'{name}' is not present in the stored credentials",
-  TEMPLATE_UNRESOLVED_PLACEHOLDER: "Template still contains an unresolved placeholder after rendering — check for a malformed {example} or a value containing '{opener}'",
-  TEMPLATE_NAME_TEMPLATED: "'{name}' is not a valid name — names cannot be templated",
-};
-
-const fill = (english: string, params: Record<string, string>) => english.replace(/\{(\w+)\}/g, (hole, name: string) => params[name] ?? hole);
-
-/** A discovery that came to nothing, as the retrieval server answers one: `ok: false` with its code. */
-function noDiscovery(code: string, params: Record<string, string> = {}, serverName = ''): Response {
-  const english = DISCOVERY_ENGLISH[code] ?? DISCOVERY_ENGLISH.CONNECTOR_DISCOVER_UNREACHABLE;
-  return json({ ok: false, server_name: serverName, tool_count: 0, tools: [], error: fill(english, params), code, params: Object.keys(params).length ? params : null, detail: null });
-}
 
 /** A connector as the page lists it (models/api/Connector.kt), with where it works (contract v1 "Connector list"). */
 export interface ListedConnector {
@@ -104,28 +63,6 @@ function localConnectorOf(server: LocalMcpServer, macs: Device[]): ListedConnect
 const byLabel = (a: { label: string; id: string }, b: { label: string; id: string }) =>
   a.label.toLowerCase() < b.label.toLowerCase() ? -1 : a.label.toLowerCase() > b.label.toLowerCase() ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 
-/** The MCP connect row as the cloud's connect answers it (CustomerTool), from what this Mac keeps. */
-function mcpToolRecord(connector: StoredConnector): Record<string, unknown> {
-  return {
-    name: connector.id,
-    description: `The ${connector.label} tools, from the MCP server at ${labelFor(connector.ref) || connector.ref} (${connector.tools.length} approved ${connector.tools.length === 1 ? 'tool' : 'tools'}).`,
-    parameters: '',
-    provider: 'mcp',
-    request: JSON.stringify({ url: connector.ref, ...(Object.keys(connector.headers).length && { headers: connector.headers }) }),
-    credentialRef: connector.credentialRef,
-    responseTransform: '',
-    status: 'draft',
-    version: 1,
-    origin: 'manual',
-    originRef: connector.ref,
-    lastDryRunAt: '',
-    discoveredTools: JSON.stringify(connector.tools),
-    label: connector.label,
-    createdAt: connector.createdAt,
-    updatedAt: connector.updatedAt,
-  };
-}
-
 /** A field of an operation as a tool record keeps it: JSON text. */
 const asJsonText = (value: unknown): string => (isString(value) ? value : value === undefined || value === null ? '' : JSON.stringify(value));
 
@@ -164,29 +101,6 @@ function stringMap(value: unknown): Record<string, string> | null {
   return entries.every(([, v]) => isString(v)) ? Object.fromEntries(entries as [string, string][]) : null;
 }
 
-/** The first header that spells a key out (ConnectorsService.requireNoCredentialValues), as its refusal. */
-function plainKeyHeader(headers: Record<string, string>): Response | null {
-  const header = Object.entries(headers).find(([name, value]) => holdsPlainSecret(name, value))?.[0];
-  return header === undefined ? null : refuse(400, 'CONNECTOR_HEADER_PLAIN_TEXT_KEY', { header, credentialExample: PLACEHOLDER_EXAMPLE });
-}
-
-/** The approved tools of a connect, as discovery shapes them; null when one has no name. */
-function approvedTools(value: unknown): ConnectorTool[] | null {
-  if (!Array.isArray(value)) return null;
-  const tools: ConnectorTool[] = [];
-  for (const raw of value) {
-    const tool = raw as { name?: unknown; description?: unknown; inputSchema?: unknown } | null;
-    if (!tool || !isString(tool.name) || !tool.name.trim()) return null;
-    const schema = tool.inputSchema && typeof tool.inputSchema === 'object' && !Array.isArray(tool.inputSchema) ? (tool.inputSchema as Record<string, unknown>) : null;
-    tools.push({
-      name: tool.name.trim(),
-      description: isString(tool.description) ? tool.description.slice(0, MAX_TOOL_DESCRIPTION_CHARS) : '',
-      ...(schema && { inputSchema: schema }),
-    });
-  }
-  return tools;
-}
-
 export interface ConnectorHandlerDeps {
   /** This Mac, as the list names where a connector works. */
   device?: Device;
@@ -200,12 +114,8 @@ export interface ConnectorHandlerDeps {
   forgetApproval?: (serverId: string) => void;
   /** Our API with the account's token, while signed in: the cloud's list, a removal, a sealed key and the key that seals it. */
   server?: ServerCall;
-  /** How an MCP server is reached from this Mac. */
-  remote?: RemoteOptions;
-  /** Whether a server at a private address may be reached (UA-801) and whether a key may be sent to a server (UA-663): the person's approval on this Mac. Without it neither may. */
-  addressGate?: Pick<ConnectorAddressGate, 'allow' | 'connected' | 'forget'>;
-  /** How an OpenAPI spec is fetched (connectors/safeClient.ts); without it, the OpenAPI routes answer 501. */
-  fetch?: FetchDeps;
+  /** What the person allowed for a connector on this Mac (UA-801, UA-663): forgotten with the connector. */
+  addressGate?: Pick<ConnectorAddressGate, 'connected' | 'forget'>;
   log?: (event: string, fields: Record<string, string | number | boolean>) => void;
 }
 
@@ -327,106 +237,6 @@ export function connectorHandlers(store: BuildStore, deps: ConnectorHandlerDeps 
     return sealedToCloud(request, path, body, vendorField, body.apiKey, vendorKeyAad);
   };
 
-  const mcpConnect = async (request: FacadeRequest): Promise<Response> => {
-    const body = await bodyOf(request);
-    if (!body) return refuse(400, 'INVALID_REQUEST_FORMAT');
-    const serverUrl = isString(body.serverUrl) ? body.serverUrl.trim() : '';
-    if (!serverUrl) return refuse(400, 'CONNECTOR_MCP_CONNECT_URL_MISSING');
-    const headers = stringMap(body.headers);
-    if (!headers) return refuse(400, 'INVALID_REQUEST_FORMAT');
-    const plain = plainKeyHeader(headers);
-    if (plain) return plain;
-    const tools = approvedTools(body.tools ?? []);
-    if (!tools) return refuse(400, 'INVALID_REQUEST_FORMAT');
-    if (!tools.length) return refuse(400, 'CONNECTOR_MCP_NO_TOOLS_APPROVED');
-    if (tools.length > MAX_TOOLS) return refuse(400, 'INVALID_REQUEST_FORMAT');
-    try {
-      checkServerUrl(serverUrl, deps.remote?.allowLoopbackHttp);
-    } catch (error) {
-      const e = error as ConnectorCallError;
-      return message(400, e.code, e.params, fill(DISCOVERY_ENGLISH[e.code] ?? e.code, e.params));
-    }
-    const label = (isString(body.label) ? body.label.trim() : '') || labelFor(serverUrl);
-    const explicit = isString(body.name) ? body.name.trim() : '';
-    if (explicit && !CONNECTOR_NAME.test(explicit)) return refuse(400, 'INVALID_REQUEST_FORMAT');
-    const id = explicit || availableId(connectorNameFrom(label, serverUrl), serverUrl, (candidate) => store.connectorRefOf(request.partition, candidate), '_');
-    if (!id) return refuse(400, 'CONNECTOR_NAME_TAKEN', { name: connectorNameFrom(label, serverUrl) });
-    const credentialRef = typedKeyName(body.credentialRef);
-    if (credentialRef === null) return message(400, FACADE_CODES.KEY_NAME_INVALID);
-    const connector = store.putConnector(request.partition, { id, kind: 'mcp', label, ref: serverUrl, credentialRef, headers, tools });
-    deps.addressGate?.connected(request.partition, connector);
-    log('connector connected', { connector: id, kind: 'mcp', tools: tools.length });
-    return json({ connector: remoteConnectorOf(connector, here(held.holdsKey(connector))), tool: mcpToolRecord(connector) });
-  };
-
-  const mcpDiscover = async (request: FacadeRequest): Promise<Response> => {
-    const body = await bodyOf(request);
-    if (!body) return refuse(400, 'INVALID_REQUEST_FORMAT');
-    const serverUrl = isString(body.serverUrl) ? body.serverUrl.trim() : '';
-    if (!serverUrl) return refuse(400, 'CONNECTOR_MCP_URL_MISSING');
-    const headers = stringMap(body.headers);
-    if (!headers) return refuse(400, 'INVALID_REQUEST_FORMAT');
-    const plain = plainKeyHeader(headers);
-    if (plain) return plain;
-    const credentialRef = typedKeyName(body.credentialRef);
-    if (credentialRef === null) return message(400, FACADE_CODES.KEY_NAME_INVALID);
-    let key: HeldKey | null = null;
-    if (credentialRef) {
-      await deps.keysReady?.(request.partition);
-      key = await keys.read(request.partition, credentialRef);
-      if (!key || !Object.keys(key.credentials).length) return noDiscovery('CONNECTOR_DISCOVER_NO_CREDENTIALS');
-    }
-    let found: Awaited<ReturnType<typeof discoverTools>>;
-    try {
-      // The person is adding it, so a server at a private address is put to them here, and so is a key that is kept already but not for this address.
-      const server = await checkServer(serverUrl, async (found) => (await deps.addressGate?.allow(
-        { ...found, partition: request.partition, connectorId: null, name: labelFor(serverUrl) || found.origin, credentialRef }, 'connect')) ?? (!!found.isPublic && !credentialRef), deps.remote);
-      if (key && !key.unchanged()) return noDiscovery('CONNECTOR_DISCOVER_NO_CREDENTIALS');
-      found = await discoverTools(server, renderHeaders(headers, key?.credentials ?? {}), deps.remote);
-    } catch (error) {
-      if (error instanceof ConnectorCallError) return noDiscovery(error.code, error.params);
-      log('connector discovery failed', { reason: (error as Error).name || 'Error' });
-      return noDiscovery('CONNECTOR_DISCOVER_UNREACHABLE');
-    }
-    if (!found.tools.length) return noDiscovery('CONNECTOR_DISCOVER_NO_TOOLS', {}, found.serverName);
-    log('connector discovered', { tools: found.tools.length });
-    return json({ ok: true, server_name: found.serverName, tool_count: found.tools.length, tools: found.tools });
-  };
-
-  const openapiPreview = async (request: FacadeRequest): Promise<Response> => {
-    if (!deps.fetch) return notImplementedLocally('connectors.openapiPreview');
-    const body = await bodyOf(request);
-    if (!body) return refuse(400, 'INVALID_REQUEST_FORMAT');
-    try {
-      return json(await previewSpec(isString(body.specUrl) ? body.specUrl : '', deps.fetch));
-    } catch (error) {
-      if (error instanceof ConnectorError) return json(error.body, 400);
-      throw error;
-    }
-  };
-
-  /** The ticked operations, checked as the cloud's import checks them, kept on the connector and usable at once. */
-  const openapiImport = async (request: FacadeRequest): Promise<Response> => {
-    if (!deps.fetch) return notImplementedLocally('connectors.openapiImport');
-    const body = await bodyOf(request);
-    if (!body) return refuse(400, 'INVALID_REQUEST_FORMAT');
-    const credentialRef = typedKeyName(body.credentialRef);
-    if (credentialRef === null) return message(400, FACADE_CODES.KEY_NAME_INVALID);
-    let imported: ReturnType<typeof importOperations>;
-    try {
-      imported = importOperations(isString(body.specUrl) ? body.specUrl : '', credentialRef, body.operations);
-    } catch (error) {
-      if (error instanceof ConnectorError) return json(error.body, 400);
-      throw error;
-    }
-    const id = availableId(imported.connectorId, imported.ref, (candidate) => store.connectorRefOf(request.partition, candidate), '-');
-    if (!id) return refuse(400, 'CONNECTOR_NAME_TAKEN', { name: imported.connectorId });
-    const rows = imported.rows.map((row) => ({ ...row, status: 'active' }));
-    const connector = store.putConnector(request.partition, { id, kind: 'openapi', label: imported.label, ref: imported.ref, credentialRef: imported.credentialRef, operations: rows });
-    log('connector connected', { connector: id, kind: 'openapi', tools: rows.length });
-    return json({ connector: remoteConnectorOf(connector, here(held.holdsKey(connector))), tools: rows.map((row) => operationRecord(connector, row)) });
-  };
-
   return {
     /** GET /connectors */
     'connectors.list': async (request) => {
@@ -484,15 +294,6 @@ export function connectorHandlers(store: BuildStore, deps: ConnectorHandlerDeps 
     /** GET /tools, as This Mac: the OpenAPI connectors' operations, so a key can be filed under the names they read. */
     'connectors.tools': async (request) =>
       json({ tools: store.connectors(request.partition).filter((c) => c.kind === 'openapi').flatMap((c) => c.operations.map((op) => operationRecord(c, op)).filter((r) => r !== null)) }),
-
-    /** POST /connectors/mcp/discover, as This Mac: the server's tools, nothing kept. */
-    'connectors.mcpDiscover': mcpDiscover,
-    /** POST /connectors/mcp/connect, as This Mac: the approved tools pinned on the connector. */
-    'connectors.mcpConnect': mcpConnect,
-    /** POST /connectors/openapi/preview, as This Mac. */
-    'connectors.openapiPreview': openapiPreview,
-    /** POST /connectors/openapi/import, as This Mac. */
-    'connectors.openapiImport': openapiImport,
 
     /** GET /tool-credentials/sealing-key, in every mode: the page hands the plain key to this Mac, which seals it itself. */
     'credentials.sealingKey': async () => json({ local: true }),

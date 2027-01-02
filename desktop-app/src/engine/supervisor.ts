@@ -197,6 +197,8 @@ export class EngineSupervisor {
   private healthFailures = 0;
   private lastHealth: EngineHealth | null = null;
   private runLive = false;
+  /** Calls the sidecar makes for Electron outside any run of its own: a coding run's connector call (UA-964). */
+  private callsLive = 0;
   private parked = false;
   private parking: Promise<void> | null = null;
   private wakingFromSleep = false;
@@ -379,6 +381,17 @@ export class EngineSupervisor {
       this.blocker = null;
     }
     this.options.log('engine run', { active });
+  }
+
+  /** A call that isn't one of the sidecar's runs began: the idle watchdog leaves the sidecar alone until the function returned is called. */
+  callStarted(): () => void {
+    this.callsLive++;
+    let ended = false;
+    return () => {
+      if (ended) return;
+      ended = true;
+      this.callsLive--;
+    };
   }
 
   get runIsActive(): boolean {
@@ -730,7 +743,7 @@ export class EngineSupervisor {
     }))(this.child.pid);
     if (this.generation !== generation || this.stopping) return;
     const limit = this.options.memoryLimitBytes ?? MEMORY_LIMIT_BYTES;
-    const idle = !this.runLive && (this.lastHealth?.pendingRuns ?? 0) === 0;
+    const idle = !this.runLive && this.callsLive === 0 && (this.lastHealth?.pendingRuns ?? 0) === 0;
     if (rss !== null && rss > limit && idle) {
       this.options.log('engine memory above the limit', { rssMb: Math.round(rss / 1048576), limitMb: Math.round(limit / 1048576) });
       this.restart('memory');

@@ -14,8 +14,9 @@ on:
       - 'genai-react-app/**'
       - '!genai-react-app/src/test/**'
       - '!genai-react-app/**/*.md'
-      # desktop-app/test/connectors/addresses.golden.test.ts holds the Mac's refused networks equal to this file's.
-      - 'genai-engine/engine/graph_tools/providers/safe_client.py'
+      # Connector calls, discovery and the relayed routes run the engine's own code in the end-to-end suite (UA-962..965).
+      - 'genai-engine/**'
+      - '!genai-engine/**/*.md'
       - '.github/workflows/mac-app-tests.yml'
 
 permissions:
@@ -74,12 +75,24 @@ jobs:
           npm ci
           npm run build:mac:production
 
+      # The specs that run the real engine (realEngineEnv: relay, connectors) run the engine tree a release ships,
+      # unsigned, as Mac Engine Tests builds it: its pinned interpreter and the Mac host's lock. Without one they skip.
+      - name: Cache the engine build's downloads
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/Library/Caches/unbiase-engine-build
+          key: engine-build-${{ hashFiles('desktop-app/scripts/engine/build.js', 'genai-engine/hosts/mac/requirements.lock.txt') }}
+          restore-keys: engine-build-
+
+      - name: Engine package, unsigned, for the end-to-end suite
+        run: node scripts/engine/build.js --unsigned --out "$RUNNER_TEMP/engine-build"
+
       # The engine sidecar's e2e suite (test/e2e/engine.spec.ts) runs the fake sidecar, which speaks
       # the contract, under the app's supervisor, gateway and Seatbelt profile, hidden like the rest.
       - name: End-to-end tests (CI mode)
         env:
           E2E_WEB_BUILD: ${{ github.workspace }}/genai-react-app/build-mac
-        run: npm run e2e
+        run: E2E_ENGINE_TREE="$RUNNER_TEMP/engine-build/engine" npm run e2e
 
       # UA-606: the coding agents' sandboxes, with the adapters' real settings, still refuse every Unix
       # socket, so a command can't reach the engine's sockets. Model-free: `codex sandbox` with the

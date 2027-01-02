@@ -17,7 +17,6 @@ import { HeldConnectors } from '../connectors/held';
 import { CONNECTOR_KEY_ADDRESSES_FILE, ConnectorKeys, keyUser } from '../connectors/keys';
 import { OLD_CONNECTOR_KEYS_FILE, OldConnectorKeys, oldKeyNames, OldKeysList, UnusedKeys } from '../connectors/oldKeys';
 import type { RemoteOptions } from '../connectors/mcpRemote';
-import type { FetchDeps } from '../connectors/safeClient';
 import { AgentDataPaths } from '../agent-data/paths';
 import { AgentDataService, ExistingServer } from '../agent-data/service';
 import { AgentDataStore } from '../agent-data/store';
@@ -27,6 +26,7 @@ import type { FromWorker, ToWorker } from '../agent-data/workerProtocol';
 import { createClaudeCodeAdapter } from '../adapters/claude-code';
 import { createFacade } from '../facade/facade';
 import { EngineApp, engineApp } from '../engine/app';
+import { ConnectorDrafts, ConnectorTickets } from '../engine/connectorGateway';
 import { EngineSync } from '../engine/sync';
 import { diagnosticsFileName, exportDiagnostics } from '../engine/diagnostics';
 import { cleanEarlierLogs } from '../engine/engineLog';
@@ -545,6 +545,8 @@ interface Started {
   facadeLog: (event: string, fields: LogFields) => void;
   /** What the facade's connector routes need: this Mac, the vault's keys and our API. */
   connectors: ConnectorHandlerDeps;
+  /** The discoveries and previews the page starts, which the connector gateway sends on (UA-962). */
+  connectorDrafts: ConnectorDrafts;
   /** The partitions' connectors and Mac-run servers, wherever they are kept now. */
   items: ItemSource;
   buildStore: BuildStore;
@@ -644,9 +646,12 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   // What a connector's server reads in its log: the app and its version, nothing of the person or this Mac.
   const userAgent = `UnbiaseCode/${app.getVersion()}`;
   // An unpackaged app under test may reach a fake MCP server over http on this Mac's loopback; anything else is https only.
-  const remote: RemoteOptions = { userAgent, allowLoopbackHttp: !app.isPackaged && process.env.GENFLOWLY_TEST_MCP_HTTP === '1' };
-  // An OpenAPI spec and its operations: over connections to the addresses that were checked, a redirect handed back for the safe client to check.
-  const specFetch: FetchDeps = { userAgent };
+  // An unpackaged app under test may also trust its fake servers' certificate authority (a file), in place of the system's.
+  const testCa = !app.isPackaged ? process.env.GENFLOWLY_TEST_CONNECTOR_CA : undefined;
+  const remote: RemoteOptions = { userAgent, allowLoopbackHttp: !app.isPackaged && process.env.GENFLOWLY_TEST_MCP_HTTP === '1', ...(testCa && { ca: fs.readFileSync(testCa, 'utf8') }) };
+  // The discoveries and previews the page starts, and the connector calls coding runs make, as the connector gateway knows them (UA-962, UA-964).
+  const connectorDrafts = new ConnectorDrafts();
+  const connectorTickets = new ConnectorTickets();
   // The Mac's own jobs (UA-452): the orchestrator queues them here, the loop takes them from here; a job a crash cut off is closed first.
   const localJobs = new LocalJobApi(store, { log: (event, fields) => log.write(event, fields ?? {}), connectors: heldConnectors, items });
   localJobs.recover();
@@ -665,7 +670,12 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   /** The connectors a job's MCP host calls, the partition's read afresh (the engine's while it runs). */
   const heldFor = async (partition: string) => {
     await items.load(partition);
-    return { held: heldConnectors, partition, remote, addressGate, fetch: specFetch };
+    // A held connector is called by the engine on this Mac, through its gateway; while it isn't running, the connector is left out.
+    const running = engine;
+    return {
+      held: heldConnectors, partition, remote, addressGate,
+      engine: running ? { ready: (ms: number) => running.supervisor.whenReady(ms), tickets: connectorTickets, call: running.connectorCall } : null,
+    };
   };
   const workspaces = new Workspaces(path.join(app.getPath('userData'), 'workspaces.json'));
   // The coding agents' own connections (P-UA-57). An unpackaged app under test reads a fake home (GENFLOWLY_AGENT_SOURCES_HOME) and gives the fake CLI its fixture.
@@ -909,7 +919,9 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     connectors: heldConnectors,
     connectorsLoaded,
     connectorRemote: remote,
-    connectorFetch: specFetch,
+    connectorKeys: keys,
+    connectorDrafts,
+    connectorTickets,
     serverEnv: async () => serverEnv(cliEnv(await loginShellPath(), [])),
     localServerGate,
     addressGate,
@@ -1406,11 +1418,9 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     forgetApproval: (serverId) => void localServerGate.forget(serverId),
     addressGate,
     server: serverCall({ apiOrigin: config.apiOrigin, fetch: appFetch, userAgent: desktopMarker(app.getVersion(), runnerId), token: (account) => identityService.accountToken(account), online }),
-    remote,
-    fetch: specFetch,
     log: (event, fields) => log.write(event, fields),
   };
-  return { updates, showUpdateRequired, identity: identityService, facadeLog: (event, fields) => log.write(event, fields), connectors, items, buildStore: store, catalog, orchestrator, engine, online };
+  return { updates, showUpdateRequired, identity: identityService, facadeLog: (event, fields) => log.write(event, fields), connectors, connectorDrafts, items, buildStore: store, catalog, orchestrator, engine, online };
 }
 
 function createMainWindow(config: AppConfig, url = config.startUrl): BrowserWindow {
@@ -1549,7 +1559,7 @@ async function start(sessionsLeft: string | null): Promise<void> {
   void adapters.models();
   const started = startRunner(config, runnerId, adapters);
   if (!started) return;
-  const { updates, showUpdateRequired, identity: who, facadeLog, connectors, items, buildStore: store, catalog, orchestrator, engine, online } = started;
+  const { updates, showUpdateRequired, identity: who, facadeLog, connectors, connectorDrafts, items, buildStore: store, catalog, orchestrator, engine, online } = started;
   pageLog = facadeLog;
   if (sessionsLeft) facadeLog('page sessions not cleared', { reason: sessionsLeft });
   app.on('will-quit', () => store.close());
@@ -1573,7 +1583,7 @@ async function start(sessionsLeft: string | null): Promise<void> {
       userAgent: desktopMarker(app.getVersion(), runnerId),
       accountGone: (account) => who.accountGone(account),
       log: facadeLog,
-      ...(engine && { engine: () => engine.gate(), relay: engine.link, vault: vaultHalf({ keys: connectors.keys!, items, keysReady: connectors.keysReady, localSecrets: connectors.localSecrets!, device: connectors.device!, forgetApproval: connectors.forgetApproval, addressGate: connectors.addressGate, log: connectors.log }), relayed: (method: string, route: string, by: 'engine' | 'app' | 'table') => { relayRoutes[by].add(`${method} ${route}`); if (by !== 'app') relayRoutes.calls += 1; } }),
+      ...(engine && { engine: () => engine.gate(), relay: engine.link, vault: vaultHalf({ keys: connectors.keys!, items, drafts: connectorDrafts, keysReady: connectors.keysReady, localSecrets: connectors.localSecrets!, device: connectors.device!, forgetApproval: connectors.forgetApproval, addressGate: connectors.addressGate, log: connectors.log }), relayed: (method: string, route: string, by: 'engine' | 'app' | 'table') => { relayRoutes[by].add(`${method} ${route}`); if (by !== 'app') relayRoutes.calls += 1; } }),
     })),
   }));
   // Only the main window's own page may ask the scheme anything (UA-465): a page on another origin gets no answer.

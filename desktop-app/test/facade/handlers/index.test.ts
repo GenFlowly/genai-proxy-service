@@ -8,7 +8,7 @@ describe('buildHandlers', () => {
       const handlers = buildHandlers(t.store);
       expect(Object.keys(handlers).sort()).toEqual([
         'agents.check', 'agents.create', 'agents.delete', 'agents.export', 'agents.fork', 'agents.get', 'agents.import', 'agents.list', 'agents.spec', 'agents.specValidate', 'agents.testRun', 'agents.update', 'agents.validation',
-        'connectors.delete', 'connectors.list', 'connectors.mcpConnect', 'connectors.mcpDiscover', 'connectors.openapiImport', 'connectors.openapiPreview', 'connectors.tools',
+        'connectors.delete', 'connectors.list', 'connectors.tools',
         'conversations.delete', 'conversations.fork', 'conversations.get', 'conversations.list', 'conversations.listPinned', 'conversations.markRead', 'conversations.pin', 'conversations.setTitle', 'conversations.unpin',
         'credentials.delete', 'credentials.embeddingKey', 'credentials.list', 'credentials.sealingKey', 'credentials.store', 'credentials.vectorDb', 'credentials.vendorKey',
         'empties.aiUsage', 'empties.helpers', 'empties.learnedFacts', 'empties.models', 'empties.moderation', 'empties.providers', 'empties.requestAgents', 'empties.usage',

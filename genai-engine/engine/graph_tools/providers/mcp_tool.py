@@ -30,12 +30,14 @@ and it currently pins `mcp<2.0.0` while the SDK is on 2.x, where the transport
 entry point was renamed. Depending on the SDK we actually use keeps us current.
 """
 import asyncio
+import dataclasses
 import json
 import logging
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 
+import ports
 from content_logging import describe_error
 from graph_tools.base import GraphTool, ToolContext, ToolResult
 from graph_tools.providers.keys import KeyRefusedError, key_address, render_headers, secret_values
@@ -54,6 +56,7 @@ from graph_tools.providers.template import (
     TemplateError,
     has_placeholder,
 )
+from ports.connector_net import Via, passing
 
 logger = logging.getLogger(__name__)
 
@@ -131,6 +134,8 @@ class McpTool(GraphTool):
         self.header_templates = header_templates or {}
         self.credential_ref = credential_ref or None
         self.timeout = timeout
+        # What a host with a connector net (ports/connector_net.py) sends the call for; None in the cloud.
+        self.via: Via | None = None
 
     @property
     def templates(self) -> dict:
@@ -143,21 +148,9 @@ class McpTool(GraphTool):
         except KeyRefusedError as e:
             logger.warning("McpTool %s: refused its key for %s — %s", self.name, key_address(self.url), e.code)
             return ToolResult(content=f"'{self.name}' could not be called: {e}")
-        outcome = await self.call(args, credentials, customer_id=context.customer_id)
-        if outcome.code == "MCP_NOT_CONNECTED":
-            return ToolResult(content=(
-                f"'{self.name}' is not connected yet — no credentials are stored for it. "
-                "Tell the user to connect it in Settings, then try again."
-            ))
-        if outcome.code == "MCP_REQUEST_INVALID":
-            return ToolResult(content=f"Could not build the request for '{self.name}': {outcome.text}")
-        if outcome.code == "MCP_URL_REFUSED":
-            return ToolResult(content=f"'{self.name}' could not be called: {outcome.text}")
+        outcome = await self.call(args, credentials, customer_id=context.customer_id, via=self.via_for(context))
         if outcome.code:
-            return ToolResult(content=(
-                f"'{self.name}' failed to reach its server. Try again, or answer "
-                "without it and say the call did not go through."
-            ))
+            return ToolResult(content=self.words_for(outcome))
         if outcome.is_error:
             return ToolResult(content=f"'{self.name}' reported an error: {outcome.text[:2000]}")
         text = outcome.text
@@ -165,10 +158,34 @@ class McpTool(GraphTool):
             text = text[:MAX_RESULT_CHARS] + "\n\n[truncated]"
         return ToolResult(content=text or "The call succeeded but returned no content.")
 
-    async def call(self, args: dict, credentials: dict | None, customer_id: str = "") -> McpCallOutcome:
+    def via_for(self, context: ToolContext) -> Via | None:
+        """`via` with the name of the agent that calls, None where there is none."""
+        if self.via is None:
+            return None
+        return dataclasses.replace(self.via, agent=(context.runtime or {}).get("agent_name") or None)
+
+    def words_for(self, outcome: McpCallOutcome) -> str:
+        """What the model is told of a call that got no answer (outcome.code is set)."""
+        if outcome.code == "MCP_NOT_CONNECTED":
+            return (
+                f"'{self.name}' is not connected yet — no credentials are stored for it. "
+                "Tell the user to connect it in Settings, then try again."
+            )
+        if outcome.code == "MCP_REQUEST_INVALID":
+            return f"Could not build the request for '{self.name}': {outcome.text}"
+        if outcome.code == "MCP_URL_REFUSED":
+            return f"'{self.name}' could not be called: {outcome.text}"
+        return (
+            f"'{self.name}' failed to reach its server. Try again, or answer "
+            "without it and say the call did not go through."
+        )
+
+    async def call(self, args: dict, credentials: dict | None, customer_id: str = "", *,
+                   via: Via | None = None) -> McpCallOutcome:
         """One call to the server with the customer's stored credentials, within this
         tool's timeout. The result's text is whole, but for the values the call was made with:
-        callers cap it for their reader."""
+        callers cap it for their reader. `via` is self.via's stand-in for this call."""
+        via = via or self.via
         if self.credential_ref and not credentials:
             return McpCallOutcome(code="MCP_NOT_CONNECTED")
 
@@ -179,11 +196,20 @@ class McpTool(GraphTool):
 
         # Same destination rules as the HTTP tier: https, and never an address
         # on our own network.
+        net = ports.installed("connector_net")
         try:
-            await beside_the_loop(validate_url, self.url, customer_id=customer_id)
+            if net is None:
+                await beside_the_loop(validate_url, self.url, customer_id=customer_id)
+            else:
+                await net.check(via, self.url, customer_id=customer_id)
         except UnsafeRequestError as e:
             logger.warning("McpTool %s: refused — %s", self.name, e)
             return McpCallOutcome(code="MCP_URL_REFUSED", text=str(e))
+        except Exception as e:
+            if net is None:
+                raise
+            logger.error("McpTool %s: the host didn't check the server — %s", self.name, describe_error(e))
+            return McpCallOutcome(code="MCP_UNREACHABLE")
 
         logger.info(
             "McpTool %s: customer=%s calling %s on %s",
@@ -191,7 +217,7 @@ class McpTool(GraphTool):
         )
         secrets = secret_values(credentials)
         try:
-            result = await asyncio.wait_for(self._call(headers, args or {}, customer_id), timeout=self.timeout)
+            result = await asyncio.wait_for(self._call(headers, args or {}, customer_id, **passing(via)), timeout=self.timeout)
         except UnsafeRequestError as e:
             logger.warning("McpTool %s: refused at connect — %s", self.name, e)
             return McpCallOutcome(code="MCP_URL_REFUSED", text=str(e))
@@ -209,7 +235,7 @@ class McpTool(GraphTool):
                 text = json.dumps(redact_all(structured, secrets), indent=2, default=str)
         return McpCallOutcome(text=text)
 
-    async def _call(self, headers: dict, args: dict, customer_id: str):
+    async def _call(self, headers: dict, args: dict, customer_id: str, via: Via | None = None):
         """One request-scoped connection.
 
         A connection per call rather than a pooled session: the durable runtime
@@ -217,7 +243,7 @@ class McpTool(GraphTool):
         session worth keeping, and a long-lived connection per customer per
         server would be state this process must not own.
         """
-        async with mcp_session(self.url, headers, self.timeout, customer_id=customer_id) as client:
+        async with mcp_session(self.url, headers, self.timeout, customer_id=customer_id, **passing(via)) as client:
             return await client.call_tool(self.remote_name, args)
 
 
@@ -241,14 +267,18 @@ def mcp_http_client(url: str, headers: dict | None):
 
 
 @asynccontextmanager
-async def mcp_session(url: str, headers: dict | None, read_timeout: float, *, customer_id: str):
-    """A connected MCP Client for `url` over mcp_http_client. No sampling
-    callback, no roots, no elicitation: the server gets no way to call back
-    into us or to read anything it was not asked for."""
+async def mcp_session(url: str, headers: dict | None, read_timeout: float, *, customer_id: str, via: Via | None = None):
+    """A connected MCP Client for `url` over mcp_http_client, or over the host's connector net
+    for `via` where it has one. No sampling callback, no roots, no elicitation: the server gets
+    no way to call back into us or to read anything it was not asked for."""
     from mcp import Client
     from mcp.client.streamable_http import streamable_http_client
 
-    http_client = await beside_the_loop(mcp_http_client, url, headers, customer_id=customer_id)
+    net = ports.installed("connector_net")
+    if net is None:
+        http_client = await beside_the_loop(mcp_http_client, url, headers, customer_id=customer_id)
+    else:
+        http_client = net.mcp_client(via, url, headers)
     async with http_client:
         transport = streamable_http_client(url, http_client=http_client)
         async with Client(transport, read_timeout_seconds=read_timeout) as client:

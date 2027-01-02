@@ -1,4 +1,4 @@
-import { importOperations } from '../connectors/openapi';
+import { importOperations } from '../../test/sync/proxyConnectors';
 import { afterPull } from '../main/forgetting';
 import { mcpSecrets } from '../runner/secrets';
 import { LOCAL_PARTITION, MAX_NAME, NewConnector, PUSHED_TABLES } from '../store/buildStore';

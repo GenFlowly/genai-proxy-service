@@ -2,9 +2,7 @@ import http from 'http';
 import crypto from 'crypto';
 import { AddressInfo } from 'net';
 import { holdsPlainSecret } from '../../src/connectors/credentialHeaders';
-import { ConnectorError } from '../../src/connectors/messages';
-import { connectorNameFrom } from '../../src/connectors/names';
-import { importOperations, labelFor, slugFor } from '../../src/connectors/openapi';
+import { connectorNameFrom, importOperations, labelFor, ProxyRefusal, slugFor } from './proxyConnectors';
 import { sealingAad, SEALING_ALGORITHM, type Sealed, vendorKeyAad } from '../../src/connectors/sealing';
 import { FrozenPart, InstructionBlock, renderBlocks } from '../../src/facade/instructionRenderer';
 
@@ -963,7 +961,7 @@ class SettingsPush {
       work();
     } catch (error) {
       if (error instanceof Refusal) this.reject(table, id, error.code, error.params);
-      else if (error instanceof ConnectorError) this.reject(table, id, error.code, error.params);
+      else if (error instanceof ProxyRefusal) this.reject(table, id, error.code, error.params);
       else throw error;
     }
   }

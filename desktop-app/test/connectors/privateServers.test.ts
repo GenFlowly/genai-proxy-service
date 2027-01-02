@@ -1,9 +1,9 @@
 import http from 'http';
 import net from 'net';
-import { callRemoteTool, checkServer, CheckedServer, connectRemote, ConnectorCallError, discoverTools, FoundServer, Permit } from '../../src/connectors/mcpRemote';
+import { checkServer, CheckedServer, ConnectorCallError, FoundServer, Permit } from '../../src/connectors/mcpRemote';
 import { pinnedFetch, pinnedLookup } from '../../src/connectors/pinned';
 import { isPrivateNetworkAddress, isPublicAddress } from '../../src/connectors/safeClient';
-import { NAS_ADDRESS, PrivateMcp, startPrivateMcp } from '../helpers/privateServer';
+import { NAS_ADDRESS } from '../helpers/privateServer';
 import { golden } from './golden';
 
 const named = (table: Record<string, string[]>) => async (host: string) => {
@@ -134,57 +134,6 @@ describe('where an MCP connector may connect (UA-801)', () => {
 });
 
 describe('a connection uses the checked addresses and nothing else (UA-801)', () => {
-  let nas: PrivateMcp;
-  afterEach(async () => nas?.close());
-  const allow: Permit = async () => true;
-
-  it('lists and calls over TLS checked against the name, every connection to the checked address, whatever DNS says after the check', async () => {
-    nas = await startPrivateMcp({ token: 'k' });
-    const server = await checkServer(nas.url, allow, nas.remote);
-    nas.resolvesTo(['169.254.169.254']);
-    const headers = { Authorization: 'Bearer k' };
-    expect((await discoverTools(server, headers, nas.remote)).tools.map((t) => t.name)).toEqual(['echo', 'authorized', 'slow', 'fail']);
-    const client = await connectRemote(server, headers, nas.remote);
-    expect(await callRemoteTool(client, 'echo', { text: 'hello' })).toEqual({ text: 'hello', isError: false });
-    await client.close();
-    expect(nas.dialed.length).toBeGreaterThan(3);
-    expect(new Set(nas.dialed)).toEqual(new Set([NAS_ADDRESS]));
-    await expect(checkServer(nas.url, allow, nas.remote)).rejects.toMatchObject({ code: 'UNSAFE_REQUEST_HOST_NOT_PUBLIC' });
-  });
-
-  it('refuses a server whose certificate is not for the name', async () => {
-    nas = await startPrivateMcp();
-    const other = await checkServer(nas.url.replace('nas.home.arpa', 'other.home.arpa'), allow, { ...nas.remote, lookup: async () => [NAS_ADDRESS] });
-    await expect(discoverTools(other, {}, nas.remote)).rejects.toThrow(/certificate|altnames/i);
-    expect(nas.headers).toEqual([]);
-  });
-
-  it('follows a redirect on the same origin to the same address, and none to another', async () => {
-    const elsewhere: string[] = [];
-    const trap = http.createServer((req, res) => {
-      elsewhere.push(req.url ?? '');
-      res.end('{}');
-    });
-    await new Promise<void>((resolve) => trap.listen(0, '127.0.0.1', resolve));
-    try {
-      let location = '/moved';
-      nas = await startPrivateMcp({ intercept: (req, res) => {
-        if (req.url !== '/mcp') return false;
-        res.writeHead(307, { location }).end();
-        return true;
-      } });
-      const server = await checkServer(nas.url, allow, nas.remote);
-      expect((await discoverTools(server, {}, nas.remote)).serverName).toBe('fake-remote');
-      expect(new Set(nas.dialed)).toEqual(new Set([NAS_ADDRESS]));
-      location = `http://127.0.0.1:${(trap.address() as net.AddressInfo).port}/steal`;
-      await expect(discoverTools(server, { Authorization: 'Bearer k' }, nas.remote)).rejects.toThrow();
-      expect(elsewhere).toEqual([]);
-    } finally {
-      trap.closeAllConnections();
-      trap.close();
-    }
-  });
-
   it('refuses any other origin outright, a port, a scheme or a sign-in in the address included', async () => {
     const server = { url: new URL('https://nas.home.arpa:8443/mcp'), addresses: [NAS_ADDRESS] } as unknown as CheckedServer;
     const fetch = pinnedFetch(server, { dial: () => { throw new Error('dialled'); } });

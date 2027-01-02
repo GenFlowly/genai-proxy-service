@@ -32,6 +32,14 @@ describe("the Mac's lists are the engine's (safe_client.py)", () => {
 });
 
 describe('isPublicAddress decides as the engine does', () => {
+  it('refuses private, loopback, link-local, special-purpose and mapped addresses as the cloud does', () => {
+    for (const ip of [
+      '10.1.2.3', '127.0.0.1', '169.254.169.254', '192.168.1.1', '0.0.0.0', '::1', 'fe80::1', 'fc00::1', '::ffff:10.0.0.1', '2002:7f00:1::1', '224.0.0.1', '240.0.0.1', '2001:db8::1',
+      '100.64.0.1', '192.0.0.9', '192.31.196.1', '192.52.193.1', '192.88.99.1', '192.175.48.1', 'fec0::1', '2001:20::1', '64:ff9b::a00:1', '2002:5db8:d822::1', '::ffff:93.184.216.34', '2606:4700::1111%en0',
+    ]) expect([ip, isPublicAddress(ip)]).toEqual([ip, false]);
+    for (const ip of ['93.184.216.34', '100.63.255.255', '100.128.0.0', '2606:4700::1111']) expect([ip, isPublicAddress(ip)]).toEqual([ip, true]);
+  });
+
   const cases = golden<{ address: string; public: boolean }[]>('addresses.json');
 
   it('has both decisions in the fixture', () => {

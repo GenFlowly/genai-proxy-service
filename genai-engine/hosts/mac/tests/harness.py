@@ -20,6 +20,7 @@ import httpx
 
 from hosts.mac.clock import AHEAD_HEADER
 from hosts.mac.tests import loop_writes, sandbox
+from hosts.mac.tests.fake_gateway import FakeGateway
 
 ROOT = Path(__file__).resolve().parents[3]
 SCRATCH = Path(os.environ.get("ENGINE_TEST_TMP") or tempfile.gettempdir())
@@ -50,7 +51,8 @@ class Script:
         self.answers_to_questions: list[dict] = []
         self.stopped: list[str] = []
         self.mcp_calls: list[dict] = []
-        self.connector_calls: list[dict] = []
+        # Electron's connector gateway, with the MCP server and the API behind it.
+        self.gateway = FakeGateway()
         self.crash_reports: list[bytes] = []
         self.partitions: list = []
         self.run_active: list = []
@@ -516,12 +518,7 @@ def build_fake_host(token: bytes, script: Script):
         return {"content": [{"type": "text", "text": f"contents of {body['arguments'].get('path')}"}],
                 "isError": False}
 
-    @app.post("/mcp/connectors/{connector_id}/call")
-    async def connector_call(connector_id: str, request: Request):
-        body = await request.json()
-        script.connector_calls.append({"connector": connector_id, **body})
-        script.partitions.append(request.headers.get("x-engine-partition"))
-        return {"content": [{"type": "text", "text": f"found {body['arguments'].get('q')}"}], "isError": False}
+    script.gateway.mount(app)
 
     return auth.AuthMiddleware(app, auth.Verifier(token), require_partition=True)
 

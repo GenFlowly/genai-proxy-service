@@ -18,8 +18,8 @@ NETWORKING = {"aiohttp", "boto3", "botocore", "ftplib", "grpc", "http.client", "
 LOOP_CALLS = {"open_connection", "create_connection", "create_datagram_endpoint", "sock_connect", "urlopen"}
 
 MAY_IMPORT = {
-    # The one client: every transport it makes is on the host socket's path.
-    "hostclient.py": {"httpx"},
+    # The one client: every transport it makes is on the host socket's path. httpx2 is the MCP SDK's.
+    "hostclient.py": {"httpx", "httpx2"},
     # Its errors and types; the client is the host socket's.
     "models.py": {"httpx"},
     "sync/blobs.py": {"httpx"},

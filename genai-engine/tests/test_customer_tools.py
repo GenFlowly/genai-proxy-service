@@ -14,10 +14,11 @@ from unittest.mock import MagicMock, patch
 import graph.customer_tools as customer_tools
 import graph.tools_runtime as tools_runtime
 from graph.customer_tools import build_tool, records_for, tools_for_customer
-from graph_tools.base import ToolContext
 from graph_tools.providers import HttpTool
+from graph_tools.providers.mcp_tool import McpTool
 from items.connectors import slug_for
 import ports
+from ports.connector_net import Via
 
 
 def _row(name="my_tool", status="active", provider="http", **overrides):
@@ -132,46 +133,31 @@ class BuildToolTests(unittest.TestCase):
         self.assertIsNone(build_tool(row))
 
 
-class ThroughTheHostTests(unittest.IsolatedAsyncioTestCase):
-    """A host with an MCP port makes the calls (UA-832): no tool of the engine's own that connects or asks for a key is left."""
-
-    class Host:
-        def __init__(self):
-            self.calls = []
-
-        async def call_connector(self, *call, timeout, agent):
-            self.calls.append((*call, agent))
-            return {"content": [{"type": "text", "text": "answered"}], "isError": False}
+class ThroughTheHostTests(unittest.TestCase):
+    """On a host with a connector net (UA-963) a connector's tool is the cloud's own, and it says which connector
+    (and which operation) its requests go to the host's gateway for. Without a net it goes for nothing."""
 
     def setUp(self):
-        self.host = self.Host()
-        ports.install("mcp", self.host)
-        self.addCleanup(ports.uninstall, "mcp")
+        ports.install("connector_net", object())
+        self.addCleanup(ports.uninstall, "connector_net")
 
-    async def _ran(self, row, name):
-        tool = customer_tools.build_tools(row)[name]
-        self.assertIsNone(tool.credential_ref)
-        self.assertFalse(tool.asks_before_use)
-        with patch("httpx.AsyncClient", side_effect=AssertionError("the engine connected by itself")):
-            result = await tool.run({"q": "x"}, ToolContext(customer_id="cust-1", store=None, runtime={"agent_name": "Helper"}))
-        self.assertEqual(result.content, "answered")
-        return tool
-
-    async def test_an_imported_operation_is_the_hosts_to_call_by_its_specs_connector_id(self):
+    def test_an_imported_operation_goes_for_its_specs_connector_and_its_own_name(self):
         row = _row(name="find_items", originRef="https://api.example.com/openapi.json", origin="openapi")
-        tool = await self._ran(row, "find_items")
-        self.assertEqual(self.host.calls, [(slug_for(row["originRef"]), "find_items", {"q": "x"}, "Helper")])
-        ports.uninstall("mcp")
-        own = build_tool(row)
-        self.assertIsInstance(own, HttpTool)
-        self.assertEqual((tool.name, tool.description, tool.parameters), (own.name, own.description, own.parameters))
+        tool = customer_tools.build_tools(row)["find_items"]
+        self.assertIsInstance(tool, HttpTool)
+        self.assertEqual(tool.via, Via(connector_id=slug_for(row["originRef"]), operation="find_items"))
 
-    async def test_a_remote_servers_tool_is_the_hosts_to_call_by_the_name_the_server_gave_it(self):
-        await self._ran(_row(name="notes", provider="mcp", request={"url": "https://notes.example.com/mcp"},
-                             discoveredTools=[{"name": "find-notes", "description": "Finds notes."}]), "notes_find_notes")
-        self.assertEqual(self.host.calls, [("notes", "find-notes", {"q": "x"}, "Helper")])
+    def test_a_remote_servers_tool_goes_for_the_server_by_the_rows_name(self):
+        tool = customer_tools.build_tools(_row(name="notes", provider="mcp", request={"url": "https://notes.example.com/mcp"},
+                                               discoveredTools=[{"name": "find-notes", "description": "Finds notes."}]))["notes_find_notes"]
+        self.assertIsInstance(tool, McpTool)
+        self.assertEqual((tool.remote_name, tool.via), ("find-notes", Via(connector_id="notes")))
 
-    async def test_a_broken_definition_is_dropped_there_too(self):
+    def test_a_tool_of_the_cloud_goes_for_nothing(self):
+        ports.uninstall("connector_net")
+        self.assertIsNone(build_tool(_row()).via)
+
+    def test_a_broken_definition_is_dropped_there_too(self):
         self.assertEqual(customer_tools.build_tools(_row(request={"method": "GET"})), {})
 
 

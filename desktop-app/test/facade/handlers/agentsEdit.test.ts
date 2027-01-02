@@ -123,6 +123,20 @@ describe('the agent-editing handlers', () => {
       expect((removed.body as AgentBody).version).toBe(3);
     });
 
+    it('stamps a version after the one it follows, within one millisecond or with the clock set back', async () => {
+      const spy = jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2027-01-01T10:00:00.000Z'));
+      try {
+        const agent = await create();
+        const same = await call(h['agents.update'], { method: 'PUT', body: { name: 'Same millisecond' } }, { graphId: agent.graphId });
+        spy.mockReturnValue(Date.parse('2026-12-31T10:00:00.000Z'));
+        const back = await call(h['agents.update'], { method: 'PUT', body: { name: 'Clock set back' } }, { graphId: agent.graphId });
+        const times = [agent.updatedAt, (same.body as AgentBody).updatedAt, (back.body as AgentBody).updatedAt];
+        expect(times).toEqual(['2027-01-01T10:00:00.000Z', '2027-01-01T10:00:00.001Z', '2027-01-01T10:00:00.002Z']);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
     it("refuses updates the proxy refuses: unknown agent 404, a bundled default 403, bad node references 400, a step that needs the account 403", async () => {
       const agent = await create();
       const first = agent.nodes[0].nodeId;

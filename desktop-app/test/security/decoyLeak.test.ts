@@ -178,7 +178,6 @@ const runnable = ENABLED && fs.existsSync(PYTHON) && fs.existsSync(path.join(ENG
       },
       mcp: {
         call: async () => ({ content: [{ type: 'text', text: 'contents' }], isError: false }),
-        connector: async () => null,
       },
       keys: vaultKeysPort(vault, (value) => gateway.scrubAlso(value)),
       cloud: new CloudGateway({

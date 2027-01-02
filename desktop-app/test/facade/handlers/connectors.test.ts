@@ -5,10 +5,8 @@ import { serverCall, type ServerCall } from '../../../src/facade/forward';
 import type { Handler, HostIdentity } from '../../../src/facade/types';
 import { SEALING_ALGORITHM, sealingAad, vectorDbAad, vendorKeyAad } from '../../../src/connectors/sealing';
 import { mcpSecrets, MemoryVault } from '../../../src/runner/secrets';
-import { fakeFetch, lookup } from '../../connectors/fakeNetwork';
 import { addressGate } from '../../helpers/addressGate';
 import { connectorKeys } from '../../helpers/connectorKeys';
-import { NAS_ADDRESS, PrivateMcp, startPrivateMcp } from '../../helpers/privateServer';
 import { plant, scan } from '../../helpers/secretScan';
 import { call, fakeRequest, FakeRequestInit, tempStore } from './fakeRequest';
 
@@ -39,7 +37,7 @@ describe('the connector routes on this Mac (P-UA-41, UA-568)', () => {
   let handlers: Record<string, Handler>;
   const logs: { event: string; fields: unknown }[] = [];
   const build = (extra: Partial<ConnectorHandlerDeps> = {}) =>
-    connectorHandlers(t.store, { device: DEVICE, keys: connectorKeys(vault), localSecrets: mcpSecrets(vault), addressGate: addressGate(['deny'], true, connectorKeys(vault)).gate, remote: { allowLoopbackHttp: true, timeoutMs: 5_000 }, log: (event, fields) => logs.push({ event, fields }), ...extra });
+    connectorHandlers(t.store, { device: DEVICE, keys: connectorKeys(vault), localSecrets: mcpSecrets(vault), addressGate: addressGate(['deny'], true, connectorKeys(vault)).gate, log: (event, fields) => logs.push({ event, fields }), ...extra });
 
   beforeEach(() => {
     t = tempStore();
@@ -129,90 +127,8 @@ describe('the connector routes on this Mac (P-UA-41, UA-568)', () => {
     it('refuses a key name the cloud and the engine would read otherwise, wherever one is given (UA-810)', async () => {
       const refused = { status: 400, body: { code: 'KEY_NAME_INVALID' } };
       const credentialRef = 'GITHUB\u0085';
-      handlers = build({ fetch: { fetch: jest.fn(), lookup } });
-      const mcp = { serverUrl: 'https://github.example/mcp', credentialRef, headers: MCP_AUTH };
       expect(await send('credentials.store', { body: { toolType: credentialRef, credentials: { token: 'x' } } })).toMatchObject(refused);
-      expect(await send('connectors.mcpDiscover', { body: mcp })).toMatchObject(refused);
-      expect(await send('connectors.mcpConnect', { body: { ...mcp, tools: [{ name: 'a' }] } })).toMatchObject(refused);
-      expect(await send('connectors.openapiImport', { body: { specUrl: 'https://github.example/openapi.json', credentialRef, operations: [{ name: 'a' }] } })).toMatchObject(refused);
       expect([connectorKeys(vault).refs('local'), t.store.connectors('local')]).toEqual([[], []]);
-    });
-
-    it('reads an OpenAPI spec as the cloud does, and keeps the operations picked, usable at once, with the key names they read', async () => {
-      const specUrl = 'https://raw.githubusercontent.com/OAI/learn.openapis.org/main/examples/v3.0/petstore-expanded.yaml';
-      expect((await send('connectors.openapiPreview', { body: { specUrl } })).status).toBe(501);
-      const { fetch, sent } = fakeFetch({ status: 200, headers: { 'content-type': 'application/yaml' }, file: 'specs/petstore-expanded.yaml' });
-      handlers = build({ fetch: { fetch, lookup } });
-      expect(await send('connectors.openapiPreview', { body: { specUrl: ' ' } })).toMatchObject({ status: 400, body: { code: 'CONNECTOR_SPEC_URL_MISSING' } });
-      const previewed = await send('connectors.openapiPreview', { body: { specUrl, credentialRef: 'PETS' } });
-      expect(previewed).toMatchObject({ status: 200, body: { ok: true } });
-      expect(sent.map((r) => r.url)).toEqual([specUrl]);
-      const operations = (previewed.body as { operations: { name: string }[] }).operations;
-      expect(operations.map((o) => o.name)).toEqual(['findpets', 'addpet', 'find_pet_by_id', 'deletepet']);
-
-      expect(await send('connectors.openapiImport', { body: { specUrl, operations: [] } })).toMatchObject({ status: 400, body: { code: 'CONNECTOR_IMPORT_NOTHING_SELECTED' } });
-      expect(await send('connectors.openapiImport', { body: { specUrl, operations: [operations[0], operations[0]] } })).toMatchObject({ status: 400, body: { code: 'CONNECTOR_IMPORT_DUPLICATE_NAMES', params: { names: 'findpets' } } });
-      const imported = await send('connectors.openapiImport', { body: { specUrl, credentialRef: 'PETS', operations: operations.slice(2, 4) } });
-      expect(imported).toMatchObject({ status: 200, body: {
-        connector: { kind: 'openapi', label: 'raw.githubusercontent.com', ref: specUrl, toolCount: 2, credentialRef: 'PETS', cloud: false, macs: [] },
-        tools: [{ name: 'find_pet_by_id', status: 'active', origin: 'openapi', originRef: specUrl, credentialRef: 'PETS' }, { name: 'deletepet', status: 'active' }],
-      } });
-      const id = (imported.body as { connector: { id: string } }).connector.id;
-      expect(id).toMatch(/^raw-githubusercontent-com-oai-learn-openapis-org-[0-9a-f]{8}$/);
-      expect(t.store.connector('local', id)!.operations).toEqual([expect.objectContaining({ name: 'find_pet_by_id', status: 'active' }), expect.objectContaining({ name: 'deletepet', status: 'active' })]);
-      // The page's Change key reads the operations' key names from the tool list.
-      const tools = await send('connectors.tools', { path: '/v1/tools' });
-      expect(tools.body).toEqual({ tools: [
-        expect.objectContaining({ name: 'find_pet_by_id', provider: 'http', credentialRef: 'PETS', status: 'active', origin: 'openapi', originRef: specUrl, request: expect.stringContaining('https://petstore.swagger.io/v2/pets/{{args.id}}') }),
-        expect.objectContaining({ name: 'deletepet', status: 'active' }),
-      ] });
-      await connectorKeys(vault).set('local', 'PETS', { api_key: 'x' });
-      expect(((await send('connectors.list', { path: '/v1/connectors' })).body as { connectors: { id: string; macs: unknown[] }[] }).connectors).toEqual([expect.objectContaining({ id, macs: [DEVICE] })]);
-    });
-  });
-
-  describe('an MCP server by its address, as This Mac', () => {
-    const decoys = plant('connector key');
-    let remote: Awaited<ReturnType<typeof startFakeMcpHttp>>;
-    beforeEach(async () => {
-      remote = await startFakeMcpHttp({ token: decoys.token });
-    });
-    afterEach(async () => remote.close());
-
-    it('discovers its tools with the key from the vault, connects it, lists it, and removes it with its key', async () => {
-      expect(await send('connectors.mcpDiscover', { body: { serverUrl: remote.url, credentialRef: 'FAKE', headers: MCP_AUTH } })).toMatchObject({ status: 200, body: { ok: false, code: 'CONNECTOR_DISCOVER_NO_CREDENTIALS' } });
-      await send('credentials.store', { body: { toolType: 'FAKE', authType: 'api_key', credentials: { token: decoys.token }, addresses: [remote.url] } });
-      const discovered = await send('connectors.mcpDiscover', { body: { serverUrl: remote.url, credentialRef: 'FAKE', headers: MCP_AUTH } });
-      expect(discovered).toMatchObject({ status: 200, body: { ok: true, server_name: 'fake-remote', tool_count: 4 } });
-      const tools = (discovered.body as { tools: { name: string }[] }).tools;
-      expect(tools.map((tool) => tool.name)).toEqual(['echo', 'authorized', 'slow', 'fail']);
-      expect(t.store.connectors('local')).toEqual([]);
-
-      const connected = await send('connectors.mcpConnect', { body: { serverUrl: remote.url, label: 'Fake remote', credentialRef: 'FAKE', headers: MCP_AUTH, tools: tools.slice(0, 2) } });
-      expect(connected).toMatchObject({ status: 200, body: {
-        connector: { id: 'fake_remote', kind: 'mcp', label: 'Fake remote', ref: remote.url, toolCount: 2, credentialRef: 'FAKE', cloud: false, macs: [DEVICE] },
-        tool: { name: 'fake_remote', provider: 'mcp', credentialRef: 'FAKE', originRef: remote.url, label: 'Fake remote' },
-      } });
-      expect(t.store.connector('local', 'fake_remote')).toMatchObject({ headers: MCP_AUTH, tools: tools.slice(0, 2) });
-      // The same server again keeps its id; another named alike gets the next free one.
-      expect((await send('connectors.mcpConnect', { body: { serverUrl: remote.url, label: 'Fake remote', credentialRef: 'FAKE', headers: MCP_AUTH, tools } })).body).toMatchObject({ connector: { id: 'fake_remote', toolCount: 4 } });
-      expect((await send('connectors.mcpConnect', { body: { serverUrl: 'https://other.example/mcp', label: 'Fake remote', tools } })).body).toMatchObject({ connector: { id: 'fake_remote_2', macs: [DEVICE] } });
-
-      const listed = await send('connectors.list', { path: '/v1/connectors' });
-      expect((listed.body as { connectors: { id: string }[] }).connectors.map((c) => c.id)).toEqual(['fake_remote', 'fake_remote_2']);
-      expect(await send('connectors.delete', { method: 'DELETE' }, { id: 'fake_remote' })).toEqual({ status: 200, body: { id: 'fake_remote', removed: 4, rowsDeleted: 1 } });
-      expect(connectorKeys(vault).has('local', 'FAKE')).toBe(false);
-      expect(scan(decoys, { files: [t.file], captures: { discovered: JSON.stringify(discovered), connected: JSON.stringify(connected), listed: JSON.stringify(listed), logs: JSON.stringify(logs) } })).toEqual([]);
-    });
-
-    it("refuses a key typed into a header, an address that isn't https, a server that can't be reached, and a connect with nothing approved", async () => {
-      expect(await send('connectors.mcpDiscover', { body: { serverUrl: remote.url, headers: { Authorization: `Bearer ${decoys.token}` } } })).toMatchObject({ status: 400, body: { code: 'CONNECTOR_HEADER_PLAIN_TEXT_KEY', params: { header: 'Authorization', credentialExample: '{{credential.some_key}}' } } });
-      expect(await send('connectors.mcpDiscover', { body: { serverUrl: '' } })).toMatchObject({ status: 400, body: { code: 'CONNECTOR_MCP_URL_MISSING' } });
-      expect(await send('connectors.mcpDiscover', { body: { serverUrl: 'http://wiki.example/mcp' } })).toMatchObject({ status: 200, body: { ok: false, code: 'UNSAFE_REQUEST_NOT_HTTPS', params: { scheme: 'http' }, error: "Only https URLs are allowed (got 'http')" } });
-      expect(await send('connectors.mcpDiscover', { body: { serverUrl: remote.url } })).toMatchObject({ status: 200, body: { ok: false, code: 'CONNECTOR_DISCOVER_UNREACHABLE' } });
-      expect(await send('connectors.mcpConnect', { body: { serverUrl: remote.url, tools: [] } })).toMatchObject({ status: 400, body: { code: 'CONNECTOR_MCP_NO_TOOLS_APPROVED' } });
-      expect(await send('connectors.mcpConnect', { body: { serverUrl: 'http://wiki.example/mcp', tools: [{ name: 'a' }] } })).toMatchObject({ status: 400, body: { code: 'UNSAFE_REQUEST_NOT_HTTPS' } });
-      expect(t.store.connectors('local')).toEqual([]);
     });
   });
 
@@ -226,74 +142,19 @@ describe('the connector routes on this Mac (P-UA-41, UA-568)', () => {
     const origin = () => new URL(remote.url).origin;
     const keys = () => connectorKeys(vault);
     const save = (body: Record<string, unknown>) => send('credentials.store', { body: { toolType: 'FAKE', authType: 'api_key', credentials: { token: decoys.token }, ...body } });
-    const discover = (init: FakeRequestInit = {}) => send('connectors.mcpDiscover', { body: { serverUrl: remote.url, credentialRef: 'FAKE', headers: MCP_AUTH }, ...init });
 
     it('a key saved while adding a connector goes to the address it was typed for and to no other', async () => {
       await save({ addresses: [remote.url, 'not an address', 7, 'https://user@evil.example/mcp', 'https://{{args.host}}/x'] });
       expect(keys().addressesOf('local', 'FAKE')).toEqual([origin()]);
-      expect((await discover()).body).toMatchObject({ ok: true });
       await save({ addresses: ['https://elsewhere.example/mcp'] });
-      expect((await discover()).body).toMatchObject({ ok: false, code: 'CONNECTOR_KEY_NOT_ALLOWED', params: { address: origin() } });
+      expect(keys().goesTo('local', 'FAKE', origin())).toBe(false);
     });
 
-    it.each([['denied', ['deny' as const], true], ['with nobody at this Mac', ['always' as const], false]])('a discovery with a key that is kept for another address, %s, sends nothing and says why', async (_when, answers, attended) => {
-      await keys().set('local', 'FAKE', { token: decoys.token }, ['https://elsewhere.example']);
-      const gate = addressGate(answers, attended, keys());
-      handlers = build({ addressGate: gate.gate });
-      expect(await discover()).toMatchObject({ status: 200, body: {
-        ok: false, code: 'CONNECTOR_KEY_NOT_ALLOWED', params: { address: origin() },
-        error: `The connector's key wasn't sent to ${origin()}, because that wasn't allowed on this Mac. Try again, and choose Allow in the window the Mac app opens.`,
-      } });
-      expect([remote.calls, gate.asked.length, keys().goesTo('local', 'FAKE', origin())]).toEqual([[], attended ? 1 : 0, false]);
-    });
-
-    it('allowed always there, the key goes there from then on; allowed once, for this discovery alone', async () => {
-      await keys().set('local', 'FAKE', { token: decoys.token });
-      const gate = addressGate(['once', 'always'], true, keys());
-      handlers = build({ addressGate: gate.gate });
-      expect([(await discover()).body, keys().addressesOf('local', 'FAKE')]).toEqual([expect.objectContaining({ ok: true }), []]);
-      expect([(await discover()).body, keys().addressesOf('local', 'FAKE')]).toEqual([expect.objectContaining({ ok: true }), [origin()]]);
-      await discover();
-      expect(gate.asked.map((asked) => [asked.origin, asked.credentialRef, asked.purpose])).toEqual([[origin(), 'FAKE', 'connect'], [origin(), 'FAKE', 'connect']]);
-    });
-
-    it('one that is replaced while the question about it is open is not sent on that answer', async () => {
-      const held = keys();
-      await held.set('local', 'FAKE', { token: decoys.token });
-      const allow = jest.fn(async () => {
-        await held.set('local', 'FAKE', { token: 'the one after' });
-        return true;
-      });
-      handlers = build({ keys: held, addressGate: { allow, connected: () => undefined, forget: () => false } });
-      expect((await discover()).body).toMatchObject({ ok: false, code: 'CONNECTOR_DISCOVER_NO_CREDENTIALS' });
-      expect([allow.mock.calls.length, remote.calls]).toEqual([1, []]);
-    });
-
-    it("another account's key of the same name is not found, whoever it was allowed for", async () => {
+    it("another account's key of the same name is neither listed nor removed here", async () => {
       await keys().set('cus_2', 'FAKE', { token: decoys.token }, [origin()]);
-      const gate = addressGate(['always'], true, keys());
-      handlers = build({ addressGate: gate.gate });
-      expect((await discover()).body).toMatchObject({ ok: false, code: 'CONNECTOR_DISCOVER_NO_CREDENTIALS' });
-      expect(gate.asked).toEqual([]);
       expect((await send('credentials.list', { path: '/v1/tool-credentials' })).body).toEqual({ toolCredentialStatuses: [] });
       expect((await send('credentials.delete', { method: 'DELETE' }, { toolType: 'FAKE' })).status).toBe(204);
       expect(keys().has('cus_2', 'FAKE')).toBe(true);
-    });
-
-    it('in an app with no gate a key goes nowhere, and a server that needs none is found', async () => {
-      await save({ addresses: [remote.url] });
-      handlers = build({ addressGate: undefined });
-      expect((await discover()).body).toMatchObject({ ok: false, code: 'CONNECTOR_KEY_NOT_ALLOWED' });
-      const open = await startFakeMcpHttp();
-      expect((await send('connectors.mcpDiscover', { body: { serverUrl: open.url } })).body).toMatchObject({ ok: true });
-      await open.close();
-    });
-
-    it('connecting a server or importing operations allows a key to go nowhere', async () => {
-      await keys().set('local', 'FAKE', { token: decoys.token });
-      await send('connectors.mcpConnect', { body: { serverUrl: remote.url, label: 'Fake', credentialRef: 'FAKE', headers: MCP_AUTH, tools: [{ name: 'echo' }] } });
-      expect(t.store.connector('local', 'fake')).toMatchObject({ credentialRef: 'FAKE' });
-      expect(keys().addressesOf('local', 'FAKE')).toEqual([]);
     });
 
     it('a new key of a connector goes where the one before it was allowed to, of its own addresses, and never where a sync led it since', async () => {
@@ -313,58 +174,6 @@ describe('the connector routes on this Mac (P-UA-41, UA-568)', () => {
         await save({ connectorId });
         expect([connectorId, keys().addressesOf('local', 'FAKE')]).toEqual([connectorId, []]);
       }
-    });
-  });
-
-  describe('an MCP server on a private network, as This Mac (UA-801)', () => {
-    let nas: PrivateMcp;
-    const decoys = plant('nas key');
-    beforeEach(async () => {
-      nas = await startPrivateMcp({ token: decoys.token });
-      await connectorKeys(vault).set('local', 'NAS_KEY', { token: decoys.token });
-    });
-    afterEach(async () => nas.close());
-    const discover = () => send('connectors.mcpDiscover', { body: { serverUrl: nas.url, credentialRef: 'NAS_KEY', headers: MCP_AUTH } });
-    const connect = (label = 'NAS') => send('connectors.mcpConnect', { body: { serverUrl: nas.url, label, credentialRef: 'NAS_KEY', headers: MCP_AUTH, tools: [{ name: 'echo' }] } });
-
-    it('asks the person adding it; allowed always, the connector they add may use it and the next one may not', async () => {
-      const gate = addressGate(['always']);
-      handlers = build({ remote: nas.remote, addressGate: gate.gate });
-      expect(await discover()).toMatchObject({ status: 200, body: { ok: true, tool_count: 4 } });
-      expect(gate.asked).toEqual([{ name: 'nas.home.arpa', origin: nas.origin, addresses: [NAS_ADDRESS], credentialRef: 'NAS_KEY', viaProxy: false, internalName: true, changed: false, purpose: 'connect' }]);
-      expect(gate.approvals.list('local')).toEqual([]);
-      const added = (await connect()).body as { connector: { id: string } };
-      expect(gate.approvals.list('local')).toEqual([expect.objectContaining({ connectorId: added.connector.id, address: nas.origin })]);
-      // Removing it takes the approval too.
-      expect((await send('connectors.delete', { method: 'DELETE' }, { id: added.connector.id })).status).toBe(200);
-      expect(gate.approvals.list('local')).toEqual([]);
-      await connect('Copy');
-      expect(gate.approvals.list('local')).toEqual([]);
-    });
-
-    it('allowed once, it is found now, and the connector is asked about when it is used', async () => {
-      const gate = addressGate(['once']);
-      handlers = build({ remote: nas.remote, addressGate: gate.gate });
-      expect((await discover()).body).toMatchObject({ ok: true });
-      await connect();
-      expect(gate.approvals.list('local')).toEqual([]);
-    });
-
-    it.each([['denied', true], ['with nobody at this Mac', false], ['in an app with no gate', null]])('%s, nothing is sent there and the page gets the reason', async (_when, attended) => {
-      handlers = build({ remote: nas.remote, ...(attended !== null && { addressGate: addressGate(['deny'], attended).gate }) });
-      expect(await discover()).toMatchObject({ status: 200, body: {
-        ok: false, code: 'CONNECTOR_ADDRESS_NOT_ALLOWED', params: { address: nas.origin },
-        error: `${nas.origin} leads to a private address and wasn't allowed on this Mac. Try again, and choose Allow in the window the Mac app opens.`,
-      } });
-      expect([nas.dialed, nas.headers]).toEqual([[], []]);
-    });
-
-    it('an address no connector may use is refused unasked', async () => {
-      const gate = addressGate(['always']);
-      handlers = build({ remote: nas.remote, addressGate: gate.gate });
-      nas.resolvesTo(['127.0.0.1']);
-      expect(await discover()).toMatchObject({ body: { ok: false, code: 'UNSAFE_REQUEST_HOST_NOT_PUBLIC', params: { host: 'nas.home.arpa' }, error: "Host 'nas.home.arpa' resolves to a non-public address and cannot be called" } });
-      expect(gate.asked).toEqual([]);
     });
   });
 
